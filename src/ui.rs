@@ -382,7 +382,7 @@ fn rename(s: &mut State) {
         );
     }
 }
-fn overlay(s: &State, m: Menu) -> El {
+fn overlay(s: &State, m: Menu, reduce: bool) -> El {
     match m {
         Menu::File | Menu::Edit | Menu::View | Menu::Help => top_menu(s, m),
         Menu::Title => title_menu(s),
@@ -394,7 +394,8 @@ fn overlay(s: &State, m: Menu) -> El {
             )
             .child(button("保存").on_press(rename)),
         Menu::User | Menu::Plugins => sidebar::menu(s, m),
-        Menu::Permission | Menu::Model | Menu::Commands | Menu::Files => composer::menu(s, m),
+        Menu::Model => crate::picker::view(s, reduce),
+        Menu::Permission | Menu::Commands | Menu::Files => composer::menu(s, m),
         _ => settings::menu(s, m),
     }
 }
@@ -493,7 +494,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .on_press(|s: &mut State| s.menu = None),
             );
         }
-        root = root.child(appear(overlay(s, menu).key(format!("menu-{menu:?}"))));
+        root = root.child(appear(
+            overlay(s, menu, cx.is_reduced_motion()).key(format!("menu-{menu:?}")),
+        ));
     }
     if let Some(v) = &s.viewer {
         root = root.child(attachments::viewer(s, v));

@@ -1,15 +1,16 @@
+mod effort;
 use crate::chat::Options;
 use crate::{State, timeline, ui::*};
 use rune::{
     Align, Color, El, Key, KeyEvent, ScrollSpec, Side, TextEdit, Tx, col, el, icon, row,
     tok::motion,
 };
-use rune_kit::headless::Slider;
 use rune_theme_opencode::{icons as ic, kit};
 use serde_json::{Value, json};
 
 #[derive(Default)]
 pub struct Picker {
+    pub motion: effort::Motion,
     query: TextEdit,
     found: Vec<String>,
     cursor: usize,
@@ -25,7 +26,7 @@ fn effort_name(e: &str) -> &str {
         "xhigh" => "极高",
         "max" => "最大",
         "ultra" => "Ultra",
-        "persistent" => "持久",
+        "persistent" | "persistence" => "持久",
         _ => e,
     }
 }
@@ -111,6 +112,7 @@ pub fn caption(s: &State) -> String {
 }
 impl State {
     pub fn show_models(&mut self, tx: &mut Tx) {
+        self.picker.motion = Default::default();
         self.picker.defaults = self.settings.then(|| Options {
             model: Some(self.config.default_model().to_owned()),
             effort: self.config.values["model_reasoning_effort"]
@@ -171,6 +173,7 @@ impl State {
         }
         let effort = model["defaultReasoningEffort"].as_str().map(str::to_owned);
         let name = id.clone();
+        self.picker.motion = Default::default();
         let options = self.model_options();
         options.model = Some(name);
         options.effort = effort;
@@ -266,133 +269,7 @@ fn choices(s: &State) -> El {
         .scroll(ScrollSpec::default())
         .child(rows)
 }
-fn constellation(index: usize, count: usize, persistent: bool) -> El {
-    const WIDTH: f32 = 350.;
-    const KNOB: f32 = 42.;
-    let x = (WIDTH - KNOB) * index as f32 / (count - 1) as f32;
-    let mut sky = el().size(WIDTH, 34.).radius(17.).linear_gradient(
-        std::f32::consts::FRAC_PI_2,
-        [
-            (0., Color::srgba(0x372062ff)),
-            (0.52, Color::srgba(0x76419eff)),
-            (1., Color::srgba(0x644bb6ff)),
-        ],
-    );
-    let mut seed = 49u32;
-    let mut random = |span| {
-        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-        (seed >> 8) % span
-    };
-    for i in 0..48 {
-        let size = if i % 6 == 0 { 3.2 } else { 1.8 };
-        let px = random(333u32);
-        let py = random(27u32);
-        let star = el()
-            .absolute(px as f32 + 6., py as f32 + 3.)
-            .size(size, size)
-            .radius(size / 2.)
-            .fill(Color::srgba(0xe8deffff))
-            .looping(
-                rune::LoopSpec::opacity(
-                    1.7 + (i % 7) as f64 * 0.34,
-                    (i % 9) as f64 * 0.13,
-                    0.12,
-                    0.92,
-                )
-                .fps(30.),
-            );
-        sky = sky.child(star);
-    }
-    let track = el()
-        .absolute(0., 4.)
-        .size(WIDTH, 34.)
-        .radius(17.)
-        .fill(Color::WHITE.alpha(0.085))
-        .border(1., Color::WHITE.alpha(0.09));
-    let fill = el()
-        .key("star-track")
-        .absolute(0., 4.)
-        .size(x + KNOB / 2., 34.)
-        .clip_x()
-        .frame_motion(motion::SNAPPY)
-        .child(sky);
-    let knob = el()
-        .key("star-knob")
-        .absolute(x, 0.)
-        .size(KNOB, KNOB)
-        .radius(21.)
-        .fill(Color::WHITE)
-        .center()
-        .frame_motion(motion::SNAPPY)
-        .child(
-            label(
-                if persistent { "∞" } else { "✦" },
-                if persistent { 24. } else { 19. },
-                590.,
-            )
-            .color(Color::srgba(0x5835aeff)),
-        );
-    el().size(WIDTH, KNOB).child(track).child(fill).child(knob)
-}
-fn slider(s: &State, levels: Vec<String>) -> El {
-    let current = effort(s);
-    let at = levels.iter().position(|name| name == current).unwrap_or(0);
-    let mut block = col()
-        .key(format!("effort-{}", model_name(s)))
-        .w_full()
-        .gap(5.)
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .child(label("推理强度", 13., 540.).grow(1.))
-                .child(
-                    label(
-                        if current == "persistent" {
-                            "Persistent · 持久"
-                        } else {
-                            effort_name(current)
-                        },
-                        13.,
-                        630.,
-                    )
-                    .color(accent()),
-                ),
-        );
-    if levels.len() > 1 {
-        let mut scale = row().w_full().justify_between();
-        let descriptors = &s.config.model(model_name(s))["supportedReasoningEfforts"];
-        for (i, name) in levels.iter().enumerate() {
-            let choice = name.clone();
-            let detail = descriptors[i]["description"].as_str().unwrap_or(name);
-            scale = scale.child(
-                label(effort_name(name), 12., 530.)
-                    .color(if i == at { accent() } else { muted() })
-                    .key(format!("effort-{name}"))
-                    .help(detail.to_owned())
-                    .on_press(move |s: &mut State| s.model_options().effort = Some(choice.clone())),
-            );
-        }
-        block = block
-            .child(
-                Slider::new("reasoning-effort", at as f32)
-                    .range(0.0..=(levels.len() - 1) as f32)
-                    .step(1.)
-                    .label("推理强度")
-                    .knob_size(42.)
-                    .keyboard_step(1.)
-                    .value_text(effort_name(current))
-                    .content(constellation(at, levels.len(), current == "persistent"))
-                    .on_change(move |s: &mut State, v, _| {
-                        s.model_options().effort = Some(levels[v.round() as usize].clone())
-                    })
-                    .build(),
-            )
-            .child(scale);
-    }
-    appear(block)
-}
-pub fn view(s: &State) -> El {
+pub fn view(s: &State, reduce: bool) -> El {
     let mut panel = popup(
         if s.settings { "default-model" } else { "model" },
         if s.settings { Side::Bottom } else { Side::Top },
@@ -413,7 +290,7 @@ pub fn view(s: &State) -> El {
     if !levels.is_empty() {
         panel = panel
             .child(el().w_full().h(1.).fill(Color::WHITE.alpha(0.09)))
-            .child(slider(s, levels));
+            .child(effort::view(s, levels, reduce));
     }
     if let Some(tiers) = model["serviceTiers"].as_array()
         && !tiers.is_empty()
@@ -485,7 +362,7 @@ pub fn demo(s: &mut State) {
             "model":id, "isDefault":i==0, "displayName":id.to_uppercase(),
             "defaultReasoningEffort":"high", "inputModalities":["text","image","audio"],
             "serviceTiers":[{"id":"priority"},{"id":"ultrafast"}],
-            "supportedReasoningEfforts": levels.map(|e|json!({"reasoningEffort":e}))
+            "supportedReasoningEfforts": levels.iter().take(if i==0{7}else{4}).map(|e|json!({"reasoningEffort":e})).collect::<Vec<_>>()
         })
     })
     .collect();

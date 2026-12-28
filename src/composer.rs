@@ -457,7 +457,6 @@ pub fn menu(s: &State, m: Menu) -> El {
             }
             panel
         }
-        Menu::Model => crate::picker::view(s),
         _ => {
             let mut panel = popup("composer", Side::Top, Align::Start, 390.)
                 .max_h(242.)

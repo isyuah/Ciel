@@ -169,7 +169,8 @@ impl State {
             self.save();
         }
         let replay = self.stress && self.stream.tick(now, tx);
-        self.poll_server(tx) || changed || replay || fonts
+        let slider = self.menu == Some(Menu::Model) && self.picker.motion.tick(tx);
+        self.poll_server(tx) || slider || changed || replay || fonts
     }
 }
 
