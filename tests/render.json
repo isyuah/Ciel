@@ -1,0 +1,7 @@
+[
+  { "t": 0.10, "type": "tap", "key": "stress" },
+  { "t": 0.34, "type": "tap", "key": "stream" },
+  { "t": 0.70, "type": "scroll", "key": "timeline", "dy": 2400, "dur": 1.25 },
+  { "t": 2.05, "type": "scroll", "key": "timeline", "dy": -2750, "dur": 1.30 },
+  { "t": 3.60, "type": "tap", "key": "last" }
+]

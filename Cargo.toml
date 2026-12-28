@@ -1,0 +1,11 @@
+[package]
+name = "ciel"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "05f5d0096ca6b058b94b164b87069bf0aa81d864", version = "0.0.1", features = ["native-file-dialog", "tooling"] }
+rune-fx = { git = "https://github.com/anomalyco/rune", rev = "05f5d0096ca6b058b94b164b87069bf0aa81d864", version = "0.0.1" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "05f5d0096ca6b058b94b164b87069bf0aa81d864", version = "0.0.1", default-features = false, features = ["markdown", "syntax"] }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "05f5d0096ca6b058b94b164b87069bf0aa81d864", version = "0.0.1" }
+serde_json = "1.0.157"
