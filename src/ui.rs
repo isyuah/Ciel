@@ -254,6 +254,9 @@ fn top_menu(s: &State, m: Menu) -> El {
                         }),
                         _ => draft.set_selection(0, draft.text.len()),
                     }
+                    if i < 2 {
+                        s.draft_edited(tx);
+                    }
                     tx.focus("prompt", false);
                 }));
             }

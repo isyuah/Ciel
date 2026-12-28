@@ -6,6 +6,7 @@ mod chat;
 mod codex;
 mod composer;
 mod config;
+mod drafts;
 mod items;
 mod parts;
 mod picker;
@@ -32,6 +33,7 @@ struct State {
     error: Option<String>,
     stress: bool,
     stream: Replay,
+    drafts: Option<drafts::Store>,
     chats: Vec<chat::Chat>,
     active: usize,
     rpc: rpc::Connection,
@@ -60,6 +62,7 @@ impl State {
             error: None,
             stress: false,
             stream: Replay::default(),
+            drafts: None,
             chats: vec![chat::Chat::new(
                 std::env::current_dir().expect("无法访问当前工作目录"),
                 false,
@@ -106,6 +109,9 @@ impl State {
                     self.apply_fonts = true;
                 }
                 Err(e) => self.error = Some(e.to_string()),
+            }
+            if let Err(e) = self.open_drafts(self.waker.clone().unwrap()) {
+                self.error = Some(format!("无法读取草稿，{e}"));
             }
             self.connect();
         }
@@ -170,7 +176,8 @@ impl State {
         }
         let replay = self.stress && self.stream.tick(now, tx);
         let slider = self.menu == Some(Menu::Model) && self.picker.motion.tick(tx);
-        self.poll_server(tx) || slider || changed || replay || fonts
+        let draft_error = self.poll_drafts(now, tx);
+        self.poll_server(tx) || draft_error || slider || changed || replay || fonts
     }
 }
 
@@ -226,6 +233,7 @@ fn app() -> App<State> {
         .transparent(true)
         .on_visibility(|s, visible, _| s.wallpaper.visibility(visible))
         .on_close(|s, _| {
+            s.close_drafts();
             if s.settings {
                 s.save();
             }

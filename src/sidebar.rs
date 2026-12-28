@@ -19,13 +19,14 @@ pub struct Navigation {
 }
 enum Entry {
     Heading(&'static str),
-    Folder(PathBuf),
+    Folder(PathBuf, Option<usize>),
     Chat(usize, usize, bool),
     More,
 }
 fn entries(s: &State) -> Vec<Entry> {
     let mut rows = vec![];
     let mut folders = vec![];
+    let mut drafts = HashMap::new();
     let mut groups: HashMap<&PathBuf, Vec<usize>> = HashMap::new();
     let mut children: HashMap<usize, Vec<usize>> = HashMap::new();
     let mut pinned = vec![];
@@ -37,11 +38,9 @@ fn entries(s: &State) -> Vec<Entry> {
             .prefs
             .folders
             .iter()
-            .chain(std::iter::once(&s.current().project))
+            .chain((!s.current().loose).then_some(&s.current().project))
         {
-            if !(s.current().loose && path == &s.current().project)
-                && groups.insert(path, vec![]).is_none()
-            {
+            if groups.insert(path, vec![]).is_none() {
                 folders.push(path);
             }
         }
@@ -50,7 +49,14 @@ fn entries(s: &State) -> Vec<Entry> {
     order.sort_by_key(|&id| std::cmp::Reverse(s.chats[id].updated));
     for id in order {
         let c = &s.chats[id];
-        if c.thread.is_none() && c.draft.empty() && !c.busy() {
+        if c.thread.is_none() && !c.busy() {
+            if !c.loose && s.has_draft(c) && !filtered {
+                drafts.insert(&c.project, id);
+                groups.entry(&c.project).or_insert_with(|| {
+                    folders.push(&c.project);
+                    vec![]
+                });
+            }
             continue;
         }
         if s.nav.activity
@@ -108,7 +114,7 @@ fn entries(s: &State) -> Vec<Entry> {
         rows.push(Entry::Heading("项目"));
     }
     for f in folders {
-        rows.push(Entry::Folder(f.clone()));
+        rows.push(Entry::Folder(f.clone(), drafts.get(f).copied()));
         if filtered || !s.nav.closed.contains(f) {
             push(&mut rows, &groups[f], 1);
         }
@@ -143,38 +149,42 @@ fn entry(s: &State, entry: &Entry) -> El {
             "加载更多对话"
         })
         .on_press(State::threads),
-        Entry::Folder(path) => {
+        Entry::Folder(path, draft) => {
             let name = path
                 .file_name()
                 .unwrap_or(path.as_os_str())
                 .to_string_lossy();
             let dir = path.clone();
             let create = path.clone();
-            row()
-                .w_full()
-                .center_y()
-                .child(
-                    action(
-                        if s.nav.closed.contains(path) {
-                            &ic::CHEVRON_RIGHT
-                        } else {
-                            &ic::FOLDER
-                        },
-                        &name,
-                        false,
-                    )
-                    .help(path.display().to_string())
-                    .grow(1.)
-                    .shrink()
-                    .on_press(move |s: &mut State| {
-                        if !s.nav.closed.remove(&dir) {
-                            s.nav.closed.insert(dir.clone());
-                        }
-                    }),
+            let mut folder = row().w_full().center_y().child(
+                action(
+                    if s.nav.closed.contains(path) {
+                        &ic::CHEVRON_RIGHT
+                    } else {
+                        &ic::FOLDER
+                    },
+                    &name,
+                    false,
                 )
-                .child(icon_button(&ic::PLUS_SMALL, "在项目中新建聊天").on_press(
+                .help(path.display().to_string())
+                .grow(1.)
+                .shrink()
+                .on_press(move |s: &mut State| {
+                    if !s.nav.closed.remove(&dir) {
+                        s.nav.closed.insert(dir.clone());
+                    }
+                }),
+            );
+            if let Some(id) = *draft {
+                folder = folder.child(
+                    draft_tag().on_press(move |s: &mut State, tx: &mut Tx| s.select(id, tx)),
+                );
+            }
+            folder.child(
+                icon_button(&ic::PLUS_SMALL, "在项目中新建聊天").on_press(
                     move |s: &mut State, tx: &mut Tx| s.new_in(create.clone(), false, tx),
-                ))
+                ),
+            )
         }
         Entry::Chat(id, depth, has_children) => {
             let id = *id;
@@ -255,6 +265,11 @@ fn entry(s: &State, entry: &Entry) -> El {
                     .help_delay(0.36)
                     .on_press(move |s: &mut State, tx: &mut Tx| s.select(id, tx)),
             );
+            if c.thread.is_some() && s.has_draft(c) {
+                line = line.child(
+                    draft_tag().on_press(move |s: &mut State, tx: &mut Tx| s.select(id, tx)),
+                );
+            }
             if let Some(symbol) = symbol {
                 let indicator = icon(symbol, 14.).color(color).help(status.to_owned());
                 line = line.child(if status == "进行中" {
@@ -280,7 +295,22 @@ pub fn frame(s: &State) -> El {
         .fill(navy(0.32))
         .border_gradient(1., Color::WHITE.alpha(0.21), Color::WHITE.alpha(0.09))
 }
+fn draft_tag() -> El {
+    el().h(19.)
+        .px(6.)
+        .center()
+        .radius(7.)
+        .fill(accent().alpha(0.13))
+        .child(label("草稿", 11., 560.).color(accent()))
+}
 pub fn view(s: &State) -> El {
+    let mut new_chat = action(&ic::NEW_SESSION, "新聊天", false);
+    if s.chats
+        .iter()
+        .any(|c| c.thread.is_none() && c.loose && s.has_draft(c))
+    {
+        new_chat = new_chat.child(el().grow(1.)).child(draft_tag());
+    }
     let nav = &s.nav;
     let mut content = col()
         .w(268.)
@@ -312,11 +342,7 @@ pub fn view(s: &State) -> El {
                         }),
                 ),
         )
-        .child(
-            action(&ic::NEW_SESSION, "新聊天", false)
-                .key("new-chat")
-                .on_press(State::new_chat),
-        )
+        .child(new_chat.key("new-chat").on_press(State::new_chat))
         .child(
             action(&ic::EXTENSIONS, "插件", false)
                 .key("plugins")
@@ -355,7 +381,7 @@ pub fn view(s: &State) -> El {
                     "nav-{}",
                     match &keys[i] {
                         Entry::Chat(id, ..) => id.to_string(),
-                        Entry::Folder(f) => f.display().to_string(),
+                        Entry::Folder(f, _) => f.display().to_string(),
                         _ => format!("section-{i}"),
                     }
                 )

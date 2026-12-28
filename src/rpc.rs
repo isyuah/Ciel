@@ -108,10 +108,12 @@ impl State {
         self.rpc.pending.clear();
         self.config.writing = false;
         self.rpc.loading = false;
-        for c in &mut self.chats {
-            if c.busy() {
-                c.restore();
+        for id in 0..self.chats.len() {
+            if self.chats[id].busy() {
+                self.chats[id].restore();
+                self.save_draft(id);
             }
+            let c = &mut self.chats[id];
             c.turn = None;
             c.resumed = false;
             c.loading = false;
@@ -125,7 +127,10 @@ impl State {
             | Request::Start(id)
             | Request::Resume(id)
             | Request::Send(id)
-            | Request::Steer(id) => self.chats[id].restore(),
+            | Request::Steer(id) => {
+                self.chats[id].restore();
+                self.save_draft(id);
+            }
             Request::Turns(id) => {
                 let c = &mut self.chats[id];
                 c.loading = false;
@@ -267,6 +272,7 @@ impl State {
                     let c = &mut self.chats[id];
                     c.restore();
                     c.failed = false;
+                    self.save_draft(id);
                     return Ok(());
                 }
                 let existing = r["config"]["developer_instructions"]
@@ -326,8 +332,10 @@ impl State {
             Request::Start(id) | Request::Resume(id) => {
                 let thread =
                     string(&r["thread"]["id"]).ok_or_else(|| io::Error::other("缺少会话 ID"))?;
+                if matches!(req, Request::Start(_)) {
+                    self.assign_thread(id, thread.clone());
+                }
                 let c = &mut self.chats[id];
-                c.thread = Some(thread.clone());
                 c.resumed = true;
                 c.resolved_model = string(&r["model"]);
                 c.read = true;

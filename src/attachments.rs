@@ -81,6 +81,7 @@ impl State {
         } else {
             return false;
         }
+        self.save_draft(self.active);
         tx.follow_edge();
         self.menu = None;
         true
@@ -92,10 +93,13 @@ impl State {
             FileDialogOptions::new(),
             move |s: &mut State, result, tx| {
                 match result {
-                    Ok(paths) => s.chats[id]
-                        .draft
-                        .files
-                        .extend(paths.into_iter().flatten().map(Attachment::from)),
+                    Ok(paths) => {
+                        s.chats[id]
+                            .draft
+                            .files
+                            .extend(paths.into_iter().flatten().map(Attachment::from));
+                        s.save_draft(id);
+                    }
                     Err(e) => s.error = Some(e.to_string()),
                 }
                 tx.focus("prompt", false);
@@ -256,6 +260,7 @@ pub fn strip(s: &State) -> El {
             .fill(Color::BLACK.alpha(0.68))
             .on_press(move |s: &mut State| {
                 s.chats[s.active].draft.files.remove(index);
+                s.save_draft(s.active);
             });
         list = list.child(appear(
             tile.key(format!("attachment-{index}")).child(remove),

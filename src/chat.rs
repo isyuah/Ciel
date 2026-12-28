@@ -202,6 +202,11 @@ impl State {
         if self.settings {
             self.toggle_settings();
         }
+        self.flush_draft();
+        if let Err(e) = self.load_draft(id) {
+            self.error = Some(format!("无法打开草稿，{e}"));
+            return;
+        }
         self.active = id;
         self.stress = false;
         self.menu = None;
@@ -213,20 +218,17 @@ impl State {
         tx.focus("prompt", false);
     }
     pub fn new_chat(&mut self, tx: &mut Tx) {
-        self.new_in(self.current().project.clone(), self.current().loose, tx);
+        self.new_in(
+            std::env::home_dir().unwrap_or_else(|| self.current().project.clone()),
+            true,
+            tx,
+        );
     }
     pub fn new_in(&mut self, project: PathBuf, loose: bool, tx: &mut Tx) {
         let id = self
             .chats
             .iter()
-            .position(|c| {
-                c.thread.is_none()
-                    && !c.busy()
-                    && c.draft.empty()
-                    && c.queue.is_empty()
-                    && c.project == project
-                    && c.loose == loose
-            })
+            .position(|c| c.thread.is_none() && c.loose == loose && (loose || c.project == project))
             .unwrap_or_else(|| {
                 self.chats.push(Chat::new(project, loose));
                 self.chats.len() - 1
@@ -266,6 +268,7 @@ impl State {
         c.paused = false;
         self.menu = None;
         self.error = None;
+        self.save_draft(id);
         tx.follow_edge();
         tx.scroll_to_bottom_instant("timeline");
         self.advance(id);
@@ -296,6 +299,7 @@ impl State {
         if c.stopping && c.turn.is_none() {
             c.restore();
             c.failed = false;
+            self.save_draft(id);
             return;
         }
         let message = c.sending.as_ref().unwrap();

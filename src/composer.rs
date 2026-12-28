@@ -59,6 +59,7 @@ impl State {
         }
     }
     pub fn input_changed(&mut self, tx: &mut Tx) {
+        self.draft_edited(tx);
         tx.follow_edge();
         let edit = &self.current().draft.text;
         let prefix = &edit.text[..edit.focus];
@@ -78,6 +79,7 @@ impl State {
         );
     }
     fn choose(&mut self, index: usize, tx: &mut Tx) {
+        self.draft_edited(tx);
         let draft = &mut self.chats[self.active].draft;
         if let Some(range) = self.suggest.token.take() {
             draft.text.set_selection(range.start, range.end);
@@ -88,6 +90,7 @@ impl State {
             draft.files.push(attachments::Attachment::File(
                 self.suggest.files[index].clone(),
             ));
+            self.save_draft(self.active);
             return;
         }
         match self.suggest.commands[index] {
@@ -146,6 +149,7 @@ impl State {
         };
         if behavior == Shortcut::Newline {
             self.chats[self.active].draft.text.insert("\n");
+            self.draft_edited(tx);
             self.menu = None;
         } else {
             self.submit(behavior == Shortcut::Steer, tx);
