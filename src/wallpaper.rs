@@ -29,7 +29,7 @@ impl Default for Appearance {
 }
 
 impl Appearance {
-    fn file() -> io::Result<PathBuf> {
+    pub fn file() -> io::Result<PathBuf> {
         let dir = env::var_os("LOCALAPPDATA")
             .or_else(|| env::var_os("XDG_CONFIG_HOME"))
             .map(PathBuf::from)

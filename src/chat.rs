@@ -1,286 +1,335 @@
-use std::{io, path::PathBuf, sync::mpsc::TryRecvError};
-
+use crate::{State, attachments::Attachment, config::Config, items::History, rpc::Request};
 use rune::{TextEdit, Tx};
 use serde_json::{Value, json};
+use std::{collections::VecDeque, path::PathBuf};
 
-use crate::{
-    State,
-    codex::{Run, Server},
-    timeline::{Message, Page},
-};
-
+pub struct Draft {
+    pub text: TextEdit,
+    pub files: Vec<Attachment>,
+}
+impl Default for Draft {
+    fn default() -> Self {
+        Self {
+            text: TextEdit::new(""),
+            files: vec![],
+        }
+    }
+}
+impl Draft {
+    pub fn empty(&self) -> bool {
+        self.text.text.trim().is_empty() && self.files.is_empty()
+    }
+    pub fn summary(&self) -> String {
+        if self.text.text.trim().is_empty() {
+            self.files
+                .iter()
+                .map(Attachment::name)
+                .collect::<Vec<_>>()
+                .join("、")
+        } else {
+            self.text.text.trim().chars().take(160).collect()
+        }
+    }
+    fn input(&self, model: &Value) -> Vec<Value> {
+        let mut input = vec![];
+        let mut text = self.text.text.trim().to_owned();
+        for f in &self.files {
+            let part = f.input(model);
+            // Codex consumes mentions as metadata. Include file references in the prompt too.
+            if part["type"] == "mention" {
+                text.push_str(&format!("\n@{}", part["path"].as_str().unwrap()));
+            }
+            input.push(part);
+        }
+        if !text.is_empty() {
+            input.insert(0, json!({"type":"text","text":text}));
+        }
+        input
+    }
+}
+#[derive(Default, Clone)]
+pub struct Options {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub permission: Option<usize>,
+    pub speed: Option<String>,
+}
+pub const PERMISSIONS: [(&str, &str, &str); 3] = [
+    ("只读", "readOnly", "on-request"),
+    ("工作区写入", "workspaceWrite", "on-request"),
+    ("完全访问", "dangerFullAccess", "never"),
+];
+pub struct Outgoing {
+    pub draft: Draft,
+    pub options: Options,
+    pub steer: bool,
+}
+impl Outgoing {
+    fn params(&self, c: &Chat, cfg: &Config) -> Value {
+        let model = if self.steer {
+            c.turn_model.as_deref()
+        } else {
+            self.options
+                .model
+                .as_deref()
+                .or(c.resolved_model.as_deref())
+        }
+        .unwrap_or_else(|| cfg.default_model());
+        let mut params = json!({"threadId":c.thread,"input":self.draft.input(cfg.model(model))});
+        if self.steer {
+            params["expectedTurnId"] = json!(c.turn);
+            return params;
+        }
+        if let Some(m) = &self.options.model {
+            params["model"] = json!(m);
+        }
+        if let Some(e) = &self.options.effort {
+            params["effort"] = json!(e);
+        }
+        if let Some(speed) = &self.options.speed {
+            params["serviceTierForTurn"] = json!(speed);
+        }
+        if let Some(i) = self.options.permission {
+            let (_, mode, approval) = PERMISSIONS[i];
+            params["sandboxPolicy"] = json!({"type":mode});
+            if mode == "workspaceWrite" {
+                params["sandboxPolicy"]["networkAccess"] =
+                    json!(cfg.values["sandbox_workspace_write.network_access"] == true);
+            }
+            params["approvalPolicy"] = json!(approval);
+        }
+        params
+    }
+}
+#[derive(Default)]
 pub struct Chat {
     pub project: PathBuf,
+    pub loose: bool,
     pub thread: Option<String>,
-    pub messages: Vec<Message>,
+    pub parent: Option<String>,
+    pub branch: String,
+    pub name: String,
+    pub preview: String,
+    pub updated: i64,
+    pub status: String,
+    pub history: History,
+    pub loading: bool,
+    pub read: bool,
+    pub cursor: Option<String>,
+    pub resumed: bool,
+    pub draft: Draft,
+    pub options: Options,
+    pub usage: Value,
+    pub approvals: VecDeque<(Value, String)>,
+    pub turn: Option<String>,
+    pub turn_model: Option<String>,
+    pub resolved_model: Option<String>,
+    pub completed_turn: Option<String>,
+    pub stopping: bool,
+    pub failed: bool,
+    pub queue: VecDeque<Outgoing>,
+    pub sending: Option<Outgoing>,
+    pub paused: bool,
 }
-
 impl Chat {
+    pub fn new(project: PathBuf, loose: bool) -> Self {
+        Self {
+            project,
+            loose,
+            ..Self::default()
+        }
+    }
     pub fn title(&self) -> String {
-        self.messages
-            .first()
-            .map(|m| m.body.chars().take(40).collect())
-            .unwrap_or_else(|| "新对话".to_owned())
+        if !self.name.is_empty() {
+            return self.name.clone();
+        }
+        if !self.preview.is_empty() {
+            return self
+                .preview
+                .lines()
+                .next()
+                .unwrap()
+                .chars()
+                .take(64)
+                .collect();
+        }
+        "新对话".into()
+    }
+    pub fn busy(&self) -> bool {
+        self.turn.is_some() || self.sending.is_some()
+    }
+    pub fn waiting(&self) -> bool {
+        !self.approvals.is_empty()
+            || self.status == "waitingOnApproval"
+            || self.status == "waitingOnUserInput"
+    }
+    pub fn update_status(&mut self, status: &Value) {
+        self.status = status["activeFlags"][0]
+            .as_str()
+            .or_else(|| status["type"].as_str())
+            .unwrap_or_default()
+            .to_owned();
+    }
+    pub fn restore(&mut self) {
+        if let Some(mut msg) = self.sending.take() {
+            if self.draft.empty() {
+                self.draft = msg.draft;
+                self.options = msg.options;
+            } else {
+                msg.steer = false;
+                self.queue.push_front(msg);
+            }
+        }
+        self.paused = true;
+        self.failed = true;
+        self.stopping = false;
     }
 }
-
 impl State {
-    pub fn select(&mut self, page: Page) {
-        if let Page::Chat(id) = page {
-            self.project = self.chats[id].project.clone();
-        }
-        self.page = page;
+    pub fn current(&self) -> &Chat {
+        &self.chats[self.active]
     }
-
+    pub fn model_name(&self) -> &str {
+        self.current()
+            .options
+            .model
+            .as_deref()
+            .or_else(|| self.current().resolved_model.as_deref())
+            .unwrap_or_else(|| self.config.default_model())
+    }
+    pub fn select(&mut self, id: usize, tx: &mut Tx) {
+        if self.settings {
+            self.toggle_settings();
+        }
+        self.active = id;
+        self.stress = false;
+        self.menu = None;
+        self.error = None;
+        if self.current().thread.is_some() && !self.current().read {
+            self.earlier();
+        }
+        tx.scroll_to_bottom_instant("timeline");
+        tx.focus("prompt", false);
+    }
     pub fn new_chat(&mut self, tx: &mut Tx) {
+        self.new_in(self.current().project.clone(), self.current().loose, tx);
+    }
+    pub fn new_in(&mut self, project: PathBuf, loose: bool, tx: &mut Tx) {
         let id = self
             .chats
             .iter()
-            .position(|c| c.messages.is_empty() && c.project == self.project)
+            .position(|c| {
+                c.thread.is_none()
+                    && !c.busy()
+                    && c.draft.empty()
+                    && c.queue.is_empty()
+                    && c.project == project
+                    && c.loose == loose
+            })
             .unwrap_or_else(|| {
-                self.chats.push(Chat {
-                    project: self.project.clone(),
-                    thread: None,
-                    messages: vec![],
-                });
+                self.chats.push(Chat::new(project, loose));
                 self.chats.len() - 1
             });
-        self.select(Page::Chat(id));
+        self.select(id, tx);
+    }
+    pub fn earlier(&mut self) {
+        let c = &mut self.chats[self.active];
+        if c.loading {
+            return;
+        }
+        c.loading = true;
+        let params = json!({"threadId":c.thread,"limit":24,"sortDirection":"desc","itemsView":"full","cursor":c.cursor});
+        self.request(Request::Turns(self.active), params);
+    }
+    pub fn submit(&mut self, steer: bool, tx: &mut Tx) {
+        let id = self.active;
+        let c = &mut self.chats[id];
+        if c.draft.empty() {
+            return;
+        }
+        let steer = steer && c.busy() && !c.stopping;
+        let draft = std::mem::take(&mut c.draft);
+        c.draft.text.focused = draft.text.focused;
         tx.focus("prompt", false);
-    }
-
-    pub fn streaming(&self, id: usize) -> bool {
-        self.running
-            .as_ref()
-            .is_some_and(|job| job.chat == id && job.item.is_some())
-    }
-
-    pub fn submit(&mut self, tx: &mut Tx) {
-        if self.draft.text.trim().is_empty() || self.running.is_some() {
-            return;
-        }
-        if self.page == Page::Guide {
-            self.new_chat(tx);
-        }
-        let Page::Chat(id) = self.page else {
-            return;
+        let message = Outgoing {
+            draft,
+            options: c.options.clone(),
+            steer,
         };
-        let prompt = self.draft.text.trim().to_owned();
-        self.chats[id].messages.push(Message::new(true, prompt));
-        self.running = Some(Run::new(id));
-        self.error = None;
-        self.status = "正在连接…".into();
-        self.draft = TextEdit::new("");
-        tx.scroll_to_bottom_instant("timeline");
-        let result = if self.server.is_some() {
-            self.begin_turn()
+        if steer {
+            let pos = c.queue.partition_point(|m| m.steer);
+            c.queue.insert(pos, message);
         } else {
-            Server::start(self.waker.as_ref().unwrap().clone())
-                .map(|server| self.server = Some(server))
-        };
-        if let Err(e) = result {
-            self.disconnected(e);
+            c.queue.push_back(message);
         }
+        c.paused = false;
+        self.menu = None;
+        self.error = None;
+        tx.follow_edge();
+        tx.scroll_to_bottom_instant("timeline");
+        self.advance(id);
     }
-
-    fn begin_turn(&mut self) -> io::Result<()> {
-        let job = self.running.as_ref().unwrap();
-        let chat = &self.chats[job.chat];
-        let server = self.server.as_mut().unwrap();
-        let Some(thread) = &chat.thread else {
-            return server.request("thread/start", json!({"cwd":chat.project}));
-        };
-        if !server.loaded.contains(thread) {
-            return server.request("thread/resume", json!({"threadId":thread}));
-        }
-        self.status = "正在思考…".into();
-        let text = &chat.messages.last().unwrap().body;
-        server.request(
-            "turn/start",
-            json!({"threadId":thread,"input":[{"type":"text","text":text}]}),
-        )
-    }
-
-    pub fn stop(&mut self) {
-        let Some(job) = &mut self.running else {
-            return;
-        };
-        if job.stopping {
+    pub fn advance(&mut self, id: usize) {
+        let c = &mut self.chats[id];
+        if c.paused || c.stopping || c.sending.is_some() || c.queue.is_empty() || c.loading {
             return;
         }
-        job.stopping = true;
-        self.status = "正在停止…".into();
-        if job.turn.is_some()
-            && let Err(e) = self.interrupt()
-        {
-            self.disconnected(e);
+        if c.turn.is_some() && !c.queue[0].steer {
+            return;
         }
-    }
-
-    fn interrupt(&mut self) -> io::Result<()> {
-        let job = self.running.as_ref().unwrap();
-        self.server.as_mut().unwrap().request(
-            "turn/interrupt",
-            json!({
-                "threadId":self.chats[job.chat].thread,"turnId":job.turn
-            }),
-        )
-    }
-
-    fn finish(&mut self, error: Option<String>) {
-        let job = self.running.take().unwrap();
-        let chat = &mut self.chats[job.chat];
-        if let Some(message) = chat.messages.last_mut() {
-            message.revision += 1;
-        }
-        if let Some(error) = error {
-            self.error = Some(error);
-            if chat.messages.last().is_some_and(|message| message.user)
-                && self.draft.text.is_empty()
-                && self.page == Page::Chat(job.chat)
-            {
-                self.draft = TextEdit::new(chat.messages.pop().unwrap().body);
-            }
-        }
-        self.status = "Codex".into();
-    }
-
-    fn disconnected(&mut self, error: io::Error) {
-        self.server = None;
-        if self.running.is_some() {
-            self.finish(Some(format!("Codex 连接失败，{error}")));
-        }
-    }
-
-    pub fn poll_server(&mut self, tx: &mut Tx) -> bool {
-        for n in 0..128 {
-            let Some(server) = self.server.as_ref() else {
-                return n > 0;
-            };
-            let event = match server.events.try_recv() {
-                Ok(event) => event,
-                Err(TryRecvError::Empty) => return n > 0,
-                Err(TryRecvError::Disconnected) => Err(io::Error::other("本地进程已退出")),
-            };
-            if let Err(e) = event.and_then(|v| self.receive(v)) {
-                self.disconnected(e);
-                return true;
-            }
-        }
-        tx.request_poll();
-        true
-    }
-
-    fn receive(&mut self, event: Value) -> io::Result<()> {
-        let server = self.server.as_mut().unwrap();
-        if event.get("method").is_some()
-            && let Some(id) = event.get("id")
-        {
-            // Never implicitly approve a server request in the rendering client.
-            self.error = Some(format!("此操作需要交互确认，已取消 {}", event["method"]));
-            return server.send(
-                json!({"id":id,"error":{"code":-32601,"message":"Unsupported client request"}}),
+        let mut msg = c.queue.pop_front().unwrap();
+        msg.steer &= c.turn.is_some();
+        c.sending = Some(msg);
+        c.failed = false;
+        if !c.resumed {
+            self.request(
+                Request::Project(id),
+                json!({"cwd":self.chats[id].project,"excludeOrigins":true}),
             );
+        } else {
+            self.dispatch(id);
         }
-        let Some(job) = &mut self.running else {
-            return Ok(());
+    }
+    pub fn dispatch(&mut self, id: usize) {
+        let c = &mut self.chats[id];
+        if c.stopping && c.turn.is_none() {
+            c.restore();
+            c.failed = false;
+            return;
+        }
+        let message = c.sending.as_ref().unwrap();
+        let params = message.params(c, &self.config);
+        let request = if message.steer {
+            Request::Steer(id)
+        } else {
+            c.turn_model = Some(
+                message
+                    .options
+                    .model
+                    .clone()
+                    .or_else(|| c.resolved_model.clone())
+                    .unwrap_or_else(|| self.config.default_model().into()),
+            );
+            Request::Send(id)
         };
-        let chat = &mut self.chats[job.chat];
-        if let Some(error) = event["error"]["message"].as_str() {
-            if event["id"] == "turn/interrupt" {
-                job.stopping = false;
-                self.status = "正在生成…".into();
-                self.error = Some(error.to_owned());
-            } else {
-                if event["id"] == "initialize" {
-                    self.server = None;
-                }
-                self.finish(Some(error.to_owned()));
-            }
-            return Ok(());
+        self.request(request, params);
+    }
+    pub fn stop(&mut self) {
+        let id = self.active;
+        if self.chats[id].stopping {
+            return;
         }
-        let result = &event["result"];
-        match event["id"].as_str() {
-            Some("initialize") => {
-                server.send(json!({"method":"initialized"}))?;
-                if job.stopping {
-                    self.finish(None);
-                    return Ok(());
-                }
-                return self.begin_turn();
-            }
-            Some("thread/start" | "thread/resume") => {
-                let id = result["thread"]["id"]
-                    .as_str()
-                    .ok_or_else(|| io::Error::other("缺少会话 ID"))?;
-                chat.thread = Some(id.to_owned());
-                server.loaded.insert(id.to_owned());
-                if job.stopping {
-                    self.finish(None);
-                    return Ok(());
-                }
-                return self.begin_turn();
-            }
-            Some("turn/start") => {
-                job.turn = Some(
-                    result["turn"]["id"]
-                        .as_str()
-                        .ok_or_else(|| io::Error::other("缺少轮次 ID"))?
-                        .into(),
-                );
-                if job.stopping {
-                    return self.interrupt();
-                }
-            }
-            _ => (),
+        self.chats[id].stopping = true;
+        self.chats[id].paused = true;
+        if self.chats[id].turn.is_some() {
+            self.interrupt(id);
         }
-        let p = &event["params"];
-        if chat.thread.is_none() || p["threadId"].as_str() != chat.thread.as_deref() {
-            return Ok(());
-        }
-        let item = &p["item"];
-        if let Some(turn_id) = p["turnId"].as_str().or_else(|| p["turn"]["id"].as_str())
-            && job.turn.as_deref().is_some_and(|active| active != turn_id)
-        {
-            return Ok(());
-        }
-        match event["method"].as_str() {
-            Some("item/agentMessage/delta") => {
-                let id = p["itemId"]
-                    .as_str()
-                    .ok_or_else(|| io::Error::other("缺少消息 ID"))?;
-                if job.item.as_deref() != Some(id) {
-                    job.item = Some(id.to_owned());
-                    chat.messages.push(Message::new(false, String::new()));
-                }
-                let message = chat.messages.last_mut().unwrap();
-                message.body.push_str(
-                    p["delta"]
-                        .as_str()
-                        .ok_or_else(|| io::Error::other("缺少增量文本"))?,
-                );
-                message.revision += 1;
-                self.status = "正在生成…".into();
-            }
-            Some("item/completed") if item["type"] == "agentMessage" => {
-                let body = item["text"]
-                    .as_str()
-                    .ok_or_else(|| io::Error::other("缺少回复文本"))?
-                    .to_owned();
-                if job.item.is_some() && job.item.as_deref() == item["id"].as_str() {
-                    let message = chat.messages.last_mut().unwrap();
-                    message.body = body;
-                    message.revision += 1;
-                } else {
-                    chat.messages.push(Message::new(false, body));
-                }
-                job.item = None;
-            }
-            Some("turn/completed") => {
-                self.finish(p["turn"]["error"]["message"].as_str().map(String::from))
-            }
-            _ => (),
-        }
-        Ok(())
+    }
+    pub fn interrupt(&mut self, id: usize) {
+        let c = &self.chats[id];
+        self.request(
+            Request::Stop(id),
+            json!({"threadId":c.thread,"turnId":c.turn}),
+        );
     }
 }

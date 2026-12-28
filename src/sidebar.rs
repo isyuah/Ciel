@@ -1,0 +1,450 @@
+use crate::{State, rpc::Request, ui::*};
+use rune::{
+    Align, Color, El, ScrollSpec, Side, SurfaceFit, TextEdit, Tx, col, el, icon, row, tok::motion,
+};
+use rune_theme_opencode::icons as ic;
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    rc::Rc,
+};
+
+#[derive(Default)]
+pub struct Navigation {
+    pub query: TextEdit,
+    pub searching: bool,
+    activity: bool,
+    closed: HashSet<PathBuf>,
+    expanded: HashSet<usize>,
+}
+enum Entry {
+    Heading(&'static str),
+    Folder(PathBuf),
+    Chat(usize, usize, bool),
+    More,
+}
+fn entries(s: &State) -> Vec<Entry> {
+    let mut rows = vec![];
+    let mut folders = vec![];
+    let mut groups: HashMap<&PathBuf, Vec<usize>> = HashMap::new();
+    let mut children: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut pinned = vec![];
+    let mut loose = vec![];
+    let query = s.nav.query.text.to_lowercase();
+    let filtered = s.nav.searching || s.nav.activity;
+    if !filtered {
+        for path in s
+            .prefs
+            .folders
+            .iter()
+            .chain(std::iter::once(&s.current().project))
+        {
+            if !(s.current().loose && path == &s.current().project)
+                && groups.insert(path, vec![]).is_none()
+            {
+                folders.push(path);
+            }
+        }
+    }
+    let mut order = (0..s.chats.len()).collect::<Vec<_>>();
+    order.sort_by_key(|&id| std::cmp::Reverse(s.chats[id].updated));
+    for id in order {
+        let c = &s.chats[id];
+        if c.thread.is_none() && c.draft.empty() && !c.busy() {
+            continue;
+        }
+        if s.nav.activity
+            && !c.busy()
+            && !c.waiting()
+            && !c.failed
+            && !matches!(c.status.as_str(), "active" | "systemError")
+        {
+            continue;
+        }
+        if s.nav.searching
+            && !format!("{} {} {}", c.name, c.preview, c.project.display())
+                .to_lowercase()
+                .contains(&query)
+        {
+            continue;
+        }
+        if c.thread
+            .as_ref()
+            .is_some_and(|t| s.prefs.pinned.contains(t))
+        {
+            pinned.push(id);
+        } else if !filtered
+            && let Some(parent) = c.parent.as_ref().and_then(|p| s.rpc.threads.get(p))
+        {
+            children.entry(*parent).or_default().push(id);
+        } else if c.loose {
+            loose.push(id);
+        } else {
+            groups
+                .entry(&c.project)
+                .or_insert_with(|| {
+                    folders.push(&c.project);
+                    vec![]
+                })
+                .push(id);
+        }
+    }
+    let push = |rows: &mut Vec<Entry>, ids: &[usize], level| {
+        let mut stack = ids.iter().rev().map(|i| (*i, level)).collect::<Vec<_>>();
+        while let Some((id, depth)) = stack.pop() {
+            rows.push(Entry::Chat(id, depth, children.contains_key(&id)));
+            if s.nav.expanded.contains(&id)
+                && let Some(sub) = children.get(&id)
+            {
+                stack.extend(sub.iter().rev().map(|i| (*i, depth + 1)));
+            }
+        }
+    };
+    if !pinned.is_empty() {
+        rows.push(Entry::Heading("置顶"));
+        push(&mut rows, &pinned, 0);
+    }
+    if !folders.is_empty() {
+        rows.push(Entry::Heading("项目"));
+    }
+    for f in folders {
+        rows.push(Entry::Folder(f.clone()));
+        if filtered || !s.nav.closed.contains(f) {
+            push(&mut rows, &groups[f], 1);
+        }
+    }
+    if !loose.is_empty() {
+        rows.push(Entry::Heading("对话"));
+        push(&mut rows, &loose, 0);
+    }
+    if rows.is_empty() && filtered {
+        rows.push(Entry::Heading(if s.nav.activity {
+            "暂无活动"
+        } else {
+            "没有匹配的对话"
+        }));
+    }
+    if s.rpc.cursor.is_some() {
+        rows.push(Entry::More);
+    }
+    rows
+}
+fn entry(s: &State, entry: &Entry) -> El {
+    match entry {
+        Entry::Heading(name) => row()
+            .px(10.)
+            .pt(10.)
+            .h(38.)
+            .center_y()
+            .child(label(*name, 12., 580.).color(muted())),
+        Entry::More => button(if s.rpc.loading {
+            "加载中…"
+        } else {
+            "加载更多对话"
+        })
+        .on_press(State::threads),
+        Entry::Folder(path) => {
+            let name = path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy();
+            let dir = path.clone();
+            let create = path.clone();
+            row()
+                .w_full()
+                .center_y()
+                .child(
+                    action(
+                        if s.nav.closed.contains(path) {
+                            &ic::CHEVRON_RIGHT
+                        } else {
+                            &ic::FOLDER
+                        },
+                        &name,
+                        false,
+                    )
+                    .help(path.display().to_string())
+                    .grow(1.)
+                    .shrink()
+                    .on_press(move |s: &mut State| {
+                        if !s.nav.closed.remove(&dir) {
+                            s.nav.closed.insert(dir.clone());
+                        }
+                    }),
+                )
+                .child(icon_button(&ic::PLUS_SMALL, "在项目中新建聊天").on_press(
+                    move |s: &mut State, tx: &mut Tx| s.new_in(create.clone(), false, tx),
+                ))
+        }
+        Entry::Chat(id, depth, has_children) => {
+            let id = *id;
+            let c = &s.chats[id];
+            let title = if c.thread.is_none() {
+                c.draft.summary()
+            } else {
+                c.title()
+            };
+            let selected = id == s.active && !s.stress;
+            let mut line = row()
+                .w_full()
+                .h(33.)
+                .center_y()
+                .pl(10. + (*depth).min(4) as f32 * 17.)
+                .pr(9.)
+                .gap(4.)
+                .radius(9.)
+                .hover_fill(Color::WHITE.alpha(0.12))
+                .motion(motion::SNAPPY)
+                .press_scale(0.98);
+            if selected {
+                line = line.fill(Color::WHITE.alpha(0.15));
+            }
+            if *has_children {
+                line = line.child(
+                    icon_button(
+                        if s.nav.expanded.contains(&id) {
+                            &ic::CHEVRON_DOWN
+                        } else {
+                            &ic::CHEVRON_RIGHT
+                        },
+                        "子智能体",
+                    )
+                    .size(19., 24.)
+                    .on_press(move |s: &mut State| {
+                        if !s.nav.expanded.remove(&id) {
+                            s.nav.expanded.insert(id);
+                        }
+                    }),
+                );
+            }
+            let (status, symbol, color) = if c.waiting() {
+                ("等待审批", Some(&ic::SHIELD), Color::srgba(0xffcc83ff))
+            } else if c.failed || c.status == "systemError" {
+                ("出错", Some(&ic::WARNING), Color::srgba(0xff989fff))
+            } else if c.busy() || c.loading || c.status == "active" {
+                ("进行中", Some(&ic::REFRESH), accent())
+            } else if !c.branch.is_empty() {
+                (
+                    c.branch.as_str(),
+                    Some(&ic::BRANCH),
+                    Color::srgba(0xc5a6ffff),
+                )
+            } else {
+                ("", None, muted())
+            };
+            let tip = format!(
+                "{title}\n{}\n{}   {status}",
+                c.preview.chars().take(180).collect::<String>(),
+                c.project.display()
+            );
+            line = line.child(
+                row()
+                    .h_full()
+                    .center_y()
+                    .grow(1.)
+                    .shrink()
+                    .min_w(0.)
+                    .child(
+                        label(title, 13., if selected { 590. } else { 470. })
+                            .truncate()
+                            .shrink(),
+                    )
+                    .key(format!("chat-{id}"))
+                    .help(tip)
+                    .help_side(Side::Right)
+                    .help_delay(0.36)
+                    .on_press(move |s: &mut State, tx: &mut Tx| s.select(id, tx)),
+            );
+            if let Some(symbol) = symbol {
+                let indicator = icon(symbol, 14.).color(color).help(status.to_owned());
+                line = line.child(if status == "进行中" {
+                    indicator.looping(rune::LoopSpec::rotation(1.25))
+                } else {
+                    indicator
+                });
+            }
+            line
+        }
+    }
+}
+pub fn frame(s: &State) -> El {
+    col()
+        .key("sidebar")
+        .w(if s.sidebar { 268. } else { 0. })
+        .h_full()
+        .clip_x()
+        .frame_motion(motion::SNAPPY)
+        .radius(18.)
+        .continuous_corners()
+        .backdrop_blur(s.wallpaper.appearance.frost)
+        .fill(navy(0.32))
+        .border_gradient(1., Color::WHITE.alpha(0.21), Color::WHITE.alpha(0.09))
+}
+pub fn view(s: &State) -> El {
+    let nav = &s.nav;
+    let mut content = col()
+        .w(268.)
+        .h_full()
+        .padding(9.)
+        .gap(3.)
+        .child(
+            row()
+                .h(39.)
+                .center_y()
+                .pl(7.)
+                .child(label("✦", 21., 580.).color(accent()))
+                .child(label(" Ciel", 21., 680.).grow(1.))
+                .child(
+                    icon_button(&ic::NOTIFICATIONS, "活动")
+                        .key("activity")
+                        .on_press(|s: &mut State| {
+                            s.nav.activity = !s.nav.activity;
+                            s.nav.searching = false;
+                        }),
+                )
+                .child(
+                    icon_button(&ic::MAGNIFYING_GLASS, "搜索对话")
+                        .key("search")
+                        .on_press(|s: &mut State, tx: &mut Tx| {
+                            s.nav.searching = !s.nav.searching;
+                            s.nav.activity = false;
+                            tx.focus("search-threads", false);
+                        }),
+                ),
+        )
+        .child(
+            action(&ic::NEW_SESSION, "新聊天", false)
+                .key("new-chat")
+                .on_press(State::new_chat),
+        )
+        .child(
+            action(&ic::EXTENSIONS, "插件", false)
+                .key("plugins")
+                .on_press(|s: &mut State| {
+                    s.menu = Some(Menu::Plugins);
+                    s.request(Request::Plugins, serde_json::json!({}));
+                }),
+        )
+        .child(action(&ic::FOLDER_ADD_LEFT, "打开项目", false).on_press(open_folder));
+    if nav.searching {
+        content = content.child(appear(
+            search(&nav.query, "search-threads", "搜索标题、首句、项目")
+                .on_edit(|s: &mut State| &mut s.nav.query),
+        ));
+    }
+    if nav.activity {
+        content = content.child(
+            action(&ic::NOTIFICATIONS, "活动 · 查看全部对话", true)
+                .on_press(|s: &mut State| s.nav.activity = false),
+        );
+    }
+    let rows = Rc::new(entries(s));
+    let keys = rows.clone();
+    let list = col()
+        .key("history")
+        .grow(1.)
+        .shrink()
+        .min_h(0.)
+        .scroll(ScrollSpec::default())
+        .clip_fade(0., 8., 0., 8.)
+        .child(col().w_full().key("nav-rows").virtual_rows(
+            rows.len(),
+            34.,
+            move |_: &State, i| {
+                format!(
+                    "nav-{}",
+                    match &keys[i] {
+                        Entry::Chat(id, ..) => id.to_string(),
+                        Entry::Folder(f) => f.display().to_string(),
+                        _ => format!("section-{i}"),
+                    }
+                )
+                .into()
+            },
+            move |s: &State, i| entry(s, &rows[i]),
+        ));
+    let mut avatar = el()
+        .size(27., 27.)
+        .radius(14.)
+        .clip_rounded(14.)
+        .fill(Color::WHITE.alpha(0.17))
+        .center();
+    if s.prefs.avatar.is_empty() {
+        avatar = avatar.child(label(
+            s.prefs
+                .name()
+                .chars()
+                .next()
+                .unwrap()
+                .to_uppercase()
+                .to_string(),
+            14.,
+            650.,
+        ));
+    } else {
+        avatar = avatar.pixels_fit(
+            s.cache
+                .as_ref()
+                .unwrap()
+                .file_scaled(&s.prefs.avatar, 64., 1.)
+                .pixels(),
+            SurfaceFit::Fill,
+        );
+    }
+    frame(s).child(
+        content.child(list).child(
+            row()
+                .key("user")
+                .h(39.)
+                .center_y()
+                .gap(9.)
+                .px(8.)
+                .radius(11.)
+                .hover_fill(Color::WHITE.alpha(0.13))
+                .motion(motion::SNAPPY)
+                .child(avatar)
+                .child(
+                    label(s.prefs.name(), 14., 570.)
+                        .grow(1.)
+                        .shrink()
+                        .truncate(),
+                )
+                .child(icon(&ic::OUTLINE_DOTS, 16.).color(muted()))
+                .on_press(|s: &mut State| s.menu = Some(Menu::User)),
+        ),
+    )
+}
+pub fn menu(s: &State, m: Menu) -> El {
+    if m == Menu::User {
+        return popup("user", Side::Top, Align::Start, 245.)
+            .child(
+                action(&ic::SETTINGS_GEAR, "设置", false)
+                    .key("preferences")
+                    .on_press(State::toggle_settings),
+            )
+            .child(
+                action(&ic::EDIT_SMALL_2, "编辑个人资料", false).on_press(|s: &mut State| {
+                    s.panel.tab = crate::config::Tab::Profile;
+                    s.toggle_settings();
+                }),
+            );
+    }
+    let mut list = popup("plugins", Side::Right, Align::Start, 300.)
+        .max_h(410.)
+        .scroll(ScrollSpec::default());
+    if s.rpc.plugins.is_empty() {
+        list = list.child(label("暂无已安装的插件", 14., 530.).padding(10.));
+    }
+    for (name, enabled) in &s.rpc.plugins {
+        list = list.child(action(
+            if *enabled {
+                &ic::CHECK
+            } else {
+                &ic::CIRCLE_BAN_SIGN
+            },
+            name,
+            false,
+        ));
+    }
+    list
+}

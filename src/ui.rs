@@ -1,18 +1,32 @@
+use crate::{State, attachments, composer, config::Tab, rpc::Request, settings, sidebar, timeline};
 use rune::tok::motion;
 use rune::{
-    Color, Cx, El, FileDialogOptions, Icon, ScrollSpec, TextStyle, Tx, col, el, icon, row, text,
-    text_input,
+    Align, Color, Cx, El, FileDialogOptions, Icon, Side, TextEdit, TextStyle, Transition, Tx, col,
+    el, icon, row, text, text_input,
 };
-use rune_kit::Slider;
-use rune_theme_opencode::{icons as ic, kit};
+use rune_theme_opencode::icons as ic;
 
-use crate::{
-    State, glass,
-    timeline::{self, Page},
-    wallpaper::{self, Appearance},
-};
-
-pub const TITLEBAR_HEIGHT: f32 = 44.0;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Menu {
+    File,
+    Edit,
+    View,
+    Help,
+    User,
+    Title,
+    Rename,
+    Plugins,
+    Permission,
+    Model,
+    Commands,
+    Files,
+    Font(usize),
+    Setting(usize),
+    EditSetting(usize),
+    Nickname,
+    Tab,
+}
+pub const TITLEBAR_HEIGHT: f32 = 39.0;
 
 pub fn navy(alpha: f32) -> Color {
     Color::srgba(0x071429ff).alpha(alpha)
@@ -20,10 +34,10 @@ pub fn navy(alpha: f32) -> Color {
 pub fn muted() -> Color {
     Color::srgba(0xcfdef3ff)
 }
-fn accent() -> Color {
+pub fn accent() -> Color {
     Color::srgba(0xa6e5ffff)
 }
-fn label(value: impl Into<String>, size: f32, weight: f32) -> El {
+pub fn label(value: impl Into<String>, size: f32, weight: f32) -> El {
     text(value.into())
         .font(TextStyle::new(size, weight))
         .color(Color::WHITE)
@@ -35,6 +49,8 @@ pub fn icon_button(symbol: &'static Icon, title: &'static str) -> El {
         .radius(10.0)
         .role("button")
         .label(title)
+        .help(title)
+        .help_delay(0.45)
         .focusable(true)
         .hover_fill(Color::WHITE.alpha(0.13))
         .press_scale(0.9)
@@ -42,9 +58,9 @@ pub fn icon_button(symbol: &'static Icon, title: &'static str) -> El {
         .child(icon(symbol, 17.0).color(Color::WHITE))
 }
 
-fn action(symbol: &'static Icon, title: &str, selected: bool) -> El {
+pub fn action(symbol: &'static Icon, title: &str, selected: bool) -> El {
     let base = row()
-        .h(38.0)
+        .h(34.0)
         .px(11.0)
         .gap(11.0)
         .center_y()
@@ -56,7 +72,7 @@ fn action(symbol: &'static Icon, title: &str, selected: bool) -> El {
         .hover_fill(Color::WHITE.alpha(0.13))
         .motion(motion::SNAPPY)
         .child(icon(symbol, 17.0).color(if selected { accent() } else { muted() }))
-        .child(label(title, 14.0, 510.0).shrink().truncate());
+        .child(label(title, 13.5, 510.0).shrink().truncate());
     if selected {
         base.fill(Color::WHITE.alpha(0.15)).border_gradient(
             1.0,
@@ -68,13 +84,17 @@ fn action(symbol: &'static Icon, title: &str, selected: bool) -> El {
     }
 }
 
-fn open_folder(_: &mut State, tx: &mut Tx) {
+pub fn open_folder(s: &mut State, tx: &mut Tx) {
+    s.menu = None;
     tx.open_folder(
         FileDialogOptions::new(),
         |s: &mut State, answer, tx| match answer {
             Ok(Some(dir)) => {
-                s.project = dir;
-                s.new_chat(tx);
+                if !s.prefs.folders.contains(&dir) {
+                    s.prefs.folders.push(dir.clone());
+                    s.save_prefs();
+                }
+                s.new_in(dir, false, tx);
             }
             Err(error) => s.error = Some(error.to_string()),
             Ok(None) => (),
@@ -82,86 +102,58 @@ fn open_folder(_: &mut State, tx: &mut Tx) {
     );
 }
 
-fn sidebar(s: &State) -> El {
-    let mut chats = col()
-        .w_full()
-        .gap(4.0)
-        .grow(1.0)
-        .shrink()
-        .min_h(0.0)
-        .scroll(ScrollSpec::default());
-    for (id, chat) in s.chats.iter().enumerate().rev() {
-        chats = chats.child(
-            action(&ic::COMMENT, &chat.title(), s.page == Page::Chat(id))
-                .on_press(move |s: &mut State| s.select(Page::Chat(id))),
-        );
-    }
-    let items = col()
-        .w(240.0)
-        .h_full()
-        .padding(12.0)
-        .gap(4.0)
-        .child(
-            action(&ic::NEW_SESSION, "新对话", false)
-                .key("new-chat")
-                .on_press(State::new_chat),
-        )
-        .child(action(&ic::FOLDER, "打开项目", false).on_press(open_folder))
-        .child(el().h(16.0))
-        .child(
-            row()
-                .px(11.0)
-                .h(30.0)
-                .center_y()
-                .child(label("本次会话", 12.0, 530.0).color(muted())),
-        )
-        .child(
-            action(&ic::SPEECH_BUBBLE, "壁纸与长对话", s.page == Page::Guide)
-                .key("guide")
-                .on_press(|s: &mut State| s.select(Page::Guide)),
-        )
-        .child(chats)
-        .child(
-            action(&ic::FLASK, "渲染测试", s.page == Page::Stress)
-                .key("stress")
-                .on_press(|s: &mut State, tx: &mut Tx| {
-                    s.select(Page::Stress);
-                    tx.scroll_to_bottom_instant("timeline");
-                }),
-        )
-        .child(
-            action(&ic::PHOTO, "壁纸与外观", s.settings)
-                .key("appearance")
-                .on_press(State::toggle_settings),
-        );
-    col()
-        .key("sidebar")
-        .w(if s.sidebar { 240.0 } else { 0.0 })
-        .h_full()
-        .clip_x()
-        .frame_motion(motion::SNAPPY)
-        .radius(21.0)
-        .continuous_corners()
-        .backdrop_blur(s.wallpaper.appearance.frost)
-        .fill(navy(0.40))
-        .border_gradient(1.0, Color::WHITE.alpha(0.26), Color::WHITE.alpha(0.10))
-        .child(items)
+pub fn appear(e: El) -> El {
+    e.transition(Transition::offset(0., 6.).combined(Transition::opacity()))
+        .motion(motion::SNAPPY)
 }
-
+pub fn button(title: impl Into<String>) -> El {
+    let value = title.into();
+    row()
+        .h(31.)
+        .px(9.)
+        .radius(8.)
+        .center_y()
+        .role("button")
+        .label(value.clone())
+        .hover_fill(Color::WHITE.alpha(0.12))
+        .press_scale(0.96)
+        .motion(motion::SNAPPY)
+        .child(label(value, 13., 540.).shrink().truncate())
+}
+pub fn popup(key: &str, side: Side, align: Align, width: f32) -> El {
+    col()
+        .anchored_fit(key, side, align, 6.)
+        .w(width)
+        .padding(6.)
+        .gap(2.)
+        .radius(14.)
+        .fill(Color::srgba(0x161f30fa))
+        .border(1., Color::WHITE.alpha(0.18))
+        .hit()
+}
+pub fn search(input: &TextEdit, key: &str, placeholder: &str) -> El {
+    text_input(input, TextStyle::new(14., 480.))
+        .key(key.to_owned())
+        .placeholder(placeholder.to_owned(), muted())
+        .single_line()
+        .color(Color::WHITE)
+        .w_full()
+        .h(36.)
+        .px(10.)
+        .radius(10.)
+        .fill(Color::BLACK.alpha(0.22))
+}
 fn titlebar(s: &State, cx: &mut Cx<State>) -> El {
     let insets = cx.chrome_insets();
     cx.caption_color(Color::WHITE);
-    let (section, title) = match s.page {
-        Page::Guide => ("示例对话", "壁纸与长对话".to_owned()),
-        Page::Stress => ("渲染测试", "10,000 条消息".to_owned()),
-        Page::Chat(id) => ("Codex", s.chats[id].title()),
-    };
-    let brand = row()
-        .key("brand")
-        .w(if s.sidebar { 246.0 } else { 125.0 })
+    let mut bar = row()
+        .key("titlebar")
+        .w_full()
+        .h(TITLEBAR_HEIGHT)
+        .pl(insets.leading + 6.)
+        .pr(insets.trailing)
         .center_y()
-        .gap(8.0)
-        .frame_motion(motion::SNAPPY)
+        .window_drag()
         .child(
             icon_button(
                 &ic::SIDEBAR,
@@ -174,310 +166,314 @@ fn titlebar(s: &State, cx: &mut Cx<State>) -> El {
             .key("toggle-sidebar")
             .no_window_drag()
             .on_press(|s: &mut State| s.sidebar = !s.sidebar),
-        )
-        .child(label("✦", 20.0, 500.0).color(accent()))
-        .child(label("Ciel", 20.0, 630.0));
-    row()
-        .key("titlebar")
-        .h(TITLEBAR_HEIGHT)
-        .w_full()
-        .pl(insets.leading + 12.0)
-        .pr(insets.trailing + 14.0)
-        .window_drag()
-        .center_y()
-        .gap(9.0)
-        .child(brand)
-        .child(label(section, 13.0, 500.0).color(muted()))
-        .child(icon(&ic::CHEVRON_RIGHT, 13.0).color(muted()))
-        .child(label(title, 14.0, 590.0).grow(1.0).shrink().truncate())
-        .child(
-            icon_button(&ic::NEW_SESSION, "新对话")
-                .no_window_drag()
-                .on_press(State::new_chat),
-        )
-        .child(
-            icon_button(&ic::SLIDERS, "壁纸与外观")
-                .no_window_drag()
-                .key("settings")
-                .on_press(State::toggle_settings),
-        )
-}
-
-fn composer(s: &State) -> El {
-    let playing = s.stream.playing();
-    let body = if s.page == Page::Stress {
-        row()
-            .w_full()
-            .h(68.0)
-            .px(18.0)
-            .center_y()
-            .gap(8.0)
-            .child(label("Markdown", 15.0, 560.0).grow(1.0))
-            .child(
-                action(&ic::ARROW_UP, "顶部", false)
-                    .key("first")
-                    .on_press(|_: &mut State, tx: &mut Tx| tx.scroll_to_y("timeline", 0.0)),
-            )
-            .child(
-                action(&ic::ARROW_DOWN_TO_LINE, "底部", false)
-                    .key("last")
-                    .on_press(|_: &mut State, tx: &mut Tx| tx.scroll_to_bottom_instant("timeline")),
-            )
-            .child(
-                action(
-                    if playing { &ic::STOP } else { &ic::WAVEFORM },
-                    if playing {
-                        "停止回放"
-                    } else {
-                        "流式回放"
-                    },
-                    true,
-                )
-                .key("stream")
-                .on_press(|s: &mut State, tx: &mut Tx| {
-                    if s.stream.playing() {
-                        s.stream.stop();
-                    } else {
-                        s.stream.start(tx);
-                    }
-                }),
-            )
-    } else {
-        let input = text_input(&s.draft, TextStyle::new(15.0, 460.0).lh(24.0))
-            .key("prompt")
-            .label("对话输入")
-            .w_full()
-            .h(34.0)
-            .color(Color::WHITE)
-            .placeholder("与 Codex 一起工作…", muted())
-            .on_edit(|s: &mut State| &mut s.draft)
-            .on_submit(State::submit);
-        let mut send = icon_button(&ic::ARROW_UP, "发送")
-            .key("send")
-            .radius(16.0)
-            .fill(Color::WHITE.alpha(0.19))
-            .on_press(State::submit);
-        if s.running.is_some() {
-            send = icon_button(&ic::STOP, "停止生成")
-                .key("stop")
-                .on_press(State::stop);
-        }
-        let folder = s
-            .project
-            .file_name()
-            .unwrap_or(s.project.as_os_str())
-            .to_string_lossy();
-        let bar = row()
-            .w_full()
-            .center_y()
-            .gap(9.0)
-            .child(icon_button(&ic::FOLDER, "选择项目并新建对话").on_press(open_folder))
-            .child(
-                label(folder, 13.0, 530.0)
-                    .grow(1.0)
-                    .shrink()
-                    .truncate()
-                    .color(muted()),
-            )
-            .child(label(&s.status, 13.0, 530.0).color(accent()))
-            .child(send);
-        col()
-            .w_full()
-            .px(18.0)
-            .py(11.0)
-            .gap(8.0)
-            .child(input)
-            .child(bar)
-    };
-    col()
-        .key("composer")
-        .w_full()
-        .radius(24.0)
-        .child(glass::lens(24.0))
-        .child(body)
-}
-
-fn choose_wallpaper(_: &mut State, tx: &mut Tx) {
-    let options = FileDialogOptions::new()
-        .filter(
-            "图片和视频",
-            &[wallpaper::PICTURES, wallpaper::VIDEOS].concat(),
-        )
-        .filter("图片", wallpaper::PICTURES)
-        .filter("视频", wallpaper::VIDEOS);
-    tx.open_file(options, |s: &mut State, answer, _| match answer {
-        Ok(Some(file)) => s.load(Some(file)),
-        Err(e) => s.error = Some(e.to_string()),
-        Ok(None) => (),
-    });
-}
-
-fn slider(
-    name: &'static str,
-    value: f32,
-    limit: f32,
-    unit: &str,
-    update: fn(&mut Appearance, f32),
-) -> El {
-    col()
-        .w_full()
-        .gap(6.0)
-        .child(
-            row()
-                .w_full()
-                .justify_between()
-                .child(label(name, 14.0, 500.0))
-                .child(label(format!("{value:.0}{unit}"), 13.0, 540.0).color(accent())),
-        )
-        .child(
-            Slider::new(name, value)
-                .range(0.0..=limit)
-                .step(1.0)
-                .label(name)
-                .hide_label()
-                .fill()
-                .on_change(move |s: &mut State, v, _| update(&mut s.wallpaper.appearance, v))
-                .build(kit(true))
-                .w_full(),
-        )
-}
-
-fn preferences(s: &State) -> El {
-    let a = &s.wallpaper.appearance;
-    let mut panel = col()
-        .key("wallpaper-panel")
-        .pin(None, Some(TITLEBAR_HEIGHT + 6.0), Some(16.0), None)
-        .w(325.0)
-        .radius(22.0)
-        .padding(21.0)
-        .gap(17.0)
-        .backdrop_blur(30.0)
-        .fill(navy(0.87))
-        .border_gradient(1.0, Color::WHITE.alpha(0.35), Color::WHITE.alpha(0.10))
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .child(label("壁纸与外观", 18.0, 600.0))
-                .child(
-                    icon_button(&ic::CLOSE, "关闭")
-                        .key("close-settings")
-                        .on_press(State::toggle_settings),
-                ),
-        )
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(9.0)
-                .child(icon(&ic::PHOTO, 17.0).color(accent()))
-                .child(
-                    label(
-                        if s.wallpaper.loading() {
-                            "加载中…".into()
-                        } else {
-                            a.name()
-                        },
-                        14.0,
-                        500.0,
-                    )
-                    .shrink()
-                    .truncate(),
-                ),
-        )
-        .child(
-            action(&ic::OPEN_FILE, "选择图片或视频", true)
-                .w_full()
-                .key("choose")
-                .on_press(choose_wallpaper),
         );
-    if s.wallpaper.is_video() {
-        panel = panel.child(
-            action(
-                &ic::OUTLINE_VIDEO,
-                if s.wallpaper.paused {
-                    "继续播放"
-                } else {
-                    "暂停视频"
-                },
-                false,
-            )
-            .key("pause")
-            .on_press(|s: &mut State| {
-                s.wallpaper.paused = !s.wallpaper.paused;
-                s.wallpaper.visibility(true);
-            }),
+    for (name, menu) in [
+        ("文件", Menu::File),
+        ("编辑", Menu::Edit),
+        ("视图", Menu::View),
+        ("帮助", Menu::Help),
+    ] {
+        bar = bar.child(
+            button(name)
+                .key(format!("top-{menu:?}"))
+                .no_window_drag()
+                .on_press(move |s: &mut State| s.menu = Some(menu)),
         );
     }
-    panel
-        .child(slider("背景暗度", a.dim, 95.0, "%", |a, v| a.dim = v))
-        .child(slider("背景模糊", a.blur, 32.0, " px", |a, v| {
-            a.blur = v
-        }))
-        .child(slider("侧栏磨砂", a.frost, 48.0, " px", |a, v| {
-            a.frost = v
-        }))
-        .child(
-            action(&ic::RESET, "恢复默认外观", false)
-                .key("reset")
-                .on_press(|s: &mut State| {
-                    s.wallpaper.appearance = Appearance::default();
-                    s.load(None);
-                }),
-        )
+    bar
 }
-
-pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let main = col()
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .h_full()
-        .items_center()
-        .radius(21.0)
-        .fill(navy(0.12))
-        .border_gradient(1.0, Color::WHITE.alpha(0.17), Color::WHITE.alpha(0.07))
-        .pt(14.0)
-        .child(
-            col()
-                .w_full()
-                .max_w(780.0)
-                .px(26.0)
-                .grow(1.0)
-                .shrink()
-                .min_h(0.0)
-                .gap(10.0)
-                .child(timeline::view(s))
-                .child(composer(s))
-                .child(el().h(8.0)),
+fn top_menu(s: &State, m: Menu) -> El {
+    let mut panel = popup(&format!("top-{m:?}"), Side::Bottom, Align::Start, 205.);
+    match m {
+        Menu::File => {
+            panel = panel
+                .child(action(&ic::NEW_SESSION, "新聊天", false).on_press(State::new_chat))
+                .child(action(&ic::FOLDER, "打开项目…", false).on_press(open_folder))
+                .child(
+                    action(&ic::RESET, "重新连接 Codex", false).on_press(|s: &mut State| {
+                        s.menu = None;
+                        if !s.rpc.ready {
+                            s.connect();
+                        } else {
+                            s.read_config();
+                            s.rpc.cursor = None;
+                            s.threads();
+                        }
+                    }),
+                )
+                .child(
+                    action(&ic::SETTINGS_GEAR, "设置", false).on_press(|s: &mut State| {
+                        s.menu = None;
+                        if !s.settings {
+                            s.toggle_settings();
+                        }
+                    }),
+                )
+                .child(
+                    action(&ic::CLOSE, "关闭窗口", false)
+                        .on_press(|_: &mut State, tx: &mut Tx| tx.close_window()),
+                );
+        }
+        Menu::Edit => {
+            for (i, name) in ["撤销", "重做", "复制", "粘贴", "全选"].iter().enumerate() {
+                panel = panel.child(button(*name).on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.menu = None;
+                    let draft = &mut s.chats[s.active].draft.text;
+                    match i {
+                        0 => draft.undo(),
+                        1 => draft.redo(),
+                        2 => tx.copy(draft.selected().to_owned()),
+                        3 => tx.read_clipboard(|s: &mut State, c, tx| {
+                            if !s.paste(c, tx) {
+                                s.chats[s.active].draft.text.insert(c.text());
+                                s.input_changed(tx);
+                            }
+                        }),
+                        _ => draft.set_selection(0, draft.text.len()),
+                    }
+                    tx.focus("prompt", false);
+                }));
+            }
+        }
+        Menu::View => {
+            panel = panel
+                .child(
+                    action(&ic::SIDEBAR, "切换侧栏", false).on_press(|s: &mut State| {
+                        s.sidebar = !s.sidebar;
+                        s.menu = None;
+                    }),
+                )
+                .child(
+                    action(&ic::PHOTO, "壁纸与外观", false)
+                        .key("appearance")
+                        .on_press(|s: &mut State| {
+                            s.menu = None;
+                            s.panel.tab = Tab::Appearance;
+                            if !s.settings {
+                                s.toggle_settings();
+                            }
+                        }),
+                )
+                .child(
+                    action(&ic::FLASK, "渲染测试", s.stress)
+                        .key("stress")
+                        .on_press(|s: &mut State, tx: &mut Tx| {
+                            if s.settings {
+                                s.toggle_settings();
+                            }
+                            s.menu = None;
+                            s.stress = !s.stress;
+                            tx.scroll_to_bottom_instant("timeline");
+                        }),
+                )
+        }
+        _ => {
+            panel = panel
+                .child(label(concat!("Ciel   ", env!("CARGO_PKG_VERSION")), 14., 580.).padding(10.))
+                .child(action(&ic::HELP, "Codex 文档", false).on_press(
+                    |s: &mut State, tx: &mut Tx| {
+                        s.menu = None;
+                        if let Err(e) = tx.open_url("https://developers.openai.com/codex/") {
+                            s.error = Some(e.to_string());
+                        }
+                    },
+                ))
+        }
+    }
+    panel
+}
+fn title_menu(s: &State) -> El {
+    let c = s.current();
+    let mut menu = popup("chat-title", Side::Bottom, Align::Start, 248.);
+    if let Some(thread) = &c.thread {
+        let pinned = s.prefs.pinned.contains(thread);
+        menu = menu
+            .child(
+                action(
+                    &ic::STATUS,
+                    if pinned {
+                        "取消置顶"
+                    } else {
+                        "置顶对话"
+                    },
+                    false,
+                )
+                .on_press(|s: &mut State| {
+                    let id = s.current().thread.clone().unwrap();
+                    if !s.prefs.pinned.remove(&id) {
+                        s.prefs.pinned.insert(id);
+                    }
+                    s.menu = None;
+                    s.save_prefs();
+                }),
+            )
+            .child(action(&ic::PENCIL_LINE, "重命名", false).on_press(
+                |s: &mut State, tx: &mut Tx| {
+                    s.rename = TextEdit::new(s.current().title());
+                    s.menu = Some(Menu::Rename);
+                    tx.focus("rename", false);
+                },
+            ))
+            .child(
+                action(
+                    &ic::FOLDER,
+                    if c.loose {
+                        "归入工作目录"
+                    } else {
+                        "移到无项目对话"
+                    },
+                    false,
+                )
+                .on_press(|s: &mut State| {
+                    let c = &mut s.chats[s.active];
+                    c.loose = !c.loose;
+                    let id = c.thread.clone().unwrap();
+                    if c.loose {
+                        s.prefs.loose.insert(id);
+                    } else {
+                        s.prefs.loose.remove(&id);
+                    }
+                    s.menu = None;
+                    s.save_prefs();
+                }),
+            )
+            .child(action(&ic::COLLAPSE, "压缩上下文", false).on_press(State::compact));
+    }
+    menu.child(action(&ic::FOLDER_ADD_LEFT, "选择项目并新建对话", false).on_press(open_folder))
+        .child(action(&ic::NEW_SESSION, "新建无项目对话", false).on_press(
+            |s: &mut State, tx: &mut Tx| {
+                s.new_in(
+                    std::env::home_dir().unwrap_or_else(|| s.current().project.clone()),
+                    true,
+                    tx,
+                )
+            },
+        ))
+}
+fn rename(s: &mut State) {
+    if !s.rename.text.trim().is_empty() {
+        s.menu = None;
+        s.request(
+            Request::Name,
+            serde_json::json!({"threadId":s.current().thread,"name":s.rename.text.trim()}),
         );
+    }
+}
+fn overlay(s: &State, m: Menu) -> El {
+    match m {
+        Menu::File | Menu::Edit | Menu::View | Menu::Help => top_menu(s, m),
+        Menu::Title => title_menu(s),
+        Menu::Rename => popup("chat-title", Side::Bottom, Align::Start, 290.)
+            .child(
+                search(&s.rename, "rename", "对话标题")
+                    .on_edit(|s: &mut State| &mut s.rename)
+                    .on_submit(|s: &mut State, _: &mut Tx| rename(s)),
+            )
+            .child(button("保存").on_press(rename)),
+        Menu::User | Menu::Plugins => sidebar::menu(s, m),
+        Menu::Permission | Menu::Model | Menu::Commands | Menu::Files => composer::menu(s, m),
+        _ => settings::menu(s, m),
+    }
+}
+pub fn surface() -> El {
+    col()
+        .h_full()
+        .grow(1.)
+        .shrink()
+        .min_w(0.)
+        .radius(18.)
+        .continuous_corners()
+        .fill(Color::BLACK.alpha(0.16))
+        .border_gradient(1., Color::WHITE.alpha(0.15), Color::WHITE.alpha(0.07))
+}
+fn conversation(s: &State, width: f32) -> El {
+    let c = s.current();
+    let title = if s.stress {
+        "渲染测试 · 10,000 条消息".into()
+    } else {
+        c.title()
+    };
+    let mut header = row().w_full().h(45.).center_y().px(8.).gap(4.);
+    if s.stress {
+        header = header
+            .child(
+                icon_button(&ic::ARROW_LEFT, "返回对话").on_press(|s: &mut State| s.stress = false),
+            )
+            .child(label(title, 14., 580.));
+    } else {
+        header = header.child(
+            button(title)
+                .key("chat-title")
+                .gap(6.)
+                .shrink()
+                .child(icon(&ic::CHEVRON_DOWN, 13.).color(muted()))
+                .on_press(|s: &mut State| s.menu = Some(Menu::Title)),
+        );
+    }
+    if c.cursor.is_some() && !s.stress {
+        header = header.child(button("更早的消息").on_press(State::earlier));
+    }
+    header = header.child(el().grow(1.)).child(
+        icon_button(&ic::SLIDERS, "设置")
+            .key("settings")
+            .on_press(State::toggle_settings),
+    );
+    let center = col()
+        .w_full()
+        .max_w(848.)
+        .px(30.)
+        .grow(1.)
+        .shrink()
+        .min_h(0.)
+        .gap(8.)
+        .pb(11.)
+        .child(timeline::view(s, width))
+        .child(composer::view(s));
+    let mut main = surface().items_center().child(header).child(center);
+    if !s.stress && !c.history.prompts.is_empty() {
+        main = main.child(timeline::rail(s));
+    }
+    main
+}
+pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    let radius = if cx.is_maximized() { 0. } else { 11. };
+    let mut workspace = row()
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .shrink()
+        .px(6.)
+        .pb(6.)
+        .gap(6.);
+    if s.settings {
+        workspace = workspace.child(settings::tabs(s)).child(settings::view(s));
+    } else {
+        workspace = workspace.child(sidebar::view(s)).child(conversation(
+            s,
+            (cx.window_size().0 - 78. - if s.sidebar { 268. } else { 0. }).min(788.),
+        ));
+    }
     let mut root = col()
         .w_full()
         .h_full()
-        .fill(navy(1.0))
+        .radius(radius)
+        .clip_rounded(radius)
+        .fill(navy(1.))
         .child(s.wallpaper.view())
         .child(titlebar(s, cx))
-        .child(
-            row()
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .shrink()
-                .px(10.0)
-                .pb(10.0)
-                .gap(9.0)
-                .child(sidebar(s))
-                .child(main),
-        );
-    if s.settings {
-        root = root
-            .child(
-                el().pin(Some(0.0), Some(TITLEBAR_HEIGHT), Some(0.0), Some(0.0))
+        .child(workspace);
+    if let Some(menu) = s.menu {
+        if !matches!(menu, Menu::Commands | Menu::Files) {
+            root = root.child(
+                el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
                     .hit()
-                    .on_press(State::toggle_settings),
-            )
-            .child(preferences(s));
+                    .on_press(|s: &mut State| s.menu = None),
+            );
+        }
+        root = root.child(appear(overlay(s, menu).key(format!("menu-{menu:?}"))));
+    }
+    if let Some(v) = &s.viewer {
+        root = root.child(attachments::viewer(s, v));
     }
     if let Some(err) = &s.error {
         root = root.child(

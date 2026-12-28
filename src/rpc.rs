@@ -1,0 +1,556 @@
+use crate::{State, chat::Chat, codex::Server, items::Item};
+use rune::Tx;
+use serde_json::{Value, json};
+use std::{collections::HashMap, io, path::PathBuf, sync::mpsc::TryRecvError};
+
+#[derive(Clone, Copy)]
+pub enum Request {
+    Config,
+    Project(usize),
+    Write,
+    Models,
+    Threads,
+    Turns(usize),
+    Start(usize),
+    Resume(usize),
+    Send(usize),
+    Steer(usize),
+    Stop(usize),
+    Name,
+    Compact,
+    Plugins,
+    Files(u64),
+}
+impl Request {
+    fn method(self) -> &'static str {
+        match self {
+            Self::Config | Self::Project(_) => "config/read",
+            Self::Write => "config/batchWrite",
+            Self::Models => "model/list",
+            Self::Threads => "thread/list",
+            Self::Turns(_) => "thread/turns/list",
+            Self::Start(_) => "thread/start",
+            Self::Resume(_) => "thread/resume",
+            Self::Send(_) => "turn/start",
+            Self::Steer(_) => "turn/steer",
+            Self::Stop(_) => "turn/interrupt",
+            Self::Name => "thread/name/set",
+            Self::Compact => "thread/compact/start",
+            Self::Plugins => "plugin/installed",
+            Self::Files(_) => "fuzzyFileSearch",
+        }
+    }
+}
+#[derive(Default)]
+pub struct Connection {
+    pub server: Option<Server>,
+    pub ready: bool,
+    serial: u64,
+    pending: HashMap<u64, Request>,
+    pub threads: HashMap<String, usize>,
+    pub cursor: Option<String>,
+    pub loading: bool,
+    pub plugins: Vec<(String, bool)>,
+}
+fn string(v: &Value) -> Option<String> {
+    v.as_str().map(str::to_owned)
+}
+fn list(v: &Value) -> impl DoubleEndedIterator<Item = &Value> {
+    v.as_array().into_iter().flatten()
+}
+impl State {
+    pub fn connect(&mut self) {
+        if self.rpc.server.is_some() {
+            return;
+        }
+        match Server::start(self.waker.as_ref().unwrap().clone()) {
+            Ok(server) => self.rpc.server = Some(server),
+            Err(e) => self.error = Some(format!("无法启动 Codex，{e}")),
+        }
+    }
+    pub fn request(&mut self, req: Request, params: Value) {
+        if !self.rpc.ready {
+            self.failed_request(req, "Codex 尚未连接，请从文件菜单重新连接。".into());
+            return;
+        }
+        self.rpc.serial += 1;
+        let id = self.rpc.serial;
+        self.rpc.pending.insert(id, req);
+        if let Err(e) = self
+            .rpc
+            .server
+            .as_mut()
+            .unwrap()
+            .send(json!({"id":id,"method":req.method(),"params":params}))
+        {
+            self.disconnect(e);
+        }
+    }
+    pub fn read_config(&mut self) {
+        self.request(Request::Config, json!({"includeLayers":true}));
+    }
+    pub fn threads(&mut self) {
+        if self.rpc.loading {
+            return;
+        }
+        self.rpc.loading = true;
+        self.request(
+            Request::Threads,
+            json!({
+                "cursor":self.rpc.cursor, "limit":80, "sortKey":"updated_at", "modelProviders":[],
+                "sourceKinds":["cli","appServer","vscode","subAgentThreadSpawn"]
+            }),
+        );
+    }
+    fn disconnect(&mut self, error: io::Error) {
+        self.rpc.ready = false;
+        self.rpc.server = None;
+        self.rpc.pending.clear();
+        self.config.writing = false;
+        self.rpc.loading = false;
+        for c in &mut self.chats {
+            if c.busy() {
+                c.restore();
+            }
+            c.turn = None;
+            c.resumed = false;
+            c.loading = false;
+            c.approvals.clear();
+        }
+        self.error = Some(format!("Codex 连接中断，{error}"));
+    }
+    fn failed_request(&mut self, req: Request, error: String) {
+        match req {
+            Request::Project(id)
+            | Request::Start(id)
+            | Request::Resume(id)
+            | Request::Send(id)
+            | Request::Steer(id) => self.chats[id].restore(),
+            Request::Turns(id) => {
+                let c = &mut self.chats[id];
+                c.loading = false;
+                c.failed = true;
+                if !c.queue.is_empty() {
+                    c.paused = true;
+                }
+            }
+            Request::Stop(id) => self.chats[id].stopping = false,
+            Request::Config => self.config.writing = false,
+            Request::Write => {
+                self.config.writing = false;
+                if self.rpc.ready {
+                    self.read_config();
+                }
+            }
+            Request::Threads => self.rpc.loading = false,
+            Request::Files(version) if version != self.suggest.version => return,
+            _ => (),
+        }
+        self.error = Some(format!("{} • {error}", req.method()));
+    }
+    pub fn poll_server(&mut self, tx: &mut Tx) -> bool {
+        for n in 0..128 {
+            let Some(server) = self.rpc.server.as_ref() else {
+                return n > 0;
+            };
+            let event = match server.events.try_recv() {
+                Ok(v) => v,
+                Err(TryRecvError::Empty) => return n > 0,
+                Err(TryRecvError::Disconnected) => Err(io::Error::other("本地进程已退出")),
+            };
+            if let Err(e) = event.and_then(|v| self.receive(v)) {
+                self.disconnect(e);
+                return true;
+            }
+        }
+        tx.request_poll();
+        true
+    }
+    fn receive(&mut self, event: Value) -> io::Result<()> {
+        if let Some(method) = event["method"].as_str() {
+            let p = &event["params"];
+            let id = p["threadId"]
+                .as_str()
+                .and_then(|t| self.rpc.threads.get(t))
+                .copied();
+            if let Some(call) = event.get("id") {
+                if let Some(id) = id
+                    && matches!(
+                        method,
+                        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval"
+                    )
+                {
+                    let detail = p["command"]
+                        .as_str()
+                        .or_else(|| p["reason"].as_str())
+                        .unwrap_or("允许此次文件更改？");
+                    self.chats[id]
+                        .approvals
+                        .push_back((call.clone(), detail.into()));
+                } else {
+                    self.error = Some(format!("无法处理该交互请求 {method}"));
+                    self.rpc.server.as_mut().unwrap().send(json!({"id":call,"error":{"code":-32601,"message":"Unsupported client request"}}))?;
+                }
+            } else if method == "thread/started" && p["thread"]["parentThreadId"].is_string() {
+                self.register(&p["thread"]);
+            } else if let Some(id) = id {
+                self.notification(id, method, p);
+            }
+            return Ok(());
+        }
+        if event["id"] == "initialize" {
+            if event["error"].is_object() {
+                return Err(io::Error::other("初始化失败"));
+            }
+            self.rpc
+                .server
+                .as_mut()
+                .unwrap()
+                .send(json!({"method":"initialized"}))?;
+            self.config.models.clear();
+            self.rpc.cursor = None;
+            self.rpc.ready = true;
+            self.read_config();
+            self.request(Request::Models, json!({}));
+            self.threads();
+            return Ok(());
+        }
+        if let Some(request) = event["id"]
+            .as_u64()
+            .and_then(|i| self.rpc.pending.remove(&i))
+        {
+            if let Some(error) = event["error"]["message"].as_str() {
+                self.failed_request(request, error.to_owned());
+            } else {
+                self.response(request, &event["result"])?;
+            }
+        }
+        Ok(())
+    }
+    fn register(&mut self, t: &Value) {
+        let Some(thread) = string(&t["id"]) else {
+            return;
+        };
+        if self.rpc.threads.contains_key(&thread) {
+            return;
+        }
+        let project = PathBuf::from(t["cwd"].as_str().unwrap_or_default());
+        let loose = project.as_os_str().is_empty() || self.prefs.loose.contains(&thread);
+        let mut c = Chat::new(project, loose);
+        c.thread = Some(thread.clone());
+        c.preview = string(&t["preview"]).unwrap_or_default();
+        c.name = string(&t["name"])
+            .or_else(|| string(&t["agentNickname"]))
+            .unwrap_or_default();
+        c.branch = string(&t["gitInfo"]["branch"]).unwrap_or_default();
+        c.parent = string(&t["parentThreadId"]);
+        c.updated = t["updatedAt"].as_i64().unwrap_or_default();
+        c.update_status(&t["status"]);
+        c.options.model = string(&t["model"]);
+        c.options.effort = string(&t["reasoningEffort"]);
+        self.rpc.threads.insert(thread, self.chats.len());
+        self.chats.push(c);
+    }
+    fn response(&mut self, req: Request, r: &Value) -> io::Result<()> {
+        match req {
+            Request::Config => {
+                self.config.read(r);
+                if self.menu == Some(crate::Menu::Model) {
+                    self.refresh_models();
+                }
+                self.config.writing = false;
+            }
+            Request::Write => self.read_config(),
+            Request::Project(id) => {
+                let c = &self.chats[id];
+                if c.stopping {
+                    let c = &mut self.chats[id];
+                    c.restore();
+                    c.failed = false;
+                    return Ok(());
+                }
+                let existing = r["config"]["developer_instructions"]
+                    .as_str()
+                    .unwrap_or_default();
+                let mut params = json!({"cwd":c.project,"developerInstructions":crate::parts::instructions(existing)});
+                let req = if let Some(thread) = &c.thread {
+                    params["threadId"] = json!(thread);
+                    params["excludeTurns"] = json!(true);
+                    Request::Resume(id)
+                } else {
+                    Request::Start(id)
+                };
+                self.request(req, params);
+            }
+            Request::Models => {
+                self.config.models.extend(list(&r["data"]).cloned());
+                if self.menu == Some(crate::Menu::Model) {
+                    self.refresh_models();
+                }
+                if let Some(cursor) = r["nextCursor"].as_str() {
+                    self.request(Request::Models, json!({"cursor":cursor}));
+                }
+            }
+            Request::Threads => {
+                self.rpc.loading = false;
+                self.rpc.cursor = string(&r["nextCursor"]);
+                for t in list(&r["data"]) {
+                    self.register(t);
+                }
+                if self.rpc.cursor.is_some()
+                    && self
+                        .prefs
+                        .pinned
+                        .iter()
+                        .any(|id| !self.rpc.threads.contains_key(id))
+                {
+                    self.threads();
+                }
+            }
+            Request::Turns(id) => {
+                let c = &mut self.chats[id];
+                let mut items = vec![];
+                for turn in list(&r["data"]).rev() {
+                    let key = turn["id"].as_str().unwrap_or_default();
+                    items.extend(list(&turn["items"]).filter_map(|i| Item::parse(key, i, false)));
+                }
+                c.history.prepend(items);
+                c.loading = false;
+                c.read = true;
+                c.failed = false;
+                c.cursor = string(&r["nextCursor"]);
+                self.advance(id);
+            }
+            Request::Start(id) | Request::Resume(id) => {
+                let thread =
+                    string(&r["thread"]["id"]).ok_or_else(|| io::Error::other("缺少会话 ID"))?;
+                let c = &mut self.chats[id];
+                c.thread = Some(thread.clone());
+                c.resumed = true;
+                c.resolved_model = string(&r["model"]);
+                c.read = true;
+                c.branch = string(&r["thread"]["gitInfo"]["branch"]).unwrap_or_default();
+                if c.preview.is_empty() {
+                    c.preview = c.sending.as_ref().unwrap().draft.summary();
+                }
+                self.rpc.threads.insert(thread.clone(), id);
+                if c.loose && self.prefs.loose.insert(thread) {
+                    self.save_prefs();
+                }
+                self.dispatch(id);
+            }
+            Request::Send(id) => {
+                let c = &mut self.chats[id];
+                c.sending = None;
+                let turn =
+                    string(&r["turn"]["id"]).ok_or_else(|| io::Error::other("缺少轮次 ID"))?;
+                // Completion may precede the response to turn/start on a fast local server.
+                if c.completed_turn.as_ref() == Some(&turn) {
+                    self.advance(id);
+                    return Ok(());
+                }
+                let interrupt = c.stopping && c.turn.is_none();
+                c.turn = Some(turn);
+                if interrupt {
+                    self.interrupt(id);
+                } else {
+                    self.advance(id);
+                }
+            }
+            Request::Steer(id) => {
+                self.chats[id].sending = None;
+                self.advance(id);
+            }
+            Request::Plugins => {
+                self.rpc.plugins = list(&r["marketplaces"])
+                    .flat_map(|m| list(&m["plugins"]))
+                    .filter_map(|p| Some((string(&p["name"])?, p["enabled"] == true)))
+                    .collect()
+            }
+            Request::Files(version) if self.suggest.version == version => {
+                self.suggest.files = list(&r["files"])
+                    .take(30)
+                    .filter_map(|f| {
+                        Some(PathBuf::from(f["root"].as_str()?).join(f["path"].as_str()?))
+                    })
+                    .collect();
+                self.suggest.picked = 0;
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+    fn notification(&mut self, id: usize, method: &str, p: &Value) {
+        let c = &mut self.chats[id];
+        let turn = p["turnId"].as_str().unwrap_or_default();
+        match method {
+            "thread/status/changed" => c.update_status(&p["status"]),
+            "thread/name/updated" => c.name = string(&p["threadName"]).unwrap_or_default(),
+            "thread/tokenUsage/updated" => c.usage = p["tokenUsage"].clone(),
+            "serverRequest/resolved" => c.approvals.retain(|(call, _)| call != &p["requestId"]),
+            "turn/started" => {
+                let interrupt = c.stopping && c.turn.is_none();
+                c.turn = string(&p["turn"]["id"]);
+                c.updated = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs() as i64;
+                if interrupt {
+                    self.interrupt(id);
+                }
+            }
+            "turn/completed" => {
+                if c.turn.as_deref() != p["turn"]["id"].as_str() {
+                    return;
+                }
+                c.completed_turn = c.turn.take();
+                c.stopping = false;
+                c.approvals.clear();
+                c.failed = p["turn"]["status"] == "failed";
+                if c.failed {
+                    c.paused = true;
+                    self.error = string(&p["turn"]["error"]["message"]);
+                } else {
+                    self.advance(id);
+                }
+            }
+            "item/started" | "item/completed" => {
+                if let Some(item) = Item::parse(turn, &p["item"], method == "item/started") {
+                    c.history.snapshot(item);
+                }
+            }
+            "item/agentMessage/delta"
+            | "item/reasoning/summaryTextDelta"
+            | "item/commandExecution/outputDelta"
+            | "item/plan/delta"
+            | "item/fileChange/outputDelta" => {
+                if let (Some(item), Some(text)) = (p["itemId"].as_str(), p["delta"].as_str()) {
+                    c.history.delta(turn, item, text);
+                }
+            }
+            _ => (),
+        }
+    }
+    pub fn decide(&mut self, decision: &str) {
+        if let Some((id, _)) = self.chats[self.active].approvals.pop_front()
+            && let Err(e) = self
+                .rpc
+                .server
+                .as_mut()
+                .unwrap()
+                .send(json!({"id":id,"result":{"decision":decision}}))
+        {
+            self.disconnect(e);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::attachments::Attachment;
+    use std::sync::mpsc::Receiver;
+    fn connected() -> (State, Receiver<Value>) {
+        let mut state = State::new();
+        let (server, requests) = Server::in_memory();
+        state.rpc.server = Some(server);
+        state.rpc.ready = true;
+        state.rpc.threads.insert("thread".into(), 0);
+        state.chats[0].thread = Some("thread".into());
+        state.chats[0].resumed = true;
+        state.config.models = vec![
+            json!({"model":"voice","inputModalities":["audio","text"]}),
+            json!({"model":"simple","inputModalities":["text"]}),
+        ];
+        (state, requests)
+    }
+    fn send(state: &mut State, msg: &str, steer: bool) {
+        state.chats[0].draft.text.insert(msg);
+        state.submit(steer, &mut Tx::default());
+    }
+    fn accept(state: &mut State, request: &Value, turn: &str) {
+        state
+            .receive(json!({"id":request["id"],"result":{"turn":{"id":turn}}}))
+            .unwrap();
+    }
+    fn complete(state: &mut State, turn: &str) {
+        state.receive(json!({"method":"turn/completed","params":{"threadId":"thread","turn":{"id":turn,"status":"completed"}}})).unwrap();
+    }
+    #[test]
+    fn steer_uses_running_model_and_queue_keeps_its_own_options() {
+        let (mut state, requests) = connected();
+        let options = &mut state.chats[0].options;
+        options.model = Some("voice".into());
+        options.speed = Some("ultrafast".into());
+        options.effort = Some("persistent".into());
+        send(&mut state, "first", false);
+        let first = requests.try_recv().unwrap();
+        assert_eq!(first["params"]["effort"], "persistent");
+        assert_eq!(first["params"]["serviceTierForTurn"], "ultrafast");
+        state.chats[0].options = crate::chat::Options {
+            model: Some("simple".into()),
+            ..Default::default()
+        };
+        let voice = Attachment::Audio("test.wav".into());
+        state.chats[0].draft.files.push(voice.clone());
+        send(&mut state, "queued", false);
+        state.chats[0].draft.files.push(voice);
+        send(&mut state, "interrupting note", true);
+        assert!(requests.try_recv().is_err());
+        accept(&mut state, &first, "one");
+        let steer = requests.try_recv().unwrap();
+        assert_eq!(steer["method"], "turn/steer");
+        assert_eq!(steer["params"]["expectedTurnId"], "one");
+        assert_eq!(steer["params"]["input"][1]["type"], "localAudio");
+        assert!(steer["params"].get("model").is_none());
+        complete(&mut state, "one");
+        assert!(requests.try_recv().is_err());
+        accept(&mut state, &steer, "one");
+        let next = requests.try_recv().unwrap();
+        assert_eq!(next["method"], "turn/start");
+        assert_eq!(next["params"]["model"], "simple");
+        assert_eq!(next["params"]["input"][1]["type"], "mention");
+        assert!(
+            next["params"]["input"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("test.wav")
+        );
+        accept(&mut state, &next, "two");
+        complete(&mut state, "one");
+        assert_eq!(state.current().turn.as_deref(), Some("two"));
+    }
+    #[test]
+    fn interrupt_during_start_does_not_start_waiting_messages() {
+        let (mut state, requests) = connected();
+        send(&mut state, "first", false);
+        let first = requests.try_recv().unwrap();
+        send(&mut state, "later", false);
+        state.stop();
+        state.notification(0, "turn/started", &json!({"turn":{"id":"a"}}));
+        let stop = requests.try_recv().unwrap();
+        assert_eq!(stop["method"], "turn/interrupt");
+        complete(&mut state, "a");
+        accept(&mut state, &first, "a");
+        assert!(!state.current().busy());
+        assert_eq!(state.current().queue.len(), 1);
+        assert!(requests.try_recv().is_err());
+    }
+    #[test]
+    fn rejected_send_preserves_attachments_and_new_draft() {
+        let (mut state, requests) = connected();
+        state.chats[0]
+            .draft
+            .files
+            .push(Attachment::File("report.pdf".into()));
+        send(&mut state, "queued", false);
+        let first = requests.try_recv().unwrap();
+        state.chats[0].draft.text.insert("unsent draft");
+        state
+            .receive(json!({"id":first["id"],"error":{"message":"unavailable"}}))
+            .unwrap();
+        assert_eq!(state.current().draft.text.text, "unsent draft");
+        assert_eq!(state.current().queue[0].draft.files[0].name(), "report.pdf");
+        assert!(state.current().paused);
+    }
+}

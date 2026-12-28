@@ -4,7 +4,11 @@ use rune::{Color, El, GrowthSpec, ScrollSpec, TextStyle, Tx, col, memo, row, tex
 use rune_kit::{Markdown, MarkdownStyle, markdown::StreamSourceKey};
 use rune_theme_opencode::{icons as ic, kit};
 
-use crate::{State, ui};
+use crate::{
+    State,
+    items::{Item, Kind, Row},
+    ui,
+};
 
 const EXAMPLE: &str = "怎样让动态壁纸和长对话同时保持流畅？";
 const ANSWER: &str = r#"## 壁纸在动，文字可以静止
@@ -17,64 +21,26 @@ const ANSWER: &str = r#"## 壁纸在动，文字可以静止
 | 侧边栏 | 局部背景模糊 | 背景或布局变化 |
 | 对话 | 虚拟列表 | 滚动或收到消息 |
 
-### 让输入框像一片玻璃
-
-在 **Rune FX** 的镜片材质里，磨砂让文字更清晰，边缘折射保留壁纸的光感。
-
-~~~rust
-let lens = LensParams {
-    frost: 0.6,
-    dispersion: 0.10,
-    ..Default::default()
-};
+~~~mermaid
+flowchart LR
+  A[视频解码] --> B[合成]
+  C[可见消息] --> B
+  B --> D[显示]
 ~~~"#;
 
 pub const STRESS_ROWS: usize = 10_000;
 
-pub struct Message {
-    pub user: bool,
-    pub body: String,
-    pub revision: u64,
-}
-
-impl Message {
-    pub fn new(user: bool, body: String) -> Self {
-        Self {
-            user,
-            body,
-            revision: 0,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Page {
-    Guide,
+enum Page {
     Stress,
     Chat(usize),
 }
-
 impl Page {
-    fn count(self, state: &State) -> usize {
-        match self {
-            Self::Guide => 2,
-            Self::Stress => STRESS_ROWS,
-            Self::Chat(id) => state.chats[id].messages.len(),
-        }
-    }
-
     fn message(self, state: &State, i: usize) -> (bool, Cow<'_, str>) {
         match self {
             Self::Chat(id) => {
-                let message = &state.chats[id].messages[i];
-                (message.user, Cow::Borrowed(&message.body))
-            }
-            Self::Guide => {
-                if i == 0 {
-                    (true, EXAMPLE.into())
-                } else {
-                    (false, ANSWER.into())
-                }
+                let item = &state.chats[id].history.items[i];
+                (item.kind == Kind::User, Cow::Borrowed(&item.body))
             }
             Self::Stress => {
                 if i == STRESS_ROWS - 1 {
@@ -154,13 +120,17 @@ impl Replay {
     }
 }
 
-fn render_message(page: Page, i: usize, s: &State) -> El {
+fn render_message(page: Page, i: usize, s: &State, width: f32) -> El {
     let (user, body) = page.message(s, i);
     // Only deltas append to a stream. A completed item is an authoritative snapshot
     // and can replace earlier bytes, so it takes the normal Markdown path.
     let markdown = match page {
-        Page::Chat(id) if s.streaming(id) && !user && i + 1 == page.count(s) => {
-            Markdown::for_stream(StreamSourceKey::new(id as u64 + 1, i as u64, body.len()))
+        Page::Chat(id) if s.chats[id].history.items[i].live && !user => {
+            Markdown::for_stream(StreamSourceKey::new(
+                id as u64 + 1,
+                (s.chats[id].history.generation << 32) | i as u64,
+                body.len(),
+            ))
         }
         Page::Stress if i + 1 == STRESS_ROWS && s.stream.playing() => {
             Markdown::for_stream(StreamSourceKey::new(0, s.stream.epoch, body.len()))
@@ -180,8 +150,27 @@ fn render_message(page: Page, i: usize, s: &State) -> El {
         .muted(ui::muted())
         .inline_code_bg(Color::WHITE.alpha(0.14))
         .code_block(ui::navy(0.66), Color::WHITE.alpha(0.15))
+        .diagram_surface(
+            Color::srgba(0x122841ac),
+            Color::WHITE.alpha(0.16),
+            Color::srgba(0x405f7d80),
+        )
+        .diagram(
+            Color::srgba(0x274c69ff),
+            Color::srgba(0x80b0d0ff),
+            ui::accent(),
+        )
+        .diagram_hover(ui::accent(), true)
         .code_block_radius(12.0);
     let item = markdown
+        .code_frame(move |card, frame| {
+            if !user && frame.language == Some("ui") && !frame.open {
+                crate::parts::render(frame.source, width, card)
+            } else {
+                card
+            }
+        })
+        .code_frame_key((user, width.to_bits()))
         .selectable(true)
         .wrap_anywhere(true)
         .on_link_tx(|s: &mut State, url, tx| {
@@ -198,7 +187,7 @@ fn render_message(page: Page, i: usize, s: &State) -> El {
                 .max_w(550.0)
                 .shrink()
                 .radius(18.0)
-                .fill(Color::srgba(0x436995a8))
+                .fill(Color::srgba(0x192944b8))
                 .border_gradient(1.0, Color::WHITE.alpha(0.24), Color::WHITE.alpha(0.06))
                 .px(17.0)
                 .py(10.0)
@@ -212,44 +201,251 @@ fn render_message(page: Page, i: usize, s: &State) -> El {
     col().w_full().py(10.0).gap(12.0).child(item).child(copy)
 }
 
-pub fn view(s: &State) -> El {
-    let page = s.page;
-    let count = page.count(s);
-    if count == 0 {
-        return col().grow(1.0).center().gap(12.0).child(
-            text("今天想做点什么？")
-                .font(TextStyle::new(28.0, 600.0))
-                .color(Color::WHITE),
-        );
+fn work(s: &State, id: usize, r: Row, width: f32) -> El {
+    let h = &s.chats[id].history;
+    match r {
+        Row::Message(i) => memo(
+            format!("message-{id}-{}-{i}", h.generation),
+            (h.items[i].revision, width.to_bits()),
+            || render_message(Page::Chat(id), i, s, width),
+        ),
+        Row::End(_) => rune::el().h(1.).sticky_top(0.),
+        Row::Group(i, _) | Row::Detail(i) => {
+            let item = &h.items[i];
+            let group = matches!(r, Row::Group(..));
+            let (name, open) = if let Row::Group(_, end) = r {
+                (format!("{} 步思考与工具调用", end - i), item.group_open)
+            } else {
+                (item.title.clone(), item.expanded)
+            };
+            let symbol = if open {
+                &ic::CHEVRON_DOWN
+            } else {
+                &ic::CHEVRON_RIGHT
+            };
+            let mut bar = ui::action(symbol, &name, false)
+                .w_full()
+                .h(33.)
+                .pl(if group { 9. } else { 28. })
+                .on_press(move |s: &mut State| {
+                    let h = &mut s.chats[id].history;
+                    if group {
+                        h.items[i].group_open = !open;
+                    } else {
+                        h.items[i].expanded = !open;
+                    }
+                    h.layout();
+                });
+            if !group || open {
+                bar = bar.sticky_top(0.).fill(if group {
+                    ui::navy(1.)
+                } else {
+                    Color::srgba(0x12243bff)
+                });
+            }
+            bar
+        }
+        Row::Output(i) => {
+            let item = &h.items[i];
+            let body = if item.body.is_empty() {
+                if item.live {
+                    "进行中…"
+                } else {
+                    "无输出"
+                }
+            } else {
+                &item.body
+            };
+            ui::appear(
+                col()
+                    .w_full()
+                    .key(format!("detail-{i}"))
+                    .px(22.)
+                    .py(14.)
+                    .radius(10.)
+                    .fill(ui::navy(0.46))
+                    .child(
+                        text(body.to_owned())
+                            .font(TextStyle::new(13., 450.).lh(21.).mono())
+                            .color(ui::muted())
+                            .wrap_anywhere()
+                            .selectable(true),
+                    ),
+            )
+        }
     }
-    let rows = col()
-        .key(format!("rows-{page:?}"))
-        .w_full()
-        .growth(GrowthSpec::default())
-        .virtual_rows(
-            count,
-            180.0,
-            move |_: &State, i| format!("{page:?}-{i}").into(),
-            move |s: &State, i| {
-                let revision = match page {
-                    Page::Chat(id) => s.chats[id].messages[i].revision,
-                    Page::Stress if i + 1 == count => s.stream.end as u64,
-                    _ => 0,
-                };
-                memo(format!("message-{page:?}-{i}"), revision, || {
-                    render_message(page, i, s)
-                })
-            },
-        );
+}
+pub fn view(s: &State, width: f32) -> El {
+    let h = &s.current().history;
+    let id = s.active;
+    let rows = if s.stress {
+        col()
+            .key("stress-rows")
+            .w_full()
+            .growth(GrowthSpec::default())
+            .virtual_rows(
+                STRESS_ROWS,
+                180.,
+                |_: &State, i| format!("stress-{i}").into(),
+                |s: &State, i| {
+                    memo(
+                        format!("stress-msg-{i}"),
+                        if i + 1 == STRESS_ROWS {
+                            s.stream.end as u64
+                        } else {
+                            0
+                        },
+                        || render_message(Page::Stress, i, s, 788.),
+                    )
+                },
+            )
+            .virtual_rows_version(STRESS_ROWS)
+    } else if h.rows.is_empty() {
+        let c = s.current();
+        let title = if c.loading {
+            "正在加载对话…"
+        } else if c.busy() {
+            "正在思考…"
+        } else if c.failed {
+            "加载失败"
+        } else {
+            "今天想做点什么？"
+        };
+        let mut welcome = col()
+            .grow(1.)
+            .center()
+            .gap(15.)
+            .child(ui::label("✦", 38., 540.).color(ui::accent()))
+            .child(ui::label(title, 26., 580.));
+        if c.failed && c.thread.is_some() {
+            welcome = welcome.child(ui::button("重新加载").on_press(State::earlier));
+        }
+        return welcome;
+    } else {
+        col()
+            .key(format!("rows-{id}"))
+            .w_full()
+            .growth(GrowthSpec::default())
+            .virtual_rows(
+                h.rows.len(),
+                110.,
+                move |s: &State, i| {
+                    let h = &s.chats[id].history;
+                    h.rows[i].key(h).into()
+                },
+                move |s: &State, i| work(s, id, s.chats[id].history.rows[i], width),
+            )
+            .virtual_rows_version(h.layout_version)
+            .virtual_sticky_header_levels(h.headers.iter().copied())
+    };
     col()
         .key("timeline")
         .w_full()
-        .grow(1.0)
+        .grow(1.)
         .shrink()
-        .min_h(0.0)
-        .scroll(ScrollSpec {
-            stick_bottom: page != Page::Guide,
-        })
-        .clip_fade(0.0, 12.0, 0.0, 16.0)
+        .min_h(0.)
+        .scroll(ScrollSpec { stick_bottom: true })
+        .clip_fade(0., 3., 0., 12.)
         .child(rows)
+}
+pub fn rail(s: &State) -> El {
+    let id = s.active;
+    let count = s.current().history.prompts.len();
+    col()
+        .pin(Some(4.), Some(56.), None, Some(136.))
+        .w(24.)
+        .center()
+        .child(
+            col()
+                .w(22.)
+                .max_h(320.)
+                .shrink()
+                .scroll(ScrollSpec::default())
+                .child(col().key(format!("rail-{id}")).w_full().virtual_rows(
+                    count,
+                    13.,
+                    move |_: &State, i| format!("mark-{id}-{i}").into(),
+                    move |s: &State, i| {
+                        let h = &s.chats[id].history;
+                        let index = h.prompts[i];
+                        let key = Row::Message(index).key(h);
+                        rune::el()
+                            .size(22., 13.)
+                            .center()
+                            .radius(5.)
+                            .hover_fill(Color::WHITE.alpha(0.23))
+                            .motion(rune::tok::motion::SNAPPY)
+                            .help(h.items[index].body.chars().take(320).collect::<String>())
+                            .help_side(rune::Side::Right)
+                            .child(
+                                rune::el()
+                                    .size(9., 2.5)
+                                    .radius(1.)
+                                    .fill(Color::WHITE.alpha(0.6)),
+                            )
+                            .on_press(move |_: &mut State, tx: &mut Tx| {
+                                tx.scroll_key_to(key.clone(), 0.)
+                            })
+                    },
+                )),
+        )
+}
+
+pub fn demo(s: &mut State) {
+    use serde_json::json;
+    let c = &mut s.chats[0];
+    c.preview = EXAMPLE.into();
+    c.thread = Some("preview".into());
+    c.read = true;
+    c.branch = "main".into();
+    c.usage = json!({"modelContextWindow":272000,"last":{"totalTokens":86400,"inputTokens":80000,"cachedInputTokens":52000,"outputTokens":6400}});
+    for data in [
+        json!({"id":"1","type":"userMessage","content":[{"type":"text","text":EXAMPLE}]}),
+        json!({"id":"2","type":"reasoning","summary":["检查视频播放时的重排范围。"]}),
+        json!({"id":"3","type":"commandExecution","command":"cargo test --release","aggregatedOutput":"test result: ok"}),
+        json!({"id":"4","type":"agentMessage","text":ANSWER}),
+    ] {
+        c.history
+            .snapshot(Item::parse("demo", &data, false).unwrap());
+    }
+}
+
+pub fn parts_demo(s: &mut State) {
+    demo(s);
+    let c = &mut s.chats[0];
+    c.history.items[3].body = String::from(
+        r#"### 壁纸与会话的合成
+
+~~~mermaid
+flowchart LR
+  A[视频解码] --> B[合成]
+  C[可见消息] --> B
+  B --> D[显示]
+~~~
+
+~~~ui
+row
+  screen 播放设置
+    toggle {on} 静音播放
+    toggle {on} 循环播放
+    button {primary} 应用
+  arrow
+  box 窗口状态
+    item {done} 播放中 · 30 fps
+    kv 背景暗度: 43%
+    kv 侧栏磨砂: 23 px
+~~~"#,
+    );
+}
+
+pub fn sticky_demo(s: &mut State) {
+    demo(s);
+    let history = &mut s.chats[0].history;
+    history.items[1].group_open = true;
+    history.items[2].expanded = true;
+    history.items[2].body = (1..=100)
+        .map(|i| format!("test timeline::virtual_rows_{i} ... ok"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    history.layout();
 }

@@ -1,0 +1,585 @@
+use crate::{
+    State,
+    config::{Control, FIELDS, Setting, Tab},
+    preferences::Shortcut,
+    sidebar,
+    ui::*,
+    wallpaper::{self, Appearance},
+};
+use rune::{
+    Align, Color, El, FileDialogOptions, ScrollSpec, Side, SpanStyle, TextEdit, TextStyle, Tx, col,
+    row, text_input,
+};
+use rune_kit::Slider;
+use rune_theme_opencode::{icons as ic, kit};
+use serde_json::{Value, json};
+
+#[derive(Default)]
+pub struct Panel {
+    pub tab: Tab,
+    pub search: TextEdit,
+    font_search: TextEdit,
+    fonts: Vec<&'static str>,
+    editor: TextEdit,
+}
+const TABS: [Tab; 7] = [
+    Tab::Appearance,
+    Tab::Fonts,
+    Tab::Input,
+    Tab::Models,
+    Tab::Permissions,
+    Tab::Agent,
+    Tab::Profile,
+];
+const FONT_NAMES: [&str; 4] = ["界面字体", "界面中文回退", "代码字体", "代码中文回退"];
+impl State {
+    fn filter_fonts(&mut self, tx: &mut Tx) {
+        let filter = self.panel.font_search.text.to_lowercase();
+        self.panel.fonts = rune::text::installed_families()
+            .iter()
+            .map(|f| f.name())
+            .filter(|name| filter.is_empty() || name.to_lowercase().contains(&filter))
+            .collect();
+        tx.scroll_to_y("font-list", 0.);
+    }
+    fn set_font(&mut self, slot: usize, name: &str, tx: &mut Tx) {
+        self.prefs.fonts[slot] = name.into();
+        self.prefs.apply(tx);
+        self.save_prefs();
+        self.menu = None;
+    }
+    fn tab(&mut self, tab: Tab, tx: &mut Tx) {
+        self.menu = None;
+        self.panel.tab = tab;
+        self.panel.search = TextEdit::new("");
+        tx.scroll_to_y("settings-body", 0.);
+    }
+    fn save_edit(&mut self) {
+        let value = self.panel.editor.text.trim();
+        match self.menu {
+            Some(Menu::Nickname) => {
+                self.prefs.nickname = value.into();
+                self.save_prefs();
+                self.menu = None;
+            }
+            Some(Menu::EditSetting(i)) => {
+                let new = if value.is_empty() {
+                    Value::Null
+                } else if matches!(FIELDS[i].3, Control::Number) {
+                    let Some(number) = value.parse::<i64>().ok().filter(|v| *v > 0) else {
+                        self.error = Some("请输入正整数".into());
+                        return;
+                    };
+                    json!(number)
+                } else {
+                    json!(value)
+                };
+                self.write_setting(i, new);
+            }
+            _ => (),
+        }
+    }
+}
+fn tab_list(s: &State, mut list: El) -> El {
+    for (tab, symbol) in TABS.into_iter().zip([
+        &ic::APPEARANCE,
+        &ic::OUTLINE_TEXT,
+        &ic::KEYBOARD,
+        &ic::MODELS,
+        &ic::SHIELD,
+        &ic::BRAIN,
+        &ic::EDIT,
+    ]) {
+        list = list.child(
+            action(
+                symbol,
+                tab.title(),
+                s.panel.tab == tab && s.panel.search.text.is_empty(),
+            )
+            .key(format!("tab-{tab:?}"))
+            .on_press(move |s: &mut State, tx: &mut Tx| s.tab(tab, tx)),
+        );
+    }
+    list
+}
+pub fn tabs(s: &State) -> El {
+    sidebar::frame(s).child(tab_list(
+        s,
+        col()
+            .w(268.)
+            .h_full()
+            .padding(12.)
+            .gap(5.)
+            .child(
+                action(&ic::ARROW_LEFT, "返回对话", false)
+                    .key("close-settings")
+                    .on_press(State::toggle_settings),
+            )
+            .child(
+                search(&s.panel.search, "settings-search", "搜索设置或配置键")
+                    .on_edit(|s: &mut State| &mut s.panel.search)
+                    .on_input_change(|_: &mut State, tx| tx.scroll_to_y("settings-body", 0.)),
+            ),
+    ))
+}
+fn choose_wallpaper(_: &mut State, tx: &mut Tx) {
+    let options = FileDialogOptions::new()
+        .filter(
+            "图片和视频",
+            &[wallpaper::PICTURES, wallpaper::VIDEOS].concat(),
+        )
+        .filter("图片", wallpaper::PICTURES)
+        .filter("视频", wallpaper::VIDEOS);
+    tx.open_file(options, |s: &mut State, answer, _| match answer {
+        Ok(Some(file)) => s.load(Some(file)),
+        Err(e) => s.error = Some(e.to_string()),
+        Ok(None) => (),
+    });
+}
+
+fn slider(
+    name: &'static str,
+    value: f32,
+    limit: f32,
+    unit: &str,
+    update: fn(&mut Appearance, f32),
+) -> El {
+    col()
+        .w_full()
+        .gap(6.0)
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .child(label(name, 14.0, 500.0))
+                .child(label(format!("{value:.0}{unit}"), 13.0, 540.0).color(accent())),
+        )
+        .child(
+            Slider::new(name, value)
+                .range(0.0..=limit)
+                .step(1.0)
+                .label(name)
+                .hide_label()
+                .fill()
+                .on_change(move |s: &mut State, v, _| update(&mut s.wallpaper.appearance, v))
+                .build(kit(true))
+                .w_full(),
+        )
+}
+
+fn field(name: &str, control: El) -> El {
+    row()
+        .w_full()
+        .center_y()
+        .gap(12.)
+        .min_h(43.)
+        .child(label(name, 14., 520.).grow(1.).shrink().truncate())
+        .child(control)
+}
+fn option(value: impl Into<String>) -> El {
+    button(value).max_w(280.).fill(Color::WHITE.alpha(0.10))
+}
+fn editor(value: impl Into<String>, key: &str, menu: Menu) -> El {
+    let value = value.into();
+    option(if value.is_empty() {
+        "默认".into()
+    } else {
+        value.clone()
+    })
+    .key(key.to_owned())
+    .on_press(move |s: &mut State, tx: &mut Tx| {
+        s.panel.editor = TextEdit::new(value.clone());
+        s.menu = Some(menu);
+        tx.focus("edit-setting", false);
+    })
+}
+fn display(v: &Value) -> String {
+    match v {
+        Value::Null => String::new(),
+        Value::String(s) => s.clone(),
+        Value::Bool(b) => {
+            if *b {
+                "开启".into()
+            } else {
+                "关闭".into()
+            }
+        }
+        other => other.to_string(),
+    }
+}
+fn shared(s: &State, i: usize) -> El {
+    let Setting(_, name, key, kind) = FIELDS[i];
+    let anchor = format!("setting-{i}");
+    let value = display(&s.config.values[key]);
+    let control = if matches!(kind, Control::Text | Control::Number) {
+        editor(value, &anchor, Menu::EditSetting(i))
+    } else {
+        option(if value.is_empty() {
+            "默认".into()
+        } else {
+            value
+        })
+        .key(anchor)
+        .on_press(move |s: &mut State| s.menu = Some(Menu::Setting(i)))
+    };
+    row()
+        .w_full()
+        .center_y()
+        .gap(8.)
+        .min_h(50.)
+        .child(
+            col()
+                .grow(1.)
+                .shrink()
+                .gap(3.)
+                .child(label(name, 14., 540.))
+                .child(label(key, 12., 450.).color(muted()).truncate()),
+        )
+        .child(control)
+}
+fn keyboard(s: &State, ctrl: bool) -> El {
+    let selected = if ctrl {
+        s.prefs.ctrl_enter
+    } else {
+        s.prefs.enter
+    };
+    let mut buttons = row().gap(3.);
+    for behavior in [Shortcut::Queue, Shortcut::Steer, Shortcut::Newline] {
+        let b = button(behavior.label()).on_press(move |s: &mut State| {
+            if ctrl {
+                s.prefs.ctrl_enter = behavior;
+            } else {
+                s.prefs.enter = behavior;
+            }
+            s.save_prefs();
+        });
+        buttons = buttons.child(if behavior == selected {
+            b.fill(Color::WHITE.alpha(0.18))
+        } else {
+            b
+        });
+    }
+    field(if ctrl { "Ctrl + Enter" } else { "Enter" }, buttons)
+}
+fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
+    let matches = |name: &str| tab.title().contains(query) || name.to_lowercase().contains(query);
+    let mut rows = vec![];
+    let a = &s.wallpaper.appearance;
+    match tab {
+        Tab::Appearance => {
+            if matches("背景 壁纸 图片 视频 动态") {
+                rows.push(field(
+                    &a.name(),
+                    action(&ic::OPEN_FILE, "选择图片或视频", false)
+                        .key("choose")
+                        .on_press(choose_wallpaper),
+                ));
+                if s.wallpaper.is_video() {
+                    rows.push(
+                        action(
+                            &ic::OUTLINE_VIDEO,
+                            if s.wallpaper.paused {
+                                "继续播放"
+                            } else {
+                                "暂停视频"
+                            },
+                            false,
+                        )
+                        .key("pause")
+                        .on_press(|s: &mut State| {
+                            s.wallpaper.paused = !s.wallpaper.paused;
+                            s.wallpaper.visibility(true);
+                        }),
+                    );
+                }
+            }
+            if matches("背景暗度 暗色") {
+                rows.push(slider("背景暗度", a.dim, 95., "%", |a, v| a.dim = v));
+            }
+            if matches("背景模糊") {
+                rows.push(slider("背景模糊", a.blur, 32., " px", |a, v| {
+                    a.blur = v
+                }));
+            }
+            if matches("侧栏磨砂 毛玻璃 模糊") {
+                rows.push(slider("侧栏磨砂", a.frost, 48., " px", |a, v| {
+                    a.frost = v
+                }));
+            }
+            if matches("恢复默认外观") {
+                rows.push(
+                    action(&ic::RESET, "恢复默认外观", false)
+                        .key("reset")
+                        .on_press(|s: &mut State| {
+                            s.wallpaper.appearance = Appearance::default();
+                            s.load(None);
+                        }),
+                );
+            }
+        }
+        Tab::Fonts => {
+            for (i, name) in FONT_NAMES.iter().enumerate() {
+                if matches(name) {
+                    let value = &s.prefs.fonts[i];
+                    rows.push(field(
+                        name,
+                        option(if value.is_empty() {
+                            "系统默认"
+                        } else {
+                            value.as_str()
+                        })
+                        .key(format!("font-{i}"))
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            s.menu = Some(Menu::Font(i));
+                            s.panel.font_search = TextEdit::new("");
+                            s.filter_fonts(tx);
+                            tx.focus("font-search", false);
+                        }),
+                    ));
+                }
+            }
+        }
+        Tab::Input => {
+            if matches("enter 发送 换行 排队 插队") {
+                rows.push(keyboard(s, false));
+            }
+            if matches("ctrl + enter 发送 换行 排队 插队") {
+                rows.push(keyboard(s, true));
+            }
+            if matches("上下文占用 压缩阈值") {
+                rows.push(field(
+                    "上下文用量基准",
+                    option(if s.prefs.compact_meter {
+                        "自动压缩阈值"
+                    } else {
+                        "模型窗口"
+                    })
+                    .on_press(|s: &mut State| {
+                        s.prefs.compact_meter = !s.prefs.compact_meter;
+                        s.save_prefs();
+                    }),
+                ));
+            }
+        }
+        Tab::Profile => {
+            if matches("昵称") {
+                rows.push(field(
+                    "昵称",
+                    editor(&s.prefs.nickname, "nickname", Menu::Nickname),
+                ));
+            }
+            if matches("头像") {
+                rows.push(field(
+                    "头像",
+                    option("选择图片").on_press(|_: &mut State, tx: &mut Tx| {
+                        tx.open_file(
+                            FileDialogOptions::new().filter("头像", wallpaper::PICTURES),
+                            |s: &mut State, result, _| match result {
+                                Ok(Some(path)) => {
+                                    s.prefs.avatar = path.display().to_string();
+                                    s.save_prefs();
+                                }
+                                Ok(None) => (),
+                                Err(e) => s.error = Some(e.to_string()),
+                            },
+                        )
+                    }),
+                ));
+            }
+        }
+        _ => {
+            if tab == Tab::Models && matches("供应商 model_provider Magpie") {
+                rows.push(field(
+                    "供应商 · 由 Magpie 管理",
+                    label(
+                        s.config.values["model_provider"].as_str().unwrap_or("默认"),
+                        14.,
+                        510.,
+                    )
+                    .color(muted()),
+                ));
+            }
+            for (i, Setting(category, name, key, _)) in FIELDS.iter().enumerate() {
+                if *category == tab && (matches(name) || matches(key)) {
+                    rows.push(shared(s, i));
+                }
+            }
+        }
+    }
+    if rows.is_empty() {
+        return None;
+    }
+    let mut card = col()
+        .w_full()
+        .padding(20.)
+        .gap(13.)
+        .radius(18.)
+        .fill(navy(0.52))
+        .border(1., Color::WHITE.alpha(0.12));
+    if !query.is_empty() {
+        card = card.child(label(tab.title(), 17., 610.).color(accent()));
+    }
+    for entry in rows {
+        card = card.child(entry);
+    }
+    Some(card)
+}
+pub fn view(s: &State) -> El {
+    let query = s.panel.search.text.trim().to_lowercase();
+    let title = if query.is_empty() {
+        s.panel.tab.title()
+    } else {
+        "搜索结果"
+    };
+    let mut body = col()
+        .key("settings-body")
+        .grow(1.)
+        .min_h(0.)
+        .shrink()
+        .w_full()
+        .items_center()
+        .gap(13.)
+        .scroll(ScrollSpec::default())
+        .pb(25.);
+    let mut count = 0;
+    for t in TABS {
+        if (!query.is_empty() || t == s.panel.tab)
+            && let Some(card) = group(s, t, &query)
+        {
+            body = body.child(appear(card.key(format!("panel-{t:?}")).max_w(740.)));
+            count += 1;
+        }
+    }
+    if count == 0 {
+        body = body.child(label("没有匹配的设置", 14., 500.));
+    }
+    let mut header = row()
+        .w_full()
+        .center_y()
+        .h(62.)
+        .gap(8.)
+        .child(
+            button(format!("{title}  ▾"))
+                .key("settings-title")
+                .on_press(|s: &mut State| s.menu = Some(Menu::Tab)),
+        )
+        .child(rune::el().grow(1.));
+    if s.config.writing {
+        header = header.child(label("正在保存…", 13., 500.));
+    } else if matches!(s.panel.tab, Tab::Models | Tab::Agent | Tab::Permissions) {
+        header = header
+            .child(label("Codex · config.toml", 13., 500.).color(muted()))
+            .child(icon_button(&ic::REFRESH, "刷新配置").on_press(State::read_config));
+    }
+    surface()
+        .px(20.)
+        .child(header.child(icon_button(&ic::CLOSE, "返回对话").on_press(State::toggle_settings)))
+        .child(body)
+}
+fn font_picker(s: &State, slot: usize) -> El {
+    let preview = col().key("font-rows").w_full().virtual_rows(
+        s.panel.fonts.len(),
+        42.,
+        |s: &State, i| format!("face-{}", s.panel.fonts[i]).into(),
+        move |s: &State, i| {
+            let name = s.panel.fonts[i];
+            let sample = "Aa 0123 中文";
+            row()
+                .w_full()
+                .h(42.)
+                .px(8.)
+                .center_y()
+                .gap(9.)
+                .radius(8.)
+                .hover_fill(Color::WHITE.alpha(0.13))
+                .motion(rune::tok::motion::SNAPPY)
+                .child(label(name, 13., 500.).grow(1.).shrink().truncate())
+                .child(
+                    label(sample, 16., 450.)
+                        .span_style(SpanStyle::new(0, sample.len()).family(name.to_owned())),
+                )
+                .on_press(move |s: &mut State, tx: &mut Tx| s.set_font(slot, name, tx))
+        },
+    );
+    popup(&format!("font-{slot}"), Side::Bottom, Align::End, 372.)
+        .child(
+            search(&s.panel.font_search, "font-search", "搜索字体")
+                .on_edit(|s: &mut State| &mut s.panel.font_search)
+                .on_input_change(State::filter_fonts),
+        )
+        .child(
+            button("系统默认").on_press(move |s: &mut State, tx: &mut Tx| s.set_font(slot, "", tx)),
+        )
+        .child(
+            col()
+                .key("font-list")
+                .h(224.)
+                .w_full()
+                .scroll(ScrollSpec::default())
+                .child(preview),
+        )
+}
+pub fn menu(s: &State, m: Menu) -> El {
+    match m {
+        Menu::Tab => tab_list(s, popup("settings-title", Side::Bottom, Align::Start, 210.)),
+        Menu::Font(slot) => font_picker(s, slot),
+        Menu::Setting(i) => {
+            let field = &FIELDS[i];
+            let mut list = popup(&format!("setting-{i}"), Side::Bottom, Align::End, 275.)
+                .max_h(290.)
+                .scroll(ScrollSpec::default());
+            list = list.child(
+                button("恢复默认").on_press(move |s: &mut State| s.write_setting(i, Value::Null)),
+            );
+            let choices = match field.3 {
+                Control::Model => s.config.names(),
+                Control::Speed => s.config.model(s.config.default_model())["serviceTiers"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v["id"].as_str().map(str::to_owned))
+                    .collect(),
+                Control::Effort => s.config.efforts(s.config.default_model()),
+                Control::Choice(values) => values.iter().map(|v| v.to_string()).collect(),
+                Control::Toggle => vec!["开启".into(), "关闭".into()],
+                _ => unreachable!(),
+            };
+            for name in choices {
+                let v = if matches!(field.3, Control::Toggle) {
+                    json!(name == "开启")
+                } else {
+                    json!(name)
+                };
+                list = list.child(
+                    button(name).on_press(move |s: &mut State| s.write_setting(i, v.clone())),
+                );
+            }
+            list
+        }
+        Menu::EditSetting(_) | Menu::Nickname => {
+            let key = if let Menu::EditSetting(i) = m {
+                format!("setting-{i}")
+            } else {
+                "nickname".into()
+            };
+            let edit = text_input(&s.panel.editor, TextStyle::new(14., 480.))
+                .key("edit-setting")
+                .w_full()
+                .color(Color::WHITE)
+                .placeholder("留空恢复默认", muted())
+                .on_edit(|s: &mut State| &mut s.panel.editor);
+            let edit = if matches!(m,Menu::EditSetting(i) if matches!(FIELDS[i].3,Control::Text)) {
+                rune::auto_grow(edit.wrap_anywhere(), 3, 7)
+            } else {
+                edit.single_line()
+                    .h(34.)
+                    .on_submit(|s: &mut State, _: &mut Tx| s.save_edit())
+            };
+            popup(&key, Side::Bottom, Align::End, 340.)
+                .padding(12.)
+                .child(edit)
+                .child(button("保存").on_press(State::save_edit))
+        }
+        _ => unreachable!(),
+    }
+}

@@ -1,16 +1,26 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod attachments;
 mod chat;
 mod codex;
-mod glass;
+mod composer;
+mod config;
+mod items;
+mod parts;
+mod picker;
+mod preferences;
+mod rpc;
+mod settings;
+mod sidebar;
 mod timeline;
 mod ui;
 mod wallpaper;
 
 use rune::{App, AppSpec, Key, TextEdit, Tx, Waker};
 use std::path::PathBuf;
-use timeline::{Page, Replay};
+use timeline::Replay;
+use ui::Menu;
 use wallpaper::{Appearance, Wallpaper};
 
 struct State {
@@ -20,14 +30,22 @@ struct State {
     settings: bool,
     save_after_load: bool,
     error: Option<String>,
-    page: Page,
+    stress: bool,
     stream: Replay,
-    project: PathBuf,
     chats: Vec<chat::Chat>,
-    draft: TextEdit,
-    status: String,
-    server: Option<codex::Server>,
-    running: Option<codex::Run>,
+    active: usize,
+    rpc: rpc::Connection,
+    config: config::Config,
+    prefs: preferences::Preferences,
+    apply_fonts: bool,
+    menu: Option<Menu>,
+    cache: Option<rune::ImageCache>,
+    viewer: Option<attachments::Viewer>,
+    rename: TextEdit,
+    nav: sidebar::Navigation,
+    panel: settings::Panel,
+    suggest: composer::Suggest,
+    picker: picker::Picker,
 }
 
 impl State {
@@ -39,14 +57,25 @@ impl State {
             settings: false,
             save_after_load: false,
             error: None,
-            page: Page::Guide,
+            stress: false,
             stream: Replay::default(),
-            project: std::env::current_dir().expect("无法访问当前工作目录"),
-            chats: vec![],
-            draft: TextEdit::new(""),
-            status: "Codex".into(),
-            server: None,
-            running: None,
+            chats: vec![chat::Chat::new(
+                std::env::current_dir().expect("无法访问当前工作目录"),
+                false,
+            )],
+            active: 0,
+            rpc: Default::default(),
+            config: Default::default(),
+            prefs: Default::default(),
+            apply_fonts: false,
+            menu: None,
+            cache: None,
+            viewer: None,
+            rename: TextEdit::new(""),
+            nav: Default::default(),
+            panel: Default::default(),
+            suggest: Default::default(),
+            picker: Default::default(),
         }
     }
 
@@ -60,7 +89,18 @@ impl State {
         if let Err(e) = self.wallpaper.setup(&waker) {
             self.error = Some(e);
         }
+        self.cache = Some(rune::ImageCache::new(waker.clone()));
         self.waker = Some(waker);
+        if !rune::is_headless() {
+            match preferences::Preferences::read() {
+                Ok(prefs) => {
+                    self.prefs = prefs;
+                    self.apply_fonts = true;
+                }
+                Err(e) => self.error = Some(e.to_string()),
+            }
+            self.connect();
+        }
         if self.wallpaper.empty() {
             self.load(None);
         }
@@ -80,7 +120,17 @@ impl State {
         }
     }
 
+    fn save_prefs(&mut self) {
+        if let Err(e) = self.prefs.save() {
+            self.error = Some(e.to_string());
+        }
+    }
     fn toggle_settings(&mut self) {
+        self.menu = None;
+        self.panel.search = TextEdit::new("");
+        if !self.settings && self.rpc.ready && !self.config.writing {
+            self.read_config();
+        }
         self.settings = !self.settings;
         if !self.settings {
             self.save_after_load = self.wallpaper.loading();
@@ -91,6 +141,11 @@ impl State {
     }
 
     fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
+        let fonts = self.apply_fonts;
+        if fonts {
+            self.prefs.apply(tx);
+            self.apply_fonts = false;
+        }
         let changed = match self.wallpaper.poll(tx.window_visible()) {
             Ok(changed) => changed,
             Err(e) => {
@@ -105,8 +160,8 @@ impl State {
             self.save_after_load = false;
             self.save();
         }
-        let replay = self.page == Page::Stress && self.stream.tick(now, tx);
-        self.poll_server(tx) || changed || replay
+        let replay = self.stress && self.stream.tick(now, tx);
+        self.poll_server(tx) || changed || replay || fonts
     }
 }
 
@@ -117,10 +172,36 @@ fn app() -> App<State> {
         setup: Some(State::setup),
         poll: Some(State::poll),
         scenes: &[
-            ("stress", |s| s.page = Page::Stress),
+            ("stress", |s| s.stress = true),
+            ("conversation", timeline::demo),
+            ("parts", timeline::parts_demo),
+            ("sticky", timeline::sticky_demo),
+            ("models", picker::demo),
+            ("attachments", |s| {
+                timeline::demo(s);
+                s.chats[s.active].draft.files = vec![
+                    attachments::Attachment::Clipboard(
+                        include_bytes!("../assets/twilight.png").as_slice().into(),
+                    ),
+                    PathBuf::from("meeting.wav").into(),
+                    PathBuf::from("Cargo.toml").into(),
+                ];
+            }),
             ("appearance", |s| s.settings = true),
         ],
         on_key: Some(|s, key, _| {
+            if s.viewer.is_some() {
+                match key.key {
+                    Key::Left => s.next_image(false),
+                    Key::Right => s.next_image(true),
+                    Key::Escape => s.viewer = None,
+                    _ => (),
+                }
+                return true;
+            }
+            if key.key == Key::Escape && s.menu.take().is_some() {
+                return true;
+            }
             if key.key == Key::Escape && s.settings {
                 s.toggle_settings();
                 return true;
@@ -133,7 +214,7 @@ fn app() -> App<State> {
         .titlebar(rune::Titlebar::new(ui::TITLEBAR_HEIGHT).own_frame(true))
         .color_scheme(rune::ColorScheme::Dark)
         .srgb_blend(true)
-        .compositor(glass::Glass::default())
+        .transparent(true)
         .on_visibility(|s, visible, _| s.wallpaper.visibility(visible))
         .on_close(|s, _| {
             if s.settings {

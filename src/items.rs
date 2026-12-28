@@ -1,0 +1,243 @@
+use serde_json::Value;
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind {
+    User,
+    Reply,
+    Work,
+}
+#[derive(Default)]
+pub struct History {
+    pub items: Vec<Item>,
+    index: HashMap<String, usize>,
+    pub rows: Vec<Row>,
+    pub headers: Vec<(usize, u8)>,
+    pub prompts: Vec<usize>,
+    pub generation: u64,
+    pub layout_version: u64,
+}
+pub struct Item {
+    pub key: String,
+    pub kind: Kind,
+    pub title: String,
+    pub body: String,
+    pub live: bool,
+    pub revision: u64,
+    pub expanded: bool,
+    pub group_open: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Row {
+    Message(usize),
+    Group(usize, usize),
+    Detail(usize),
+    Output(usize),
+    End(usize),
+}
+impl Row {
+    pub fn key(self, history: &History) -> String {
+        let (kind, i) = match self {
+            Self::Message(i) => ("message", i),
+            Self::Group(i, _) => ("group", i),
+            Self::Detail(i) => ("detail", i),
+            Self::Output(i) => ("output", i),
+            Self::End(i) => ("end", i),
+        };
+        format!("{kind}-{}", history.items[i].key)
+    }
+}
+fn strings(value: &Value) -> String {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+fn user_text(v: &Value) -> String {
+    v["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| match p["type"].as_str().unwrap_or_default() {
+            "text" => p["text"].as_str().unwrap_or_default().to_owned(),
+            "image" | "localImage" => "[图片]".into(),
+            "localAudio" | "audio" => "[音频]".into(),
+            _ => format!("@{}", p["name"].as_str().unwrap_or("文件")),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+impl Item {
+    pub fn parse(turn: &str, v: &Value, live: bool) -> Option<Self> {
+        let key = format!("{turn}/{}", v["id"].as_str()?);
+        let get = |k: &str| v[k].as_str().unwrap_or_default();
+        let (kind, title, body) = match get("type") {
+            "userMessage" => (Kind::User, String::new(), user_text(v)),
+            "agentMessage" | "plan" => (Kind::Reply, String::new(), get("text").into()),
+            "reasoning" => (Kind::Work, "思考摘要".into(), strings(&v["summary"])),
+            "commandExecution" => (
+                Kind::Work,
+                format!("运行  {}", get("command")),
+                get("aggregatedOutput").into(),
+            ),
+            "fileChange" => (
+                Kind::Work,
+                "文件更改".into(),
+                v["changes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|f| {
+                        format!(
+                            "{}\n{}",
+                            f["path"].as_str().unwrap_or_default(),
+                            f["diff"].as_str().unwrap_or_default()
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+            "mcpToolCall" | "dynamicToolCall" => (
+                Kind::Work,
+                format!("调用  {} {}", get("server"), get("tool")),
+                format!(
+                    "{:#}\n{:#}",
+                    v["arguments"],
+                    if v["error"].is_null() {
+                        &v["result"]
+                    } else {
+                        &v["error"]
+                    }
+                ),
+            ),
+            "webSearch" => (Kind::Work, "搜索网页".into(), get("query").into()),
+            "collabAgentToolCall" => (
+                Kind::Work,
+                format!("协作  {}", get("tool")),
+                get("prompt").into(),
+            ),
+            "contextCompaction" => (Kind::Work, "压缩上下文".into(), get("status").into()),
+            "imageView" | "imageGeneration" => (Kind::Work, "图片".into(), get("path").into()),
+            _ => return None,
+        };
+        Some(Self {
+            key,
+            kind,
+            title,
+            body,
+            live,
+            revision: 0,
+            expanded: false,
+            group_open: false,
+        })
+    }
+}
+impl History {
+    pub fn prepend(&mut self, mut before: Vec<Item>) {
+        before.retain(|item| !self.index.contains_key(&item.key));
+        before.append(&mut self.items);
+        self.items = before;
+        self.index = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (m.key.clone(), i))
+            .collect();
+        self.generation += 1;
+        self.layout();
+    }
+    pub fn snapshot(&mut self, mut item: Item) {
+        if let Some(&index) = self.index.get(&item.key) {
+            let old = &mut self.items[index];
+            item.revision = old.revision + 1;
+            item.expanded = old.expanded;
+            item.group_open = old.group_open;
+            if item.body.is_empty() {
+                item.body = std::mem::take(&mut old.body);
+            }
+            *old = item;
+        } else {
+            self.index.insert(item.key.clone(), self.items.len());
+            self.items.push(item);
+            self.layout();
+        }
+    }
+    pub fn delta(&mut self, turn: &str, id: &str, text: &str) {
+        if let Some(&i) = self.index.get(&format!("{turn}/{id}")) {
+            let item = &mut self.items[i];
+            item.body.push_str(text);
+            item.revision += 1;
+        }
+    }
+    pub fn layout(&mut self) {
+        self.layout_version += 1;
+        self.rows.clear();
+        self.headers.clear();
+        self.prompts.clear();
+        let mut i = 0;
+        while i < self.items.len() {
+            let item = &self.items[i];
+            if item.kind != Kind::Work {
+                if item.kind == Kind::User {
+                    self.prompts.push(i);
+                }
+                self.rows.push(Row::Message(i));
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < self.items.len() && self.items[i].kind == Kind::Work {
+                i += 1;
+            }
+            if item.group_open {
+                self.headers.push((self.rows.len(), 0));
+            }
+            self.rows.push(Row::Group(start, i));
+            if item.group_open {
+                for j in start..i {
+                    self.headers.push((self.rows.len(), 1));
+                    self.rows.push(Row::Detail(j));
+                    if self.items[j].expanded {
+                        self.rows.push(Row::Output(j));
+                    }
+                }
+                self.headers.push((self.rows.len(), 0));
+                self.rows.push(Row::End(start));
+            }
+        }
+    }
+}
+#[test]
+fn nested_headers_stop_before_the_answer() {
+    use serde_json::json;
+    let mut h = History::default();
+    for (i, t) in [
+        "userMessage",
+        "reasoning",
+        "commandExecution",
+        "agentMessage",
+    ]
+    .iter()
+    .enumerate()
+    {
+        h.snapshot(Item::parse("turn", &json!({"id":i.to_string(),"type":t}), true).unwrap());
+    }
+    h.items[1].group_open = true;
+    h.items[1].expanded = true;
+    h.layout();
+    assert_eq!(h.headers, [(1, 0), (2, 1), (4, 1), (5, 0)]);
+    assert_eq!(h.rows[6], Row::Message(3));
+    h.delta("turn", "3", "hello");
+    h.snapshot(
+        Item::parse(
+            "turn",
+            &json!({"id":"3","type":"agentMessage","text":"hello!"}),
+            false,
+        )
+        .unwrap(),
+    );
+    assert_eq!(h.items[3].body, "hello!");
+}

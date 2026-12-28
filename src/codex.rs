@@ -1,7 +1,5 @@
-//! One local Codex App Server, started only on the first real message.
-use std::collections::HashSet;
 use std::io::{self, BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
@@ -9,13 +7,26 @@ use rune::Waker;
 use serde_json::{Value, json};
 
 pub struct Server {
-    child: Child,
-    input: ChildStdin,
+    child: Option<Child>,
+    input: mpsc::Sender<Value>,
     pub events: Receiver<io::Result<Value>>,
-    pub loaded: HashSet<String>,
 }
 
 impl Server {
+    #[cfg(test)]
+    pub fn in_memory() -> (Self, Receiver<Value>) {
+        let (input, requests) = mpsc::channel();
+        let (_, events) = mpsc::channel();
+        (
+            Self {
+                child: None,
+                input,
+                events,
+            },
+            requests,
+        )
+    }
+
     pub fn start(wake: Waker) -> io::Result<Self> {
         let mut command = Command::new("codex");
         #[cfg(windows)]
@@ -30,14 +41,27 @@ impl Server {
             .stderr(Stdio::null())
             .spawn()?;
         let output = child.stdout.take().unwrap();
-        let input = child.stdin.take().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
         let (sender, events) = mpsc::sync_channel(512);
+        let (input, writes) = mpsc::channel();
         let mut server = Self {
-            child,
+            child: Some(child),
             input,
             events,
-            loaded: HashSet::new(),
         };
+        let errors = sender.clone();
+        let notify = wake.clone();
+        thread::Builder::new()
+            .name("codex-input".into())
+            .spawn(move || {
+                for message in writes {
+                    if let Err(error) = writeln!(stdin, "{message}").and_then(|_| stdin.flush()) {
+                        let _ = errors.send(Err(error));
+                        notify();
+                        break;
+                    }
+                }
+            })?;
         thread::Builder::new()
             .name("codex-events".into())
             .spawn(move || {
@@ -49,7 +73,10 @@ impl Server {
                     }
                     wake();
                 }
-                drop(sender);
+                let _ = sender.send(Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "本地进程已退出",
+                )));
                 wake();
             })?;
         server.request("initialize", json!({"clientInfo": {"name": "ciel", "title": "Ciel", "version": env!("CARGO_PKG_VERSION")}}))?;
@@ -57,11 +84,11 @@ impl Server {
     }
 
     pub fn send(&mut self, message: Value) -> io::Result<()> {
-        writeln!(self.input, "{message}")?;
-        self.input.flush()
+        self.input
+            .send(message)
+            .map_err(|_| io::Error::other("Codex 写入通道已关闭"))
     }
 
-    // One outstanding request of each kind, with its method as the correlation ID.
     pub fn request(&mut self, method: &str, params: Value) -> io::Result<()> {
         self.send(json!({"method": method, "id": method, "params": params}))
     }
@@ -69,25 +96,9 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-pub struct Run {
-    pub chat: usize,
-    pub turn: Option<String>,
-    pub item: Option<String>,
-    pub stopping: bool,
-}
-
-impl Run {
-    pub fn new(chat: usize) -> Self {
-        Self {
-            chat,
-            turn: None,
-            item: None,
-            stopping: false,
+        if let Some(child) = self.child.as_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
         }
     }
 }
@@ -113,7 +124,7 @@ mod tests {
                     assert!(message["result"].is_object());
                     server.send(json!({"method":"initialized"})).unwrap();
                     server
-                        .request("thread/start", json!({"ephemeral": true}))
+                        .request("thread/start", json!({"ephemeral": true,"developerInstructions":crate::parts::instructions("test")}))
                         .unwrap();
                     initialized = true;
                 }
