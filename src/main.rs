@@ -40,6 +40,7 @@ struct State {
     apply_fonts: bool,
     menu: Option<Menu>,
     cache: Option<rune::ImageCache>,
+    logo: Option<rune::Image>,
     viewer: Option<attachments::Viewer>,
     rename: TextEdit,
     nav: sidebar::Navigation,
@@ -70,6 +71,7 @@ impl State {
             apply_fonts: false,
             menu: None,
             cache: None,
+            logo: None,
             viewer: None,
             rename: TextEdit::new(""),
             nav: Default::default(),
@@ -89,7 +91,13 @@ impl State {
         if let Err(e) = self.wallpaper.setup(&waker) {
             self.error = Some(e);
         }
-        self.cache = Some(rune::ImageCache::new(waker.clone()));
+        let cache = rune::ImageCache::new(waker.clone());
+        let logo = cache.load_scaled(ui::LOGO, 192., 1.);
+        if rune::is_headless() {
+            logo.wait().expect("内置图标解码失败");
+        }
+        self.logo = Some(logo);
+        self.cache = Some(cache);
         self.waker = Some(waker);
         if !rune::is_headless() {
             match preferences::Preferences::read() {
@@ -224,6 +232,7 @@ fn app() -> App<State> {
 }
 
 fn main() {
+    rune::set_app_icon(ui::LOGO).expect("无法设置 Ciel 图标");
     app().run();
 }
 

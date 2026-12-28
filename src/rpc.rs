@@ -272,7 +272,9 @@ impl State {
                 let existing = r["config"]["developer_instructions"]
                     .as_str()
                     .unwrap_or_default();
-                let mut params = json!({"cwd":c.project,"developerInstructions":crate::parts::instructions(existing)});
+                self.chats[id].generative = self.prefs.generative;
+                let c = &self.chats[id];
+                let mut params = json!({"cwd":c.project,"developerInstructions":crate::parts::instructions(existing,self.prefs.generative)});
                 let req = if let Some(thread) = &c.thread {
                     params["threadId"] = json!(thread);
                     params["excludeTurns"] = json!(true);

@@ -124,7 +124,7 @@ mod tests {
                     assert!(message["result"].is_object());
                     server.send(json!({"method":"initialized"})).unwrap();
                     server
-                        .request("thread/start", json!({"ephemeral": true,"developerInstructions":crate::parts::instructions("test")}))
+                        .request("thread/start", json!({"ephemeral": true,"developerInstructions":crate::parts::instructions("test", crate::preferences::Generative::Ciel)}))
                         .unwrap();
                     initialized = true;
                 }

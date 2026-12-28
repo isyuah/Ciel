@@ -162,15 +162,16 @@ fn render_message(page: Page, i: usize, s: &State, width: f32) -> El {
         )
         .diagram_hover(ui::accent(), true)
         .code_block_radius(12.0);
+    let native = s.prefs.generative == crate::preferences::Generative::Ciel;
     let item = markdown
         .code_frame(move |card, frame| {
-            if !user && frame.language == Some("ui") && !frame.open {
+            if native && !user && frame.language == Some("ui") && !frame.open {
                 crate::parts::render(frame.source, width, card)
             } else {
                 card
             }
         })
-        .code_frame_key((user, width.to_bits()))
+        .code_frame_key((user, native, width.to_bits()))
         .selectable(true)
         .wrap_anywhere(true)
         .on_link_tx(|s: &mut State, url, tx| {
@@ -206,7 +207,7 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
     match r {
         Row::Message(i) => memo(
             format!("message-{id}-{}-{i}", h.generation),
-            (h.items[i].revision, width.to_bits()),
+            (h.items[i].revision, width.to_bits(), s.prefs.generative),
             || render_message(Page::Chat(id), i, s, width),
         ),
         Row::End(_) => rune::el().h(1.).sticky_top(0.),
@@ -315,7 +316,7 @@ pub fn view(s: &State, width: f32) -> El {
             .grow(1.)
             .center()
             .gap(15.)
-            .child(ui::label("✦", 38., 540.).color(ui::accent()))
+            .child(ui::brand(s, 72.))
             .child(ui::label(title, 26., 580.));
         if c.failed && c.thread.is_some() {
             welcome = welcome.child(ui::button("重新加载").on_press(State::earlier));

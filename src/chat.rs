@@ -117,6 +117,7 @@ pub struct Chat {
     pub read: bool,
     pub cursor: Option<String>,
     pub resumed: bool,
+    pub generative: crate::preferences::Generative,
     pub draft: Draft,
     pub options: Options,
     pub usage: Value,
@@ -281,7 +282,7 @@ impl State {
         msg.steer &= c.turn.is_some();
         c.sending = Some(msg);
         c.failed = false;
-        if !c.resumed {
+        if !c.resumed || (c.generative != self.prefs.generative && c.turn.is_none()) {
             self.request(
                 Request::Project(id),
                 json!({"cwd":self.chats[id].project,"excludeOrigins":true}),

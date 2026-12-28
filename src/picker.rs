@@ -1,9 +1,10 @@
+use crate::chat::Options;
 use crate::{State, timeline, ui::*};
 use rune::{
     Align, Color, El, Key, KeyEvent, ScrollSpec, Side, TextEdit, Tx, col, el, icon, row,
     tok::motion,
 };
-use rune_kit::Slider;
+use rune_kit::headless::Slider;
 use rune_theme_opencode::{icons as ic, kit};
 use serde_json::{Value, json};
 
@@ -12,6 +13,7 @@ pub struct Picker {
     query: TextEdit,
     found: Vec<String>,
     cursor: usize,
+    defaults: Option<Options>,
 }
 fn effort_name(e: &str) -> &str {
     match e {
@@ -35,11 +37,25 @@ fn speed_name(tier: &str) -> &str {
         _ => tier,
     }
 }
+fn options(s: &State) -> &Options {
+    s.picker
+        .defaults
+        .as_ref()
+        .filter(|_| s.settings && s.menu == Some(Menu::Model))
+        .unwrap_or(&s.current().options)
+}
+fn model_name(s: &State) -> &str {
+    if s.settings {
+        return options(s)
+            .model
+            .as_deref()
+            .unwrap_or_else(|| s.config.default_model());
+    }
+    s.model_name()
+}
 fn effort(s: &State) -> &str {
-    let model = s.config.model(s.model_name());
-    let configured = s
-        .current()
-        .options
+    let model = s.config.model(model_name(s));
+    let configured = options(s)
         .effort
         .as_deref()
         .or_else(|| s.config.values["model_reasoning_effort"].as_str());
@@ -53,10 +69,8 @@ fn effort(s: &State) -> &str {
         .unwrap_or_default()
 }
 fn speed(s: &State) -> &str {
-    let model = s.config.model(s.model_name());
-    let value = s
-        .current()
-        .options
+    let model = s.config.model(model_name(s));
+    let value = options(s)
         .speed
         .as_deref()
         .or_else(|| s.config.values["service_tier"].as_str())
@@ -79,7 +93,7 @@ fn display<'a>(s: &'a State, id: &'a str) -> &'a str {
         .unwrap_or(id)
 }
 pub fn caption(s: &State) -> String {
-    let mut name = display(s, s.model_name()).to_owned();
+    let mut name = display(s, model_name(s)).to_owned();
     if name.is_empty() {
         name = "默认模型".into();
     }
@@ -97,6 +111,16 @@ pub fn caption(s: &State) -> String {
 }
 impl State {
     pub fn show_models(&mut self, tx: &mut Tx) {
+        self.picker.defaults = self.settings.then(|| Options {
+            model: Some(self.config.default_model().to_owned()),
+            effort: self.config.values["model_reasoning_effort"]
+                .as_str()
+                .map(str::to_owned),
+            speed: self.config.values["service_tier"]
+                .as_str()
+                .map(str::to_owned),
+            ..Default::default()
+        });
         self.picker.query = TextEdit::new("");
         self.menu = Some(Menu::Model);
         self.filter_models(tx);
@@ -121,19 +145,35 @@ impl State {
             .picker
             .found
             .iter()
-            .position(|name| name == self.model_name())
+            .position(|name| name == model_name(self))
             .unwrap_or(0);
+    }
+    fn model_options(&mut self) -> &mut Options {
+        self.picker
+            .defaults
+            .as_mut()
+            .unwrap_or(&mut self.chats[self.active].options)
+    }
+    fn save_defaults(&mut self) {
+        let defaults = self.picker.defaults.as_ref().unwrap();
+        self.write_settings(&[
+            ("model", json!(defaults.model)),
+            ("model_reasoning_effort", json!(defaults.effort)),
+            ("service_tier", json!(defaults.speed)),
+        ]);
     }
     fn pick(&mut self, index: usize) {
         self.picker.cursor = index;
         let id = &self.picker.found[index];
         let model = self.config.model(id);
-        if self.model_name() == id {
+        if model_name(self) == id {
             return;
         }
-        let options = &mut self.chats[self.active].options;
-        options.model = Some(id.clone());
-        options.effort = model["defaultReasoningEffort"].as_str().map(str::to_owned);
+        let effort = model["defaultReasoningEffort"].as_str().map(str::to_owned);
+        let name = id.clone();
+        let options = self.model_options();
+        options.model = Some(name);
+        options.effort = effort;
         options.speed = None;
     }
     fn model_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
@@ -147,8 +187,10 @@ impl State {
             Key::Up => self.picker.cursor = (i + n - 1) % n,
             Key::Enter => {
                 self.pick(i);
-                self.menu = None;
-                tx.focus("prompt", false);
+                if !self.settings {
+                    self.menu = None;
+                    tx.focus("prompt", false);
+                }
                 return true;
             }
             _ => return false,
@@ -180,7 +222,7 @@ fn choices(s: &State) -> El {
         |s: &State, i| format!("model-{}", s.picker.found[i]).into(),
         |s: &State, i| {
             let id = &s.picker.found[i];
-            let current = s.model_name() == id;
+            let current = model_name(s) == id;
             let mut line = row()
                 .w_full()
                 .h(36.)
@@ -192,7 +234,6 @@ fn choices(s: &State) -> El {
                 .hover_fill(Color::WHITE.alpha(0.12))
                 .press_scale(0.98)
                 .help(id.clone())
-                .child(icon(&ic::MODELS, 16.).color(if current { accent() } else { muted() }))
                 .child(
                     label(display(s, id), 14., 520.)
                         .shrink()
@@ -225,11 +266,79 @@ fn choices(s: &State) -> El {
         .scroll(ScrollSpec::default())
         .child(rows)
 }
+fn constellation(index: usize, count: usize, persistent: bool) -> El {
+    const WIDTH: f32 = 350.;
+    const KNOB: f32 = 42.;
+    let x = (WIDTH - KNOB) * index as f32 / (count - 1) as f32;
+    let mut sky = el().size(WIDTH, 34.).radius(17.).linear_gradient(
+        std::f32::consts::FRAC_PI_2,
+        [
+            (0., Color::srgba(0x372062ff)),
+            (0.52, Color::srgba(0x76419eff)),
+            (1., Color::srgba(0x644bb6ff)),
+        ],
+    );
+    let mut seed = 49u32;
+    let mut random = |span| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 8) % span
+    };
+    for i in 0..48 {
+        let size = if i % 6 == 0 { 3.2 } else { 1.8 };
+        let px = random(333u32);
+        let py = random(27u32);
+        let star = el()
+            .absolute(px as f32 + 6., py as f32 + 3.)
+            .size(size, size)
+            .radius(size / 2.)
+            .fill(Color::srgba(0xe8deffff))
+            .looping(
+                rune::LoopSpec::opacity(
+                    1.7 + (i % 7) as f64 * 0.34,
+                    (i % 9) as f64 * 0.13,
+                    0.12,
+                    0.92,
+                )
+                .fps(30.),
+            );
+        sky = sky.child(star);
+    }
+    let track = el()
+        .absolute(0., 4.)
+        .size(WIDTH, 34.)
+        .radius(17.)
+        .fill(Color::WHITE.alpha(0.085))
+        .border(1., Color::WHITE.alpha(0.09));
+    let fill = el()
+        .key("star-track")
+        .absolute(0., 4.)
+        .size(x + KNOB / 2., 34.)
+        .clip_x()
+        .frame_motion(motion::SNAPPY)
+        .child(sky);
+    let knob = el()
+        .key("star-knob")
+        .absolute(x, 0.)
+        .size(KNOB, KNOB)
+        .radius(21.)
+        .fill(Color::WHITE)
+        .center()
+        .frame_motion(motion::SNAPPY)
+        .child(
+            label(
+                if persistent { "∞" } else { "✦" },
+                if persistent { 24. } else { 19. },
+                590.,
+            )
+            .color(Color::srgba(0x5835aeff)),
+        );
+    el().size(WIDTH, KNOB).child(track).child(fill).child(knob)
+}
 fn slider(s: &State, levels: Vec<String>) -> El {
     let current = effort(s);
     let at = levels.iter().position(|name| name == current).unwrap_or(0);
     let mut block = col()
-        .key(format!("effort-{}", s.model_name()))
+        .key(format!("effort-{}", model_name(s)))
         .w_full()
         .gap(5.)
         .child(
@@ -252,7 +361,7 @@ fn slider(s: &State, levels: Vec<String>) -> El {
         );
     if levels.len() > 1 {
         let mut scale = row().w_full().justify_between();
-        let descriptors = &s.config.model(s.model_name())["supportedReasoningEfforts"];
+        let descriptors = &s.config.model(model_name(s))["supportedReasoningEfforts"];
         for (i, name) in levels.iter().enumerate() {
             let choice = name.clone();
             let detail = descriptors[i]["description"].as_str().unwrap_or(name);
@@ -261,9 +370,7 @@ fn slider(s: &State, levels: Vec<String>) -> El {
                     .color(if i == at { accent() } else { muted() })
                     .key(format!("effort-{name}"))
                     .help(detail.to_owned())
-                    .on_press(move |s: &mut State| {
-                        s.chats[s.active].options.effort = Some(choice.clone())
-                    }),
+                    .on_press(move |s: &mut State| s.model_options().effort = Some(choice.clone())),
             );
         }
         block = block
@@ -272,31 +379,37 @@ fn slider(s: &State, levels: Vec<String>) -> El {
                     .range(0.0..=(levels.len() - 1) as f32)
                     .step(1.)
                     .label("推理强度")
-                    .hide_label()
-                    .fill()
+                    .knob_size(42.)
+                    .keyboard_step(1.)
+                    .value_text(effort_name(current))
+                    .content(constellation(at, levels.len(), current == "persistent"))
                     .on_change(move |s: &mut State, v, _| {
-                        s.chats[s.active].options.effort = Some(levels[v.round() as usize].clone())
+                        s.model_options().effort = Some(levels[v.round() as usize].clone())
                     })
-                    .build(kit(true))
-                    .w_full(),
+                    .build(),
             )
             .child(scale);
     }
     appear(block)
 }
 pub fn view(s: &State) -> El {
-    let mut panel = popup("model", Side::Top, Align::End, 374.)
-        .padding(12.)
-        .gap(9.)
-        .child(
-            search(&s.picker.query, "model-query", "搜索模型")
-                .on_edit(|s: &mut State| &mut s.picker.query)
-                .on_input_change(State::filter_models)
-                .on_input_key(State::model_key),
-        )
-        .child(choices(s));
-    let model = s.config.model(s.model_name());
-    let levels = s.config.efforts(s.model_name());
+    let mut panel = popup(
+        if s.settings { "default-model" } else { "model" },
+        if s.settings { Side::Bottom } else { Side::Top },
+        Align::End,
+        374.,
+    )
+    .padding(12.)
+    .gap(9.)
+    .child(
+        search(&s.picker.query, "model-query", "搜索模型")
+            .on_edit(|s: &mut State| &mut s.picker.query)
+            .on_input_change(State::filter_models)
+            .on_input_key(State::model_key),
+    )
+    .child(choices(s));
+    let model = s.config.model(model_name(s));
+    let levels = s.config.efforts(model_name(s));
     if !levels.is_empty() {
         panel = panel
             .child(el().w_full().h(1.).fill(Color::WHITE.alpha(0.09)))
@@ -305,29 +418,49 @@ pub fn view(s: &State) -> El {
     if let Some(tiers) = model["serviceTiers"].as_array()
         && !tiers.is_empty()
     {
-        let mut line = row()
-            .w_full()
-            .center_y()
-            .gap(3.)
-            .child(label("速度", 13., 540.).grow(1.));
-        for tier in std::iter::once(&Value::Null).chain(tiers.iter()) {
-            let id = tier["id"].as_str().unwrap_or("default");
-            let choice = id.to_owned();
-            let mut b =
-                button(speed_name(id))
-                    .key(format!("speed-{id}"))
-                    .on_press(move |s: &mut State| {
-                        s.chats[s.active].options.speed = Some(choice.clone())
-                    });
-            if let Some(description) = tier["description"].as_str() {
-                b = b.help(description.to_owned());
-            }
-            if id == speed(s) {
-                b = b.fill(accent().alpha(0.21));
-            }
-            line = line.child(b);
+        let mut ids = vec!["default".to_owned()];
+        ids.extend(
+            tiers
+                .iter()
+                .filter_map(|t| t["id"].as_str().map(str::to_owned))
+                .filter(|v| v != "default"),
+        );
+        let names = ids.iter().map(|id| speed_name(id)).collect::<Vec<_>>();
+        let selected = ids.iter().position(|id| id == speed(s)).unwrap_or(0);
+        let mut control = segments("speed", &names, selected, 264.).label("速度");
+        for (i, id) in ids.iter().enumerate() {
+            control = control.segment_key(i, format!("speed-{id}"));
         }
-        panel = panel.child(line);
+        let control = control
+            .on_pick(move |s: &mut State, i, _| s.model_options().speed = Some(ids[i].clone()))
+            .build(kit(true));
+        panel = panel.child(
+            row()
+                .w_full()
+                .center_y()
+                .child(label("速度", 13., 540.).grow(1.))
+                .child(control),
+        );
+    }
+    if s.settings {
+        panel = panel.child(
+            row()
+                .w_full()
+                .justify_between()
+                .child(button("恢复默认").on_press(|s: &mut State| {
+                    s.write_settings(&[
+                        ("model", Value::Null),
+                        ("model_reasoning_effort", Value::Null),
+                        ("service_tier", Value::Null),
+                    ])
+                }))
+                .child(
+                    button("保存默认设置")
+                        .key("save-defaults")
+                        .fill(accent().alpha(0.17))
+                        .on_press(State::save_defaults),
+                ),
+        );
     }
     panel
 }

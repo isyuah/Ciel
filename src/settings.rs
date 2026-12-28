@@ -1,7 +1,7 @@
 use crate::{
     State,
     config::{Control, FIELDS, Setting, Tab},
-    preferences::Shortcut,
+    preferences::{Generative, Shortcut},
     sidebar,
     ui::*,
     wallpaper::{self, Appearance},
@@ -211,7 +211,46 @@ fn shared(s: &State, i: usize) -> El {
     let Setting(_, name, key, kind) = FIELDS[i];
     let anchor = format!("setting-{i}");
     let value = display(&s.config.values[key]);
-    let control = if matches!(kind, Control::Text | Control::Number) {
+    let control = if matches!(kind,Control::Choice(values) if values.len()<=3)
+        || matches!(kind, Control::Toggle)
+    {
+        let (names, ids): (&[&str], &[&str]) = match key {
+            "model_verbosity" => (&["简洁", "适中", "详细"], &["low", "medium", "high"]),
+            "model_auto_compact_token_limit_scope" => {
+                (&["全部", "正文"], &["total", "body_after_prefix"])
+            }
+            "sandbox_mode" => (
+                &["只读", "工作区", "完全访问"],
+                &["read-only", "workspace-write", "danger-full-access"],
+            ),
+            "approval_policy" => (
+                &["不受信任", "按需", "从不"],
+                &["untrusted", "on-request", "never"],
+            ),
+            "approvals_reviewer" => (&["用户", "自动"], &["user", "auto_review"]),
+            "personality" => (
+                &["默认", "友好", "务实"],
+                &["none", "friendly", "pragmatic"],
+            ),
+            _ => (&["关闭", "开启"], &["关闭", "开启"]),
+        };
+        let selected = ids.iter().position(|id| *id == value).unwrap_or(usize::MAX);
+        let group = segments(&anchor, names, selected, 222.)
+            .on_pick(move |s: &mut State, pick, _| {
+                let new = if matches!(kind, Control::Toggle) {
+                    json!(pick == 1)
+                } else {
+                    json!(ids[pick])
+                };
+                s.write_setting(i, new);
+            })
+            .build(kit(true));
+        row().center_y().gap(3.).child(group).child(
+            icon_button(&ic::RESET, "恢复默认")
+                .size(24., 26.)
+                .on_press(move |s: &mut State| s.write_setting(i, Value::Null)),
+        )
+    } else if matches!(kind, Control::Text | Control::Number) {
         editor(value, &anchor, Menu::EditSetting(i))
     } else {
         option(if value.is_empty() {
@@ -243,22 +282,22 @@ fn keyboard(s: &State, ctrl: bool) -> El {
     } else {
         s.prefs.enter
     };
-    let mut buttons = row().gap(3.);
-    for behavior in [Shortcut::Queue, Shortcut::Steer, Shortcut::Newline] {
-        let b = button(behavior.label()).on_press(move |s: &mut State| {
-            if ctrl {
-                s.prefs.ctrl_enter = behavior;
-            } else {
-                s.prefs.enter = behavior;
-            }
-            s.save_prefs();
-        });
-        buttons = buttons.child(if behavior == selected {
-            b.fill(Color::WHITE.alpha(0.18))
+    let values = [Shortcut::Queue, Shortcut::Steer, Shortcut::Newline];
+    let buttons = segments(
+        if ctrl { "ctrl-enter" } else { "enter" },
+        &values.map(Shortcut::label),
+        values.iter().position(|v| *v == selected).unwrap(),
+        216.,
+    )
+    .on_pick(move |s: &mut State, i, _| {
+        if ctrl {
+            s.prefs.ctrl_enter = values[i];
         } else {
-            b
-        });
-    }
+            s.prefs.enter = values[i];
+        }
+        s.save_prefs();
+    })
+    .build(kit(true));
     field(if ctrl { "Ctrl + Enter" } else { "Enter" }, buttons)
 }
 fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
@@ -388,6 +427,62 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
             }
         }
         _ => {
+            if tab == Tab::Agent && matches("生成式界面 Generative UI Ciel Codex Rune Parts 可视化")
+            {
+                let modes = [Generative::Off, Generative::Codex, Generative::Ciel];
+                let control = segments(
+                    "generative",
+                    &["关闭", "Codex", "Ciel"],
+                    modes.iter().position(|m| *m == s.prefs.generative).unwrap(),
+                    229.,
+                )
+                .segment_key(0, "gen-off")
+                .segment_key(1, "gen-codex")
+                .segment_key(2, "gen-ciel")
+                .on_pick(move |s: &mut State, i, _| {
+                    s.prefs.generative = modes[i];
+                    s.save_prefs();
+                })
+                .build(kit(true));
+                let description = match s.prefs.generative {
+                    Generative::Off => "使用 Markdown 与 Mermaid",
+                    Generative::Codex => "使用 Codex 桌面端可视化格式",
+                    Generative::Ciel => "在会话内渲染 Rune Parts",
+                };
+                rows.push(
+                    col()
+                        .w_full()
+                        .child(field("生成式界面", control))
+                        .child(label(description, 12., 450.).color(muted())),
+                );
+            }
+            if tab == Tab::Models
+                && matches(
+                    "默认模型 model 推理强度 model_reasoning_effort 速度 service_tier Fast 持久 Persistent",
+                )
+            {
+                let value = [
+                    s.config.default_model(),
+                    s.config.values["model_reasoning_effort"]
+                        .as_str()
+                        .unwrap_or_default(),
+                    s.config.values["service_tier"].as_str().unwrap_or_default(),
+                ]
+                .into_iter()
+                .filter(|v| !v.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
+                rows.push(field(
+                    "默认模型与推理",
+                    option(if value.is_empty() {
+                        "选择模型".into()
+                    } else {
+                        value
+                    })
+                    .key("default-model")
+                    .on_press(State::show_models),
+                ));
+            }
             if tab == Tab::Models && matches("供应商 model_provider Magpie") {
                 rows.push(field(
                     "供应商 · 由 Magpie 管理",
@@ -400,7 +495,10 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
                 ));
             }
             for (i, Setting(category, name, key, _)) in FIELDS.iter().enumerate() {
-                if *category == tab && (matches(name) || matches(key)) {
+                if !matches!(*key, "model" | "model_reasoning_effort" | "service_tier")
+                    && *category == tab
+                    && (matches(name) || matches(key))
+                {
                     rows.push(shared(s, i));
                 }
             }

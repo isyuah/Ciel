@@ -27,6 +27,28 @@ pub enum Menu {
     Tab,
 }
 pub const TITLEBAR_HEIGHT: f32 = 39.0;
+pub const LOGO: &[u8] = include_bytes!("../assets/ciel.png");
+
+pub fn brand(s: &State, size: f32) -> El {
+    el().size(size, size)
+        .pixels_fit(s.logo.as_ref().unwrap().pixels(), rune::SurfaceFit::Fit)
+}
+
+pub fn segments(
+    key: &str,
+    names: &[&str],
+    active: usize,
+    width: f32,
+) -> rune_kit::SegmentedControl {
+    let mut control =
+        rune_kit::SegmentedControl::new(names, (active < names.len()).then_some(active))
+            .key(key)
+            .width(Some(width));
+    for i in 0..names.len() {
+        control = control.segment_active_tint(i, Color::srgba(0x495572ff), Color::WHITE);
+    }
+    control
+}
 
 pub fn navy(alpha: f32) -> Color {
     Color::srgba(0x071429ff).alpha(alpha)
@@ -132,13 +154,14 @@ pub fn popup(key: &str, side: Side, align: Align, width: f32) -> El {
         .hit()
 }
 pub fn search(input: &TextEdit, key: &str, placeholder: &str) -> El {
-    text_input(input, TextStyle::new(14., 480.))
+    text_input(input, TextStyle::new(14., 480.).lh(20.))
         .key(key.to_owned())
         .placeholder(placeholder.to_owned(), muted())
         .single_line()
         .color(Color::WHITE)
         .w_full()
         .h(36.)
+        .py(8.)
         .px(10.)
         .radius(10.)
         .fill(Color::BLACK.alpha(0.22))

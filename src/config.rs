@@ -147,14 +147,19 @@ impl Config {
             self.values[*key] = key.split('.').fold(config, |v, k| &v[k]).clone();
         }
     }
-    pub fn batch(&self, field: &Setting, value: Value) -> Result<Value, String> {
+    fn batch(&self, values: &[(&str, Value)]) -> Result<Value, String> {
         let version = self
             .version
             .as_ref()
             .ok_or("尚未读取用户配置版本，请刷新配置。")?;
-        Ok(
-            json!({"expectedVersion":version,"reloadUserConfig":true,"edits":[{"keyPath":field.2,"value":value,"mergeStrategy":"replace"}]}),
-        )
+        let edits = values
+            .iter()
+            .map(|(key, value)| {
+                assert!(FIELDS.iter().any(|f| f.2 == *key));
+                json!({"keyPath":key,"value":value,"mergeStrategy":"replace"})
+            })
+            .collect::<Vec<_>>();
+        Ok(json!({"expectedVersion":version,"reloadUserConfig":true,"edits":edits}))
     }
     pub fn default_model(&self) -> &str {
         self.values["model"]
@@ -200,14 +205,17 @@ impl Config {
 }
 impl State {
     pub fn write_setting(&mut self, index: usize, value: Value) {
-        self.menu = None;
+        self.write_settings(&[(FIELDS[index].2, value)]);
+    }
+    pub fn write_settings(&mut self, values: &[(&str, Value)]) {
         if self.config.writing {
             self.error = Some("上一次配置正在保存，请稍后重试。".into());
             return;
         }
-        match self.config.batch(&FIELDS[index], value) {
+        match self.config.batch(values) {
             Err(e) => self.error = Some(e),
             Ok(params) => {
+                self.menu = None;
                 self.config.writing = true;
                 self.request(Request::Write, params);
             }
@@ -227,7 +235,7 @@ mod tests {
         assert_eq!(cfg.values["model_provider"], "external");
         assert!(cfg.values.get("model_providers").is_none());
         for field in FIELDS {
-            let request = cfg.batch(field, Value::Null).unwrap();
+            let request = cfg.batch(&[(field.2, Value::Null)]).unwrap();
             assert_eq!(request["expectedVersion"], "abc");
             assert!(!request.to_string().contains("provider"));
         }

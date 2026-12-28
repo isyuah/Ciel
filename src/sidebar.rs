@@ -292,7 +292,7 @@ pub fn view(s: &State) -> El {
                 .h(39.)
                 .center_y()
                 .pl(7.)
-                .child(label("✦", 21., 580.).color(accent()))
+                .child(brand(s, 29.))
                 .child(label(" Ciel", 21., 680.).grow(1.))
                 .child(
                     icon_button(&ic::NOTIFICATIONS, "活动")

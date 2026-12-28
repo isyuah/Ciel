@@ -19,9 +19,17 @@ impl Shortcut {
         }
     }
 }
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default, Debug, Hash)]
+pub enum Generative {
+    Off,
+    Codex,
+    #[default]
+    Ciel,
+}
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    pub generative: Generative,
     pub nickname: String,
     pub avatar: String,
     pub fonts: [String; 4],
@@ -36,6 +44,7 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            generative: Generative::Ciel,
             nickname: String::new(),
             avatar: String::new(),
             fonts: Default::default(),

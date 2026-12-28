@@ -292,14 +292,36 @@ fn pending(s: &State) -> El {
         let mut line = row()
             .w_full()
             .center_y()
-            .gap(7.)
-            .child(label(if msg.steer { "插队" } else { "排队" }, 12., 550.).color(accent()))
+            .gap(8.)
+            .pl(10.)
+            .pr(3.)
+            .radius(10.)
+            .fill(Color::WHITE.alpha(0.055))
+            .hover_fill(Color::WHITE.alpha(0.09))
+            .motion(rune::tok::motion::SNAPPY)
+            .child(
+                icon(
+                    if msg.steer {
+                        &ic::OUTLINE_STEER
+                    } else {
+                        &ic::BULLET_LIST
+                    },
+                    15.,
+                )
+                .color(if msg.steer { accent() } else { muted() })
+                .help(if msg.steer { "插队" } else { "排队" }),
+            )
             .child(
                 label(msg.draft.summary(), 13., 470.)
                     .grow(1.)
                     .shrink()
                     .truncate(),
             );
+        if !msg.draft.files.is_empty() {
+            line = line.child(
+                label(format!("{} 个附件", msg.draft.files.len()), 12., 500.).color(muted()),
+            );
+        }
         if c.paused {
             line = line.child(button("继续").on_press(|s: &mut State| {
                 s.chats[s.active].paused = false;

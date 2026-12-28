@@ -1,4 +1,4 @@
-use crate::ui;
+use crate::{preferences::Generative, ui};
 use rune::{Color, El, col};
 use rune_parts::{
     BudgetProfile, check_outline, parse_outline,
@@ -7,7 +7,20 @@ use rune_parts::{
 
 const SKILL: &str = include_str!("../skills/rune-ui/SKILL.md");
 
-pub fn instructions(existing: &str) -> String {
+pub fn instructions(existing: &str, mode: Generative) -> String {
+    match mode {
+        Generative::Off => {
+            return format!(
+                "{existing}\n\nUse ordinary Markdown and Mermaid for inline explanations. Disable generative UI, ui outlines, and inline visualize artifacts for this chat."
+            );
+        }
+        Generative::Codex => {
+            return format!(
+                "{existing}\n\nFor inline interactive visualizations, follow the Codex desktop visualize skill and its native HTML artifact format when available. Use Markdown when the skill is unavailable."
+            );
+        }
+        Generative::Ciel => (),
+    }
     let body = SKILL
         .lines()
         .skip(1)
@@ -51,7 +64,7 @@ pub fn render(source: &str, width: f32, fallback: El) -> El {
 }
 #[test]
 fn skill_examples_match_the_bundled_renderer() {
-    let prompt = instructions("original");
+    let prompt = instructions("original", Generative::Ciel);
     assert!(prompt.starts_with("original"));
     assert!(rune_parts::check(&prompt, &BudgetProfile::CHAT).is_empty());
     assert!(
