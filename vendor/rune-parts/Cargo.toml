@@ -1,0 +1,15 @@
+# OpenCode packages/desktop/crates/rune-parts @ 7fafc0befcd85966bf280547ee321973e98f679a
+# Standalone manifest using Ciel's Rune revision.
+[package]
+name = "rune-parts"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[features]
+default = []
+view = ["dep:rune"]
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "05f5d0096ca6b058b94b164b87069bf0aa81d864", version = "0.0.1", default-features = false, optional = true }
