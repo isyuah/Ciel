@@ -572,6 +572,23 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
             if matches("ctrl + enter 发送 换行 排队 插队") {
                 rows.push(keyboard(s, true));
             }
+            if matches("自动跟随展开最新活跃步骤 工作流 子代理") {
+                rows.push(field(
+                    "自动跟随展开最新活跃步骤",
+                    option(if s.prefs.follow_latest {
+                        "开启"
+                    } else {
+                        "关闭"
+                    })
+                    .on_press(|s: &mut State| {
+                        s.prefs.follow_latest = !s.prefs.follow_latest;
+                        for c in &mut s.chats {
+                            c.history.set_follow(s.prefs.follow_latest);
+                        }
+                        s.save_prefs();
+                    }),
+                ));
+            }
             if matches("上下文占用 压缩阈值") {
                 rows.push(field(
                     "上下文用量基准",

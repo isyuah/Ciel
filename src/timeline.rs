@@ -206,7 +206,7 @@ pub fn notify(s: &mut State, method: &str, p: &Value) {
         return;
     };
     let history = &mut s.chats[id].history;
-    history.event(method, p, s.prefs.auto_expand);
+    history.event(method, p, s.prefs.follow_latest);
     if method == "item/completed"
         && let Some(thread) = p["item"]["agentThreadId"].as_str()
     {
@@ -1017,12 +1017,7 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
                             tx.scroll_key_to(anchor, offset.max(inset));
                         }
                     });
-                    if group {
-                        h.items[i].group_open = !open;
-                    } else {
-                        h.items[i].expanded = !open;
-                    }
-                    h.layout();
+                    h.toggle_work(i, group);
                 });
             if !group || open {
                 bar = bar.sticky_top(0.);
@@ -1194,31 +1189,6 @@ fn navigation(s: &State) -> El {
         .center_y();
     if s.stress {
         return controls;
-    }
-    let h = &s.current().history;
-    if h.workflow_count > 0 {
-        let open = h.open_count < h.workflow_count;
-        let (icon, caption) = if open {
-            (&ic::CHEVRON_DOWN, "展开全部工作流")
-        } else {
-            (&ic::COLLAPSE, "收起全部工作流")
-        };
-        controls = controls.child(
-            ui::icon_button(icon, caption)
-                .fill(Color::srgba(0x25252bb0))
-                .radius(16.)
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    let h = &mut s.chats[s.active].history;
-                    for m in &mut h.items {
-                        if matches!(m.kind, Kind::Work(_)) {
-                            m.group_open = open;
-                            m.expanded = open;
-                        }
-                    }
-                    h.layout();
-                    tx.stop_scroll("timeline");
-                }),
-        );
     }
     if s.timeline.distance > 160. {
         controls = controls.child(ui::appear(

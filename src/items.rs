@@ -72,8 +72,7 @@ pub struct History {
     pub prompts: Vec<usize>,
     pub generation: u64,
     pub layout_version: u64,
-    pub workflow_count: usize,
-    pub open_count: usize,
+    followed: Option<String>,
     last_group_row: usize,
     pub agent_events: HashMap<String, Vec<(usize, usize)>>,
 }
@@ -155,6 +154,8 @@ pub struct Item {
     pub revision: u64,
     pub expanded: bool,
     pub group_open: bool,
+    manual_group: bool,
+    manual_step: bool,
     pub long_prompt: bool,
 }
 enum Progress {
@@ -618,6 +619,8 @@ impl Item {
             revision: 0,
             expanded: false,
             group_open: false,
+            manual_group: false,
+            manual_step: false,
             long_prompt: false,
         }
     }
@@ -920,6 +923,8 @@ impl History {
             item.revision = old.revision + 1;
             item.expanded = old.expanded;
             item.group_open = old.group_open;
+            item.manual_group = old.manual_group;
+            item.manual_step = old.manual_step;
             item.long_prompt = old.long_prompt;
             if item.body.is_empty() {
                 item.body = std::mem::take(&mut old.body);
@@ -982,6 +987,7 @@ impl History {
             self.index.insert(item.key.clone(), self.items.len());
             let i = self.items.len();
             self.items.push(item);
+            self.index_item(i);
             self.append_row(i);
             self.layout_version += 1;
         }
@@ -1046,6 +1052,14 @@ impl History {
         }
     }
     pub fn finish_turn(&mut self, turn: &str) {
+        if self
+            .followed
+            .as_ref()
+            .and_then(|key| self.index.get(key))
+            .is_some_and(|&i| self.items[i].turn() == turn)
+        {
+            self.follow(None);
+        }
         for item in self
             .items
             .iter_mut()
@@ -1089,7 +1103,14 @@ impl History {
                     .filter(|x| !x.is_empty())
                     .collect::<Vec<_>>()
                     .join("\n");
+                let key = item.key.clone();
                 self.snapshot(item);
+                if auto_expand && method == "hook/started" {
+                    let i = self.index[&key];
+                    if matches!(self.items[i].kind, Kind::Work(_)) {
+                        self.follow(Some(i));
+                    }
+                }
             }
             "item/started" | "item/completed" => {
                 let Some(id) = p["item"]["id"].as_str() else {
@@ -1107,7 +1128,7 @@ impl History {
                     && method == "item/started"
                     && matches!(self.items[i].kind, Kind::Work(_))
                 {
-                    self.expand(i);
+                    self.follow(Some(i));
                 }
             }
             "item/commandExecution/terminalInteraction" | "item/reasoning/textDelta" => {
@@ -1186,11 +1207,76 @@ impl History {
         }
         start
     }
+    pub fn set_follow(&mut self, enabled: bool) {
+        let target = if enabled {
+            self.items
+                .iter()
+                .rposition(|m| m.live() && matches!(m.kind, Kind::Work(_)))
+        } else {
+            None
+        };
+        self.follow(target);
+    }
+    fn follow(&mut self, target: Option<usize>) {
+        let previous = self
+            .followed
+            .take()
+            .and_then(|key| self.index.get(&key).copied());
+        let mut start = self.items.len();
+        for (index, open) in [(previous, false), (target, true)] {
+            let Some(i) = index else {
+                continue;
+            };
+            if !matches!(self.items[i].kind, Kind::Work(_)) {
+                continue;
+            }
+            let first = self.group_start(i);
+            if !self.items[first].manual_group {
+                self.items[first].group_open = open;
+            }
+            if !self.items[i].manual_step {
+                self.items[i].expanded = open;
+            }
+            start = start.min(first);
+        }
+        self.followed = target.map(|i| self.items[i].key.clone());
+        if start < self.items.len() {
+            self.rebuild_from(start);
+        }
+    }
+    pub fn toggle_work(&mut self, i: usize, group: bool) {
+        let item = &mut self.items[i];
+        if group {
+            item.manual_group = true;
+            item.group_open = !item.group_open;
+        } else {
+            item.manual_step = true;
+            item.expanded = !item.expanded;
+        }
+        self.rebuild_from(self.group_start(i));
+    }
     pub fn expand(&mut self, i: usize) {
         let first = self.group_start(i);
+        self.items[first].manual_group = true;
         self.items[first].group_open = true;
+        self.items[i].manual_step = true;
         self.items[i].expanded = true;
-        self.layout();
+        self.rebuild_from(first);
+    }
+    // Folding only changes presentation. Keep prompt and agent indexes intact.
+    fn rebuild_from(&mut self, first: usize) {
+        let row = self
+            .rows
+            .iter()
+            .rposition(|r| matches!(r,Row::Group(start,_) if *start==first))
+            .unwrap();
+        self.rows.truncate(row);
+        self.headers
+            .truncate(self.headers.partition_point(|&(i, _)| i < row));
+        for i in first..self.items.len() {
+            self.append_row(i);
+        }
+        self.layout_version += 1;
     }
     pub fn layout(&mut self) {
         self.layout_version += 1;
@@ -1198,11 +1284,16 @@ impl History {
         self.headers.clear();
         self.prompts.clear();
         self.agent_events.clear();
-        self.workflow_count = 0;
-        self.open_count = 0;
         for i in 0..self.items.len() {
+            self.index_item(i);
             self.append_row(i);
         }
+    }
+    fn index_item(&mut self, i: usize) {
+        if self.items[i].kind == Kind::User {
+            self.prompts.push(i);
+        }
+        self.index_agents(i);
     }
     fn index_agents(&mut self, i: usize) {
         if let Detail::Agents { targets, .. } = &self.items[i].detail {
@@ -1227,22 +1318,15 @@ impl History {
             return;
         }
         if !matches!(item.kind, Kind::Work(_)) {
-            if item.kind == Kind::User {
-                self.prompts.push(i);
-            }
             self.rows.push(Row::Message(i));
             return;
         }
-        self.index_agents(i);
-        let item = &self.items[i];
         let joins = self.joins_group(i);
         if item.kind == Kind::Work(Activity::Agent) {
             if !joins {
-                self.workflow_count += 1;
                 self.last_group_row = self.rows.len();
                 self.rows.push(Row::Group(i, i + 1));
                 if item.group_open {
-                    self.open_count += 1;
                     self.headers.push((self.last_group_row, 0));
                     self.headers.push((self.rows.len(), 1));
                     self.rows.push(Row::Agents(i, i + 1));
@@ -1258,7 +1342,6 @@ impl History {
             }
             return;
         }
-        self.workflow_count += 1;
         // Keep the header index so appending an expanded step only replaces the end marker.
         let start = match self.rows.last_mut() {
             Some(Row::Group(_, end)) if joins => {
@@ -1287,7 +1370,6 @@ impl History {
         self.headers.push((self.rows.len(), 1));
         self.rows.push(Row::Detail(i));
         if item.expanded {
-            self.open_count += 1;
             self.headers.push((self.rows.len(), 2));
             self.rows.push(Row::Output(i));
         }
@@ -1392,4 +1474,36 @@ fn embedded_image_replaces_its_manifest_entry() {
         item.user_parts.as_slice(),
         [UserPart::ImageData(_)]
     ));
+}
+#[test]
+fn follow_tracks_new_work_without_overwriting_manual_choices() {
+    use serde_json::json;
+    let mut h = History::default();
+    let start = |h: &mut History, id: &str, kind: &str| {
+        let item = json!({"id":id,"type":kind});
+        h.snapshot(Item::parse("t", &item, true).unwrap());
+        h.event("item/started", &json!({"turnId":"t","item":item}), true);
+    };
+    start(&mut h, "a", "commandExecution");
+    assert!(h.items[0].expanded && h.items[0].group_open);
+    start(&mut h, "b", "commandExecution");
+    assert!(!h.items[0].expanded && h.items[1].expanded);
+    h.toggle_work(0, false);
+    h.toggle_work(0, true);
+    start(&mut h, "c", "commandExecution");
+    assert!(h.items[0].expanded && !h.items[0].group_open && !h.items[1].expanded);
+    start(&mut h, "d", "agentMessage");
+    start(&mut h, "e", "commandExecution");
+    assert!(h.items[4].group_open && h.items[4].expanded);
+    h.toggle_work(4, false);
+    h.toggle_work(4, false);
+    h.toggle_work(4, true);
+    h.toggle_work(4, true);
+    h.finish_turn("t");
+    assert!(h.items[4].group_open && h.items[4].expanded);
+    let rows = h.rows.clone();
+    let headers = h.headers.clone();
+    h.layout();
+    assert_eq!(h.rows, rows);
+    assert_eq!(h.headers, headers);
 }
