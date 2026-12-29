@@ -1,11 +1,23 @@
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::sync::Arc;
+use std::{collections::HashMap, path::PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind {
     User,
     Reply,
     Work(Activity),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum UserPart {
+    Image(PathBuf),
+    ImageData(Arc<[u8]>),
+    ImageUrl(String),
+    Audio(String),
+    File(String),
+    Skill(String),
 }
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Activity {
@@ -63,6 +75,7 @@ pub struct Item {
     pub kind: Kind,
     pub title: String,
     pub body: String,
+    pub user_parts: Vec<UserPart>,
     live: Option<Progress>,
     pub revision: u64,
     pub expanded: bool,
@@ -102,19 +115,162 @@ fn strings(value: &Value) -> String {
         .collect::<Vec<_>>()
         .join("\n\n")
 }
-fn user_text(v: &Value) -> String {
-    v["content"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|p| match p["type"].as_str().unwrap_or_default() {
-            "text" => p["text"].as_str().unwrap_or_default().to_owned(),
-            "image" | "localImage" => "[图片]".into(),
-            "localAudio" | "audio" => "[音频]".into(),
-            _ => format!("@{}", p["name"].as_str().unwrap_or("文件")),
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+fn request_line_start(text: &str) -> Option<usize> {
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        if line.trim() == "## My request:" {
+            return Some(offset);
+        }
+        offset += line.len();
+    }
+    None
+}
+
+fn clean_user_text(text: &str) -> String {
+    let text = text.replace("\r\n", "\n");
+    let text = text.trim_start();
+    let manifest = text.lines().next().is_some_and(|line| {
+        matches!(
+            line.trim(),
+            "# Files mentioned by the user:" | "# Files pasted by the user:"
+        )
+    });
+    if manifest && let Some(start) = request_line_start(text) {
+        let request = text[start..]
+            .split_once('\n')
+            .map_or("", |(_, request)| request);
+        return request.trim_start().to_owned();
+    }
+    text.to_owned()
+}
+
+fn is_image_path(path: &str) -> bool {
+    matches!(
+        path.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()),
+        Some(ext) if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "avif" | "svg" | "ico")
+    )
+}
+
+fn manifest_parts(text: &str) -> Vec<UserPart> {
+    let text = text.replace("\r\n", "\n");
+    let text = text.trim_start();
+    let manifest = text.lines().next().is_some_and(|line| {
+        matches!(
+            line.trim(),
+            "# Files mentioned by the user:" | "# Files pasted by the user:"
+        )
+    });
+    if !manifest {
+        return vec![];
+    }
+    let manifest = request_line_start(text).map_or(text, |start| &text[..start]);
+    let mut parts = Vec::new();
+    let mut pending_name = None;
+    for line in manifest.lines().map(str::trim) {
+        if let Some(entry) = line.strip_prefix("## ") {
+            let entry = entry.trim_end_matches(':').trim();
+            let path_start = entry.find("C:/").or_else(|| entry.find("C:\\"));
+            let name =
+                path_start.map_or(entry, |start| entry[..start].trim_end_matches(':').trim());
+            if let Some(start) = path_start {
+                let path = &entry[start..];
+                if is_image_path(path) || is_image_path(name) {
+                    parts.push(UserPart::Image(path.into()));
+                } else {
+                    parts.push(UserPart::File(name.to_owned()));
+                }
+                pending_name = None;
+            } else {
+                pending_name = Some(name.to_owned());
+            }
+            continue;
+        }
+        let Some(name) = pending_name.take() else {
+            continue;
+        };
+        if line.starts_with("C:/") || line.starts_with("C:\\") {
+            if is_image_path(line) || is_image_path(&name) {
+                parts.push(UserPart::Image(line.into()));
+            } else {
+                parts.push(UserPart::File(name));
+            }
+        } else {
+            pending_name = Some(name);
+        }
+    }
+    parts
+}
+
+fn user_content(v: &Value) -> (String, Vec<UserPart>) {
+    let mut text = vec![];
+    let mut parts = vec![];
+    for part in v["content"].as_array().into_iter().flatten() {
+        match part["type"].as_str().unwrap_or_default() {
+            "text" => text.push(part["text"].as_str().unwrap_or_default()),
+            "localImage" => {
+                if let Some(path) = part["path"].as_str() {
+                    parts.push(UserPart::Image(path.into()));
+                }
+            }
+            "image" => {
+                if let Some(url) = part["url"]
+                    .as_str()
+                    .or_else(|| part["image_url"].as_str())
+                    .or_else(|| part["image_url"]["url"].as_str())
+                {
+                    if let Some(encoded) = url.strip_prefix("data:image/").and_then(|value| {
+                        value
+                            .split_once(",")
+                            .filter(|(meta, _)| meta.ends_with(";base64"))
+                            .map(|(_, data)| data)
+                    }) && let Ok(bytes) = STANDARD.decode(encoded)
+                    {
+                        parts.push(UserPart::ImageData(bytes.into()));
+                    } else {
+                        parts.push(UserPart::ImageUrl(url.to_owned()));
+                    }
+                } else if let Some(id) = part["fileId"].as_str() {
+                    parts.push(UserPart::File(id.to_owned()));
+                }
+            }
+            "localAudio" => {
+                if let Some(path) = part["path"].as_str() {
+                    parts.push(UserPart::Audio(path.to_owned()));
+                }
+            }
+            "audio" => {
+                let label = part["url"]
+                    .as_str()
+                    .or_else(|| part["audio_url"].as_str())
+                    .or_else(|| part["audio_url"]["url"].as_str())
+                    .or_else(|| part["fileId"].as_str())
+                    .unwrap_or("音频附件");
+                parts.push(UserPart::Audio(label.to_owned()));
+            }
+            "mention" => parts.push(UserPart::File(
+                part["name"]
+                    .as_str()
+                    .or_else(|| part["path"].as_str())
+                    .unwrap_or("项目文件")
+                    .to_owned(),
+            )),
+            "skill" => parts.push(UserPart::Skill(
+                part["name"]
+                    .as_str()
+                    .or_else(|| part["path"].as_str())
+                    .unwrap_or("Skill")
+                    .to_owned(),
+            )),
+            _ => (),
+        }
+    }
+    let raw_text = text.join("\n");
+    for part in manifest_parts(&raw_text) {
+        if !parts.contains(&part) {
+            parts.push(part);
+        }
+    }
+    (clean_user_text(&raw_text), parts)
 }
 impl Item {
     pub fn live(&self) -> bool {
@@ -155,18 +311,23 @@ impl Item {
     pub fn parse(turn: &str, v: &Value, live: bool) -> Option<Self> {
         let key = format!("{turn}/{}", v["id"].as_str()?);
         let get = |k: &str| v[k].as_str().unwrap_or_default();
-        let (kind, title, body) = match get("type") {
-            "userMessage" => (Kind::User, String::new(), user_text(v)),
-            "agentMessage" | "plan" => (Kind::Reply, String::new(), get("text").into()),
+        let (kind, title, body, user_parts) = match get("type") {
+            "userMessage" => {
+                let (body, parts) = user_content(v);
+                (Kind::User, String::new(), body, parts)
+            }
+            "agentMessage" | "plan" => (Kind::Reply, String::new(), get("text").into(), vec![]),
             "reasoning" => (
                 Kind::Work(Activity::Think),
                 "思考摘要".into(),
                 strings(&v["summary"]),
+                vec![],
             ),
             "commandExecution" => (
                 Kind::Work(Activity::command(v)),
                 format!("运行  {}", get("command")),
                 get("aggregatedOutput").into(),
+                vec![],
             ),
             "fileChange" => (
                 Kind::Work(Activity::Edit),
@@ -184,6 +345,7 @@ impl Item {
                     })
                     .collect::<Vec<_>>()
                     .join("\n"),
+                vec![],
             ),
             "mcpToolCall" | "dynamicToolCall" => (
                 Kind::Work(Activity::tool(get("tool"))),
@@ -197,26 +359,31 @@ impl Item {
                         &v["error"]
                     }
                 ),
+                vec![],
             ),
             "webSearch" => (
                 Kind::Work(Activity::Search),
                 "搜索网页".into(),
                 get("query").into(),
+                vec![],
             ),
             "collabAgentToolCall" => (
                 Kind::Work(Activity::Agent),
                 format!("协作  {}", get("tool")),
                 get("prompt").into(),
+                vec![],
             ),
             "contextCompaction" => (
                 Kind::Work(Activity::Compact),
                 "压缩上下文".into(),
                 get("status").into(),
+                vec![],
             ),
             "imageView" | "imageGeneration" => (
                 Kind::Work(Activity::Image),
                 "图片".into(),
                 get("path").into(),
+                vec![],
             ),
             _ => return None,
         };
@@ -225,6 +392,7 @@ impl Item {
             kind,
             title,
             body,
+            user_parts,
             live: live.then_some(Progress::Started),
             revision: 0,
             expanded: false,
@@ -254,6 +422,9 @@ impl History {
             item.group_open = old.group_open;
             if item.body.is_empty() {
                 item.body = std::mem::take(&mut old.body);
+            }
+            if item.user_parts.is_empty() {
+                item.user_parts = std::mem::take(&mut old.user_parts);
             }
             *old = item;
         } else {
@@ -389,4 +560,58 @@ fn nested_headers_stop_before_the_answer() {
         .unwrap(),
     );
     assert_eq!(h.items[3].body, "hello!");
+}
+
+#[test]
+fn user_message_keeps_markdown_and_separates_manifest_attachments() {
+    use serde_json::json;
+
+    let item = Item::parse(
+        "turn",
+        &json!({
+            "id": "user",
+            "type": "userMessage",
+            "content": [{"type": "text", "text": "\r\n# Files mentioned by the user:\r\n\r\n## first.png: C:/Temp/first.png\r\nImage attachment: true\r\n\r\n## second.png:\r\nC:/Temp/second.png\r\nImage attachment: true\r\n\r\n## My request:\r\n### 保留这个标题\r\n正文"}]
+        }),
+        false,
+    )
+    .unwrap();
+
+    assert_eq!(item.body, "### 保留这个标题\n正文");
+    assert_eq!(
+        item.user_parts,
+        vec![
+            UserPart::Image("C:/Temp/first.png".into()),
+            UserPart::Image("C:/Temp/second.png".into()),
+        ]
+    );
+}
+
+#[test]
+fn user_message_accepts_structured_image_and_audio_urls() {
+    use serde_json::json;
+
+    let item = Item::parse(
+        "turn",
+        &json!({
+            "id": "user",
+            "type": "userMessage",
+            "content": [
+                {"type": "text", "text": "普通 Markdown"},
+                {"type": "image", "image_url": {"url": "data:image/png;base64,aGVsbG8="}},
+                {"type": "audio", "audio_url": {"url": "C:/Temp/voice.wav"}}
+            ]
+        }),
+        false,
+    )
+    .unwrap();
+
+    assert_eq!(item.body, "普通 Markdown");
+    assert!(
+        matches!(item.user_parts[0], UserPart::ImageData(ref bytes) if bytes.as_ref() == b"hello")
+    );
+    assert_eq!(
+        item.user_parts[1],
+        UserPart::Audio("C:/Temp/voice.wav".into())
+    );
 }

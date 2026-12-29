@@ -1,12 +1,13 @@
 use std::{borrow::Cow, time::Duration};
 
-use rune::{Color, El, GrowthSpec, ScrollSpec, TextStyle, Tx, col, memo, row, text};
+use rune::{Color, El, GrowthSpec, ScrollSpec, TextStyle, Tx, col, el, memo, row, text};
 use rune_kit::{Markdown, MarkdownStyle, markdown::StreamSourceKey};
 use rune_theme_opencode::{icons as ic, kit};
 
 use crate::{
     State,
-    items::{Activity, Item, Kind, Row},
+    attachments::{Attachment, Viewer},
+    items::{Activity, Item, Kind, Row, UserPart},
     ui,
 };
 
@@ -122,6 +123,10 @@ impl Replay {
 
 fn render_message(page: Page, i: usize, s: &State, width: f32) -> El {
     let (user, body) = page.message(s, i);
+    let user_parts: &[UserPart] = match page {
+        Page::Chat(id) => s.chats[id].history.items[i].user_parts.as_slice(),
+        Page::Stress => &[],
+    };
     // Only deltas append to a stream. A completed item is an authoritative snapshot
     // and can replace earlier bytes, so it takes the normal Markdown path.
     let markdown = match page {
@@ -149,10 +154,10 @@ fn render_message(page: Page, i: usize, s: &State, width: f32) -> El {
         .text(Color::WHITE)
         .muted(ui::muted())
         .inline_code_bg(Color::WHITE.alpha(0.14))
-        .code_block(Color::BLACK.alpha(0.21), Color::WHITE.alpha(0.06))
+        .code_block(Color::BLACK.alpha(0.21), Color::TRANSPARENT)
         .diagram_surface(
             Color::srgba(0x48484869),
-            Color::WHITE.alpha(0.16),
+            Color::TRANSPARENT,
             Color::WHITE.alpha(0.14),
         )
         .diagram(
@@ -167,23 +172,34 @@ fn render_message(page: Page, i: usize, s: &State, width: f32) -> El {
         Page::Stress => markdown,
         Page::Chat(_) => crate::links::wire(markdown, s, i),
     };
-    let item = crate::blocks::wire(markdown, native && !user, width)
-        .selectable(true)
-        .wrap_anywhere(true)
-        .render_str(&style, &body);
     if user {
-        let bubble = row().w_full().justify_end().child(
-            col()
-                .max_w(550.0)
-                .shrink()
-                .radius(18.0)
-                .fill(Color::BLACK.alpha(0.34))
-                .border_gradient(1.0, Color::WHITE.alpha(0.24), Color::WHITE.alpha(0.06))
-                .px(17.0)
-                .py(10.0)
-                .child(item),
-        );
-        let mut message = col().w_full().py(12.).gap(4.).child(bubble);
+        let mut message = col().w_full().py(12.).gap(4.);
+        if !user_parts.is_empty() {
+            message = message.child(
+                row()
+                    .w_full()
+                    .justify_end()
+                    .child(user_parts_view(s, user_parts)),
+            );
+        }
+        if !body.trim().is_empty() {
+            let item = crate::blocks::wire(markdown, false, width)
+                .selectable(true)
+                .wrap_anywhere(true)
+                .render_str(&style, &body);
+            message = message.child(
+                row().w_full().justify_end().child(
+                    col()
+                        .max_w(550.0)
+                        .shrink()
+                        .radius(18.0)
+                        .fill(Color::BLACK.alpha(0.41))
+                        .px(17.0)
+                        .py(10.0)
+                        .child(item),
+                ),
+            );
+        }
         if let Page::Chat(_) = page {
             message = message.child(
                 row()
@@ -194,11 +210,96 @@ fn render_message(page: Page, i: usize, s: &State, width: f32) -> El {
         }
         return message;
     }
+    let item = crate::blocks::wire(markdown, native, width)
+        .selectable(true)
+        .wrap_anywhere(true)
+        .render_str(&style, &body);
     let copy =
         ui::icon_button(&ic::COPY, "复制回答").on_press(move |s: &mut State, tx: &mut Tx| {
             tx.copy(page.message(s, i).1.into_owned());
         });
     col().w_full().py(10.0).gap(12.0).child(item).child(copy)
+}
+
+fn user_parts_view(s: &State, parts: &[UserPart]) -> El {
+    let mut list = row()
+        .max_w(550.)
+        .shrink()
+        .gap(6.)
+        .scroll_x()
+        .scroll_x_wheel(true);
+    for (index, part) in parts.iter().enumerate() {
+        let key = format!("user-part-{index}");
+        let tile = match part {
+            UserPart::Image(path) => {
+                let path = if path.is_absolute() {
+                    path.clone()
+                } else {
+                    s.current().project.join(path)
+                };
+                let image = s.cache.as_ref().unwrap().file_scaled(&path, 180., 1.);
+                let source = path;
+                let attachment = Attachment::Image(source);
+                el().size(92., 68.)
+                    .key(key)
+                    .radius(10.)
+                    .clip_rounded(10.)
+                    .pixels_fit(image.pixels(), rune::SurfaceFit::Fill)
+                    .cursor(rune::Cursor::ZoomIn)
+                    .on_press(move |s: &mut State| {
+                        s.viewer = Some(Viewer::new(&attachment, None, s.cache.as_ref().unwrap()));
+                    })
+            }
+            UserPart::ImageData(bytes) => {
+                let image = s
+                    .cache
+                    .as_ref()
+                    .unwrap()
+                    .load_scaled(bytes.clone(), 180., 1.);
+                let attachment = Attachment::Clipboard(bytes.clone());
+                el().size(92., 68.)
+                    .key(key)
+                    .radius(10.)
+                    .clip_rounded(10.)
+                    .pixels_fit(image.pixels(), rune::SurfaceFit::Fill)
+                    .cursor(rune::Cursor::ZoomIn)
+                    .on_press(move |s: &mut State| {
+                        s.viewer = Some(Viewer::new(&attachment, None, s.cache.as_ref().unwrap()));
+                    })
+            }
+            UserPart::ImageUrl(url) => part_tile(key, &ic::OUTLINE_PHOTO, "远程图片", Some(url)),
+            UserPart::Audio(name) => part_tile(key, &ic::OUTLINE_WAVE_AUDIO, "音频", Some(name)),
+            UserPart::File(name) => part_tile(key, &ic::FILE_DOCUMENT, "文件", Some(name)),
+            UserPart::Skill(name) => part_tile(key, &ic::EXTENSIONS, "Skill", Some(name)),
+        };
+        list = list.child(tile);
+    }
+    list
+}
+
+fn part_tile(key: String, symbol: &'static rune::Icon, kind: &str, name: Option<&str>) -> El {
+    col()
+        .key(key)
+        .size(132., 68.)
+        .radius(10.)
+        .fill(Color::WHITE.alpha(0.10))
+        .px(9.)
+        .center_y()
+        .gap(4.)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(6.)
+                .child(rune::icon(symbol, 16.).color(ui::muted()))
+                .child(ui::label(kind, 11., 560.).color(ui::muted())),
+        )
+        .child(
+            ui::label(name.unwrap_or_default(), 12., 500.)
+                .w_full()
+                .shrink()
+                .truncate(),
+        )
 }
 
 fn activity(kind: Activity) -> (&'static rune::Icon, &'static str) {
