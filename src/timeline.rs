@@ -125,7 +125,7 @@ fn render_message(page: Page, i: usize, s: &State, width: f32) -> El {
     // Only deltas append to a stream. A completed item is an authoritative snapshot
     // and can replace earlier bytes, so it takes the normal Markdown path.
     let markdown = match page {
-        Page::Chat(id) if s.chats[id].history.items[i].live && !user => {
+        Page::Chat(id) if s.chats[id].history.items[i].live() && !user => {
             Markdown::for_stream(StreamSourceKey::new(
                 id as u64 + 1,
                 (s.chats[id].history.generation << 32) | i as u64,
@@ -212,6 +212,31 @@ fn render_message(page: Page, i: usize, s: &State, width: f32) -> El {
     col().w_full().py(10.0).gap(12.0).child(item).child(copy)
 }
 
+fn activity(kind: Activity) -> (&'static rune::Icon, &'static str) {
+    match kind {
+        Activity::Edit => (&ic::PENCIL_LINE, "编辑"),
+        Activity::Read => (&ic::FILE_DOCUMENT, "读取"),
+        Activity::Command => (&ic::TERMINAL, "命令"),
+        Activity::Image => (&ic::OUTLINE_PHOTO, "图像"),
+        Activity::Search => (&ic::MAGNIFYING_GLASS, "搜索"),
+        Activity::Think => (&ic::OUTLINE_BRAIN, "思考"),
+        Activity::Agent => (&ic::BRANCH, "协作"),
+        Activity::Tool => (&ic::EXTENSIONS, "工具"),
+        Activity::Compact => (&ic::COLLAPSE, "压缩上下文"),
+    }
+}
+
+fn progress(kind: Activity, text: &str) -> El {
+    row()
+        .center_y()
+        .shrink()
+        .min_w(0.)
+        .gap(8.)
+        .child(rune::icon(activity(kind).0, 16.).color(ui::muted()))
+        .child(ui::label(text, 14., 540.).shrink().truncate())
+        .looping(rune::LoopSpec::opacity(1.85, 0., 0.64, 1.).fps(30.))
+}
+
 fn summary(items: &[Item]) -> (String, El) {
     let mut counts = std::collections::BTreeMap::new();
     for item in items {
@@ -222,17 +247,7 @@ fn summary(items: &[Item]) -> (String, El) {
     let mut labels = Vec::with_capacity(counts.len());
     let mut line = row().center_y().gap(15.);
     for (kind, count) in counts {
-        let (symbol, name) = match kind {
-            Activity::Edit => (&ic::PENCIL_LINE, "编辑"),
-            Activity::Read => (&ic::FILE_DOCUMENT, "读取"),
-            Activity::Command => (&ic::TERMINAL, "命令"),
-            Activity::Image => (&ic::OUTLINE_PHOTO, "图像"),
-            Activity::Search => (&ic::MAGNIFYING_GLASS, "搜索"),
-            Activity::Think => (&ic::OUTLINE_BRAIN, "思考"),
-            Activity::Agent => (&ic::BRANCH, "协作"),
-            Activity::Tool => (&ic::EXTENSIONS, "工具"),
-            Activity::Compact => (&ic::COLLAPSE, "压缩上下文"),
-        };
+        let (symbol, name) = activity(kind);
         let label = format!("{name} {count} 次");
         line = line.child(
             row()
@@ -251,11 +266,27 @@ fn summary(items: &[Item]) -> (String, El) {
 fn work(s: &State, id: usize, r: Row, width: f32) -> El {
     let h = &s.chats[id].history;
     match r {
-        Row::Message(i) => memo(
-            format!("message-{id}-{}-{i}", h.generation),
-            (h.items[i].revision, width.to_bits(), s.prefs.generative),
-            || render_message(Page::Chat(id), i, s, width),
-        ),
+        Row::Message(i) => {
+            let message = memo(
+                format!("message-{id}-{}-{i}", h.generation),
+                (h.items[i].revision, width.to_bits(), s.prefs.generative),
+                || render_message(Page::Chat(id), i, s, width),
+            );
+            let item = &h.items[i];
+            if i + 1 == h.items.len()
+                && item.kind == Kind::User
+                && s.chats[id].turn.as_deref() == Some(item.turn())
+            {
+                return col().w_full().child(message).child(
+                    row()
+                        .h(33.)
+                        .center_y()
+                        .pl(27.)
+                        .child(progress(Activity::Think, "正在思考…")),
+                );
+            }
+            message
+        }
         Row::End(_) => rune::el().h(1.).sticky_top(0.),
         Row::Group(i, _) | Row::Detail(i) => {
             let item = &h.items[i];
@@ -266,11 +297,27 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
                 item.expanded
             };
             let (name, content) = if let Row::Group(_, end) = r {
-                summary(&h.items[i..end])
+                let steps = &h.items[i..end];
+                let current = steps
+                    .iter()
+                    .rev()
+                    .find(|step| step.live() && s.chats[id].turn.as_deref() == Some(step.turn()));
+                if let Some(step) = current
+                    && let Kind::Work(kind) = step.kind
+                {
+                    let title = step.activity_text();
+                    (title.to_owned(), progress(kind, title))
+                } else if end == h.items.len() && s.chats[id].turn.as_deref() == Some(item.turn()) {
+                    let title = "正在思考…";
+                    (title.into(), progress(Activity::Think, title))
+                } else {
+                    summary(steps)
+                }
             } else {
+                let title = item.activity_text();
                 (
-                    item.title.clone(),
-                    ui::label(&item.title, 13., 470.)
+                    title.to_owned(),
+                    ui::label(title, 13., 470.)
                         .color(Color::srgba(0xcacacaff))
                         .shrink()
                         .truncate(),
@@ -336,7 +383,7 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
         Row::Output(i) => {
             let item = &h.items[i];
             let body = if item.body.is_empty() {
-                if item.live {
+                if item.live() {
                     "进行中…"
                 } else {
                     "无输出"
@@ -482,6 +529,22 @@ row
     kv 背景暗度: 43%
     kv 侧栏磨砂: 23 px
 ~~~"#,
+    );
+}
+
+pub fn progress_demo(s: &mut State) {
+    demo(s);
+    let c = &mut s.chats[0];
+    c.turn = Some("demo".into());
+    c.history.items.pop();
+    c.history.prepend(Vec::new());
+    let data = serde_json::json!({"type":"reasoning","id":"5"});
+    c.history
+        .snapshot(Item::parse("demo", &data, true).unwrap());
+    c.history.progress(
+        "demo",
+        "5",
+        &serde_json::json!({"summaryIndex":0,"delta":"**Designing image fallback**"}),
     );
 }
 

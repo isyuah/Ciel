@@ -202,6 +202,7 @@ fn app() -> App<State> {
             ("conversation", timeline::demo),
             ("parts", timeline::parts_demo),
             ("sticky", timeline::sticky_demo),
+            ("progress", timeline::progress_demo),
             ("navigation", timeline::navigation_demo),
             ("models", picker::demo),
             ("error", turn_error::demo),

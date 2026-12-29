@@ -63,10 +63,15 @@ pub struct Item {
     pub kind: Kind,
     pub title: String,
     pub body: String,
-    pub live: bool,
+    live: Option<Progress>,
     pub revision: u64,
     pub expanded: bool,
     pub group_open: bool,
+}
+enum Progress {
+    Started,
+    Summary { index: u64, start: usize },
+    Tool(String),
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Row {
@@ -112,6 +117,38 @@ fn user_text(v: &Value) -> String {
         .join("\n")
 }
 impl Item {
+    pub fn live(&self) -> bool {
+        self.live.is_some()
+    }
+    pub fn activity_text(&self) -> &str {
+        if let Some(Progress::Tool(message)) = &self.live {
+            return message;
+        }
+        if self.kind != Kind::Work(Activity::Think) {
+            return &self.title;
+        }
+        let start = match self.live {
+            Some(Progress::Summary { start, .. }) => start,
+            _ => 0,
+        };
+        let line = self.body[start..]
+            .trim_start()
+            .lines()
+            .next()
+            .unwrap_or_default();
+        let heading = line.trim_start_matches(['#', ' ', '*', '_']);
+        let heading = heading
+            .split_once("**")
+            .map_or(heading, |(title, _)| title)
+            .trim_end_matches(['*', '_', ' ']);
+        if !heading.is_empty() {
+            heading
+        } else if self.live() {
+            "正在思考…"
+        } else {
+            &self.title
+        }
+    }
     pub fn turn(&self) -> &str {
         self.key.split_once('/').unwrap().0
     }
@@ -188,7 +225,7 @@ impl Item {
             kind,
             title,
             body,
-            live,
+            live: live.then_some(Progress::Started),
             revision: 0,
             expanded: false,
             group_open: false,
@@ -226,10 +263,60 @@ impl History {
         }
     }
     pub fn delta(&mut self, turn: &str, id: &str, text: &str) {
-        if let Some(&i) = self.index.get(&format!("{turn}/{id}")) {
+        if let Some(&i) = self.index.get(&format!("{turn}/{id}"))
+            && self.items[i].live()
+        {
             let item = &mut self.items[i];
             item.body.push_str(text);
             item.revision += 1;
+        }
+    }
+    pub fn progress(&mut self, turn: &str, id: &str, event: &Value) {
+        let Some(&i) = self.index.get(&format!("{turn}/{id}")) else {
+            return;
+        };
+        let item = &mut self.items[i];
+        let Some(progress) = &mut item.live else {
+            return;
+        };
+        if let Some(message) = event["message"]
+            .as_str()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+        {
+            *progress = Progress::Tool(message.to_owned());
+        } else if let Some(index) = event["summaryIndex"].as_u64() {
+            let current = match progress {
+                Progress::Summary { index, .. } => Some(*index),
+                _ => None,
+            };
+            if current.is_some_and(|previous| index < previous) {
+                return;
+            }
+            if current != Some(index) {
+                if !item.body.is_empty() && index > 0 {
+                    item.body.push_str("\n\n");
+                }
+                *progress = Progress::Summary {
+                    index,
+                    start: if index == 0 { 0 } else { item.body.len() },
+                };
+            }
+            if let Some(delta) = event["delta"].as_str() {
+                item.body.push_str(delta);
+            }
+        }
+    }
+    pub fn finish_turn(&mut self, turn: &str) {
+        for item in self
+            .items
+            .iter_mut()
+            .rev()
+            .take_while(|item| item.turn() == turn)
+        {
+            if item.live.take().is_some() {
+                item.revision += 1;
+            }
         }
     }
     pub fn layout(&mut self) {

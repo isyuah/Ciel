@@ -130,7 +130,9 @@ impl State {
                 self.save_draft(id);
             }
             let c = &mut self.chats[id];
-            c.turn = None;
+            if let Some(turn) = c.turn.take() {
+                c.history.finish_turn(&turn);
+            }
             c.resumed = false;
             c.loading = false;
             c.approvals.clear();
@@ -496,6 +498,9 @@ impl State {
                 if c.turn.as_deref() != p["turn"]["id"].as_str() {
                     return;
                 }
+                if let Some(turn) = &c.turn {
+                    c.history.finish_turn(turn);
+                }
                 c.completed_turn = c.turn.take();
                 c.stopping = false;
                 c.approvals.clear();
@@ -514,8 +519,14 @@ impl State {
                     c.history.snapshot(item);
                 }
             }
-            "item/agentMessage/delta"
+            "item/reasoning/summaryPartAdded"
             | "item/reasoning/summaryTextDelta"
+            | "item/mcpToolCall/progress" => {
+                if let Some(item) = p["itemId"].as_str() {
+                    c.history.progress(turn, item, p);
+                }
+            }
+            "item/agentMessage/delta"
             | "item/commandExecution/outputDelta"
             | "item/plan/delta"
             | "item/fileChange/outputDelta" => {
@@ -571,6 +582,59 @@ mod tests {
     }
     fn complete(state: &mut State, turn: &str) {
         state.receive(json!({"method":"turn/completed","params":{"threadId":"thread","turn":{"id":turn,"status":"completed"}}})).unwrap();
+    }
+    #[test]
+    fn live_summary_advances_across_sections_and_interrupted_tools_stop() {
+        let (mut state, _requests) = connected();
+        state.notification(0, "turn/started", &json!({"turn":{"id":"one"}}));
+        let mut event =
+            json!({"turnId":"one","itemId":"r","item":{"id":"r","type":"reasoning","summary":[]}});
+        state.notification(0, "item/started", &event);
+        for (part, delta) in [
+            (0, "**Design"),
+            (0, "ing image fallback**\n\nDetails"),
+            (1, "**检查预览**"),
+        ] {
+            event["summaryIndex"] = json!(part);
+            event["delta"] = json!(delta);
+            if part == 1 {
+                assert_eq!(
+                    state.current().history.items[0].activity_text(),
+                    "Designing image fallback"
+                );
+                state.notification(
+                    0,
+                    "item/reasoning/summaryPartAdded",
+                    &json!({"turnId":"one","itemId":"r","summaryIndex":part}),
+                );
+            }
+            state.notification(0, "item/reasoning/summaryTextDelta", &event);
+        }
+        let step = &state.current().history.items[0];
+        assert_eq!(step.activity_text(), "检查预览");
+        assert_eq!(
+            step.body,
+            "**Designing image fallback**\n\nDetails\n\n**检查预览**"
+        );
+        state.notification(0, "item/completed", &event);
+        state.notification(
+            0,
+            "item/started",
+            &json!({"turnId":"one","item":{"id":"tool","type":"mcpToolCall","tool":"render"}}),
+        );
+        let update = json!({"turnId":"one","itemId":"tool","message":"渲染第 2 帧"});
+        state.notification(0, "item/mcpToolCall/progress", &update);
+        assert_eq!(
+            state.current().history.items[1].activity_text(),
+            "渲染第 2 帧"
+        );
+        state.notification(
+            0,
+            "turn/completed",
+            &json!({"turn":{"id":"one","status":"interrupted"}}),
+        );
+        state.notification(0, "item/mcpToolCall/progress", &update);
+        assert!(state.current().history.items.iter().all(|i| !i.live()));
     }
     #[test]
     fn steer_uses_running_model_and_queue_keeps_its_own_options() {
