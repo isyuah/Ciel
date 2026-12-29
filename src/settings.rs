@@ -274,6 +274,7 @@ fn shared(s: &State, i: usize) -> El {
     let anchor = format!("setting-{i}");
     let value = display(s.config.value(key));
     let locked = s.config.locked(key);
+    let mut inherited = None;
     let control = if matches!(kind,Control::Choice(values) if values.len()<=3)
         || matches!(kind, Control::Toggle)
     {
@@ -296,22 +297,49 @@ fn shared(s: &State, i: usize) -> El {
             ),
             _ => (&["关闭", "开启"], &["关闭", "开启"]),
         };
-        let selected = ids.iter().position(|id| *id == value).unwrap_or(usize::MAX);
-        let group = segments(&anchor, names, selected, 222.)
-            .on_pick(move |s: &mut State, pick, _| {
-                let new = if matches!(kind, Control::Toggle) {
-                    json!(pick == 1)
-                } else {
-                    json!(ids[pick])
-                };
-                s.write_setting(i, new);
-            })
-            .build(&segment_theme());
-        row().center_y().gap(3.).child(group).child(
-            icon_button(&ic::RESET, "恢复默认")
-                .size(24., 26.)
-                .on_press(move |s: &mut State| s.write_setting(i, Value::Null)),
+        // The effective value can originate from a parent layer even when this file is empty.
+        let local = display(s.config.explicit_value(key));
+        let selected = ids
+            .iter()
+            .position(|choice| *choice == local)
+            .map_or(0, |i| i + 1);
+        if selected == 0 {
+            let effective = if let Some(i) = ids.iter().position(|choice| *choice == value) {
+                names[i]
+            } else if !value.is_empty() {
+                &value
+            } else {
+                match key {
+                    "model_verbosity" => "由当前模型决定",
+                    "sandbox_mode" | "approval_policy" => "按项目受信任状态和权限集决定",
+                    "approvals_reviewer" => "由 Codex 按账户和会话决定",
+                    "sandbox_workspace_write.network_access" => "关闭",
+                    _ => "由 Codex 决定",
+                }
+            };
+            inherited = Some(format!("当前继承 · {effective}"));
+        }
+        let names = std::iter::once("默认")
+            .chain(names.iter().copied())
+            .collect::<Vec<_>>();
+        segments(
+            &anchor,
+            &names,
+            selected,
+            if names.len() > 3 { 264. } else { 206. },
         )
+        .segment_key(0, format!("default-{key}"))
+        .on_pick(move |s: &mut State, pick, _| {
+            let next = if pick == 0 {
+                Value::Null
+            } else if matches!(kind, Control::Toggle) {
+                json!(pick == 2)
+            } else {
+                json!(ids[pick - 1])
+            };
+            s.write_setting(i, next);
+        })
+        .build(&segment_theme())
     } else if matches!(kind, Control::Text | Control::Number) {
         editor(value, &anchor, Menu::EditSetting(i))
     } else {
@@ -334,6 +362,7 @@ fn shared(s: &State, i: usize) -> El {
                 .shrink()
                 .gap(3.)
                 .child(label(name, 14., 540.))
+                .children(inherited.map(|v| label(v, 12., 470.).color(muted()).wrap_anywhere()))
                 .child(
                     label(format!("{key} · {}", s.config.source(key)), 12., 450.)
                         .color(muted())
@@ -940,4 +969,34 @@ fn every_settings_tab_can_be_opened() {
         rt.click(&format!("tab-{tab:?}"));
         assert_eq!(rt.state.panel.tab, tab);
     }
+}
+#[test]
+fn resetting_a_segment_removes_the_local_override() {
+    let mut s = State::new();
+    let (server, rx) = crate::codex::Server::in_memory();
+    s.rpc.server = Some(server);
+    s.rpc.ready = true;
+    s.config.read(&json!({"config":{"model_verbosity":"low","approval_policy":"never"},"layers":[{"name":{"type":"user"},"version":"v1","config":{"model_verbosity":"low"}}]}));
+    assert_eq!(s.config.value("approval_policy"), "never");
+    assert!(s.config.explicit_value("approval_policy").is_null());
+    let mut rt = rune::Runtime::new(
+        s,
+        |s, _| {
+            shared(
+                s,
+                FIELDS
+                    .iter()
+                    .position(|f| f.2 == "model_verbosity")
+                    .unwrap(),
+            )
+        },
+        (700., 120.),
+        rune::Env::new(true, 1.),
+    );
+    rt.click("default-model_verbosity");
+    let req = rx.try_recv().unwrap();
+    assert_eq!(
+        req["params"]["edits"][0],
+        json!({"keyPath":"model_verbosity","value":null,"mergeStrategy":"replace"})
+    );
 }

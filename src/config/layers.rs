@@ -7,6 +7,7 @@ use std::{collections::HashMap, fs, io, path::Path};
 #[derive(Default)]
 pub(super) struct Layer {
     pub values: Value,
+    overrides: Value,
     file: Option<std::path::PathBuf>,
     origins: HashMap<String, String>,
     version: Option<String>,
@@ -51,8 +52,12 @@ impl Layer {
         });
         let mut values = json!({"sandbox_workspace_write":config["sandbox_workspace_write"]});
         let mut origins = HashMap::new();
+        let mut overrides = json!({});
         for key in FIELDS.iter().map(|f| f.2).chain(["model_provider"]) {
             values[key] = field(config, key).clone();
+            if let Some(layer) = target {
+                overrides[key] = field(&layer["config"], key).clone();
+            }
             let origins_map = &r["origins"];
             let declared = origins_map.get(key).or_else(|| {
                 key.split_once('.')
@@ -78,6 +83,7 @@ impl Layer {
         }
         Self {
             values,
+            overrides,
             file: target
                 .and_then(|l| l["name"]["file"].as_str())
                 .map(Into::into),
@@ -117,6 +123,9 @@ impl Config {
             Scope::User => &self.user,
             Scope::Project => &self.project,
         }
+    }
+    pub fn explicit_value(&self, key: &str) -> &Value {
+        &self.layer().overrides[key]
     }
     fn origin(&self, key: &str) -> &str {
         self.layer()
