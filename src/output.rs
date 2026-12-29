@@ -140,6 +140,33 @@ impl Change {
             .collect()
     }
 
+    pub fn title(changes: &[Self]) -> String {
+        let Some(first) = changes.first() else {
+            return "正在修改文件…".into();
+        };
+        let action = match first.status {
+            FileStatus::Added if changes.len() == 1 => "新建",
+            FileStatus::Deleted if changes.len() == 1 => "删除",
+            _ => "修改",
+        };
+        let file = first
+            .moved_to
+            .as_ref()
+            .unwrap_or(&first.path)
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap();
+        let (added, removed) = changes
+            .iter()
+            .map(Self::counts)
+            .fold((0, 0), |(a, b), (x, y)| (a + x, b + y));
+        let suffix = if changes.len() > 1 {
+            format!(" 等 {} 个文件", changes.len())
+        } else {
+            String::new()
+        };
+        format!("{action} {file}{suffix} +{added} −{removed}")
+    }
     pub fn counts(&self) -> (usize, usize) {
         *self.counts.get_or_init(|| match self.status {
             FileStatus::Added => (self.source.lines().count(), 0),

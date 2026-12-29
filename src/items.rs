@@ -673,8 +673,8 @@ impl Item {
             }
             "fileChange" => {
                 item.kind = Kind::Work(Activity::Edit);
-                item.title = "文件更改".into();
                 item.changes = crate::output::Change::list(&v["changes"]);
+                item.title = crate::output::Change::title(&item.changes);
                 item.detail = Detail::Patch;
             }
             "mcpToolCall" | "dynamicToolCall" => {
@@ -931,6 +931,9 @@ impl History {
             }
             if item.changes.is_empty() {
                 item.changes = std::mem::take(&mut old.changes);
+                if matches!(item.detail, Detail::Patch) {
+                    item.title = crate::output::Change::title(&item.changes);
+                }
             }
             if item.user_parts.is_empty() {
                 item.user_parts = std::mem::take(&mut old.user_parts);
@@ -997,6 +1000,7 @@ impl History {
             && self.items[i].live()
         {
             self.items[i].changes = crate::output::Change::list(changes);
+            self.items[i].title = crate::output::Change::title(&self.items[i].changes);
             self.items[i].revision += 1;
         }
     }
@@ -1506,4 +1510,22 @@ fn follow_tracks_new_work_without_overwriting_manual_choices() {
     h.layout();
     assert_eq!(h.rows, rows);
     assert_eq!(h.headers, headers);
+}
+#[test]
+fn patch_title_survives_sparse_completion() {
+    use serde_json::json;
+    let mut h = History::default();
+    let p = json!({"id":"f","type":"fileChange"});
+    h.snapshot(Item::parse("t", &p, true).unwrap());
+    assert_eq!(h.items[0].title, "正在修改文件…");
+    let add = json!({"path":"src/app.rs","kind":{"type":"add"},"diff":"x\ny\n"});
+    h.patch_updated("t", "f", &json!([add]));
+    assert_eq!(h.items[0].title, "新建 app.rs +2 −0");
+    h.patch_updated(
+        "t",
+        "f",
+        &json!([add,{"path":"a","kind":{"type":"delete"},"diff":"z"}]),
+    );
+    h.snapshot(Item::parse("t", &p, false).unwrap());
+    assert_eq!(h.items[0].activity_text(), "修改 app.rs 等 2 个文件 +2 −1");
 }
