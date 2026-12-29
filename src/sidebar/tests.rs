@@ -31,7 +31,7 @@ fn subagents_are_nested_under_known_parents_and_orphans_stay_hidden() {
     let chat_rows = rows
         .iter()
         .filter_map(|entry| match entry {
-            rows::Entry::Chat(id, depth, _, _) => Some((*id, *depth)),
+            rows::Entry::Chat(id, depth, ..) => Some((*id, *depth)),
             _ => None,
         })
         .collect::<Vec<_>>();

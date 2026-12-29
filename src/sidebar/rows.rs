@@ -8,7 +8,7 @@ use std::{cmp::Reverse, collections::HashMap, rc::Rc};
 pub(super) enum Entry {
     Heading(&'static str),
     Group(Group, String, usize, Option<usize>),
-    Chat(usize, usize, bool, f32),
+    Chat(usize, usize, usize, bool, f32),
     More,
 }
 impl Entry {
@@ -16,7 +16,7 @@ impl Entry {
         match self {
             Self::Heading(_) => 31.,
             Self::Group(..) => 41.,
-            Self::Chat(_, _, _, h) => *h,
+            Self::Chat(_, _, _, _, h) => *h,
             Self::More => 34.,
         }
     }
@@ -66,9 +66,16 @@ fn append(
     ids: &[usize],
     depth: usize,
 ) {
+    let base = depth;
     let mut stack: Vec<_> = ids.iter().rev().map(|id| (*id, depth)).collect();
     while let Some((id, depth)) = stack.pop() {
-        rows.push(Entry::Chat(id, depth, children.contains_key(&id), ROW));
+        rows.push(Entry::Chat(
+            id,
+            depth,
+            base,
+            children.contains_key(&id),
+            ROW,
+        ));
         if expanded(s, id)
             && let Some(sub) = children.get(&id)
         {
@@ -122,7 +129,7 @@ fn add_bucket(
     let visible = (rows.len() - start) as f32 * progress;
     rows.truncate(start + visible.ceil() as usize);
     if visible.fract() > 0.
-        && let Some(Entry::Chat(_, _, _, height)) = rows.last_mut()
+        && let Some(Entry::Chat(_, _, _, _, height)) = rows.last_mut()
     {
         *height = visible.fract() * ROW;
     }
@@ -576,7 +583,11 @@ fn status(c: &Chat) -> Option<El> {
         badge
     })
 }
-fn chat(s: &State, id: usize, depth: usize, has_children: bool, height: f32) -> El {
+fn chat(s: &State, id: usize, depth: usize, base: usize, has_children: bool, height: f32) -> El {
+    let child = depth > base;
+    let indent = |n: usize| 8. + base as f32 * 14. + (n - base) as f32 * 20.;
+    let limit = base + ((super::width(s) - 164.) / 20.) as usize;
+    let visible_depth = depth.min(limit);
     let c = &s.chats[id];
     if s.nav.rename == Some(id) {
         return el().w_full().h(height).child(rename(s, id));
@@ -597,7 +608,7 @@ fn chat(s: &State, id: usize, depth: usize, has_children: bool, height: f32) -> 
         .w_full()
         .h(33.)
         .center_y()
-        .pl(8. + depth.min(4) as f32 * 14.)
+        .pl(indent(visible_depth))
         .pr(4.)
         .gap(4.)
         .radius(9.)
@@ -653,7 +664,7 @@ fn chat(s: &State, id: usize, depth: usize, has_children: bool, height: f32) -> 
             .child(
                 label(
                     title,
-                    13.,
+                    if child { 12.5 } else { 13. },
                     if c.unread {
                         680.
                     } else if selected {
@@ -662,6 +673,11 @@ fn chat(s: &State, id: usize, depth: usize, has_children: bool, height: f32) -> 
                         470.
                     },
                 )
+                .color(if child && !selected && !c.unread {
+                    Color::WHITE.alpha(0.76)
+                } else {
+                    Color::WHITE
+                })
                 .shrink()
                 .truncate(),
             )
@@ -704,12 +720,16 @@ fn chat(s: &State, id: usize, depth: usize, has_children: bool, height: f32) -> 
                     .on_press(move |s: &mut State| menu::chat(s, id)),
             ),
     );
-    Tip::Thread(id).bind(
-        el().w_full()
-            .h(height)
-            .clip_rounded(0.)
-            .child(line.absolute(0., 1.)),
-    )
+    let mut slot = el().w_full().h(height).clip_rounded(0.);
+    let ink = Color::WHITE.alpha(0.17);
+    for level in base..visible_depth {
+        let x = indent(level) + 9.;
+        slot = slot.child(el().absolute(x, 0.).size(1., height).fill(ink));
+        if level + 1 == visible_depth {
+            slot = slot.child(el().absolute(x, 17.).size(8., 1.).fill(ink));
+        }
+    }
+    Tip::Thread(id).bind(slot.child(line.absolute(0., 1.)))
 }
 fn entry(s: &State, item: &Entry) -> El {
     match item {
@@ -719,7 +739,9 @@ fn entry(s: &State, item: &Entry) -> El {
             .center_y()
             .child(label(*name, 12., 540.).color(muted())),
         Entry::Group(key, name, count, draft) => group(s, key, name, *count, *draft),
-        Entry::Chat(id, depth, children, height) => chat(s, *id, *depth, *children, *height),
+        Entry::Chat(id, depth, base, children, height) => {
+            chat(s, *id, *depth, *base, *children, *height)
+        }
         Entry::More if s.nav.archived => button(if s.nav.sessions.loading {
             "加载中…"
         } else if s.nav.sessions.retry {
