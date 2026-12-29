@@ -241,6 +241,7 @@ fn app() -> App<State> {
     App::new(spec)
         .titlebar(rune::Titlebar::new(ui::TITLEBAR_HEIGHT).own_frame(true))
         .color_scheme(rune::ColorScheme::Dark)
+        .font_smoothing(rune::FontSmoothing::System)
         .srgb_blend(true)
         .transparent(true)
         .on_visibility(|s, visible, _| s.wallpaper.visibility(visible))
