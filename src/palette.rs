@@ -30,6 +30,8 @@ struct Entry {
     title: String,
     hint: String,
     search: String,
+    preview_start: usize,
+    excerpt: bool,
 }
 #[derive(Default)]
 pub struct Palette {
@@ -58,12 +60,17 @@ impl Palette {
     fn build(s: &State) -> Self {
         let mut entries = Vec::new();
         let mut add = |action, symbol, title: &str, hint: &str, keywords: &str| {
+            let mut search = format!("{title} {hint} ").to_lowercase();
+            let preview_start = search.len();
+            search.push_str(&keywords.to_lowercase());
             entries.push(Entry {
                 action,
                 icon: symbol,
                 title: title.into(),
                 hint: hint.into(),
-                search: format!("{title} {hint} {keywords}").to_lowercase(),
+                search,
+                preview_start,
+                excerpt: false,
             });
         };
         add(
@@ -180,7 +187,7 @@ impl Palette {
                 } else {
                     &project
                 },
-                chat.preview.lines().next().unwrap_or_default(),
+                &chat.preview,
             );
         }
         for tab in TABS {
@@ -214,9 +221,16 @@ impl Palette {
         let query = self.query.text.trim().to_lowercase();
         let mut matches = self
             .entries
-            .iter()
+            .iter_mut()
             .enumerate()
-            .filter_map(|(index, entry)| Some((rank(&entry.search, &query)?, index)))
+            .filter_map(|(index, entry)| {
+                let score = rank(&entry.search, &query)?;
+                entry.excerpt = matches!(entry.action, Action::Chat(_))
+                    && !query.is_empty()
+                    && !entry.search[..entry.preview_start].contains(&query)
+                    && entry.search[entry.preview_start..].contains(&query);
+                Some((score, index))
+            })
             .collect::<Vec<_>>();
         matches.sort_unstable();
         self.results = matches.into_iter().map(|(_, i)| i).collect();
@@ -275,9 +289,22 @@ impl State {
             }
         }
     }
+    fn search_palette(&mut self, tx: &mut Tx) {
+        let query = self.palette.query.text.trim().to_owned();
+        self.close_palette(tx);
+        self.global_search(query);
+    }
     fn palette_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         let p = &mut self.palette;
         let count = p.results.len();
+        if !p.query.is_composing()
+            && event.key == Key::Enter
+            && (event.mods.shift || count == 0)
+            && !p.query.text.trim().is_empty()
+        {
+            self.search_palette(tx);
+            return true;
+        }
         if p.query.is_composing() || count == 0 {
             return false;
         }
@@ -300,9 +327,32 @@ fn entry(s: &State, index: usize) -> El {
     let p = &s.palette;
     let item = &p.entries[p.results[index]];
     let action = item.action;
+    let mut header = row()
+        .w_full()
+        .center_y()
+        .gap(8.)
+        .child(label(&item.title, 14., 520.).grow(1.).shrink().truncate());
+    if !item.hint.is_empty() {
+        header = header.child(
+            label(&item.hint, 12., 470.)
+                .color(Color::WHITE.alpha(0.63))
+                .max_w(155.)
+                .truncate(),
+        );
+    }
+    let mut text = col().grow(1.).shrink().gap(3.).child(header);
+    if item.excerpt
+        && let Action::Chat(id) = action
+    {
+        text = text.child(
+            crate::search::excerpt(&s.chats[id].preview, p.query.text.trim())
+                .key("palette-excerpt"),
+        );
+    }
+    let height = if item.excerpt { 58. } else { 40. };
     let mut line = row()
         .w_full()
-        .h(38.)
+        .h(height - 2.)
         .center_y()
         .gap(12.)
         .px(13.)
@@ -312,28 +362,14 @@ fn entry(s: &State, index: usize) -> El {
         .motion(motion::SNAPPY)
         .hover_fill(Color::WHITE.alpha(0.1))
         .child(icon(item.icon, 17.).color(muted()))
-        .child(
-            label(&item.title, 14., 520.)
-                .grow(1.)
-                .shrink()
-                .min_w(0.)
-                .truncate(),
-        )
+        .child(text)
         .on_press(move |s: &mut State, tx: &mut Tx| s.run_action(action, tx));
-    if !item.hint.is_empty() {
-        line = line.child(
-            label(&item.hint, 12., 470.)
-                .color(Color::WHITE.alpha(0.63))
-                .max_w(155.)
-                .truncate(),
-        );
-    }
     if p.selected == index {
         line = line
             .fill(Color::WHITE.alpha(0.15))
             .child(icon(&ic::ENTER, 14.).color(muted()));
     }
-    col().w_full().h(40.).center_y().child(line)
+    col().w_full().h(height).center_y().child(line)
 }
 pub fn view(s: &State) -> El {
     let p = &s.palette;
@@ -381,21 +417,43 @@ pub fn view(s: &State) -> El {
                 .child(label("没有匹配的命令或对话", 14., 470.).color(muted())),
         );
     } else {
-        let list = col().w_full().virtual_rows(
-            count,
-            40.,
-            |s: &State, i| format!("palette-entry-{}", s.palette.results[i]).into(),
-            entry,
-        );
+        let list = col()
+            .w_full()
+            .virtual_rows(
+                count,
+                40.,
+                |s: &State, i| format!("palette-entry-{}", s.palette.results[i]).into(),
+                entry,
+            )
+            .virtual_row_heights(|s: &State, i| {
+                if s.palette.entries[s.palette.results[i]].excerpt {
+                    58.
+                } else {
+                    40.
+                }
+            });
         panel = panel.child(
             col()
                 .key("palette-list")
                 .shrink()
                 .min_h(0.)
                 .w_full()
-                .h(count.min(9) as f32 * 40.)
+                .h(p.results
+                    .iter()
+                    .take(9)
+                    .map(|&id| if p.entries[id].excerpt { 58. } else { 40. })
+                    .sum::<f32>()
+                    .min(360.))
                 .scroll(ScrollSpec::default())
                 .child(list),
+        );
+    }
+    if !p.query.text.trim().is_empty() {
+        panel = panel.child(divider()).child(
+            ghost("在全部对话中搜索")
+                .key("palette-full-text")
+                .child(keycap("Shift+Enter"))
+                .on_press(State::search_palette),
         );
     }
     col()
@@ -437,4 +495,25 @@ fn command_search_jumps_to_a_thread_without_editing_the_draft_or_sidebar_filter(
     rt.frame(0.02);
     assert!(rt.state.nav.query.text.is_empty());
     assert!(rt.find("chat-1").is_some());
+}
+#[test]
+fn palette_preview_can_open_full_search_with_the_same_query() {
+    let mut rt = crate::app().headless_runtime((1000., 740.), rune::Env::new(true, 1.));
+    let (server, rx) = crate::codex::Server::in_memory();
+    rt.state.rpc.server = Some(server);
+    rt.state.rpc.ready = true;
+    rt.state.register(
+        &serde_json::json!({"id":"a","name":"测试项目","preview":"开头\n这是后续的段落"}),
+    );
+    rt.frame(0.);
+    rt.key(Key::Command('k').into());
+    rt.frame(0.02);
+    rt.paste("后续");
+    rt.frame(0.04);
+    assert!(rt.find("palette-excerpt").is_some());
+    rt.click("palette-full-text");
+    assert!(
+        rx.try_iter()
+            .any(|v| v["method"] == "thread/search/stream" && v["params"]["searchTerm"] == "后续")
+    );
 }

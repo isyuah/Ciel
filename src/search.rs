@@ -268,7 +268,7 @@ pub fn global(s: &State) -> El {
                     .fill(Color::WHITE.alpha(if s.search.selected == n { 0.13 } else { 0. }))
                     .hover_fill(Color::WHITE.alpha(0.12))
                     .child(label(s.chats[*id].title(), 14., 560.).truncate())
-                    .child(label(snippet, 12., 450.).color(muted()).truncate())
+                    .child(excerpt(snippet, s.search.query.text.trim()))
                     .on_press(move |s: &mut State, tx: &mut Tx| choose(s, idx, tx))
             },
         ));
@@ -324,6 +324,38 @@ fn matches(body: &str, term: &str, case: bool) -> Vec<std::ops::Range<usize>> {
         }
     }
     result
+}
+fn context(body: &str, term: &str) -> String {
+    let hit = matches(body, term, false).first().map_or(0, |r| r.start);
+    let start = body[..hit]
+        .char_indices()
+        .rev()
+        .nth(11)
+        .map_or(0, |(i, _)| i);
+    let mut line = String::new();
+    if start > 0 {
+        line.push('…');
+    }
+    line.extend(
+        body[start..]
+            .chars()
+            .take(160)
+            .map(|c| if c.is_whitespace() { ' ' } else { c }),
+    );
+    line
+}
+pub fn excerpt(body: &str, term: &str) -> El {
+    let line = context(body, term);
+    let spans = matches(&line, term, false);
+    label(line, 12., 460.)
+        .color(muted())
+        .truncate()
+        .highlight_texts(|_| {
+            spans
+                .iter()
+                .map(|r| rune::text::TextHighlight::new(r.clone(), Color::srgba(0xf3cc5066)))
+                .collect::<Vec<_>>()
+        })
 }
 fn refresh(s: &mut State) {
     let q = &mut s.search;
@@ -528,4 +560,11 @@ fn stale_partial_results_are_ignored() {
         &json!({"requestId":4,"data":[{"thread":{"id":"old"}}]}),
     );
     assert!(s.search.results.is_empty());
+}
+#[test]
+fn context_shows_late_unicode_hits_and_keeps_highlight_ranges_valid() {
+    let body = format!("{}\n通道 Rust 语言", "前文".repeat(200));
+    let line = context(&body, "RUST");
+    assert!(line.starts_with('…'));
+    assert_eq!(&line[matches(&line, "rust", false)[0].clone()], "Rust");
 }
