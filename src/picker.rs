@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 #[derive(Default)]
 pub struct Picker {
     pub motion: effort::Motion,
-    query: TextEdit,
+    pub(crate) query: TextEdit,
     found: Vec<String>,
     cursor: usize,
     defaults: Option<Options>,
@@ -287,7 +287,10 @@ fn choices(s: &State) -> El {
             if current {
                 line = line.child(icon(&ic::CHECK, 15.).color(accent()));
             }
-            line.on_press(move |s: &mut State| s.pick(i))
+            line.on_press(move |s: &mut State, tx: &mut Tx| {
+                s.pick(i);
+                crate::composer::focus_prompt(s, tx)
+            })
         },
     );
     col()
@@ -339,7 +342,10 @@ pub fn view(s: &State, reduce: bool) -> El {
             control = control.segment_key(i, format!("speed-{id}"));
         }
         let control = control
-            .on_pick(move |s: &mut State, i, _| s.model_options().speed = Some(ids[i].clone()))
+            .on_pick(move |s: &mut State, i, tx| {
+                s.model_options().speed = Some(ids[i].clone());
+                crate::composer::focus_prompt(s, tx)
+            })
             .build(&segment_theme());
         panel = panel.child(
             row()

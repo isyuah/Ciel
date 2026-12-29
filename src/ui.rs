@@ -642,7 +642,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         if !s.removed.is_empty() {
             let undo = button("撤销")
                 .key("undo-queued")
-                .on_press(crate::queue::undo);
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    crate::queue::undo(s);
+                    crate::composer::focus_prompt(s, tx)
+                });
             if offline || s.toast.is_some() || s.error.is_some() {
                 panel = panel.child(
                     row()
@@ -709,6 +712,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                             s.close_palette(tx);
                         } else {
                             s.menu = None;
+                            crate::composer::focus_prompt(s, tx);
                         }
                     }),
             );

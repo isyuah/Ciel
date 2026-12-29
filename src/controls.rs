@@ -90,6 +90,7 @@ fn add_root(s: &mut State, tx: &mut Tx) {
 }
 pub fn menu(s: &State) -> El {
     let mut panel = popup("permission", rune::Side::Top, rune::Align::Start, 338.)
+        .on_press_within(crate::composer::focus_prompt)
         .max_h(430.)
         .scroll(ScrollSpec::default());
     let controls = &s.current().options.controls;
@@ -140,6 +141,9 @@ pub fn menu(s: &State) -> El {
             let selected =
                 current == Some(value) && (key != "sandbox_mode" || controls.profile.is_none());
             let mut choice = button(*n).disabled(!s.config.permits(key, value));
+            if key == "sandbox_mode" {
+                choice = choice.key(format!("access-{value}"));
+            }
             if selected {
                 choice = choice.fill(accent().alpha(0.18));
             }

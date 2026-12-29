@@ -121,7 +121,9 @@ impl State {
                     }
                     Err(e) => s.error = Some(e.to_string()),
                 }
-                tx.focus("prompt", false);
+                if s.active == id {
+                    crate::composer::focus_prompt(s, tx);
+                }
             },
         );
     }
@@ -417,8 +419,9 @@ pub fn strip(s: &State) -> El {
             .radius(11.)
             .pin(None, Some(4.), Some(4.), None)
             .fill(Color::BLACK.alpha(0.68))
-            .on_press(move |s: &mut State| {
+            .on_press(move |s: &mut State, tx: &mut Tx| {
                 s.chats[s.active].draft.files.remove(index);
+                crate::composer::focus_prompt(s, tx);
                 s.save_draft(s.active);
             });
         list = list.child(appear(

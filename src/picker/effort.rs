@@ -73,6 +73,9 @@ fn select(s: &mut State, levels: &[String], value: f32, done: bool, reduce: bool
         tx.request_poll();
     }
     s.model_options().effort = Some(levels[to].clone());
+    if done {
+        crate::composer::focus_prompt(s, tx);
+    }
 }
 pub(super) fn palette(level: &str) -> (f32, Color) {
     match level {

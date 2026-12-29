@@ -395,7 +395,12 @@ pub fn view(s: &State) -> El {
         .scroll(ScrollSpec::default())
         .child(rows);
     reveal(
-        col().key("queue-tray").w_full().px(14.).mb(-TUCK),
+        col()
+            .key("queue-tray")
+            .on_press_within(crate::composer::focus_prompt)
+            .w_full()
+            .px(14.)
+            .mb(-TUCK),
         rune::Side::Top,
     )
     .child(

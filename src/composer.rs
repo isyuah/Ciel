@@ -329,10 +329,24 @@ fn send_button(key: &'static str, title: &'static str, active: bool) -> El {
     }
 }
 
+pub fn focus_prompt(s: &mut State, tx: &mut Tx) {
+    if !s.settings
+        && s.viewer.is_none()
+        && !s.current().draft.text.is_composing()
+        && !crate::requests::composing(s)
+        && !s.picker.query.is_composing()
+    {
+        tx.focus("prompt", false);
+    }
+}
+
 fn controls(s: &State) -> El {
     let c = s.current();
     let active = !c.draft.empty() && !c.archived && !c.deleted && s.suggest.pending.is_none();
     let mut bar = row()
+        .key("composer-controls")
+        .on_press(focus_prompt)
+        .on_press_within(focus_prompt)
         .w_full()
         .center_y()
         .gap(4.)
@@ -350,7 +364,7 @@ fn controls(s: &State) -> El {
         )
         .child(crate::controls::trigger(s))
         .child(crate::plan::toggle(s).focusable(true))
-        .child(el().grow(1.))
+        .child(el().key("controls-space").h(32.).grow(1.))
         .child(meter(s))
         .child(crate::picker::trigger(s));
     let editing = c.editing.is_some();
@@ -406,7 +420,7 @@ fn controls(s: &State) -> El {
                 .on_press(State::stop),
         );
     }
-    bar
+    bar.cursor(rune::Cursor::Default)
 }
 fn resize_handle(id: usize, limit: f32) -> El {
     el().key("prompt-resize")
@@ -468,7 +482,13 @@ pub fn view(s: &State, height: f32) -> El {
             )
     } else {
         let c = s.current();
-        let mut body = col().w_full().px(12.).py(9.).gap(7.);
+        let mut body = col()
+            .w_full()
+            .px(12.)
+            .py(9.)
+            .gap(7.)
+            .cursor(rune::Cursor::Text)
+            .on_press(focus_prompt);
         if let Some(pending) = &s.suggest.pending {
             body = body.child(
                 row()
@@ -525,7 +545,12 @@ pub fn view(s: &State, height: f32) -> El {
             })
             .on_input_key(State::input_key)
             .on_input_paste(State::paste_prompt);
-        let mut area = auto_grow(input, 1, 7).min_h(43.).px(5.);
+        let mut area = auto_grow(input, 1, 7)
+            .key("prompt-area")
+            .min_h(43.)
+            .px(5.)
+            .cursor(rune::Cursor::Text)
+            .on_press(focus_prompt);
         if let Some(h) = c.prompt_height {
             let h = h.min(limit);
             area = area.min_h(h).max_h(h);
@@ -708,4 +733,29 @@ fn prompt_resize_tracks_top_edge_and_resets_after_send() {
     rt.state.chats[0].draft.text.insert("test");
     rt.state.submit(false, &mut Tx::default());
     assert!(rt.state.current().prompt_height.is_none());
+}
+#[test]
+fn blank_space_and_picker_actions_return_focus_to_the_prompt() {
+    let mut rt = crate::app().headless_runtime((1170., 840.), rune::Env::new(true, 1.));
+    crate::picker::demo(&mut rt.state);
+    rt.state.menu = None;
+    rt.state.chats[0].prompt_height = Some(110.);
+    rt.frame(0.);
+    rt.click("search-threads");
+    let (x, y) = rt.find("prompt-area").unwrap();
+    rt.pointer_down(x, y + 38.);
+    rt.pointer_up(x, y + 38.);
+    rt.frame(0.02);
+    assert_eq!(rt.presented_focus_key(), Some("prompt"));
+    rt.click("search-threads");
+    rt.click("controls-space");
+    assert_eq!(rt.presented_focus_key(), Some("prompt"));
+    rt.click("permission");
+    rt.click("access-read-only");
+    assert_eq!(rt.presented_focus_key(), Some("prompt"));
+    rt.key(Key::Escape.into());
+    rt.click("model");
+    rt.click("model-gpt-6.2");
+    assert_eq!(rt.presented_focus_key(), Some("prompt"));
+    assert_eq!(rt.state.current().options.model.as_deref(), Some("gpt-6.2"));
 }

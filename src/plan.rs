@@ -52,7 +52,7 @@ impl State {
             return;
         }
         self.set_plan(self.active, !self.current().options.plan);
-        tx.focus("prompt", false);
+        crate::composer::focus_prompt(self, tx);
     }
     pub fn set_plan(&mut self, id: usize, enabled: bool) {
         let chat = &mut self.chats[id];
