@@ -282,13 +282,24 @@ pub fn link(tile: El, target: &str) -> El {
         })
 }
 
-pub fn parts(s: &State, parts: &[UserPart], key: &str) -> El {
+pub fn parts(s: &State, parts: &[UserPart], key: &str, right: bool) -> El {
     let mut body = col().w_full().gap(6.);
     let mut list = row().w_full().gap(6.).scroll_x().scroll_x_wheel(true);
+    if right {
+        list = list.justify_end();
+    }
     let mut images = vec![];
     for (index, part) in parts.iter().enumerate() {
         let (symbol, kind, address) = match part {
-            UserPart::Audio(address) => (&ic::OUTLINE_WAVE_AUDIO, "音频", address),
+            UserPart::Audio(address) => {
+                list = list.child(crate::audio::card(
+                    s,
+                    address,
+                    &format!("audio-{key}-{index}"),
+                    false,
+                ));
+                continue;
+            }
             UserPart::File(address) => (&ic::FILE_DOCUMENT, "文件", address),
             UserPart::Skill(address) => (&ic::EXTENSIONS, "Skill", address),
             _ => {
@@ -302,7 +313,12 @@ pub fn parts(s: &State, parts: &[UserPart], key: &str) -> El {
         list = list.child(link(tile, address));
     }
     if !images.is_empty() {
-        body = body.child(crate::media::gallery(s, &images, key));
+        let gallery = crate::media::gallery(s, &images, key);
+        body = body.child(if right {
+            gallery.justify_end()
+        } else {
+            gallery
+        });
     }
     if images.len() < parts.len() {
         body = body.child(list);
@@ -452,10 +468,6 @@ fn render_message(
     copies: &crate::blocks::Copies,
 ) -> El {
     let (user, body) = page.message(s, i);
-    let user_parts: &[UserPart] = match page {
-        Page::Chat(id) => s.chats[id].history.items[i].user_parts.as_slice(),
-        Page::Stress => &[],
-    };
     // Only deltas append to a stream. A completed item is an authoritative snapshot
     // and can replace earlier bytes, so it takes the normal Markdown path.
     let markdown = match page {
@@ -557,15 +569,6 @@ fn render_message(
             .hover_group_focus()
             .py(if s.prefs.compact { 6. } else { 12. })
             .gap(4.);
-        if !user_parts.is_empty() {
-            let key = &s.current().history.items[i].key;
-            message = message.child(
-                row()
-                    .w_full()
-                    .justify_end()
-                    .child(col().w_full().max_w(550.).child(parts(s, user_parts, key))),
-            );
-        }
         if !body.trim().is_empty() {
             message = message.child(
                 row().w_full().justify_end().child(
@@ -852,7 +855,20 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
                     })
                 },
             );
-            let mut message = col().w_full().child(body);
+            // Playback updates separately from memoized Markdown and syntax layout.
+            let mut message = col().w_full();
+            if item.kind == Kind::User && !item.user_parts.is_empty() {
+                message =
+                    message.child(row().w_full().justify_end().child(
+                        col().w_full().max_w(550.).child(parts(
+                            s,
+                            &item.user_parts,
+                            &item.key,
+                            true,
+                        )),
+                    ));
+            }
+            message = message.child(body);
             if !item.questions.is_empty() {
                 message = message.child(crate::requests::inline(s, i));
             }

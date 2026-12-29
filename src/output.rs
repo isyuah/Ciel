@@ -664,7 +664,12 @@ fn result(s: &State, chat: usize, index: usize, copies: &Copies) -> El {
         _ => (),
     }
     if !item.user_parts.is_empty() {
-        panel = panel.child(crate::timeline::parts(s, &item.user_parts, &item.key));
+        panel = panel.child(crate::timeline::parts(
+            s,
+            &item.user_parts,
+            &item.key,
+            false,
+        ));
     }
     if !item.body.trim().is_empty() {
         let value = crate::search::highlight(s, index, &item.body).unwrap_or_else(|| {

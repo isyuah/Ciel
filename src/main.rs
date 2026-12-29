@@ -4,6 +4,7 @@
 mod account;
 mod agents;
 mod attachments;
+mod audio;
 mod blocks;
 mod chat;
 mod codex;
@@ -47,6 +48,7 @@ use ui::Menu;
 use wallpaper::{Appearance, Wallpaper};
 
 struct State {
+    audio: audio::Playback,
     desktop: desktop::Desktop,
     account: account::Account,
     git: git::Panel,
@@ -94,6 +96,7 @@ struct State {
 impl State {
     fn new() -> Self {
         Self {
+            audio: Default::default(),
             desktop: Default::default(),
             account: Default::default(),
             git: Default::default(),
@@ -253,6 +256,7 @@ impl State {
         let replay = self.stress && self.stream.tick(now, tx);
         let slider = self.menu == Some(Menu::Model) && self.picker.motion.tick(tx);
         let draft_error = self.poll_drafts(now, tx);
+        let audio = self.audio.poll(tx);
         let images = self.inline_images.poll(&mut self.chats);
         let updates = self.poll_server(tx);
         let timelines = timeline::poll(self, tx);
@@ -280,6 +284,7 @@ impl State {
             || replay
             || fonts
             || images
+            || audio
     }
 }
 

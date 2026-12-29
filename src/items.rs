@@ -249,6 +249,16 @@ fn is_image_path(path: &str) -> bool {
     )
 }
 
+fn file_part(path: &str) -> UserPart {
+    if matches!(
+        crate::attachments::Attachment::from(PathBuf::from(path)),
+        crate::attachments::Attachment::Audio(_)
+    ) {
+        UserPart::Audio(path.into())
+    } else {
+        UserPart::File(path.into())
+    }
+}
 fn manifest_parts(text: &str) -> Vec<UserPart> {
     let text = text.replace("\r\n", "\n");
     let text = text.trim_start();
@@ -275,7 +285,7 @@ fn manifest_parts(text: &str) -> Vec<UserPart> {
                 if is_image_path(path) || is_image_path(name) {
                     parts.push(UserPart::Image(path.into()));
                 } else {
-                    parts.push(UserPart::File(path.to_owned()));
+                    parts.push(file_part(path));
                 }
                 pending_name = None;
             } else {
@@ -290,7 +300,7 @@ fn manifest_parts(text: &str) -> Vec<UserPart> {
             if is_image_path(line) || is_image_path(&name) {
                 parts.push(UserPart::Image(line.into()));
             } else {
-                parts.push(UserPart::File(line.to_owned()));
+                parts.push(file_part(line));
             }
         } else {
             pending_name = Some(name);
@@ -440,7 +450,7 @@ fn user_content(v: &Value, item: &mut Item) {
                         continue;
                     }
                     attachments.push(path);
-                    Some(UserPart::File(path.into()))
+                    Some(file_part(path))
                 }
             }
             _ => None,

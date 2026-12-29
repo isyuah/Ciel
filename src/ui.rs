@@ -631,7 +631,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .on_secondary_press(|s: &mut State, _, _| s.link_menu = None)
                     .on_press(|s: &mut State| s.link_menu = None),
             )
-            .child(reveal(menu.view(), Side::Bottom));
+            .child(reveal(menu.view(s), Side::Bottom));
     }
     if !s.settings
         && s.link_menu.is_none()

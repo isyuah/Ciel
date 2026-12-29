@@ -335,7 +335,14 @@ pub fn strip(s: &State) -> El {
             .clip_rounded(12.)
             .fill(Color::WHITE.alpha(0.09))
             .help(name.clone());
-        if let Some(image) = file.preview(s.cache.as_ref().unwrap(), 180.) {
+        if let Attachment::Audio(path) = file {
+            tile = crate::audio::card(
+                s,
+                &path.to_string_lossy(),
+                &format!("draft-audio-{index}"),
+                true,
+            );
+        } else if let Some(image) = file.preview(s.cache.as_ref().unwrap(), 180.) {
             tile = tile.child(
                 el().key(format!("preview-{index}"))
                     .w_full()
@@ -353,11 +360,7 @@ pub fn strip(s: &State) -> El {
                     .on_press(move |s: &mut State| s.open_image(index)),
             );
         } else {
-            let symbol = if matches!(file, Attachment::Audio(_)) {
-                &ic::OUTLINE_WAVE_AUDIO
-            } else {
-                &ic::FILE_DOCUMENT
-            };
+            let symbol = &ic::FILE_DOCUMENT;
             tile = tile.child(
                 col()
                     .w_full()

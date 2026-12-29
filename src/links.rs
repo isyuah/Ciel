@@ -158,6 +158,7 @@ pub struct LinkMenu {
     address: String,
     path: Option<PathBuf>,
     selection: Option<String>,
+    audio: bool,
     image: Option<rune::Image>,
 }
 fn quote(s: &mut State, tx: &mut Tx) {
@@ -196,7 +197,14 @@ impl LinkMenu {
             path: None,
             image: None,
             selection: Some(text),
+            audio: false,
         });
+    }
+    pub fn audio(s: &mut State, address: &str, p: PointerPress, tx: &mut Tx) {
+        Self::show(s, address, p, tx);
+        let menu = s.link_menu.as_mut().unwrap();
+        menu.audio = true;
+        menu.path = crate::audio::path(address);
     }
     pub fn image(
         s: &mut State,
@@ -222,6 +230,7 @@ impl LinkMenu {
         s.link_menu = Some(Self {
             point: [press.x, press.y],
             address: address.into(),
+            audio: false,
             image: path
                 .as_ref()
                 .filter(|p| matches!(Attachment::from((*p).clone()), Attachment::Image(_)))
@@ -234,7 +243,7 @@ impl LinkMenu {
         });
     }
 
-    pub fn view(&self) -> El {
+    pub fn view(&self, s: &State) -> El {
         let [x, y] = self.point;
         let (label, copy) = match &self.path {
             Some(path) if matches!(Attachment::from(path.clone()), Attachment::Image(_)) => {
@@ -252,7 +261,9 @@ impl LinkMenu {
             .gap(2.)
             .hit()
             .anchored_rect_fit([x, y, 0., 0.], Side::Bottom, Align::Start, 3.);
-        if !self.address.is_empty() {
+        if self.audio {
+            panel = crate::audio::menu(s, panel, &self.address);
+        } else if !self.address.is_empty() {
             panel = panel
                 .child(
                     ui::action(&ic::OPEN_FILE, label, false)
@@ -316,14 +327,23 @@ impl LinkMenu {
             ));
         }
         if self.path.is_some() {
-            panel = panel.child(ui::action(&ic::FOLDER, "在文件夹中显示", false).on_press(
-                |s: &mut State, tx: &mut Tx| {
+            panel = panel.child(
+                ui::action(
+                    &ic::FOLDER,
+                    if cfg!(windows) {
+                        "在资源管理器中显示"
+                    } else {
+                        "在文件夹中显示"
+                    },
+                    false,
+                )
+                .on_press(|s: &mut State, tx: &mut Tx| {
                     let path = s.link_menu.take().unwrap().path.unwrap();
                     if let Err(err) = tx.reveal_path(path) {
                         s.error = Some(err.to_string());
                     }
-                },
-            ));
+                }),
+            );
         }
         if self.selection.is_some() {
             panel = panel
@@ -494,7 +514,7 @@ mod tests {
                             .on_edit(|s: &mut State| &mut s.chats[0].draft.text),
                     );
                 if let Some(menu) = &s.link_menu {
-                    root = root.child(menu.view());
+                    root = root.child(menu.view(s));
                 }
                 root
             },
