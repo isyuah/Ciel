@@ -32,7 +32,8 @@ public static class CielWorkingSet {
 
     static UIntPtr[] ResidentPages(IntPtr process) {
         // PSAPI_WORKING_SET_INFORMATION begins with the number of entries.
-        const int MoreData = 234;
+        // K32QueryWorkingSet can report either status for a short buffer.
+        const int BadLength = 24, MoreData = 234;
         for (int capacity = 65536; ; capacity = checked(capacity * 2)) {
             var pages = new UIntPtr[capacity];
             if (K32QueryWorkingSet(process, pages, checked((uint)capacity * (uint)IntPtr.Size))) {
@@ -40,7 +41,7 @@ public static class CielWorkingSet {
                 return pages;
             }
             int error = Marshal.GetLastWin32Error();
-            if (error != MoreData) throw new Win32Exception(error);
+            if (error != MoreData && error != BadLength) throw new Win32Exception(error);
         }
     }
 

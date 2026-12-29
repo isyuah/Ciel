@@ -3,7 +3,11 @@ name = "ciel"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+memory-profile = ["dep:procwatch"]
+
 [dependencies]
+procwatch = { path = "../Rune/crates/procwatch", features = ["release-gauges"], optional = true }
 base64 = "0.23.1"
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 rune = { git = "https://github.com/anomalyco/rune", rev = "05f5d0096ca6b058b94b164b87069bf0aa81d864", version = "0.0.1", features = ["audio-decode", "native-file-dialog", "ogg-audio", "tooling", "text-system-core"] }

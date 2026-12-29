@@ -21,6 +21,8 @@ mod hub;
 mod items;
 mod links;
 mod media;
+#[cfg(feature = "memory-profile")]
+mod memory_profile;
 mod output;
 mod palette;
 mod parts;
@@ -251,6 +253,8 @@ impl State {
                 tx.wake_at(due);
             }
         }
+        #[cfg(feature = "memory-profile")]
+        memory_profile::sample();
         let previews = self.poll_font_previews(tx);
         let fonts = self.apply_fonts;
         if fonts {
@@ -391,6 +395,8 @@ fn app() -> App<State> {
         .on_rest(State::trim_memory)
         .on_visibility(|s, visible, _| s.wallpaper.visibility(visible))
         .on_close(|s, _| {
+            #[cfg(feature = "memory-profile")]
+            memory_profile::report(Some(s));
             s.close_drafts();
             desktop::close(s);
             if s.settings {
@@ -398,6 +404,8 @@ fn app() -> App<State> {
             }
         });
     if benchmarking() {
+        #[cfg(feature = "memory-profile")]
+        let app = app.on_ready(memory_profile::attach);
         return app;
     }
     desktop::app(app.on_close_request(|s, tx| {
@@ -419,6 +427,8 @@ fn run<S: 'static>(app: App<S>) {
 }
 
 fn main() -> std::io::Result<()> {
+    #[cfg(feature = "memory-profile")]
+    rune::render::set_residency_tracking(true);
     if let Ok(case @ ("blank" | "text")) = std::env::var("CIEL_BENCH").as_deref() {
         let spec = AppSpec::without_init("Ciel", (1340., 840.), |text: &bool, _| {
             let window = rune::el().w_full().h_full().fill(rune::Color::BLACK);
@@ -429,6 +439,10 @@ fn main() -> std::io::Result<()> {
             }
         });
         let window = spec.with_state(case == "text").transparent(true);
+        #[cfg(feature = "memory-profile")]
+        let window = window
+            .on_ready(memory_profile::attach)
+            .on_close(|_, _| memory_profile::report(None));
         run(window);
         return Ok(());
     }

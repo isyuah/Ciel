@@ -100,6 +100,8 @@ pub fn app(mut app: App<State>) -> App<State> {
     });
     app.on_open_args(move |_, _, _| reopen.open())
         .on_ready(move |window| {
+            #[cfg(feature = "memory-profile")]
+            crate::memory_profile::attach(window);
             let window = window.clone();
             let app = handle.clone();
             handle.update(move |s, tx| {
