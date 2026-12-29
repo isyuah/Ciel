@@ -76,6 +76,8 @@ pub struct Item {
     pub title: String,
     pub body: String,
     pub user_parts: Vec<UserPart>,
+    pub changes: Vec<crate::output::Change>,
+    pub exit_code: Option<i64>,
     live: Option<Progress>,
     pub revision: u64,
     pub expanded: bool,
@@ -345,19 +347,7 @@ impl Item {
             "fileChange" => (
                 Kind::Work(Activity::Edit),
                 "文件更改".into(),
-                v["changes"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|f| {
-                        format!(
-                            "{}\n{}",
-                            f["path"].as_str().unwrap_or_default(),
-                            f["diff"].as_str().unwrap_or_default()
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n"),
+                String::new(),
                 vec![],
             ),
             "mcpToolCall" | "dynamicToolCall" => (
@@ -406,6 +396,8 @@ impl Item {
             title,
             body,
             user_parts,
+            changes: crate::output::Change::list(&v["changes"]),
+            exit_code: v["exitCode"].as_i64(),
             live: live.then_some(Progress::Started),
             revision: 0,
             expanded: false,
@@ -436,6 +428,9 @@ impl History {
             if item.body.is_empty() {
                 item.body = std::mem::take(&mut old.body);
             }
+            if item.changes.is_empty() {
+                item.changes = std::mem::take(&mut old.changes);
+            }
             if item.user_parts.is_empty() {
                 item.user_parts = std::mem::take(&mut old.user_parts);
             }
@@ -444,6 +439,14 @@ impl History {
             self.index.insert(item.key.clone(), self.items.len());
             self.items.push(item);
             self.layout();
+        }
+    }
+    pub fn patch_updated(&mut self, turn: &str, id: &str, changes: &Value) {
+        if let Some(&i) = self.index.get(&format!("{turn}/{id}"))
+            && self.items[i].live()
+        {
+            self.items[i].changes = crate::output::Change::list(changes);
+            self.items[i].revision += 1;
         }
     }
     pub fn delta(&mut self, turn: &str, id: &str, text: &str) {

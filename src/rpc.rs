@@ -519,6 +519,11 @@ impl State {
                     c.history.snapshot(item);
                 }
             }
+            "item/fileChange/patchUpdated" => {
+                if let Some(item) = p["itemId"].as_str() {
+                    c.history.patch_updated(turn, item, &p["changes"]);
+                }
+            }
             "item/reasoning/summaryPartAdded"
             | "item/reasoning/summaryTextDelta"
             | "item/mcpToolCall/progress" => {

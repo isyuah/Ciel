@@ -1,6 +1,6 @@
 use std::{borrow::Cow, time::Duration};
 
-use rune::{Color, El, GrowthSpec, ScrollSpec, TextStyle, Tx, col, el, memo, row, text};
+use rune::{Color, El, GrowthSpec, ScrollSpec, TextStyle, Tx, col, el, memo, row};
 use rune_kit::{Markdown, MarkdownStyle, markdown::StreamSourceKey};
 use rune_theme_opencode::{icons as ic, kit};
 
@@ -482,32 +482,14 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
             }
             bar.child(caption)
         }
-        Row::Output(i) => {
-            let item = &h.items[i];
-            let body = if item.body.is_empty() {
-                if item.live() {
-                    "进行中…"
-                } else {
-                    "无输出"
-                }
-            } else {
-                &item.body
-            };
-            col()
-                .w_full()
-                .key(format!("detail-{i}"))
-                .sticky_top_showing(0.)
-                .pl(46.)
-                .pr(8.)
-                .py(6.)
-                .child(
-                    text(body.to_owned())
-                        .font(TextStyle::new(13., 450.).lh(21.).mono())
-                        .color(ui::muted())
-                        .wrap_anywhere()
-                        .selectable(true),
-                )
-        }
+        Row::Output(i) => col()
+            .w_full()
+            .key(format!("detail-{i}"))
+            .sticky_top_showing(0.)
+            .pl(46.)
+            .pr(8.)
+            .py(6.)
+            .child(crate::output::view(s, id, i)),
     }
 }
 pub fn view(s: &State, width: f32) -> El {
@@ -671,7 +653,7 @@ pub fn sticky_demo(s: &mut State) {
         .join("\n");
     let answer = history.items.pop().unwrap();
     for data in [
-        serde_json::json!({"id":"5","type":"fileChange","changes":[{"path":"src/main.rs","diff":"+mod timeline;"}]}),
+        serde_json::json!({"id":"5","type":"fileChange","changes":[{"path":"src/main.rs","kind":{"type":"update"},"diff":"@@ -11,2 +11,3 @@\n mod items;\n+mod links;\n mod parts;\n@@ -48,2 +49,3 @@\n     menu: Option<Menu>,\n-    cache: Option<ImageCache>,\n+    link_menu: Option<links::LinkMenu>,\n+    cache: Option<std::rc::Rc<ImageCache>>,"}]}),
         serde_json::json!({"id":"6","type":"commandExecution","command":"cat Cargo.toml","commandActions":[{"type":"read"}]}),
         serde_json::json!({"id":"7","type":"imageView","path":"assets/ciel.png"}),
     ] {

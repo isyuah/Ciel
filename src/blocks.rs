@@ -6,6 +6,8 @@ use rune_theme_opencode::icons as ic;
 #[derive(Clone, Copy, Eq, PartialEq, Hash)]
 pub enum Part {
     Answer,
+    Patch(usize),
+    Output,
     Fence(usize),
     Diff(usize),
 }
@@ -97,8 +99,14 @@ pub fn wire(markdown: Markdown, native_ui: bool, width: f32, copies: &Copies) ->
             )
         })
         .code_frame_key((native_ui, width.to_bits(), copies))
-        .diff_frame(move |card, frame| {
-            with_copy(card, "diff", frame.source, &diff, Part::Diff(frame.index))
+        .diff_frame(move |_, frame| {
+            with_copy(
+                crate::output::fragment(frame.source),
+                "diff",
+                frame.source,
+                &diff,
+                Part::Diff(frame.index),
+            )
         })
         .diagram_frame(move |card, frame| {
             with_copy(

@@ -11,6 +11,7 @@ mod drafts;
 mod history_actions;
 mod items;
 mod links;
+mod output;
 mod parts;
 mod picker;
 mod preferences;
