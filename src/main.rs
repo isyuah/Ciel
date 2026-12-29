@@ -351,9 +351,18 @@ fn app() -> App<State> {
     desktop::app(app)
 }
 
-fn main() {
+fn main() -> std::io::Result<()> {
+    let _instance = if rune::is_headless() {
+        None
+    } else {
+        let Some(lock) = desktop::claim()? else {
+            return Ok(());
+        };
+        Some(lock)
+    };
     rune::set_app_icon(ui::LOGO).expect("无法设置 Ciel 图标");
     app().run();
+    Ok(())
 }
 
 #[cfg(all(test, windows))]

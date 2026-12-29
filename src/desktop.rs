@@ -32,6 +32,40 @@ struct Workspace {
     thread: Option<String>,
 }
 
+// Rune handles activation. Keep the writer lock even when an unresponsive
+// primary cannot acknowledge Rune's pipe handoff.
+fn writer_lock(path: &std::path::Path) -> std::io::Result<Option<std::fs::File>> {
+    use std::fs::{File, TryLockError};
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(e)) => Err(e),
+    }
+}
+pub fn claim() -> std::io::Result<Option<std::fs::File>> {
+    if !rune::single_instance(APP_ID) {
+        return Ok(None);
+    }
+    let path = crate::Appearance::file()?.with_file_name("instance.lock");
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    writer_lock(&path)
+}
+#[test]
+fn writer_lock_excludes_another_launch_until_drop() {
+    let path = std::env::temp_dir().join(format!("ciel-{}.lock", std::process::id()));
+    let lock = writer_lock(&path).unwrap().unwrap();
+    assert!(writer_lock(&path).unwrap().is_none());
+    drop(lock);
+    assert!(writer_lock(&path).unwrap().is_some());
+    std::fs::remove_file(path).unwrap();
+}
+
 pub fn app(mut app: App<State>) -> App<State> {
     if cfg!(test) || rune::is_headless() {
         return app;
@@ -47,6 +81,7 @@ pub fn app(mut app: App<State>) -> App<State> {
     if let Err(error) = rune_notify::register(&Identity::new(APP_ID, "Ciel")) {
         handle.update(move |s, _| s.toast(format!("无法注册桌面通知，{error}")));
     }
+    let reopen = handle.clone();
     let clicks = handle.clone();
     rune_notify::on_click(move |click| {
         let Some(thread) = click.get("threadId").map(str::to_owned) else {
@@ -62,25 +97,26 @@ pub fn app(mut app: App<State>) -> App<State> {
             tx.request_poll();
         });
     });
-    app.on_ready(move |window| {
-        let window = window.clone();
-        let app = handle.clone();
-        handle.update(move |s, tx| {
-            s.desktop.tray.app = Some(app);
-            s.desktop.window = Some(window);
+    app.on_open_args(move |_, _, _| reopen.open())
+        .on_ready(move |window| {
+            let window = window.clone();
+            let app = handle.clone();
+            handle.update(move |s, tx| {
+                s.desktop.tray.app = Some(app);
+                s.desktop.window = Some(window);
+                tx.request_poll();
+            });
+        })
+        .on_focus(|s, focused, tx| {
+            s.desktop.focused = Some(focused);
             tx.request_poll();
-        });
-    })
-    .on_focus(|s, focused, tx| {
-        s.desktop.focused = Some(focused);
-        tx.request_poll();
-    })
-    .on_placement(|s, p, tx| {
-        if capture(s, p) {
-            schedule(s, tx);
-        }
-        false
-    })
+        })
+        .on_placement(|s, p, tx| {
+            if capture(s, p) {
+                schedule(s, tx);
+            }
+            false
+        })
 }
 
 fn capture(s: &mut State, p: WindowPlacement) -> bool {
