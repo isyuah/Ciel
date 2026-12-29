@@ -74,6 +74,7 @@ pub struct History {
     pub workflow_count: usize,
     pub open_count: usize,
     last_group_row: usize,
+    pub agent_events: HashMap<String, Vec<(usize, usize)>>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -140,7 +141,7 @@ pub struct Item {
     pub detail: Detail,
     pub status: String,
     pub duration_ms: Option<u64>,
-    started_ms: Option<u64>,
+    pub started_ms: Option<u64>,
     pub references: Vec<(std::ops::Range<usize>, crate::references::Reference)>,
     pub remote_inputs: Vec<(usize, Value)>,
     pub skills: Vec<crate::references::Reference>,
@@ -163,6 +164,7 @@ pub enum Row {
     Message(usize),
     Gallery(usize, usize),
     Group(usize, usize),
+    Agents(usize, usize),
     Detail(usize),
     Output(usize),
     End(usize),
@@ -173,6 +175,7 @@ impl Row {
             Self::Message(i) => ("message", i),
             Self::Gallery(i, _) => ("gallery", i),
             Self::Group(i, _) => ("group", i),
+            Self::Agents(i, _) => ("agents", i),
             Self::Detail(i) => ("detail", i),
             Self::Output(i) => ("output", i),
             Self::End(i) => ("end", i),
@@ -944,7 +947,16 @@ impl History {
                 _ => (),
             }
             let relayout = item.kind != old.kind;
+            if let Detail::Agents { targets, .. } = &old.detail {
+                for target in targets {
+                    self.agent_events
+                        .get_mut(&target.thread)
+                        .unwrap()
+                        .retain(|&(i, _)| i != index);
+                }
+            }
             *old = item;
+            self.index_agents(index);
             if relayout {
                 self.layout();
             }
@@ -1136,12 +1148,18 @@ impl History {
             .take_while(|m| m.turn() == item.turn())
             .any(|m| m.kind != Kind::Notice)
     }
+    fn joins_group(&self, i: usize) -> bool {
+        if i == 0 {
+            return false;
+        }
+        let prev = &self.items[i - 1];
+        let item = &self.items[i];
+        prev.turn() == item.turn()
+            && matches!((prev.kind,item.kind), (Kind::Work(a), Kind::Work(b)) if (a == Activity::Agent) == (b == Activity::Agent))
+    }
     pub fn group_start(&self, i: usize) -> usize {
         let mut start = i;
-        while start > 0
-            && self.items[start - 1].turn() == self.items[i].turn()
-            && matches!(self.items[start - 1].kind, Kind::Work(_))
-        {
+        while self.joins_group(start) {
             start -= 1;
         }
         start
@@ -1157,10 +1175,20 @@ impl History {
         self.rows.clear();
         self.headers.clear();
         self.prompts.clear();
+        self.agent_events.clear();
         self.workflow_count = 0;
         self.open_count = 0;
         for i in 0..self.items.len() {
             self.append_row(i);
+        }
+    }
+    fn index_agents(&mut self, i: usize) {
+        if let Detail::Agents { targets, .. } = &self.items[i].detail {
+            for (slot, target) in targets.iter().enumerate() {
+                let events = self.agent_events.entry(target.thread.clone()).or_default();
+                let at = events.partition_point(|&(event, _)| event < i);
+                events.insert(at, (i, slot));
+            }
         }
     }
     fn append_row(&mut self, i: usize) {
@@ -1183,14 +1211,39 @@ impl History {
             self.rows.push(Row::Message(i));
             return;
         }
+        self.index_agents(i);
+        let item = &self.items[i];
+        let joins = self.joins_group(i);
+        if item.kind == Kind::Work(Activity::Agent) {
+            if !joins {
+                self.workflow_count += 1;
+                self.last_group_row = self.rows.len();
+                self.rows.push(Row::Group(i, i + 1));
+                if item.group_open {
+                    self.open_count += 1;
+                    self.headers.push((self.last_group_row, 0));
+                    self.headers.push((self.rows.len(), 1));
+                    self.rows.push(Row::Agents(i, i + 1));
+                    self.headers.push((self.rows.len(), 0));
+                    self.rows.push(Row::End(i));
+                }
+            } else if let Row::Group(start, end) = &mut self.rows[self.last_group_row] {
+                *end = i + 1;
+                let start = *start;
+                if self.items[start].group_open {
+                    self.rows[self.last_group_row + 1] = Row::Agents(start, i + 1);
+                }
+            }
+            return;
+        }
         self.workflow_count += 1;
         // Keep the header index so appending an expanded step only replaces the end marker.
         let start = match self.rows.last_mut() {
-            Some(Row::Group(_, end)) if same_turn => {
+            Some(Row::Group(_, end)) if joins => {
                 *end = i + 1;
                 return;
             }
-            Some(Row::End(start)) if same_turn => {
+            Some(Row::End(start)) if joins => {
                 let start = *start;
                 self.rows.pop();
                 self.headers.pop();

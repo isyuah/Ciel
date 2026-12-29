@@ -20,6 +20,7 @@ impl Rail {
             Row::Message(i)
             | Row::Gallery(i, _)
             | Row::Group(i, _)
+            | Row::Agents(i, _)
             | Row::Detail(i)
             | Row::Output(i)
             | Row::End(i) => i,

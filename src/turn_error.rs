@@ -6,7 +6,7 @@ use serde_json::Value;
 pub struct Problem {
     pub code: Option<u16>,
     pub retrying: bool,
-    detail: String,
+    pub detail: String,
     expanded: bool,
 }
 impl Problem {

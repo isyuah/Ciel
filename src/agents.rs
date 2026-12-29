@@ -1,0 +1,299 @@
+use crate::{
+    State,
+    items::{Detail, Item, Kind},
+    ui,
+};
+use rune::{Color, El, col, el, row};
+use std::collections::HashSet;
+
+#[derive(Default)]
+struct Member<'a> {
+    id: &'a str,
+    name: &'a str,
+    role: &'a str,
+    task: &'a str,
+    model: &'a str,
+    effort: &'a str,
+    status: &'a str,
+    update: &'a str,
+    start: Option<u64>,
+    end: Option<u64>,
+}
+impl Member<'_> {
+    fn running(&self) -> bool {
+        matches!(
+            self.status,
+            "started" | "interacted" | "running" | "pendingInit" | "active"
+        )
+    }
+    fn badge(&self) -> (&'static str, Color) {
+        let (name, color) = match self.status {
+            "completed" | "idle" => ("已完成", 0x84dcc3ff),
+            "errored" | "systemError" | "failed" => ("失败", 0xff989fff),
+            "interrupted" => ("已中断", 0xffcc83ff),
+            "notFound" => ("未找到", 0xff989fff),
+            "shutdown" => ("已关闭", 0xb8b9c8ff),
+            "waitingOnApproval" => ("等待审批", 0xffcc83ff),
+            "waitingOnUserInput" => ("等待输入", 0xffcc83ff),
+            "pendingInit" => ("启动中", 0x9fcfffff),
+            _ if self.running() => ("运行中", 0x9fcfffff),
+            _ => ("状态未知", 0xb8b9c8ff),
+        };
+        (name, Color::srgba(color))
+    }
+}
+fn members<'a>(s: &'a State, steps: &'a [Item]) -> Vec<Member<'a>> {
+    let history = &s.current().history;
+    let mut seen = HashSet::new();
+    let mut members = Vec::new();
+    for step in steps {
+        let Detail::Agents { targets, .. } = &step.detail else {
+            continue;
+        };
+        for target in targets {
+            let id = target.thread.as_str();
+            if id.is_empty() || !seen.insert(id) {
+                continue;
+            }
+            let mut m = Member {
+                id,
+                name: id,
+                ..Default::default()
+            };
+            for &(index, slot) in &history.agent_events[id] {
+                let item = &history.items[index];
+                let Detail::Agents {
+                    targets,
+                    model,
+                    effort,
+                } = &item.detail
+                else {
+                    unreachable!()
+                };
+                let event = &targets[slot];
+                if !event.path.is_empty() {
+                    m.name = &event.path;
+                }
+                if !event.status.is_empty() {
+                    m.status = &event.status;
+                } else if item.failed() {
+                    m.status = &item.status;
+                } else if m.status.is_empty() && item.live() {
+                    m.status = "pendingInit";
+                }
+                if !item.body.is_empty() && m.task.is_empty() {
+                    m.task = &item.body;
+                }
+                if !model.is_empty() {
+                    m.model = model;
+                }
+                if !effort.is_empty() {
+                    m.effort = effort;
+                }
+                if !event.message.is_empty() {
+                    m.update = &event.message;
+                }
+                m.start = m.start.or(item.started_ms);
+                if !m.running() && !m.status.is_empty() && m.end.is_none() {
+                    m.end = item
+                        .started_ms
+                        .map(|t| t.saturating_add(item.duration_ms.unwrap_or_default()));
+                }
+            }
+            if let Some(&idx) = s.rpc.threads.get(id) {
+                let c = &s.chats[idx];
+                m.role = &c.agent_role;
+                if !c.nickname.is_empty() {
+                    m.name = &c.nickname;
+                } else if !c.name.is_empty() {
+                    m.name = &c.name;
+                }
+                if m.task.is_empty() {
+                    m.task = &c.preview;
+                }
+                if m.model.is_empty() {
+                    m.model = c
+                        .resolved_model
+                        .as_deref()
+                        .or(c.options.model.as_deref())
+                        .unwrap_or_default();
+                }
+                if m.effort.is_empty() {
+                    m.effort = c.options.effort.as_deref().unwrap_or_default();
+                }
+                if c.failed || c.status == "systemError" {
+                    m.status = "errored";
+                } else if c.waiting() {
+                    m.status = if c.status == "waitingOnUserInput" {
+                        "waitingOnUserInput"
+                    } else {
+                        "waitingOnApproval"
+                    };
+                } else if c.busy() || c.status == "active" {
+                    m.status = "running";
+                } else if c.status == "idle" && (m.running() || m.status.is_empty()) {
+                    m.status = "idle";
+                }
+                if let Some(issue) = &c.issue {
+                    m.update = &issue.detail;
+                } else if let Some(last) = c
+                    .history
+                    .items
+                    .last()
+                    .filter(|v| v.kind != Kind::User && !v.body.is_empty())
+                {
+                    m.update = &last.body;
+                }
+            }
+            members.push(m);
+        }
+    }
+    members
+}
+pub fn summary(s: &State, steps: &[Item]) -> (String, El) {
+    let agents = members(s, steps);
+    let total = agents.len();
+    let live = agents.iter().filter(|a| a.running()).count();
+    let done = agents
+        .iter()
+        .filter(|a| matches!(a.status, "completed" | "idle"))
+        .count();
+    let title = if total == 0 {
+        steps[0].title.clone()
+    } else if live > 0 {
+        format!("{live} / {total} 个智能体运行中")
+    } else if done == total {
+        format!("{total} 个智能体已完成")
+    } else {
+        format!("{total} 个智能体 · {done} 个已完成")
+    };
+    let mut cluster = row().center_y().gap(2.);
+    for a in agents.iter().take(4) {
+        let color = a.badge().1;
+        cluster = cluster.child(
+            el().size(18., 18.)
+                .radius(9.)
+                .center()
+                .fill(color.alpha(0.2))
+                .child(
+                    ui::label(a.name.chars().next().unwrap().to_string(), 11., 660.).color(color),
+                ),
+        );
+    }
+    let line = row()
+        .center_y()
+        .gap(7.)
+        .child(cluster)
+        .child(ui::label(&title, 13., 560.));
+    (title, line)
+}
+pub fn panel(s: &State, steps: &[Item]) -> El {
+    let mut panel = col().w_full().pl(25.).gap(5.);
+    for a in members(s, steps) {
+        let (status, color) = a.badge();
+        let id = a.id.to_owned();
+        let info = [a.name, a.role, a.model, a.effort]
+            .into_iter()
+            .filter(|v| !v.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let mut line = row()
+            .center_y()
+            .w_full()
+            .gap(8.)
+            .child(ui::label(info, 13., 560.).shrink().truncate())
+            .child(
+                ui::label(status, 12., 550.)
+                    .color(color)
+                    .fill(color.alpha(0.12))
+                    .px(6.)
+                    .radius(6.),
+            );
+        if let Some(ms) = a
+            .end
+            .zip(a.start)
+            .and_then(|(end, start)| end.checked_sub(start))
+            .filter(|&ms| ms > 0)
+        {
+            line = line.child(ui::label(crate::output::duration(ms), 12., 450.).color(ui::muted()));
+        }
+        let mut card = col()
+            .w_full()
+            .px(9.)
+            .py(9.)
+            .gap(5.)
+            .radius(10.)
+            .fill(Color::WHITE.alpha(0.05))
+            .hover_fill(Color::WHITE.alpha(0.1))
+            .child(line)
+            .help(a.id)
+            .key(format!("agent-{}-{id}", steps[0].key))
+            .on_press(move |s: &mut State| s.open_thread(&id));
+        for value in [a.task, a.update].into_iter().filter(|v| !v.is_empty()) {
+            card = card.child(
+                ui::label(value.chars().take(320).collect::<String>(), 13., 450.)
+                    .wrap_anywhere()
+                    .selectable(true)
+                    .color(ui::muted()),
+            );
+        }
+        panel = panel.child(card);
+    }
+    for step in steps
+        .iter()
+        .filter(|v| matches!(&v.detail, Detail::Agents{targets,..} if targets.is_empty()))
+    {
+        panel = panel.child(
+            row()
+                .gap(6.)
+                .child(ui::label(&step.title, 13., 540.))
+                .child(crate::output::badge(step)),
+        );
+        if !step.body.is_empty() {
+            panel = panel.child(
+                ui::label(&step.body, 13., 450.)
+                    .wrap_anywhere()
+                    .selectable(true),
+            );
+        }
+    }
+    panel
+}
+
+#[test]
+fn collaboration_has_its_own_disclosure_and_tracks_later_results() {
+    use crate::items::Row;
+    use serde_json::json;
+    let mut s = State::new();
+    let h = &mut s.chats[0].history;
+    for v in [
+        json!({"id":"a","type":"collabAgentToolCall","receiverThreadIds":["kid"],"prompt":"inspect","model":"model"}),
+        json!({"id":"b","type":"subAgentActivity","agentThreadId":"kid","agentPath":"Euler","kind":"started"}),
+        json!({"id":"c","type":"commandExecution"}),
+        json!({"id":"d","type":"collabAgentToolCall","agentsStates":{"kid":{"status":"completed","message":"done"}}}),
+    ] {
+        h.snapshot(Item::parse("t", &v, false).unwrap());
+    }
+    assert_eq!(
+        h.rows,
+        [Row::Group(0, 2), Row::Group(2, 3), Row::Group(3, 4)]
+    );
+    h.expand(1);
+    assert_eq!(h.rows[1], Row::Agents(0, 2));
+    assert_eq!(h.group_start(2), 2);
+    let steps = &s.current().history.items[..2];
+    assert_eq!(summary(&s, steps).0, "1 个智能体已完成");
+    let m = &members(&s, steps)[0];
+    assert_eq!(
+        (m.name, m.task, m.model, m.update),
+        ("Euler", "inspect", "model", "done")
+    );
+    let mut rt = rune::Runtime::new(
+        s,
+        |s, _| panel(s, &s.current().history.items[..2]),
+        (600., 400.),
+        rune::Env::new(true, 1.),
+    );
+    rt.click("agent-t/a-kid");
+    assert_eq!(rt.state.rpc.open.as_ref().unwrap().1, "kid");
+}

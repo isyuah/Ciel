@@ -545,70 +545,6 @@ fn sources(search: &crate::items::Search, item: &Item) -> El {
     panel
 }
 
-fn agents(s: &State, targets: &[crate::items::Agent], model: &str, effort: &str) -> El {
-    let mut panel = col().w_full().gap(4.);
-    if targets.is_empty() && !model.is_empty() {
-        panel = panel.child(ui::label(format!("{model} {effort}"), 13., 450.).color(ui::muted()));
-    }
-    for target in targets {
-        let thread = target.thread.clone();
-        let child = s.rpc.threads.get(&thread).map(|&id| &s.chats[id]);
-        let name = child
-            .map(|c| c.name.as_str())
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| {
-                if target.path.is_empty() {
-                    &thread
-                } else {
-                    &target.path
-                }
-            });
-        let status = match target.status.as_str() {
-            "started" | "pendingInit" => "启动中",
-            "interacted" => "已交互",
-            "interrupted" => "已中断",
-            "completed" => "已完成",
-            "running" => "进行中",
-            "errored" => "失败",
-            "notFound" => "未找到",
-            "shutdown" => "已关闭",
-            other => other,
-        };
-        let model = if model.is_empty() {
-            child
-                .and_then(|c| c.resolved_model.as_deref().or(c.options.model.as_deref()))
-                .unwrap_or_default()
-        } else {
-            model
-        };
-        let role = s
-            .timeline
-            .agent_roles
-            .get(&thread)
-            .map_or("", String::as_str);
-        let details = [name, role, model, effort, status]
-            .into_iter()
-            .filter(|v| !v.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · ");
-        panel = panel.child(
-            ui::button(details)
-                .focusable(true)
-                .help(&thread)
-                .on_press(move |s: &mut State| s.open_thread(&thread)),
-        );
-        if !target.message.is_empty() {
-            panel = panel.child(
-                ui::label(&target.message, 13., 460.)
-                    .wrap_anywhere()
-                    .selectable(true)
-                    .color(ui::muted()),
-            );
-        }
-    }
-    panel
-}
-
 fn result(s: &State, chat: usize, index: usize, copies: &Copies) -> El {
     let item = &s.chats[chat].history.items[index];
     let style = MarkdownStyle::from_kit(kit(true))
@@ -725,11 +661,6 @@ fn result(s: &State, chat: usize, index: usize, copies: &Copies) -> El {
     match &item.detail {
         Detail::Command(cmd) => return panel.child(terminal(s, chat, index, cmd)),
         Detail::Search(search) => return panel.child(sources(search, item)),
-        Detail::Agents {
-            targets,
-            model,
-            effort,
-        } => panel = panel.child(agents(s, targets, model, effort)),
         _ => (),
     }
     if !item.user_parts.is_empty() {
@@ -748,9 +679,7 @@ fn result(s: &State, chat: usize, index: usize, copies: &Copies) -> El {
                 .selectable(true)
         });
         panel = panel.child(value);
-    } else if item.user_parts.is_empty()
-        && !matches!(&item.detail,Detail::Agents{targets,..} if !targets.is_empty())
-    {
+    } else if item.user_parts.is_empty() {
         panel = panel.child(empty(item));
     }
     panel

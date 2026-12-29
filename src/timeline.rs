@@ -136,7 +136,6 @@ pub struct Navigation {
     near_top: bool,
     requested: Option<(usize, String)>,
     pub editing: Option<String>,
-    pub agent_roles: HashMap<String, String>,
 }
 
 pub fn select(s: &mut State, id: usize, tx: &mut Tx) {
@@ -166,6 +165,10 @@ pub fn select(s: &mut State, id: usize, tx: &mut Tx) {
 pub fn jump(s: &mut State, i: usize, tx: &mut Tx) {
     let h = &mut s.chats[s.active].history;
     let (row, inset) = match h.items[i].kind {
+        Kind::Work(Activity::Agent) => {
+            h.expand(i);
+            (Row::Agents(h.group_start(i), i + 1), 35.)
+        }
         Kind::Work(_) => {
             h.expand(i);
             (Row::Output(i), 70.)
@@ -193,19 +196,16 @@ pub fn jump(s: &mut State, i: usize, tx: &mut Tx) {
 }
 
 pub fn notify(s: &mut State, method: &str, p: &Value) {
-    if method == "thread/started"
-        && let (Some(id), Some(role)) = (
-            p["thread"]["id"].as_str(),
-            p["thread"]["agentRole"].as_str(),
-        )
-    {
-        s.timeline.agent_roles.insert(id.into(), role.into());
-    }
     let Some(&id) = p["threadId"].as_str().and_then(|t| s.rpc.threads.get(t)) else {
         return;
     };
     let history = &mut s.chats[id].history;
     history.event(method, p, s.prefs.auto_expand);
+    if method == "item/completed"
+        && let Some(thread) = p["item"]["agentThreadId"].as_str()
+    {
+        s.preview_thread(thread);
+    }
     if method == "item/completed" && p["item"]["type"] == "collabAgentToolCall" {
         for target in p["item"]["receiverThreadIds"]
             .as_array()
@@ -839,7 +839,9 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
                     .iter()
                     .rev()
                     .find(|step| step.live() && s.chats[id].turn.as_deref() == Some(step.turn()));
-                if steps
+                if item.kind == Kind::Work(Activity::Agent) {
+                    crate::agents::summary(s, steps)
+                } else if steps
                     .iter()
                     .any(|m| crate::hub::integrations::call(m).is_some())
                 {
@@ -943,6 +945,7 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
             }
             bar.child(caption)
         }
+        Row::Agents(start, end) => crate::agents::panel(s, &h.items[start..end]),
         Row::Output(i) => col()
             .w_full()
             .key(format!("detail-{i}"))
