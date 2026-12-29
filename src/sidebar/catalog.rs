@@ -1,0 +1,410 @@
+use super::{Group, Request, receipts, send};
+use crate::State;
+use rune::Tx;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Project {
+    pub id: String,
+    pub name: String,
+    pub roots: Vec<Root>,
+    pub recency_at: Option<i64>,
+}
+#[derive(Deserialize, Serialize, Clone)]
+pub(super) struct Root {
+    pub path: PathBuf,
+}
+#[derive(Deserialize, Serialize)]
+pub(super) struct Section {
+    pub id: String,
+    pub name: String,
+    appearance: Option<Value>,
+}
+
+#[derive(Default)]
+pub(super) struct Catalog {
+    pub projects: Vec<Project>,
+    pub sections: Vec<Section>,
+    pub positions: HashMap<String, usize>,
+    projects_pending: Vec<Project>,
+    sections_pending: Vec<Section>,
+    project_epoch: u64,
+    section_epoch: u64,
+    loaded: bool,
+    pending_open: Option<PathBuf>,
+    creating: Option<PathBuf>,
+    importing: Option<PathBuf>,
+    moving: HashMap<usize, Option<String>>,
+}
+
+impl Catalog {
+    pub fn project(&self, id: &str) -> Option<&Project> {
+        self.projects.iter().find(|p| p.id == id)
+    }
+    pub fn section(&self, id: &str) -> Option<&Section> {
+        self.sections.iter().find(|p| p.id == id)
+    }
+    pub fn reset(&mut self) {
+        self.loaded = false;
+        self.projects_pending.clear();
+        self.sections_pending.clear();
+        self.pending_open = None;
+        self.creating = None;
+        self.importing = None;
+        self.moving.clear();
+    }
+}
+
+// Compare path components, so a sibling such as /work/app2 never belongs to /work/app.
+fn path_key(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let path = path.to_string_lossy();
+        let plain = path.strip_prefix(r"\\?\").unwrap_or(&path);
+        if let Some(unc) = plain.strip_prefix(r"UNC\") {
+            return PathBuf::from(format!(r"\\{}", unc.to_lowercase()));
+        }
+        PathBuf::from(plain.to_lowercase())
+    }
+    #[cfg(not(windows))]
+    path.to_owned()
+}
+fn matching<'a>(projects: &'a [Project], dir: &Path, exact: bool) -> Option<&'a Project> {
+    let dir = path_key(dir);
+    projects
+        .iter()
+        .flat_map(|p| p.roots.iter().map(move |r| (p, path_key(&r.path))))
+        .filter(|(_, root)| {
+            !root.as_os_str().is_empty()
+                && if exact {
+                    dir == *root
+                } else {
+                    dir.starts_with(root)
+                }
+        })
+        .max_by_key(|(_, root)| root.components().count())
+        .map(|(p, _)| p)
+}
+pub fn project_id(s: &State, dir: &Path) -> Option<String> {
+    matching(&s.nav.catalog.projects, dir, false).map(|p| p.id.clone())
+}
+pub fn project_name(s: &State, id: usize) -> String {
+    let chat = &s.chats[id];
+    chat.project_id
+        .as_deref()
+        .and_then(|id| s.nav.catalog.project(id))
+        .map(|p| p.name.clone())
+        .unwrap_or_default()
+}
+
+pub(super) fn projects(s: &mut State) {
+    let catalog = &mut s.nav.catalog;
+    catalog.project_epoch += 1;
+    catalog.projects_pending.clear();
+    let epoch = catalog.project_epoch;
+    project_page(s, epoch, &Value::Null);
+}
+fn project_page(s: &mut State, epoch: u64, cursor: &Value) {
+    send(
+        s,
+        Request::Projects(epoch),
+        json!({"cursor":cursor,"limit":100,"sortKey":"position","sortDirection":"asc"}),
+    );
+}
+
+fn projects_loaded(s: &mut State, epoch: u64, r: &Value) -> Result<(), String> {
+    if epoch != s.nav.catalog.project_epoch {
+        return Ok(());
+    }
+    let mut page: Vec<Project> =
+        serde_json::from_value(r["data"].clone()).map_err(|e| format!("无法解析项目列表，{e}"))?;
+    let catalog = &mut s.nav.catalog;
+    catalog.projects_pending.append(&mut page);
+    if r["nextCursor"].is_string() {
+        project_page(s, epoch, &r["nextCursor"]);
+        return Ok(());
+    }
+    let mut ids = HashSet::new();
+    catalog
+        .projects_pending
+        .retain(|p| ids.insert(p.id.clone()));
+    catalog.projects = std::mem::take(&mut catalog.projects_pending);
+    catalog.loaded = true;
+    for c in &mut s.chats {
+        if c.thread.is_none() && !c.loose {
+            c.project_id = matching(&catalog.projects, &c.project, false).map(|p| p.id.clone());
+        } else if c.project_id.as_ref().is_some_and(|id| !ids.contains(id)) {
+            c.project_id = None;
+            c.loose = true;
+        }
+    }
+    if let Some(dir) = catalog.pending_open.take() {
+        create(s, dir);
+    }
+    migrate(s);
+    Ok(())
+}
+
+fn project_params(dir: &Path, import: bool) -> Value {
+    let name = dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy();
+    let key = if import {
+        format!("ciel:import:{}", path_key(dir).display())
+    } else {
+        format!(
+            "ciel:create:{}:{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        )
+    };
+    json!({"name":name,"roots":[{"path":dir}],"idempotencyKey":key})
+}
+fn migrate(s: &mut State) {
+    let catalog = &mut s.nav.catalog;
+    if catalog.importing.is_some() || catalog.creating.is_some() {
+        return;
+    }
+    let original = s.prefs.folders.len();
+    let mut seen = HashSet::new();
+    s.prefs.folders.retain(|dir| {
+        seen.insert(path_key(dir)) && matching(&catalog.projects, dir, true).is_none()
+    });
+    if s.prefs.folders.len() != original {
+        s.save_prefs();
+    }
+    if let Some(dir) = s.prefs.folders.first().cloned() {
+        s.nav.catalog.importing = Some(dir.clone());
+        send(s, Request::Import, project_params(&dir, true));
+    }
+}
+pub(super) fn new_chat(s: &mut State, dir: PathBuf, tx: &mut Tx) {
+    if let Some(project) = project_id(s, &dir) {
+        let group = Group::Project(project);
+        s.nav.closed.remove(&group);
+        s.nav.folds.remove(&group);
+    }
+    s.open_workspace(dir, false);
+    tx.request_poll();
+}
+pub fn open(s: &mut State, dir: PathBuf, tx: &mut Tx) {
+    s.menu = None;
+    if !s.rpc.ready {
+        s.toast("请先连接 Codex 再打开项目");
+        return;
+    }
+    if !s.nav.catalog.loaded {
+        s.nav.catalog.pending_open = Some(dir);
+        projects(s);
+    } else if matching(&s.nav.catalog.projects, &dir, true).is_some() {
+        new_chat(s, dir, tx);
+    } else {
+        create(s, dir);
+    }
+}
+fn create(s: &mut State, dir: PathBuf) {
+    let catalog = &mut s.nav.catalog;
+    if matching(&catalog.projects, &dir, true).is_some() {
+        s.nav.open_dir = Some(dir);
+        return;
+    }
+    if catalog
+        .importing
+        .as_ref()
+        .is_some_and(|p| path_key(p) == path_key(&dir))
+    {
+        catalog.pending_open = Some(dir);
+        return;
+    }
+    if catalog.creating.is_some() {
+        s.toast("正在添加项目，请稍后再试");
+        return;
+    }
+    catalog.creating = Some(dir.clone());
+    send(s, Request::Create, project_params(&dir, false));
+}
+
+pub(super) fn sections(s: &mut State) {
+    let catalog = &mut s.nav.catalog;
+    catalog.section_epoch += 1;
+    catalog.sections_pending.clear();
+    let epoch = catalog.section_epoch;
+    send(s, Request::Sections(epoch), json!({"limit":100}));
+}
+fn sections_loaded(s: &mut State, epoch: u64, r: &Value) -> Result<(), String> {
+    let catalog = &mut s.nav.catalog;
+    if epoch != catalog.section_epoch {
+        return Ok(());
+    }
+    let mut page: Vec<Section> =
+        serde_json::from_value(r["data"].clone()).map_err(|e| format!("无法解析分组列表，{e}"))?;
+    catalog.sections_pending.append(&mut page);
+    if r["nextCursor"].is_string() {
+        send(
+            s,
+            Request::Sections(epoch),
+            json!({"limit":100,"cursor":r["nextCursor"]}),
+        );
+        return Ok(());
+    }
+    let mut ids = HashSet::new();
+    catalog
+        .sections_pending
+        .retain(|sec| ids.insert(sec.id.clone()));
+    catalog.sections = std::mem::take(&mut catalog.sections_pending);
+    let sections: HashMap<_, _> = catalog
+        .sections
+        .iter()
+        .map(|sec| (sec.id.as_str(), json!(sec)))
+        .collect();
+    for chat in &mut s.chats {
+        if let Some(id) = chat.section["id"].as_str() {
+            chat.section = sections.get(id).cloned().unwrap_or_default();
+        }
+    }
+    catalog.positions.clear();
+    members(s, epoch, 0, &Value::Null);
+    Ok(())
+}
+// The notification only contains the section ID. Re-read its authoritative ordering.
+fn members(s: &mut State, epoch: u64, index: usize, cursor: &Value) {
+    let Some(section) = s.nav.catalog.sections.get(index) else {
+        return;
+    };
+    send(
+        s,
+        Request::Members(epoch, index),
+        json!({"sectionId":section.id,"limit":100,"cursor":cursor,
+        "sortKey":"section_position","sortDirection":"asc","modelProviders":[],"sourceKinds":["cli","appServer","vscode","subAgentThreadSpawn"]}),
+    );
+}
+fn members_loaded(s: &mut State, epoch: u64, index: usize, r: &Value) -> Result<(), String> {
+    if epoch != s.nav.catalog.section_epoch {
+        return Ok(());
+    }
+    let data = r["data"].as_array().ok_or("无法解析分组会话")?;
+    for t in data {
+        let thread = t["id"].as_str().ok_or("分组会话缺少 ID")?;
+        s.register(t);
+        let positions = &mut s.nav.catalog.positions;
+        positions.insert(thread.to_owned(), positions.len());
+    }
+    receipts(s, &r["readStates"]);
+    let next = index + usize::from(!r["nextCursor"].is_string());
+    members(s, epoch, next, &r["nextCursor"]);
+    Ok(())
+}
+pub(super) fn move_thread(
+    s: &mut State,
+    id: usize,
+    section: Option<String>,
+    before: Option<String>,
+) {
+    if s.nav.catalog.moving.contains_key(&id) {
+        s.toast("正在移动对话");
+        return;
+    }
+    let params = json!({"threadId":s.chats[id].thread,"sectionId":section,"beforeThreadId":before});
+    s.nav.catalog.moving.insert(id, section);
+    send(s, Request::MoveThread(id), params);
+}
+pub(super) fn set_section(s: &mut State, id: usize, section: Option<&str>) {
+    s.chats[id].section = match section {
+        Some(key) => s
+            .nav
+            .catalog
+            .section(key)
+            .map(|sec| json!(sec))
+            .unwrap_or_else(|| json!({"id":key})),
+        None => Value::Null,
+    };
+}
+pub(super) fn project_changed(s: &mut State, p: &Value) {
+    if p["changeType"] == "deleted"
+        && let Some(key) = p["projectId"].as_str()
+    {
+        s.nav.catalog.projects.retain(|project| project.id != key);
+        for chat in &mut s.chats {
+            if chat.project_id.as_deref() == Some(key) {
+                chat.project_id = None;
+                if chat.thread.is_some() {
+                    chat.loose = true;
+                }
+            }
+        }
+    }
+    projects(s);
+}
+
+pub(super) fn response(s: &mut State, req: Request, r: &Value) -> Result<(), String> {
+    match req {
+        Request::Projects(epoch) => projects_loaded(s, epoch, r)?,
+        Request::Sections(epoch) => sections_loaded(s, epoch, r)?,
+        Request::Members(epoch, index) => members_loaded(s, epoch, index, r)?,
+        Request::Create | Request::Import | Request::UpdateProject => {
+            let project: Project = serde_json::from_value(r["project"].clone())
+                .map_err(|e| format!("无法解析项目，{e}"))?;
+            let catalog = &mut s.nav.catalog;
+            if let Some(old) = catalog.projects.iter_mut().find(|old| old.id == project.id) {
+                *old = project;
+            } else {
+                catalog.projects.push(project);
+            }
+            if matches!(req, Request::Create) {
+                s.nav.open_dir = catalog.creating.take();
+            }
+            if matches!(req, Request::Import) {
+                let dir = catalog.importing.take().unwrap();
+                s.prefs.folders.retain(|root| root != &dir);
+                s.save_prefs();
+                s.toast("已导入旧版项目");
+                if let Some(dir) = s.nav.catalog.pending_open.take() {
+                    s.nav.open_dir = Some(dir);
+                }
+            }
+            projects(s);
+        }
+        Request::MoveProject | Request::DeleteProject => projects(s),
+        Request::CreateSection(target) => {
+            let id = r["section"]["id"].as_str().ok_or("分组缺少 ID")?;
+            sections(s);
+            if let Some(chat) = target
+                && !s.chats[chat].deleted
+            {
+                move_thread(s, chat, Some(id.into()), None);
+            }
+        }
+        Request::UpdateSection | Request::DeleteSection => sections(s),
+        Request::MoveThread(id) => {
+            let key = s.nav.catalog.moving.remove(&id).unwrap();
+            set_section(s, id, key.as_deref());
+            sections(s);
+        }
+        _ => unreachable!(),
+    }
+    Ok(())
+}
+pub(super) fn failed(s: &mut State, req: Request) {
+    match req {
+        Request::Import => {
+            s.nav.catalog.importing = None;
+            s.nav.catalog.pending_open = None;
+        }
+        Request::Create => s.nav.catalog.creating = None,
+        Request::MoveThread(id) => {
+            s.nav.catalog.moving.remove(&id);
+        }
+        Request::Projects(epoch) if epoch == s.nav.catalog.project_epoch => {
+            s.nav.catalog.pending_open = None
+        }
+        _ => (),
+    }
+}

@@ -1,0 +1,487 @@
+mod changes;
+mod checkpoint;
+mod repo;
+mod review;
+#[cfg(test)]
+mod tests;
+mod view;
+mod worktree;
+
+use crate::{State, rpc::Request as RpcRequest, ui::Menu};
+use changes::{Changes, File};
+use repo::{Location, Repo, Result};
+use rune::{TextEdit, Tx};
+use rune_kit::diff::{self, DiffState};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::mpsc::{self, Receiver},
+    thread,
+    time::Duration,
+};
+
+pub use checkpoint::{checkpoint, reverted, turns};
+pub use view::{header, view};
+
+#[derive(Clone, Copy, Debug)]
+pub enum Request {
+    Remote(u64),
+    Start(usize, bool),
+    Resume(usize),
+    Review(usize),
+    History(u64),
+}
+impl Request {
+    pub fn method(self) -> &'static str {
+        match self {
+            Self::Remote(_) => "gitDiffToRemote",
+            Self::Start(..) => "thread/start",
+            Self::Resume(_) => "thread/resume",
+            Self::Review(_) => "review/start",
+            Self::History(_) => "thread/turns/list",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+enum Page {
+    #[default]
+    Work,
+    Staged,
+    Turn,
+    Session,
+    Remote,
+    Branches,
+    Review,
+    Workspace,
+    Compare,
+}
+#[derive(Default)]
+struct Drawer {
+    id: usize,
+    project: PathBuf,
+    loose: bool,
+    page: Page,
+    commit: TextEdit,
+    base: TextEdit,
+    branch: TextEdit,
+    sha: TextEdit,
+    review: review::Draft,
+    remote: Option<(String, Changes)>,
+    comparison: Option<worktree::Comparison>,
+    detail: Option<Detail>,
+    confirm: Option<worktree::Action>,
+    error: Option<String>,
+}
+struct Detail {
+    file: File,
+    patch: String,
+    diff: DiffState,
+    confirming: bool,
+}
+impl Drawer {
+    fn show(&mut self, file: File, patch: String) {
+        let diff = DiffState::new(diff::parse(&patch));
+        self.detail = Some(Detail {
+            file,
+            patch,
+            diff,
+            confirming: false,
+        });
+    }
+    fn select(&mut self, page: Page) {
+        self.page = page;
+        self.detail = None;
+        self.confirm = None;
+        self.error = None;
+    }
+}
+
+#[derive(Default)]
+pub struct Panel {
+    drawer: Drawer,
+    repo: Option<Repo>,
+    scanned: Option<PathBuf>,
+    scan_error: Option<String>,
+    linked: HashSet<PathBuf>,
+    refresh: bool,
+    next_scan: f64,
+    epoch: u64,
+    remote: Option<u64>,
+    job: Option<Job>,
+    reviews: HashMap<usize, review::Pending>,
+    history: checkpoint::History,
+}
+
+// Local Git commands run serially, off the UI thread. UI reads can be superseded
+// by a different project, whereas completed writes must always be reported.
+struct Job {
+    rx: Receiver<Result<Outcome>>,
+    kind: Kind,
+}
+enum Kind {
+    Scan(PathBuf),
+    Read(u64),
+    Write(u64),
+    Check(u64),
+    Restore(usize),
+}
+enum Outcome {
+    Scan(Box<Repo>),
+    Detail(File, String),
+    Copy(String),
+    Done(String),
+    Committed,
+    Created(PathBuf, String, Option<String>),
+    Removed(PathBuf, PathBuf),
+    Compare(worktree::Comparison),
+    Prepared(checkpoint::Plan),
+    Restored,
+}
+
+fn run(s: &mut State, kind: Kind, work: impl FnOnce() -> Result<Outcome> + Send + 'static) {
+    if s.git.job.is_some() {
+        s.toast("Git 正在处理上一项操作，请稍后重试");
+        return;
+    }
+    let wake = s.waker.clone();
+    let (tx, rx) = mpsc::channel();
+    match thread::Builder::new()
+        .name("ciel-git".into())
+        .spawn(move || {
+            let _ = tx.send(work());
+            if let Some(wake) = wake {
+                wake();
+            }
+        }) {
+        Ok(_) => s.git.job = Some(Job { rx, kind }),
+        Err(e) => finish_error(s, kind, e.to_string()),
+    }
+}
+
+fn finish_error(s: &mut State, kind: Kind, error: String) {
+    match kind {
+        Kind::Scan(project) => {
+            s.git.scanned = Some(project);
+            s.git.repo = None;
+            s.git.scan_error = Some(error);
+        }
+        Kind::Check(token) => checkpoint::fail(s, token, error),
+        Kind::Restore(id) => checkpoint::restore_failed(s, id, error),
+        Kind::Read(epoch) | Kind::Write(epoch)
+            if epoch == s.git.epoch && s.menu == Some(Menu::Git) =>
+        {
+            s.git.drawer.error = Some(error);
+            s.git.drawer.confirm = None;
+        }
+        Kind::Read(_) => (),
+        Kind::Write(_) => s.error = Some(error),
+    }
+}
+fn finish(s: &mut State, kind: Kind, result: Result<Outcome>, tx: &mut Tx) {
+    let active = match &kind {
+        Kind::Read(e) | Kind::Write(e) => *e == s.git.epoch && s.menu == Some(Menu::Git),
+        _ => true,
+    };
+    if matches!(kind, Kind::Read(_)) && !active {
+        return;
+    }
+    if matches!(kind, Kind::Write(_) | Kind::Restore(_)) {
+        s.git.refresh = true;
+    }
+    let outcome = match result {
+        Ok(outcome) => outcome,
+        Err(e) => return finish_error(s, kind, e),
+    };
+    match outcome {
+        Outcome::Scan(repo) => {
+            let Kind::Scan(project) = kind else {
+                unreachable!()
+            };
+            let current = &repo.location.current;
+            for chat in &mut s.chats {
+                if chat.project == project || chat.project == current.path {
+                    chat.branch = current.name().into();
+                }
+            }
+            s.git.linked.extend(repo.linked.iter().cloned());
+            if repo.location.linked() {
+                s.git.linked.insert(current.path.clone());
+            } else {
+                s.git.linked.remove(&current.path);
+            }
+            let root_changed = s.git.scanned.as_ref() != Some(&project)
+                || s.git
+                    .repo
+                    .as_ref()
+                    .is_none_or(|previous| previous.location.current.path != current.path);
+            s.git.scanned = Some(project);
+            s.git.repo = Some(*repo);
+            s.git.scan_error = None;
+            if root_changed && s.git.scanned.as_ref() == Some(&s.current().project) {
+                checkpoint::rebuild(s, s.active);
+            }
+        }
+        Outcome::Copy(patch) => view::copy(tx, patch),
+        Outcome::Detail(file, patch) => s.git.drawer.show(file, patch),
+        Outcome::Compare(comparison) => {
+            s.git.drawer.select(Page::Compare);
+            s.git.drawer.comparison = Some(comparison);
+        }
+        Outcome::Committed => {
+            if active {
+                s.git.drawer.commit = TextEdit::default();
+            }
+            s.toast("已创建提交");
+        }
+        Outcome::Done(message) => {
+            if active {
+                if s.git.drawer.page == Page::Compare {
+                    s.git.drawer.select(Page::Workspace);
+                    s.git.drawer.comparison = None;
+                } else {
+                    s.git.drawer.select(s.git.drawer.page);
+                }
+            }
+            s.toast(message);
+        }
+        Outcome::Created(path, branch, project_id) => {
+            s.git.linked.insert(path.clone());
+            if active {
+                s.new_in(path.clone(), false, tx);
+                if s.current().project == path {
+                    let chat = &mut s.chats[s.active];
+                    chat.branch = branch;
+                    if project_id.is_some() {
+                        chat.project_id = project_id;
+                    }
+                }
+            }
+            s.toast(format!("已新建 Worktree · {}", path.display()));
+        }
+        Outcome::Removed(path, main) => {
+            s.git.linked.retain(|dir| !dir.starts_with(&path));
+            if active && s.current().project.starts_with(&path) {
+                s.new_in(main, false, tx);
+            }
+            s.toast("已清理 Worktree，分支已保留");
+        }
+        Outcome::Prepared(plan) => {
+            let Kind::Check(token) = kind else {
+                unreachable!()
+            };
+            checkpoint::prepared(s, token, plan);
+        }
+        Outcome::Restored => {
+            let Kind::Restore(id) = kind else {
+                unreachable!()
+            };
+            checkpoint::restored(s, id);
+        }
+    }
+}
+
+fn target(s: &State) -> &Path {
+    if s.menu == Some(Menu::Git) {
+        &s.git.drawer.project
+    } else {
+        &s.current().project
+    }
+}
+fn repository(s: &State) -> Option<&Repo> {
+    s.git
+        .repo
+        .as_ref()
+        .filter(|_| s.git.scanned.as_deref() == Some(target(s)))
+}
+pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    let mut changed = false;
+    if let Some(job) = &s.git.job {
+        let result = match job.rx.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Disconnected) => Err("Git 后台任务中断".into()),
+        };
+        let kind = s.git.job.take().unwrap().kind;
+        finish(s, kind, result, tx);
+        changed = true;
+    }
+    if s.git.job.is_some() || checkpoint::poll(s) {
+        return changed;
+    }
+    let open = s.menu == Some(Menu::Git);
+    if (rune::is_headless()
+        || s.current().loose && s.current().branch.is_empty()
+        || !tx.window_visible())
+        && !open
+    {
+        return changed;
+    }
+    let now = tx.clock();
+    let project = target(s);
+    if !project.as_os_str().is_empty()
+        && (s.git.refresh || s.git.scanned.as_deref() != Some(project) || now >= s.git.next_scan)
+    {
+        let project = project.to_owned();
+        s.git.refresh = false;
+        s.git.next_scan = now + 15.;
+        run(s, Kind::Scan(project.clone()), move || {
+            Repo::read(&project).map(Box::new).map(Outcome::Scan)
+        });
+        changed = true;
+    }
+    if s.git.next_scan > now {
+        tx.wake_after(Duration::from_secs_f64(s.git.next_scan - now));
+    }
+    changed
+}
+
+pub fn is_worktree(s: &State, id: usize) -> bool {
+    let path = &s.chats[id].project;
+    s.git.linked.iter().any(|p| path.starts_with(p))
+        || path
+            .ancestors()
+            .filter_map(|p| p.file_name()?.to_str())
+            .any(|name| {
+                name.rsplit_once(".ciel-worktree-")
+                    .is_some_and(|(_, suffix)| {
+                        !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
+            })
+}
+impl State {
+    fn git_drawer(&mut self, id: usize, project: PathBuf, loose: bool, page: Page) {
+        self.git.epoch += 1;
+        self.git.remote = None;
+        self.git.drawer = Drawer {
+            id,
+            project,
+            loose,
+            page,
+            ..Default::default()
+        };
+        self.git.refresh = true;
+        self.menu = Some(Menu::Git);
+    }
+    pub fn open_git(&mut self, id: usize) {
+        if self.menu == Some(Menu::Git) && self.git.drawer.id == id {
+            self.menu = None;
+            return;
+        }
+        let chat = &self.chats[id];
+        let initial = if self.git.scanned.as_ref() == Some(&chat.project)
+            && self
+                .git
+                .repo
+                .as_ref()
+                .is_some_and(|r| r.work.files.is_empty() && !r.staged.files.is_empty())
+        {
+            Page::Staged
+        } else {
+            Page::Work
+        };
+        self.git_drawer(id, chat.project.clone(), chat.loose, initial);
+    }
+    pub fn open_review(&mut self) {
+        let chat = self.current();
+        self.git_drawer(self.active, chat.project.clone(), chat.loose, Page::Review);
+    }
+    pub fn open_workspace(&mut self, project: PathBuf, loose: bool) {
+        self.git_drawer(self.active, project, loose, Page::Workspace);
+    }
+}
+fn page(s: &mut State, page: Page) {
+    s.git.drawer.select(page);
+    s.git.epoch += 1;
+    s.git.remote = None;
+    if page == Page::Remote {
+        s.git.remote = Some(s.git.epoch);
+        s.git.drawer.remote = None;
+        s.request(
+            RpcRequest::Git(Request::Remote(s.git.epoch)),
+            json!({"cwd":s.git.drawer.project}),
+        );
+    }
+}
+fn write(s: &mut State, action: impl FnOnce(Location) -> Result<Outcome> + Send + 'static) {
+    let location = repository(s).unwrap().location.clone();
+    if busy(s, &location.current.path) {
+        s.toast("此工作区有正在执行的任务，请先等待结束");
+        return;
+    }
+    run(s, Kind::Write(s.git.epoch), move || {
+        location.verify()?;
+        action(location)
+    })
+}
+
+fn busy(s: &State, root: &Path) -> bool {
+    s.chats
+        .iter()
+        .any(|c| c.project.starts_with(root) && (c.busy() || c.waiting() || c.status == "active"))
+}
+
+pub fn response(s: &mut State, req: Request, r: &Value) {
+    match req {
+        Request::Remote(epoch) => {
+            if s.git.remote != Some(epoch) {
+                return;
+            }
+            s.git.remote = None;
+            if let (Some(sha), Some(patch)) = (r["sha"].as_str(), r["diff"].as_str()) {
+                s.git.drawer.remote = Some((sha.into(), Changes::parse(patch.into())));
+            } else {
+                s.git.drawer.error = Some("远端差异响应缺少基准提交或补丁".into());
+            }
+        }
+        Request::History(token) => checkpoint::page(s, token, r),
+        _ => review::response(s, req, r),
+    }
+}
+pub fn failed(s: &mut State, req: Request, error: &Value) {
+    let message = format!(
+        "{} · {}",
+        req.method(),
+        error["message"].as_str().unwrap_or("请求失败")
+    );
+    match req {
+        Request::Remote(epoch) => {
+            if s.git.remote == Some(epoch) {
+                s.git.remote = None;
+                s.git.drawer.error = Some(message);
+            }
+        }
+        Request::History(token) => checkpoint::fail(s, token, message),
+        Request::Start(id, _) | Request::Resume(id) | Request::Review(id) => {
+            review::fail(s, req, id, message)
+        }
+    }
+}
+pub fn notify(s: &mut State, method: &str, p: &Value) {
+    let Some(id) = p["threadId"]
+        .as_str()
+        .and_then(|thread| s.rpc.threads.get(thread))
+        .copied()
+    else {
+        return;
+    };
+    checkpoint::notify(s, id, method, p);
+    if matches!(
+        method,
+        "turn/completed" | "turn/diff/updated" | "thread/reverted"
+    ) && (s.chats[id].project == target(s)
+        || repository(s).is_some_and(|r| s.chats[id].project.starts_with(&r.location.current.path)))
+    {
+        s.git.refresh = true;
+    }
+}
+pub fn disconnect(s: &mut State) {
+    s.git.remote = None;
+    for (id, pending) in s.git.reviews.drain() {
+        if pending.loading {
+            s.chats[id].loading = false;
+        }
+    }
+    s.git.history.disconnect();
+}

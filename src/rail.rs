@@ -17,7 +17,12 @@ impl Rail {
             return false;
         };
         let item = match *row {
-            Row::Message(i) | Row::Group(i, _) | Row::Detail(i) | Row::Output(i) | Row::End(i) => i,
+            Row::Message(i)
+            | Row::Gallery(i, _)
+            | Row::Group(i, _)
+            | Row::Detail(i)
+            | Row::Output(i)
+            | Row::End(i) => i,
         };
         let mark = h.prompts.partition_point(|&i| i <= item).saturating_sub(1);
         if s.rail.active == Some((id, mark)) {
@@ -66,24 +71,24 @@ fn mark(s: &State, id: usize, i: usize) -> El {
         .fill(color)
         .motion(motion::SNAPPY)
         .frame_motion(motion::SNAPPY);
-    let target = el()
-        .size(26., STEP)
+    el().size(26., STEP)
         .center()
+        .focusable(true)
         .role("button")
         .label(format!("跳转到第 {} 条提问", i + 1))
         .child(line)
         .on_hover_change(move |s: &mut State, inside, _| {
             if inside {
                 s.rail.hovered = Some((id, i));
-            } else if s.rail.hovered == Some((id, i)) {
-                s.rail.hovered = None;
+                if s.menu.is_none() {
+                    s.tip = Some(Tip::Prompt(id, i));
+                }
             }
         })
         .on_press(move |s: &mut State, tx: &mut Tx| {
             s.tip = None;
             tx.scroll_key_to(key.clone(), 0.);
-        });
-    Tip::Prompt(id, i).bind(el().size(26., STEP).child(target))
+        })
 }
 pub fn view(s: &State) -> El {
     let id = s.active;
@@ -98,6 +103,15 @@ pub fn view(s: &State) -> El {
                 .h((n as f32 * STEP).min(HEIGHT))
                 .shrink()
                 .key(format!("markers-{id}"))
+                .hover_tracks_bounds()
+                .on_hover_change(move |s: &mut State, inside, _| {
+                    if !inside {
+                        s.rail.hovered = None;
+                        if matches!(s.tip,Some(Tip::Prompt(chat,_)) if chat==id) {
+                            s.tip = None;
+                        }
+                    }
+                })
                 .scroll(ScrollSpec::default())
                 .child(col().w_full().key(format!("rail-{id}")).virtual_rows(
                     n,

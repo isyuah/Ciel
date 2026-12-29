@@ -1,0 +1,146 @@
+use super::column;
+use crate::{
+    State,
+    ui::{self, button},
+};
+use rune::El;
+use rune_kit::Slider;
+use rune_theme_opencode::kit;
+
+fn save(s: &mut State, tx: &mut rune::Tx) {
+    s.prefs.apply(tx);
+    s.save_prefs();
+}
+fn scale(s: &State, title: &'static str, value: f32, limit: f32, key: &'static str) -> El {
+    let _ = s;
+    rune::col()
+        .w_full()
+        .gap(5.)
+        .child(
+            rune::row()
+                .w_full()
+                .justify_between()
+                .child(ui::label(title, 14., 500.))
+                .child(ui::label(format!("{value:.0}%"), 13., 530.).color(ui::accent())),
+        )
+        .child(
+            Slider::new(title, value)
+                .range(70.0..=limit)
+                .step(5.0)
+                .label(title)
+                .hide_label()
+                .fill()
+                .on_change(move |s: &mut State, v, tx| {
+                    match key {
+                        "ui" => s.prefs.ui_size = v,
+                        "body" => s.prefs.font_size = 15. * v / 100.,
+                        "code" => s.prefs.code_size = 13. * v / 100.,
+                        _ => unreachable!(),
+                    }
+                    s.save_prefs();
+                    if key == "body" {
+                        for chat in &mut s.chats {
+                            for item in &mut chat.history.items {
+                                item.revision += 1;
+                            }
+                        }
+                    }
+                    let _ = tx;
+                })
+                .build(kit(true))
+                .w_full(),
+        )
+}
+pub fn preference_rows(s: &State, query: &str) -> Option<El> {
+    if !query.is_empty()
+        && !"外观颜色浅色深色跟随系统强调色界面字号正文代码紧凑舒适消息密度".contains(query)
+    {
+        return None;
+    }
+    let p = &s.prefs;
+    let schemes = ["跟随系统", "浅色", "深色"];
+    let scheme = ui::segments(
+        "preference-color-scheme",
+        &schemes,
+        p.color_scheme.min(2),
+        240.,
+    )
+    .on_pick(|s: &mut State, index, tx| {
+        s.prefs.color_scheme = index;
+        save(s, tx);
+    })
+    .build(&ui::segment_theme());
+    let densities = ["舒适", "紧凑"];
+    let density = ui::segments(
+        "preference-density",
+        &densities,
+        usize::from(p.compact),
+        160.,
+    )
+    .on_pick(|s: &mut State, index, tx| {
+        s.prefs.compact = index == 1;
+        save(s, tx);
+    })
+    .build(&ui::segment_theme());
+    let panel = column()
+        .child(field("配色模式", scheme))
+        .child(field(
+            "强调色",
+            ui::search(
+                &s.config.accent_input,
+                "preference-accent",
+                "十六进制颜色，例如 #8b7dff",
+            )
+            .on_edit(|s: &mut State| &mut s.config.accent_input)
+            .on_submit(save),
+        ))
+        .child(
+            button("应用强调色")
+                .disabled(parse_color(&s.config.accent_input.text).is_none())
+                .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                    if let Some(color) = parse_color(&s.config.accent_input.text) {
+                        s.prefs.accent = color;
+                        save(s, tx);
+                    }
+                }),
+        )
+        .child(scale(s, "全局界面缩放", p.ui_size, 160., "ui"))
+        .child(scale(s, "正文字号", p.font_size * 100. / 15., 173., "body"))
+        .child(scale(s, "代码字号", p.code_size * 100. / 13., 200., "code"))
+        .child(field("消息密度", density));
+    Some(panel)
+}
+fn field(title: &str, control: El) -> El {
+    rune::row()
+        .w_full()
+        .center_y()
+        .gap(12.)
+        .min_h(43.)
+        .child(ui::label(title, 14., 520.).grow(1.).shrink().truncate())
+        .child(control)
+}
+fn parse_color(input: &str) -> Option<u32> {
+    let raw = input
+        .trim()
+        .strip_prefix('#')
+        .or_else(|| input.trim().strip_prefix("0x"))
+        .unwrap_or(input.trim());
+    let value = match raw.len() {
+        6 => u32::from_str_radix(raw, 16).ok()? << 8 | 0xff,
+        8 => u32::from_str_radix(raw, 16).ok()?,
+        _ => return None,
+    };
+    ((value >> 24) & 0xff >= 0x20 && (value & 0xff) > 0).then_some(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn accent_requires_readable_opaque_color() {
+        assert!(parse_color("#8b7dff").is_some());
+        assert!(parse_color("#000000").is_none());
+        assert!(parse_color("#ffffff80").is_some());
+        assert!(parse_color("red").is_none());
+    }
+}

@@ -9,6 +9,14 @@ use rune_theme_opencode::icons as ic;
 enum Action {
     New,
     NewHere,
+    Plan,
+    Compact,
+    Export,
+    Search,
+    Find,
+    Review,
+    Diff,
+    Plugins,
     Open,
     Models,
     Sidebar,
@@ -112,11 +120,53 @@ impl Palette {
                 "sidebar 切换侧栏",
             );
         }
+        if !s.settings {
+            add(
+                Action::Plan,
+                &ic::BRAIN,
+                "切换规划模式",
+                "Shift+Tab",
+                "plan default",
+            );
+            add(
+                Action::Search,
+                &ic::MAGNIFYING_GLASS,
+                "全局搜索",
+                "Ctrl+Shift+F",
+                "search",
+            );
+            add(
+                Action::Find,
+                &ic::MAGNIFYING_GLASS,
+                "对话内查找",
+                "Ctrl+F",
+                "find",
+            );
+            add(Action::Diff, &ic::BRANCH, "工作区变更", "", "git diff");
+            add(
+                Action::Plugins,
+                &ic::EXTENSIONS,
+                "插件与工具",
+                "",
+                "plugins mcp skills",
+            );
+            if s.current().thread.is_some() {
+                add(
+                    Action::Export,
+                    &ic::FILE_DOCUMENT,
+                    "导出对话为 Markdown",
+                    "",
+                    "export",
+                );
+                add(Action::Compact, &ic::COLLAPSE, "压缩上下文", "", "compact");
+                add(Action::Review, &ic::REVIEW, "代码审查", "", "review");
+            }
+        }
         let mut recent = s
             .chats
             .iter()
             .enumerate()
-            .filter(|(_, c)| c.thread.is_some())
+            .filter(|(_, c)| c.thread.is_some() && !c.deleted)
             .collect::<Vec<_>>();
         recent.sort_by_key(|(_, c)| std::cmp::Reverse(c.updated));
         for (id, chat) in recent {
@@ -150,6 +200,9 @@ impl Palette {
                     Tab::Permissions => "审批 sandbox",
                     Tab::Agent => "agent",
                     Tab::Profile => "头像 昵称 profile",
+                    Tab::Account => "账户 配额 登录 account",
+                    Tab::Experiments => "实验性功能 feature 开关",
+                    Tab::Diagnostics => "诊断 维护 日志 反馈",
                 },
             );
         }
@@ -201,6 +254,14 @@ impl State {
         self.close_palette(tx);
         match action {
             Action::New => self.new_chat(tx),
+            Action::Plan => self.toggle_plan(tx),
+            Action::Export => crate::sidebar::export(self, self.active, tx),
+            Action::Compact => self.compact(),
+            Action::Search => self.global_search(String::new()),
+            Action::Find => crate::search::open(self, tx),
+            Action::Diff => self.open_git(self.active),
+            Action::Review => self.open_review(),
+            Action::Plugins => self.open_plugins(),
             Action::NewHere => self.new_in(self.current().project.clone(), false, tx),
             Action::Open => open_folder(self, tx),
             Action::Models => self.show_models(tx),
@@ -377,5 +438,6 @@ fn command_search_jumps_to_a_thread_without_editing_the_draft_or_sidebar_filter(
     assert_eq!(rt.state.nav.query.text, "视频");
     rt.click("clear-threads");
     rt.frame(0.02);
+    assert!(rt.state.nav.query.text.is_empty());
     assert!(rt.find("chat-1").is_some());
 }

@@ -11,7 +11,7 @@ use rune_theme_opencode::icons as ic;
 pub struct Edit {
     pub id: u64,
     draft: Draft,
-    options: Options,
+    pub(crate) options: Options,
 }
 
 pub enum EditAction {
@@ -32,7 +32,61 @@ impl Chat {
         self.queue.insert(first_waiting, message);
     }
 }
+#[derive(Clone, Copy)]
+struct Drag {
+    chat: usize,
+    message: u64,
+}
+
 impl State {
+    fn queue_changed(&mut self) {
+        self.save_draft(self.active);
+        self.advance(self.active);
+    }
+    fn resume_queue(&mut self) {
+        self.chats[self.active].paused = false;
+        self.queue_changed();
+    }
+    fn clear_queue(&mut self, tx: &mut Tx) {
+        let chat = &mut self.chats[self.active];
+        // Cancelling via finish_edit here could dispatch the edited message before clearing.
+        if let Some(edit) = chat.editing.take() {
+            chat.draft = edit.draft;
+            chat.options = edit.options;
+            tx.focus("prompt", false);
+        }
+        chat.queue.clear();
+        self.save_draft(self.active);
+    }
+    fn move_pending(&mut self, source: u64, target: u64, tx: &mut Tx) {
+        let chat = &mut self.chats[self.active];
+        let locate = |id| chat.queue.iter().position(|m| m.id == id);
+        // The dispatcher may have consumed either end while the pointer was held.
+        let (Some(from), Some(to)) = (locate(source), locate(target)) else {
+            return;
+        };
+        if from == to {
+            return;
+        }
+        if chat.queue[from].steer != chat.queue[to].steer {
+            self.toast("插队消息优先发送，可先取消插队再调整顺序");
+            return;
+        }
+        let message = chat.queue.remove(from).unwrap();
+        chat.queue.insert(to, message);
+        self.queue_changed();
+        tx.scroll_key_to(format!("pending-{}-{source}", self.active), 0.5);
+    }
+    fn cancel_steer(&mut self, id: u64) {
+        let chat = &mut self.chats[self.active];
+        if let Some(index) = chat.queue.iter().position(|m| m.id == id && m.steer) {
+            let mut message = chat.queue.remove(index).unwrap();
+            message.steer = false;
+            let first_waiting = chat.queue.partition_point(|m| m.steer);
+            chat.queue.insert(first_waiting, message);
+            self.queue_changed();
+        }
+    }
     pub fn edit_pending(&mut self, id: u64, tx: &mut Tx) {
         self.flush_draft();
         let chat = &mut self.chats[self.active];
@@ -66,7 +120,7 @@ impl State {
         }
         self.menu = None;
         tx.focus("prompt", false);
-        self.advance(self.active);
+        self.queue_changed();
     }
     pub fn steer_pending(&mut self, id: u64) {
         let chat = &mut self.chats[self.active];
@@ -75,7 +129,7 @@ impl State {
         }
         if let Some(index) = chat.queue.iter().position(|m| m.id == id && !m.steer) {
             chat.promote(index);
-            self.advance(self.active);
+            self.queue_changed();
         }
     }
     fn remove_pending(&mut self, id: u64) {
@@ -84,7 +138,7 @@ impl State {
             return;
         }
         chat.queue.retain(|message| message.id != id);
-        self.advance(self.active);
+        self.queue_changed();
     }
 }
 
@@ -118,6 +172,11 @@ fn pending(s: &State, index: usize) -> El {
     let id = message.id;
     let editing = chat.editing.as_ref().is_some_and(|edit| edit.id == id);
     let draft = if editing { &chat.draft } else { &message.draft };
+    let drag = Drag {
+        chat: s.active,
+        message: id,
+    };
+    let caption = draft.summary().replace(['\r', '\n'], " ");
     let mut line = row()
         .w_full()
         .h(36.)
@@ -125,6 +184,26 @@ fn pending(s: &State, index: usize) -> El {
         .gap(4.)
         .center_y()
         .radius(10.)
+        .accepts_payload(move |s: &State, payload| {
+            payload
+                .downcast_ref::<Drag>()
+                .is_some_and(|source| source.chat == s.active && source.message != id)
+        })
+        .on_payload_hover(move |s: &mut State, hover, _| {
+            if hover.over() {
+                s.suggest.queue_target = Some(id);
+            } else if s.suggest.queue_target == Some(id) {
+                s.suggest.queue_target = None;
+            }
+        })
+        .on_payload_drop_as(move |s: &mut State, source: &Drag, _, tx| {
+            s.move_pending(source.message, id, tx);
+        })
+        .fill(Color::WHITE.alpha(if s.suggest.queue_target == Some(id) {
+            0.16
+        } else {
+            0.
+        }))
         .hover_fill(Color::WHITE.alpha(0.075))
         .motion(motion::SNAPPY)
         .child(
@@ -137,11 +216,14 @@ fn pending(s: &State, index: usize) -> El {
                 15.,
             )
             .color(muted())
+            .key(format!("drag-queue-{id}"))
+            .drag_payload(drag)
+            .drag_preview_label(caption.clone())
             .mr(4.)
             .help(if message.steer {
-                "等待插队"
+                "等待插队，拖动调整顺序"
             } else {
-                "待发送"
+                "待发送，拖动调整顺序"
             }),
         );
     for file in draft.files.iter().take(3) {
@@ -151,7 +233,7 @@ fn pending(s: &State, index: usize) -> El {
         line = line.child(label(format!("+{}", draft.files.len() - 3), 12., 550.).color(muted()));
     }
     line = line.child(
-        label(draft.summary().replace(['\r', '\n'], " "), 13.5, 510.)
+        label(caption, 13.5, 510.)
             .ml(4.)
             .grow(1.)
             .shrink()
@@ -163,16 +245,31 @@ fn pending(s: &State, index: usize) -> El {
             .fill(Color::WHITE.alpha(0.08))
             .child(label("编辑中", 12., 510.).color(muted()).pr(6.));
     }
-    if chat.paused && !chat.stopping && index == 0 {
+    for (target, symbol, name, key) in [
+        (index.checked_sub(1), &ic::ARROW_UP, "上移", "up"),
+        (Some(index + 1), &ic::ARROW_DOWN_TO_LINE, "下移", "down"),
+    ] {
+        if let Some(other) = target
+            .and_then(|i| chat.queue.get(i))
+            .filter(|other| other.steer == message.steer)
+        {
+            let target = other.id;
+            line = line.child(
+                icon_button(symbol, name)
+                    .size(25., 25.)
+                    .key(format!("queue-{key}-{id}"))
+                    .on_press(move |s: &mut State, tx: &mut Tx| s.move_pending(id, target, tx)),
+            );
+        }
+    }
+    if message.steer {
         line = line.child(
-            button("继续")
-                .key("queue-resume")
-                .on_press(|s: &mut State| {
-                    s.chats[s.active].paused = false;
-                    s.advance(s.active);
-                }),
+            button("取消插队")
+                .focusable(true)
+                .key(format!("unsteer-{id}"))
+                .on_press(move |s: &mut State| s.cancel_steer(id)),
         );
-    } else if !message.steer && chat.busy() && !chat.stopping && !chat.paused {
+    } else if chat.busy() && !chat.stopping && !chat.paused {
         line = line.child(
             row()
                 .h(27.)
@@ -183,6 +280,7 @@ fn pending(s: &State, index: usize) -> El {
                 .key(format!("promote-{id}"))
                 .role("button")
                 .label("立即插队")
+                .focusable(true)
                 .hover_fill(Color::WHITE.alpha(0.12))
                 .press_scale(0.95)
                 .motion(motion::SNAPPY)
@@ -211,6 +309,25 @@ pub fn view(s: &State) -> El {
     const ROW: f32 = 36.;
     const TUCK: f32 = 5.;
     let count = s.current().queue.len();
+    let mut header = row().w_full().center_y().h(31.).px(6.).child(
+        label(format!("待发送 · {count}"), 12.5, 550.)
+            .color(muted())
+            .grow(1.),
+    );
+    if s.current().paused && !s.current().stopping {
+        header = header.child(
+            button("继续发送队列")
+                .key("queue-resume")
+                .focusable(true)
+                .on_press(State::resume_queue),
+        );
+    }
+    header = header.child(
+        button("清空队列")
+            .key("queue-clear")
+            .focusable(true)
+            .on_press(State::clear_queue),
+    );
     let rows = col().w_full().virtual_rows(
         count,
         ROW,
@@ -239,6 +356,7 @@ pub fn view(s: &State) -> El {
             .continuous_corners()
             .backdrop_blur(frost(16.))
             .fill(Color::srgba(0x303030c9))
+            .child(header)
             .child(list),
     )
 }

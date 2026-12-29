@@ -1,0 +1,142 @@
+use crate::{State, attachments::Viewer, items::UserPart, ui::*};
+use rune::{Cursor, El, Image, ImageCache, SurfaceFit, col, el, icon, row};
+use rune_theme_opencode::icons as ic;
+use std::path::Path;
+
+pub fn save_png(s: &mut State, name: &str, pixels: &rune::Pixels, tx: &mut rune::Tx) {
+    let Ok(data) = pixels.to_png() else {
+        s.toast("图片编码失败");
+        return;
+    };
+    save(name, "png", data, tx);
+}
+pub fn save(name: &str, ext: &'static str, data: Vec<u8>, tx: &mut rune::Tx) {
+    let mut options = rune::FileDialogOptions::new().filter("图片", &[ext]);
+    options.file_name = Some(format!("{name}.{ext}"));
+    tx.save_file(options, move |s: &mut State, result, _| match result {
+        Ok(Some(path)) => match std::fs::write(path, data) {
+            Ok(()) => s.toast("已保存图片"),
+            Err(e) => s.error = Some(e.to_string()),
+        },
+        Err(e) => s.error = Some(e.to_string()),
+        Ok(None) => (),
+    });
+}
+fn preview(part: &UserPart, cache: &ImageCache, size: f32) -> Option<Image> {
+    match part {
+        UserPart::Image(path) => Some(cache.file_scaled(path, size, 1.)),
+        UserPart::ImageData(bytes) => Some(cache.load_scaled(bytes.clone(), size, 1.)),
+        UserPart::ImageUrl(url) => Some(cache.url(url, size, 1.)),
+        _ => None,
+    }
+}
+
+fn name(part: &UserPart) -> String {
+    match part {
+        UserPart::Image(path) => path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+            .into_owned(),
+        UserPart::ImageData(_) => "内嵌图片".into(),
+        UserPart::ImageUrl(url) => Path::new(url.split(['?', '#']).next().unwrap_or(url))
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("远程图片")
+            .to_owned(),
+        _ => String::new(),
+    }
+}
+
+fn tile(
+    parts: std::rc::Rc<Vec<UserPart>>,
+    index: usize,
+    key: String,
+    size: (f32, f32),
+    cache: &ImageCache,
+) -> El {
+    let mut picture = el()
+        .size(size.0, size.1)
+        .radius(12.)
+        .clip_rounded(12.)
+        .fill(rune::Color::BLACK.alpha(0.28))
+        .center();
+    if let Some(image) = preview(&parts[index], cache, size.0.max(size.1) * 2.) {
+        if let Some(error) = image.error() {
+            picture = picture.child(
+                col()
+                    .center()
+                    .gap(5.)
+                    .child(icon(&ic::OUTLINE_PHOTO, 20.).color(muted()))
+                    .child(label("图片无法读取", 11., 470.).color(muted()))
+                    .help(error.to_string()),
+            );
+        } else {
+            picture = picture.child(
+                el().w_full()
+                    .h_full()
+                    .pixels_fit(image.pixels(), SurfaceFit::Fit),
+            );
+        }
+    } else {
+        picture = picture.child(icon(&ic::OUTLINE_PHOTO, 20.).color(muted()));
+    }
+    let alt = name(&parts[index]);
+    let address = match &parts[index] {
+        UserPart::Image(path) => path.to_string_lossy().into_owned(),
+        UserPart::ImageUrl(url) => url.clone(),
+        _ => alt.clone(),
+    };
+    let source = parts.clone();
+    let tile = picture
+        .key(key)
+        .on_secondary_press(move |s: &mut State, p, tx| {
+            let image = preview(&source[index], s.cache.as_ref().unwrap(), 4096.).unwrap();
+            crate::links::LinkMenu::image(s, address.clone(), image, p, tx);
+        })
+        .cursor(Cursor::ZoomIn)
+        .role("button")
+        .label(alt)
+        .on_press(move |s: &mut State| {
+            if let Some(viewer) = Viewer::from_parts(&parts, index, s.cache.as_ref().unwrap()) {
+                s.viewer = Some(viewer);
+            }
+        });
+    tile
+}
+
+pub fn gallery(s: &State, parts: &[UserPart], key: &str) -> El {
+    let parts = parts
+        .iter()
+        .filter(|part| {
+            matches!(
+                part,
+                UserPart::Image(_) | UserPart::ImageData(_) | UserPart::ImageUrl(_)
+            )
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    if parts.is_empty() {
+        return el();
+    }
+    let cache = s.cache.as_ref().unwrap();
+    let parts = std::rc::Rc::new(parts);
+    let multiple = parts.len() > 1;
+    let size = if multiple { (176., 132.) } else { (560., 300.) };
+    let mut strip = row()
+        .key(format!("media-{key}"))
+        .w_full()
+        .gap(8.)
+        .scroll_x()
+        .scroll_x_wheel(true);
+    for index in 0..parts.len() {
+        strip = strip.child(tile(
+            parts.clone(),
+            index,
+            format!("media-{key}-{index}"),
+            size,
+            cache,
+        ));
+    }
+    strip
+}

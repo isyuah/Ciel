@@ -6,9 +6,9 @@ use std::{collections::HashMap, io, path::PathBuf, sync::mpsc::TryRecvError};
 
 #[derive(Clone, Copy)]
 pub enum Request {
-    Config,
+    Account(crate::account::Request),
+    Settings(crate::config::Request),
     Project(usize),
-    Write,
     Models,
     Threads,
     Turns(usize),
@@ -23,15 +23,23 @@ pub enum Request {
     Stop(usize),
     Name,
     Compact,
-    Plugins,
-    Files(u64),
-    Skills(u64),
+    Modes,
+    NewPlan(usize),
+    PreparePlan(usize, usize),
+    Read(usize),
+    Interaction(crate::requests::Request),
+    Sidebar(crate::sidebar::Request),
+    Composer(crate::composer::Request),
+    Hub(crate::hub::Request),
+    Git(crate::git::Request),
+    Search(crate::search::Request),
 }
 impl Request {
     fn method(self) -> &'static str {
         match self {
-            Self::Config | Self::Project(_) => "config/read",
-            Self::Write => "config/batchWrite",
+            Self::Account(r) => r.method(),
+            Self::Settings(r) => r.method(),
+            Self::Project(_) => "config/read",
             Self::Models => "model/list",
             Self::Threads => "thread/list",
             Self::Turns(_) => "thread/turns/list",
@@ -45,9 +53,16 @@ impl Request {
             Self::Stop(_) => "turn/interrupt",
             Self::Name => "thread/name/set",
             Self::Compact => "thread/compact/start",
-            Self::Plugins => "plugin/installed",
-            Self::Files(_) => "fuzzyFileSearch",
-            Self::Skills(_) => "skills/list",
+            Self::Modes => "collaborationMode/list",
+            Self::NewPlan(_) => "thread/start",
+            Self::PreparePlan(..) => "thread/prepareApprovedPlan",
+            Self::Read(_) => "thread/read",
+            Self::Interaction(r) => r.method(),
+            Self::Sidebar(r) => r.method(),
+            Self::Composer(r) => r.method(),
+            Self::Hub(r) => r.method(),
+            Self::Git(r) => r.method(),
+            Self::Search(r) => r.method(),
         }
     }
 }
@@ -56,13 +71,17 @@ pub struct Connection {
     pub server: Option<Server>,
     pub ready: bool,
     pub diagnostics: crate::codex::Logs,
-    serial: u64,
+    pub serial: u64,
+    pub version: String,
+    pub focus_prompt: bool,
+    restore_done: bool,
+    pub open: Option<(usize, String)>,
+    reading: HashMap<String, usize>,
     pending: HashMap<u64, Request>,
     pub threads: HashMap<String, usize>,
     pub cursor: Option<String>,
     pub loading: bool,
-    select_branch: Option<(usize, usize)>,
-    pub plugins: Vec<(String, bool)>,
+    pub select_branch: Option<(usize, usize)>,
 }
 impl Connection {
     pub fn logs(&self) -> String {
@@ -76,6 +95,25 @@ fn list(v: &Value) -> impl DoubleEndedIterator<Item = &Value> {
     v.as_array().into_iter().flatten()
 }
 impl State {
+    pub fn open_thread(&mut self, thread: &str) {
+        self.menu = None;
+        self.rpc.open = Some((self.active, thread.into()));
+        self.preview_thread(thread);
+    }
+    pub fn preview_thread(&mut self, thread: &str) {
+        if !self.rpc.ready
+            || self.rpc.threads.contains_key(thread)
+            || self.rpc.reading.contains_key(thread)
+        {
+            return;
+        }
+        let serial = self.rpc.serial as usize + 1;
+        self.rpc.reading.insert(thread.into(), serial);
+        self.request(
+            Request::Read(serial),
+            json!({"threadId":thread,"includeTurns":false}),
+        );
+    }
     pub fn reconnect(&mut self) {
         self.menu = None;
         if self.rpc.server.is_some() {
@@ -116,9 +154,6 @@ impl State {
             self.disconnect(e);
         }
     }
-    pub fn read_config(&mut self) {
-        self.request(Request::Config, json!({"includeLayers":true}));
-    }
     pub fn threads(&mut self) {
         if self.rpc.loading {
             return;
@@ -127,15 +162,27 @@ impl State {
         self.request(
             Request::Threads,
             json!({
-                "cursor":self.rpc.cursor, "limit":80, "sortKey":"updated_at", "modelProviders":[],
+                "cursor":self.rpc.cursor, "limit":80, "sortKey":"recency_at", "modelProviders":[],
                 "sourceKinds":["cli","appServer","vscode","subAgentThreadSpawn"]
             }),
         );
     }
-    fn disconnect(&mut self, error: io::Error) {
+    pub fn disconnect(&mut self, error: io::Error) {
         self.rpc.ready = false;
         self.rpc.server = None;
         self.rpc.pending.clear();
+        self.rpc.reading.clear();
+        self.rpc.open = None;
+        self.rpc.select_branch = None;
+        crate::requests::disconnect(self);
+        crate::composer::disconnect(self);
+        crate::sidebar::disconnect(self);
+        crate::hub::disconnect(self);
+        crate::git::disconnect(self);
+        crate::account::disconnect(self);
+        crate::config::disconnect(self);
+        self.config.collaboration = false;
+        self.search = Default::default();
         self.config.writing = false;
         self.rpc.loading = false;
         for id in 0..self.chats.len() {
@@ -154,6 +201,9 @@ impl State {
             c.resumed = false;
             c.loading = false;
             c.approvals.clear();
+            c.plan = Default::default();
+            c.history_edit = None;
+            c.status.clear();
         }
         self.error = Some(format!("Codex 连接中断，{error}"));
     }
@@ -180,42 +230,76 @@ impl State {
                 }
             }
             Request::Fork(id) | Request::BeforeRevert(id, _) | Request::Revert(id) => {
+                if !matches!(req, Request::Fork(_)) {
+                    crate::git::reverted(self, id, false);
+                }
                 self.chats[id].loading = false;
+                self.chats[id].history_edit = None;
                 self.advance(id);
             }
             Request::Stop(id) => self.chats[id].stopping = false,
-            Request::Config => self.config.writing = false,
-            Request::Write => {
-                self.config.writing = false;
-                if self.rpc.ready {
-                    self.read_config();
-                }
-            }
             Request::Threads => self.rpc.loading = false,
-            Request::Files(version) | Request::Skills(version) => {
-                if version != self.suggest.version {
+            Request::Read(token) => {
+                let open = self
+                    .rpc
+                    .open
+                    .as_ref()
+                    .is_some_and(|(_, id)| self.rpc.reading.get(id) == Some(&token));
+                self.rpc.reading.retain(|_, v| *v != token);
+                if !open {
                     return;
                 }
-                self.suggest.loading = false;
+                self.rpc.open = None;
             }
+            Request::NewPlan(id) => self.chats[id].plan.cancel(),
+            Request::PreparePlan(id, dest) => {
+                self.chats[id].plan.cancel();
+                self.chats[dest].loading = false;
+            }
+            Request::Account(r) => return crate::account::failed(self, r, error),
+            Request::Settings(r) => return crate::config::failed(self, r, error),
+            Request::Interaction(r) => return crate::requests::failed(self, r, error),
+            Request::Sidebar(r) => return crate::sidebar::failed(self, r, error),
+            Request::Composer(r) => return crate::composer::failed(self, r, error),
+            Request::Hub(r) => return crate::hub::failed(self, r, error),
+            Request::Git(r) => return crate::git::failed(self, r, error),
+            Request::Search(r) => return crate::search::failed(self, r, error),
             _ => (),
         }
         let message = error["message"].as_str().unwrap_or("请求失败");
         self.error = Some(format!("{} • {message}", req.method()));
     }
     pub fn poll_server(&mut self, tx: &mut Tx) -> bool {
+        let mut selected = false;
+        if let Some((source, thread)) = &self.rpc.open
+            && let Some(&id) = self.rpc.threads.get(thread)
+        {
+            if self.active == *source && !self.chats[id].deleted {
+                self.select(id, tx);
+                selected = true;
+            }
+            self.rpc.open = None;
+        }
+        if self.rpc.focus_prompt {
+            self.rpc.focus_prompt = false;
+            tx.focus("prompt", false);
+            selected = true;
+        }
         for n in 0..128 {
             let Some(server) = self.rpc.server.as_ref() else {
-                return n > 0;
+                return selected || n > 0;
             };
             let event = match server.events.try_recv() {
                 Ok(v) => v,
-                Err(TryRecvError::Empty) => return n > 0,
+                Err(TryRecvError::Empty) => return selected || n > 0,
                 Err(TryRecvError::Disconnected) => Err(io::Error::other("本地进程已退出")),
             };
             if let Err(e) = event.and_then(|v| self.receive(v)) {
                 self.disconnect(e);
                 return true;
+            }
+            if self.rpc.focus_prompt || self.rpc.open.is_some() {
+                tx.request_poll();
             }
             if let Some((source, branch)) = self.rpc.select_branch.take()
                 && self.active == source
@@ -231,32 +315,39 @@ impl State {
     fn receive(&mut self, event: Value) -> io::Result<()> {
         if let Some(method) = event["method"].as_str() {
             let p = &event["params"];
-            let id = p["threadId"]
+            let thread = p["threadId"]
                 .as_str()
-                .and_then(|t| self.rpc.threads.get(t))
-                .copied();
+                .or_else(|| p["conversationId"].as_str());
+            let mut id = thread.and_then(|t| self.rpc.threads.get(t)).copied();
             if let Some(call) = event.get("id") {
-                if let Some(id) = id
-                    && matches!(
-                        method,
-                        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval"
-                    )
+                if let Some(t) = thread
+                    && id.is_none()
                 {
-                    let detail = p["command"]
-                        .as_str()
-                        .or_else(|| p["reason"].as_str())
-                        .unwrap_or("允许此次文件更改？");
-                    self.chats[id]
-                        .approvals
-                        .push_back((call.clone(), detail.into()));
-                } else {
+                    self.preview_thread(t);
+                    self.register(&json!({"id":t,"name":"待处理的请求"}));
+                    id = self.rpc.threads.get(t).copied();
+                }
+                if !id.is_some_and(|id| crate::requests::receive(self, id, call, method, p)) {
                     self.error = Some(format!("无法处理该交互请求 {method}"));
                     self.rpc.server.as_mut().unwrap().send(json!({"id":call,"error":{"code":-32601,"message":"Unsupported client request"}}))?;
                 }
-            } else if method == "thread/started" && p["thread"]["parentThreadId"].is_string() {
-                self.register(&p["thread"]);
-            } else if let Some(id) = id {
-                self.notification(id, method, p);
+            } else {
+                if method == "thread/started" {
+                    self.register(&p["thread"]);
+                }
+                if let Some(id) = id {
+                    self.notification(id, method, p);
+                }
+                crate::requests::notify(self, method, p);
+                crate::sidebar::notify(self, method, p);
+                crate::composer::notify(self, method, p);
+                crate::hub::notify(self, method, p);
+                crate::git::notify(self, method, p);
+                crate::search::notify(self, method, p);
+                crate::timeline::notify(self, method, p);
+                crate::desktop::notify(self, method, p);
+                crate::account::notify(self, method, p);
+                crate::config::notify(self, method, p);
             }
             return Ok(());
         }
@@ -272,10 +363,22 @@ impl State {
             self.config.models.clear();
             self.rpc.cursor = None;
             self.rpc.ready = true;
+            self.rpc.version = string(&event["result"]["userAgent"]).unwrap_or_default();
             self.toast("Codex 已连接");
-            self.read_config();
             self.request(Request::Models, json!({}));
             self.threads();
+            self.request(Request::Modes, json!({}));
+            crate::account::ready(self);
+            crate::config::ready(self);
+            crate::hub::ready(self);
+            crate::sidebar::ready(self);
+            crate::composer::ready(self);
+            if !self.rpc.restore_done {
+                self.rpc.restore_done = true;
+                if let Some(t) = self.prefs.last_thread.clone() {
+                    self.open_thread(&t);
+                }
+            }
             return Ok(());
         }
         if let Some(request) = event["id"]
@@ -290,16 +393,23 @@ impl State {
         }
         Ok(())
     }
-    fn register(&mut self, t: &Value) {
+    pub fn register(&mut self, t: &Value) {
         let Some(thread) = string(&t["id"]) else {
             return;
         };
-        if self.rpc.threads.contains_key(&thread) {
+        let id = *self.rpc.threads.entry(thread.clone()).or_insert_with(|| {
+            self.chats.push(Chat::default());
+            self.chats.len() - 1
+        });
+        let c = &mut self.chats[id];
+        if c.deleted {
             return;
         }
-        let project = PathBuf::from(t["cwd"].as_str().unwrap_or_default());
-        let loose = project.as_os_str().is_empty() || self.prefs.loose.contains(&thread);
-        let mut c = Chat::new(project, loose);
+        let fresh = c.thread.is_none();
+        c.project = PathBuf::from(t["cwd"].as_str().unwrap_or_default());
+        c.project_id = string(&t["projectId"]);
+        c.loose = c.project_id.is_none();
+        c.section = t["section"].clone();
         c.thread = Some(thread.clone());
         c.preview = string(&t["preview"]).unwrap_or_default();
         c.name = string(&t["name"])
@@ -307,23 +417,21 @@ impl State {
             .unwrap_or_default();
         c.branch = string(&t["gitInfo"]["branch"]).unwrap_or_default();
         c.parent = string(&t["parentThreadId"]);
-        c.updated = t["updatedAt"].as_i64().unwrap_or_default();
+        c.updated = t["recencyAt"]
+            .as_i64()
+            .or_else(|| t["updatedAt"].as_i64())
+            .unwrap_or_default();
         c.update_status(&t["status"]);
-        c.options.model = string(&t["model"]);
-        c.options.effort = string(&t["reasoningEffort"]);
-        self.rpc.threads.insert(thread, self.chats.len());
-        self.chats.push(c);
+        if fresh {
+            c.options.model = string(&t["model"]);
+            c.options.effort = string(&t["reasoningEffort"]);
+            c.options.plan = self.prefs.plan_threads.contains(&thread);
+        }
     }
     fn response(&mut self, req: Request, r: &Value) -> io::Result<()> {
         match req {
-            Request::Config => {
-                self.config.read(r);
-                if self.menu == Some(crate::Menu::Model) {
-                    self.refresh_models();
-                }
-                self.config.writing = false;
-            }
-            Request::Write => self.read_config(),
+            Request::Account(rpc) => crate::account::response(self, rpc, r),
+            Request::Settings(rpc) => crate::config::response(self, rpc, r),
             Request::Project(id) => {
                 let c = &self.chats[id];
                 if c.stopping {
@@ -337,7 +445,17 @@ impl State {
                     .as_str()
                     .unwrap_or_default();
                 self.chats[id].generative = Some(self.prefs.generative);
-                let params = json!({"cwd":self.chats[id].project,"developerInstructions":crate::parts::instructions(existing,self.prefs.generative)});
+                let mut params = json!({"cwd":self.chats[id].project,"projectId":self.chats[id].project_id,"developerInstructions":crate::parts::instructions(existing,self.prefs.generative)});
+                let config = self.chats[id]
+                    .sending
+                    .as_ref()
+                    .unwrap()
+                    .options
+                    .controls
+                    .config();
+                if config != json!({}) {
+                    params["config"] = config;
+                }
                 self.request(Request::Start(id), params);
             }
             Request::Mode(id, mode) => {
@@ -359,6 +477,7 @@ impl State {
                 for t in list(&r["data"]) {
                     self.register(t);
                 }
+                crate::sidebar::receipts(self, &r["readStates"]);
                 if self.rpc.cursor.is_some()
                     && self
                         .prefs
@@ -376,15 +495,13 @@ impl State {
                 let branch = self.rpc.threads[&thread];
                 self.chats[id].loading = false;
                 let options = self.chats[id].options.clone();
-                let loose = self.chats[id].loose;
+
                 let c = &mut self.chats[branch];
-                c.loose = loose;
+
                 c.resumed = true;
                 c.resolved_model = string(&r["model"]);
                 c.options = options;
-                if loose && self.prefs.loose.insert(thread) {
-                    self.save_prefs();
-                }
+
                 self.rpc.select_branch = Some((id, branch));
                 self.advance(id);
             }
@@ -412,7 +529,34 @@ impl State {
                     self.tip = None;
                     self.menu = None;
                 }
+                crate::git::reverted(self, id, true);
                 self.load_turns(id);
+                if let Some((draft, resend)) = self.chats[id].history_edit.take() {
+                    let c = &mut self.chats[id];
+                    if resend {
+                        c.next_message += 1;
+                        c.queue.push_back(crate::chat::Outgoing {
+                            id: c.next_message,
+                            draft,
+                            options: c.options.clone(),
+                            steer: false,
+                        });
+                        c.paused = false;
+                    } else if c.draft.empty() {
+                        c.draft = draft;
+                        self.rpc.focus_prompt = id == self.active;
+                    } else {
+                        c.next_message += 1;
+                        c.queue.push_back(crate::chat::Outgoing {
+                            id: c.next_message,
+                            draft,
+                            options: c.options.clone(),
+                            steer: false,
+                        });
+                        c.paused = true;
+                    }
+                    self.save_draft(id);
+                }
             }
             Request::Turns(id) => {
                 let c = &mut self.chats[id];
@@ -429,26 +573,46 @@ impl State {
                 c.read = true;
                 c.failed = c.issue.as_ref().is_some_and(|issue| !issue.retrying);
                 c.cursor = string(&r["nextCursor"]);
+                crate::git::turns(self, id, r);
+                crate::requests::restore(self, id);
                 self.advance(id);
             }
             Request::Start(id) | Request::Resume(id) => {
                 let thread =
                     string(&r["thread"]["id"]).ok_or_else(|| io::Error::other("缺少会话 ID"))?;
                 if matches!(req, Request::Start(_)) {
+                    if let Some(&other) = self.rpc.threads.get(&thread)
+                        && other != id
+                    {
+                        let mut previous = std::mem::take(&mut self.chats[other]);
+                        self.chats[other].deleted = true;
+                        self.chats[id].approvals.append(&mut previous.approvals);
+                        self.chats[id].history = previous.history;
+                        if self.active == other {
+                            self.active = id;
+                        }
+                    }
                     self.assign_thread(id, thread.clone());
+                    if self.active == id {
+                        self.prefs.last_thread = Some(thread.clone());
+                    }
+                    if self.chats[id].options.plan {
+                        self.prefs.plan_threads.insert(thread.clone());
+                        self.save_prefs();
+                    }
                 }
                 let c = &mut self.chats[id];
                 c.resumed = true;
                 c.resolved_model = string(&r["model"]);
+                c.thread_config = c.sending.as_ref().unwrap().options.controls.config();
                 c.read = true;
                 c.branch = string(&r["thread"]["gitInfo"]["branch"]).unwrap_or_default();
                 if c.preview.is_empty() {
                     c.preview = c.sending.as_ref().unwrap().draft.summary();
                 }
                 self.rpc.threads.insert(thread.clone(), id);
-                if c.loose && self.prefs.loose.insert(thread) {
-                    self.save_prefs();
-                }
+                c.project_id = string(&r["thread"]["projectId"]);
+                c.loose = c.project_id.is_none();
                 self.dispatch(id);
             }
             Request::Send(id) => {
@@ -456,6 +620,8 @@ impl State {
                 let turn =
                     string(&r["turn"]["id"]).ok_or_else(|| io::Error::other("缺少轮次 ID"))?;
                 c.retry = c.sending.take();
+                self.save_draft(id);
+                let c = &mut self.chats[id];
                 // Completion may precede the response to turn/start on a fast local server.
                 if c.completed_turn.as_ref() == Some(&turn) {
                     if !c.failed {
@@ -474,38 +640,25 @@ impl State {
             }
             Request::Steer(id) => {
                 self.chats[id].sending = None;
+                self.save_draft(id);
                 self.advance(id);
             }
-            Request::Plugins => {
-                self.rpc.plugins = list(&r["marketplaces"])
-                    .flat_map(|m| list(&m["plugins"]))
-                    .filter_map(|p| Some((string(&p["name"])?, p["enabled"] == true)))
-                    .collect()
+            Request::Modes => {
+                self.config.collaboration = list(&r["data"]).any(|m| m["mode"] == "plan")
             }
-            Request::Files(version) if self.suggest.version == version => {
-                let files = list(&r["files"]).take(30).filter_map(|f| {
-                    Some(PathBuf::from(f["root"].as_str()?).join(f["path"].as_str()?))
-                });
-                self.suggest.files(files, &self.chats[self.active].project);
+            Request::NewPlan(id) => self.prepare_plan(id, r),
+            Request::PreparePlan(id, dest) => self.plan_prepared(id, dest, r),
+            Request::Read(token) => {
+                self.rpc.reading.retain(|_, v| *v != token);
+                self.register(&r["thread"]);
+                crate::sidebar::receipt(self, &r["thread"]["id"], &r["readState"]);
             }
-            Request::Skills(version) if self.suggest.version == version => {
-                let items = list(&r["data"])
-                    .flat_map(|group| list(&group["skills"]))
-                    .filter(|skill| skill["enabled"] == true)
-                    .filter_map(|skill| {
-                        let reference = crate::references::Reference {
-                            kind: crate::references::Kind::Skill,
-                            name: string(&skill["name"])?,
-                            path: string(&skill["path"])?,
-                        };
-                        let description = string(&skill["interface"]["shortDescription"])
-                            .or_else(|| string(&skill["shortDescription"]))
-                            .or_else(|| string(&skill["description"]))
-                            .unwrap_or_default();
-                        Some((reference, description))
-                    });
-                self.suggest.skills(version, items);
-            }
+            Request::Interaction(req) => crate::requests::response(self, req, r),
+            Request::Sidebar(req) => crate::sidebar::response(self, req, r),
+            Request::Composer(req) => crate::composer::response(self, req, r),
+            Request::Hub(req) => crate::hub::response(self, req, r),
+            Request::Git(req) => crate::git::response(self, req, r),
+            Request::Search(req) => crate::search::response(self, req, r),
             _ => (),
         }
         Ok(())
@@ -517,12 +670,14 @@ impl State {
             "thread/status/changed" => c.update_status(&p["status"]),
             "thread/name/updated" => c.name = string(&p["threadName"]).unwrap_or_default(),
             "thread/tokenUsage/updated" => c.usage = p["tokenUsage"].clone(),
-            "serverRequest/resolved" => c.approvals.retain(|(call, _)| call != &p["requestId"]),
+            "serverRequest/resolved" => c.approvals.retain(|pending| pending.id != p["requestId"]),
             "error" if c.turn.as_deref() == Some(turn) => {
                 let retrying = p["willRetry"] == true;
                 c.issue = Some(Problem::new(&p["error"], retrying));
             }
+            "turn/plan/updated" if c.turn.as_deref() == Some(turn) => c.plan.update(p),
             "turn/started" => {
+                c.plan.finish();
                 let interrupt = c.stopping && c.turn.is_none();
                 c.turn = string(&p["turn"]["id"]);
                 c.updated = std::time::SystemTime::now()
@@ -540,6 +695,7 @@ impl State {
                 if let Some(turn) = &c.turn {
                     c.history.finish_turn(turn);
                 }
+                c.plan.finish();
                 c.completed_turn = c.turn.take();
                 c.stopping = false;
                 c.approvals.clear();
@@ -552,6 +708,7 @@ impl State {
                     c.retry = None;
                     self.advance(id);
                 }
+                self.save_draft(id);
             }
             "item/started" | "item/completed" => {
                 if let Some(item) = Item::parse(turn, &p["item"], method == "item/started") {
@@ -579,18 +736,6 @@ impl State {
                 }
             }
             _ => (),
-        }
-    }
-    pub fn decide(&mut self, decision: &str) {
-        if let Some((id, _)) = self.chats[self.active].approvals.pop_front()
-            && let Err(e) = self
-                .rpc
-                .server
-                .as_mut()
-                .unwrap()
-                .send(json!({"id":id,"result":{"decision":decision}}))
-        {
-            self.disconnect(e);
         }
     }
 }

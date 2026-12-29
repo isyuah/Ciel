@@ -1,0 +1,252 @@
+mod feedback;
+mod placement;
+mod preferences;
+
+use crate::State;
+use feedback::Feedback;
+use rune::{App, Tx, WindowHandle, WindowPlacement};
+use rune_notify::Identity;
+use serde_json::Value;
+
+pub use preferences::{Preferences, settings};
+
+const APP_ID: &str = "dev.ciel.desktop";
+const SAVE_DELAY: f64 = 0.6;
+
+#[derive(Default)]
+pub struct Desktop {
+    window: Option<WindowHandle>,
+    focused: Option<bool>,
+    feedback: Feedback,
+    open: Option<String>,
+    workspace: Option<Workspace>,
+    save_at: Option<f64>,
+}
+
+// Keep one copy of the workspace in interface.json. The RPC layer owns
+// last_thread, including the interval before the startup selection resolves.
+struct Workspace {
+    width: f32,
+    thread: Option<String>,
+}
+
+pub fn app(mut app: App<State>) -> App<State> {
+    if cfg!(test) || rune::is_headless() {
+        return app;
+    }
+    // Placement must be known before native window creation. State::setup
+    // reads these same preferences and reports any read errors in the UI.
+    if let Ok(prefs) = crate::preferences::Preferences::read()
+        && let Some(frame) = prefs.desktop.frame.and_then(placement::Frame::placement)
+    {
+        app = app.window_placement(frame);
+    }
+    let handle = app.handle();
+    if let Err(error) = rune_notify::register(&Identity::new(APP_ID, "Ciel")) {
+        handle.update(move |s, _| s.toast(format!("无法注册桌面通知，{error}")));
+    }
+    let clicks = handle.clone();
+    rune_notify::on_click(move |click| {
+        let Some(thread) = click.get("threadId").map(str::to_owned) else {
+            return;
+        };
+        if let Some(token) = click.activation_token() {
+            clicks.activate(token);
+        } else {
+            clicks.open();
+        }
+        clicks.update(move |s, tx| {
+            s.desktop.open = Some(thread);
+            tx.request_poll();
+        });
+    });
+    app.on_ready(move |window| {
+        let window = window.clone();
+        handle.update(move |s, tx| {
+            s.desktop.window = Some(window);
+            tx.request_poll();
+        });
+    })
+    .on_focus(|s, focused, tx| {
+        s.desktop.focused = Some(focused);
+        tx.request_poll();
+    })
+    .on_placement(|s, p, tx| {
+        if capture(s, p) {
+            schedule(s, tx);
+        }
+        false
+    })
+}
+
+fn capture(s: &mut State, p: WindowPlacement) -> bool {
+    let saved = &mut s.prefs.desktop.frame;
+    let next = placement::Frame::capture(p, *saved);
+    let changed = next != *saved;
+    *saved = next;
+    changed
+}
+
+fn schedule(s: &mut State, tx: &mut Tx) {
+    let due = tx.clock() + SAVE_DELAY;
+    s.desktop.save_at = Some(due);
+    tx.wake_at(due);
+}
+
+fn workspace(s: &mut State, tx: &mut Tx) -> bool {
+    let mut redraw = false;
+    if s.desktop.workspace.is_none() {
+        redraw = s.sidebar != s.prefs.desktop.sidebar;
+        s.sidebar = s.prefs.desktop.sidebar;
+    }
+    if sync_workspace(s) {
+        schedule(s, tx);
+    }
+    if s.desktop.save_at.is_some_and(|due| tx.clock() >= due) {
+        s.desktop.save_at = None;
+        s.save_prefs();
+        redraw |= s.error.is_some();
+    }
+    redraw
+}
+
+fn sync_workspace(s: &mut State) -> bool {
+    let width = crate::sidebar::width(s);
+    let thread = &s.prefs.last_thread;
+    let previous = s.desktop.workspace.get_or_insert_with(|| Workspace {
+        width,
+        thread: thread.clone(),
+    });
+    if previous.width == width && &previous.thread == thread && s.prefs.desktop.sidebar == s.sidebar
+    {
+        return false;
+    }
+    previous.width = width;
+    previous.thread.clone_from(thread);
+    s.prefs.desktop.sidebar = s.sidebar;
+    true
+}
+
+pub fn close(s: &mut State) {
+    if cfg!(test) || rune::is_headless() {
+        return;
+    }
+    if let Some(window) = s.desktop.window.take() {
+        if let Some(p) = window.placement() {
+            capture(s, p);
+        }
+        window.set_taskbar(Default::default());
+    }
+    if s.desktop.workspace.is_some() {
+        s.prefs.desktop.sidebar = s.sidebar;
+    }
+    s.desktop.save_at = None;
+    s.save_prefs();
+    s.desktop.feedback.clear();
+}
+
+pub fn notify(s: &mut State, method: &str, p: &Value) {
+    if !matches!(
+        method,
+        "turn/started"
+            | "turn/completed"
+            | "error"
+            | "thread/status/changed"
+            | "serverRequest/resolved"
+    ) {
+        return;
+    }
+    let Some(thread) = p["threadId"].as_str() else {
+        return;
+    };
+    let Some(&id) = s.rpc.threads.get(thread) else {
+        return;
+    };
+    let chat = &s.chats[id];
+    if chat.deleted || chat.archived {
+        return;
+    }
+    s.desktop.feedback.event(thread, chat, method, p);
+}
+
+pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    if cfg!(test) || rune::is_headless() {
+        return false;
+    }
+    let mut changed = workspace(s, tx);
+    if open_clicked(s) {
+        tx.request_poll();
+        changed = true;
+    }
+    if let Some(window) = &s.desktop.window {
+        let focused = s.desktop.focused.unwrap_or_else(rune_notify::app_focused);
+        let visible = visible_chat(s, focused, window.is_minimized() == Some(true));
+        s.desktop
+            .feedback
+            .update(&s.chats, visible, &s.prefs.desktop, window, tx);
+    }
+    changed
+}
+
+fn open_clicked(s: &mut State) -> bool {
+    let Some(thread) = s.desktop.open.take() else {
+        return false;
+    };
+    if !s.rpc.ready && !s.rpc.threads.contains_key(&thread) {
+        s.desktop.open = Some(thread);
+        return false;
+    }
+    s.viewer = None;
+    s.open_thread(&thread);
+    true
+}
+
+fn visible_chat(s: &State, focused: bool, minimized: bool) -> Option<usize> {
+    (focused && !minimized && !s.settings && s.viewer.is_none()).then_some(s.active)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_click_supersedes_startup_restore_and_is_consumed_once() {
+        let mut s = State::new();
+        s.prefs.last_thread = Some("old".into());
+        s.desktop.open = Some("clicked".into());
+        assert!(!open_clicked(&mut s));
+        s.rpc.open = Some((s.active, "old".into()));
+        s.rpc.threads.insert("clicked".into(), 0);
+        s.rpc.ready = true;
+        assert!(open_clicked(&mut s));
+        assert_eq!(s.rpc.open.take(), Some((s.active, "clicked".into())));
+        assert!(!open_clicked(&mut s));
+    }
+
+    #[test]
+    fn startup_keeps_the_unresolved_selection_and_workspace_changes_are_coalesced() {
+        let mut s = State::new();
+        s.prefs.last_thread = Some("restoring".into());
+        s.sidebar = s.prefs.desktop.sidebar;
+        assert!(!sync_workspace(&mut s));
+        assert_eq!(s.prefs.last_thread.as_deref(), Some("restoring"));
+        s.sidebar = false;
+        assert!(sync_workspace(&mut s));
+        assert!(!s.prefs.desktop.sidebar);
+        s.prefs.sidebar_width = 358.;
+        assert!(sync_workspace(&mut s));
+        s.prefs.last_thread = Some("next".into());
+        assert!(sync_workspace(&mut s));
+        assert!(!sync_workspace(&mut s));
+    }
+
+    #[test]
+    fn only_the_visible_foreground_conversation_is_silent() {
+        let mut s = State::new();
+        assert_eq!(visible_chat(&s, true, false), Some(s.active));
+        assert_eq!(visible_chat(&s, false, false), None);
+        assert_eq!(visible_chat(&s, true, true), None);
+        s.settings = true;
+        assert_eq!(visible_chat(&s, true, false), None);
+    }
+}

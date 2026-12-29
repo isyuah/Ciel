@@ -52,16 +52,19 @@ pub struct Server {
     child: Option<Child>,
     input: mpsc::Sender<Value>,
     pub events: Receiver<io::Result<Value>>,
+    #[cfg(test)]
+    _test_events: Option<mpsc::Sender<io::Result<Value>>>,
 }
 
 impl Server {
     #[cfg(test)]
     pub fn in_memory() -> (Self, Receiver<Value>) {
         let (input, requests) = mpsc::channel();
-        let (_, events) = mpsc::channel();
+        let (sender, events) = mpsc::channel();
         (
             Self {
                 child: None,
+                _test_events: Some(sender),
                 input,
                 events,
             },
@@ -89,6 +92,8 @@ impl Server {
         let (input, writes) = mpsc::channel();
         let mut server = Self {
             child: Some(child),
+            #[cfg(test)]
+            _test_events: None,
             input,
             events,
         };

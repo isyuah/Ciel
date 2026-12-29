@@ -1,0 +1,167 @@
+use super::*;
+use crate::{
+    codex::Server,
+    items::{Item, Kind as ItemKind},
+};
+use std::sync::mpsc::Receiver;
+
+fn connected() -> (State, Receiver<Value>) {
+    let mut s = State::new();
+    let (server, rx) = Server::in_memory();
+    s.rpc.server = Some(server);
+    s.rpc.ready = true;
+    s.chats[0].thread = Some("t".into());
+    s.rpc.threads.insert("t".into(), 0);
+    (s, rx)
+}
+fn ask_params() -> Value {
+    json!({"threadId":"t","turnId":"turn","itemId":"ask","isBlocking":true,"autoResolutionMs":0,"questions":[
+        {"id":"plan","header":"方案","question":"选择方案","options":[{"label":"A"},{"label":"B"}]},
+        {"id":"password","header":"验证","question":"请输入口令","isSecret":true,"isOther":true,"options":null}
+    ]})
+}
+fn user() -> Item {
+    Item::parse(
+        "turn",
+        &json!({"type":"userMessage","id":"u","content":[{"type":"text","text":"开始"}]}),
+        false,
+    )
+    .unwrap()
+}
+
+#[test]
+fn ask_round_trip_keeps_secret_out_of_drafts_and_reloaded_timeline() {
+    let mut rt = crate::app().headless_runtime((1040., 800.), rune::Env::new(true, 1.));
+    rt.frame(0.);
+    rt.state.chats[0].thread = Some("t".into());
+    rt.state.chats[0].history.snapshot(user());
+    assert!(receive(
+        &mut rt.state,
+        0,
+        &json!("call"),
+        "item/tool/requestUserInput",
+        &ask_params()
+    ));
+    rt.frame(0.02);
+    rt.key(Key::Text("2".into()).into());
+    rt.key(Key::Tab.into());
+    rt.frame(0.04);
+    assert!(rt.find("ask-input").is_some());
+    rt.paste("mock value 123");
+    rt.frame(0.06);
+    assert!(rt.state.current().draft.empty());
+    let (server, rx) = Server::in_memory();
+    rt.state.rpc.server = Some(server);
+    rt.state.rpc.ready = true;
+    assert_eq!(rt.presented_focus_key(), Some("ask-input"));
+    rt.key(Key::Enter.into());
+    rt.frame(0.08);
+    let replies: Vec<_> = rx
+        .try_iter()
+        .filter(|event| event["id"] == "call")
+        .collect();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(
+        replies[0],
+        json!({"id":"call","result":{"answers":{
+            "plan":{"answers":["B"]},"password":{"answers":["mock value 123"]}
+        }}})
+    );
+    let s = &mut rt.state;
+    assert!(s.current().approvals.is_empty());
+    assert!(s.current().draft.empty());
+    assert!(!s.rpc.logs().contains("mock value"));
+    let h = &mut s.chats[0].history;
+    assert!(!h.items[1].body.contains("mock value"));
+    *h = Default::default();
+    h.snapshot(user());
+    h.snapshot(
+        Item::parse(
+            "turn",
+            &json!({"type":"agentMessage","id":"reply","text":"完成"}),
+            false,
+        )
+        .unwrap(),
+    );
+    restore(s, 0);
+    restore(s, 0);
+    let items = &s.current().history.items;
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[1].kind, ItemKind::Notice);
+    assert_eq!(items[1].body, "选择方案\n→ B\n\n请输入口令\n→ ••••••");
+}
+
+#[test]
+fn nonblocking_timeout_skips_only_its_own_background_callback() {
+    let (mut s, rx) = connected();
+    let mut params = ask_params();
+    let method = "item/tool/requestUserInput";
+    receive(&mut s, 0, &json!(1), method, &params);
+    params["isBlocking"] = json!(false);
+    receive(&mut s, 0, &json!(2), method, &params);
+    receive(&mut s, 0, &json!(2), method, &params);
+    s.chats.push(Default::default());
+    s.active = 1;
+    poll(&mut s, &mut Tx::default());
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        json!({"id":2,"result":{"answers":{}}})
+    );
+    assert_eq!(s.chats[0].approvals.len(), 1);
+    assert_eq!(s.chats[0].approvals[0].id, 1);
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn decision_whitelist_does_not_expand_and_stale_actions_cannot_approve_the_next_call() {
+    let (mut s, rx) = connected();
+    let mut tx = Tx::default();
+    let network = json!({"applyNetworkPolicyAmendment":{"network_policy_amendment":{"action":"deny","host":"example.org"}}});
+    let rule = json!({"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["cargo","test"]}});
+    let p = json!({"availableDecisions":[network,rule,"decline"]});
+    receive(
+        &mut s,
+        0,
+        &json!(10),
+        "item/commandExecution/requestApproval",
+        &p,
+    );
+    let token = current(&s).unwrap().token;
+    assert!(!key(&mut s, &Key::Text("y".into()).into(), &mut tx));
+    assert!(key(&mut s, &Key::Text("n".into()).into(), &mut tx));
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        json!({"id":10,"result":{"decision":"decline"}})
+    );
+    receive(
+        &mut s,
+        0,
+        &json!(11),
+        "execCommandApproval",
+        &json!({"conversationId":"t","command":["ls"]}),
+    );
+    finish(&mut s, token, json!({"decision":"accept"}), &mut tx);
+    assert!(rx.try_recv().is_err());
+    key(&mut s, &Key::Text("N".into()).into(), &mut tx);
+    let denial = rx.try_recv().unwrap();
+    assert_eq!(denial["id"], 11);
+    assert!(denial["result"]["decision"]["denied"]["rejection"].is_string());
+}
+
+#[test]
+fn guardian_confirmation_targets_the_denial_even_with_concurrent_reviews() {
+    let (mut s, rx) = connected();
+    let mut p = json!({"threadId":"t","turnId":"turn","reviewId":"first","targetItemId":"tool", "startedAtMs":42,
+        "review":{"status":"inProgress"},"action":{"type":"command","source":"unifiedExec","command":"build","cwd":"/work"}});
+    notify(&mut s, "item/autoApprovalReview/started", &p);
+    p["review"] = json!({"status":"denied","riskLevel":"high","userAuthorization":"low","rationale":"requires review"});
+    p["completedAtMs"] = json!(48);
+    p["decisionSource"] = json!("agent");
+    notify(&mut s, "item/autoApprovalReview/completed", &p);
+    p["reviewId"] = json!("second");
+    notify(&mut s, "item/autoApprovalReview/started", &p);
+    assert!(visible(&s));
+    assert!(rx.try_recv().is_err());
+    disconnect(&mut s);
+    assert!(!visible(&s));
+}

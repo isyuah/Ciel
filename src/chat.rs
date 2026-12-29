@@ -32,24 +32,7 @@ impl Draft {
         }
     }
     fn input(&self, model: &Value) -> Vec<Value> {
-        let mut input = vec![];
-        let mut text = String::new();
-        let mut elements = vec![];
-        let mut offset = 0;
-        for (range, id) in self.text.pills() {
-            let reference = crate::references::Reference::decode(id).unwrap();
-            text.push_str(&self.text.text[offset..range.start]);
-            let start = text.len();
-            text.push_str(&reference.plain());
-            elements.push(json!({
-                "byteRange": {"start":start, "end":text.len()},
-                "placeholder": &self.text.text[range.clone()]
-            }));
-            offset = range.end;
-            input.push(json!(reference));
-        }
-        text.push_str(&self.text.text[offset..]);
-        text.truncate(text.trim_end().len());
+        let (mut text, elements, mut input) = crate::references::input(&self.text);
         for f in &self.files {
             let part = f.input(model);
             // Codex consumes mentions as metadata. Include file references in the prompt too.
@@ -68,18 +51,15 @@ impl Draft {
         input
     }
 }
-#[derive(Default, Clone)]
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Options {
+    pub plan: bool,
+    pub controls: crate::controls::Overrides,
     pub model: Option<String>,
     pub effort: Option<String>,
-    pub permission: Option<usize>,
     pub speed: Option<String>,
 }
-pub const PERMISSIONS: [(&str, &str, &str); 3] = [
-    ("只读", "readOnly", "on-request"),
-    ("工作区写入", "workspaceWrite", "on-request"),
-    ("完全访问", "dangerFullAccess", "never"),
-];
 pub struct Outgoing {
     pub id: u64,
     pub draft: Draft,
@@ -111,14 +91,15 @@ impl Outgoing {
         if let Some(speed) = &self.options.speed {
             params["serviceTierForTurn"] = json!(speed);
         }
-        if let Some(i) = self.options.permission {
-            let (_, mode, approval) = PERMISSIONS[i];
-            params["sandboxPolicy"] = json!({"type":mode});
-            if mode == "workspaceWrite" {
-                params["sandboxPolicy"]["networkAccess"] =
-                    json!(cfg.values["sandbox_workspace_write.network_access"] == true);
-            }
-            params["approvalPolicy"] = json!(approval);
+        crate::controls::apply(&mut params, &self.options, cfg);
+        if !model.is_empty() && (cfg.collaboration || self.options.plan) {
+            let mode = if self.options.plan { "plan" } else { "default" };
+            let effort = self
+                .options
+                .effort
+                .as_deref()
+                .or_else(|| cfg.values["model_reasoning_effort"].as_str());
+            params["collaborationMode"] = json!({"mode":mode,"settings":{"model":model,"reasoning_effort":effort,"developer_instructions":null}});
         }
         params
     }
@@ -139,11 +120,20 @@ pub struct Chat {
     pub read: bool,
     pub cursor: Option<String>,
     pub resumed: bool,
+    pub thread_config: Value,
     pub generative: Option<crate::preferences::Generative>,
     pub draft: Draft,
     pub options: Options,
     pub usage: Value,
-    pub approvals: VecDeque<(Value, String)>,
+    pub approvals: VecDeque<crate::requests::Pending>,
+    pub project_id: Option<String>,
+    pub section: Value,
+    pub unread: bool,
+    pub archived: bool,
+    pub deleted: bool,
+    pub diff: String,
+    pub history_edit: Option<(Draft, bool)>,
+    pub plan: crate::plan::Plan,
     pub turn: Option<String>,
     pub turn_model: Option<String>,
     pub resolved_model: Option<String>,
@@ -154,7 +144,7 @@ pub struct Chat {
     pub retry: Option<Outgoing>,
     pub queue: VecDeque<Outgoing>,
     pub editing: Option<crate::queue::Edit>,
-    next_message: u64,
+    pub next_message: u64,
     pub sending: Option<Outgoing>,
     pub paused: bool,
 }
@@ -235,7 +225,12 @@ impl State {
         }
         self.tip = None;
         self.rail = Default::default();
+        crate::timeline::select(self, id, tx);
+        crate::search::switch(self, id);
+        self.recent.retain(|&v| v != id);
+        self.recent.insert(0, id);
         self.active = id;
+        self.prefs.last_thread = self.current().thread.clone();
         self.link_menu = None;
         self.stress = false;
         self.menu = None;
@@ -243,7 +238,7 @@ impl State {
         if self.current().thread.is_some() && !self.current().read {
             self.earlier();
         }
-        tx.scroll_to_bottom_instant("timeline");
+        crate::sidebar::selected(self, id);
         tx.focus("prompt", false);
     }
     pub fn new_chat(&mut self, tx: &mut Tx) {
@@ -262,6 +257,9 @@ impl State {
                 self.chats.push(Chat::new(project, loose));
                 self.chats.len() - 1
             });
+        if !loose {
+            self.chats[id].project_id = crate::sidebar::project_id(self, &self.chats[id].project);
+        }
         self.select(id, tx);
     }
     pub fn earlier(&mut self) {
@@ -279,6 +277,10 @@ impl State {
     pub fn submit(&mut self, steer: bool, tx: &mut Tx) {
         let id = self.active;
         let c = &mut self.chats[id];
+        if c.archived || c.deleted {
+            self.error = Some("请先恢复会话再发送消息".into());
+            return;
+        }
         if c.draft.empty() {
             return;
         }
@@ -305,6 +307,9 @@ impl State {
             options: c.options.clone(),
             steer,
         };
+        if !steer {
+            c.options.controls = Default::default();
+        }
         if steer {
             let pos = c.queue.partition_point(|m| m.steer);
             c.queue.insert(pos, message);
@@ -339,8 +344,15 @@ impl State {
         }
         c.sending = Some(msg);
         c.failed = false;
-        if !c.resumed && c.thread.is_some() {
-            let params = json!({"threadId":c.thread,"excludeTurns":true});
+        let config = c.sending.as_ref().unwrap().options.controls.config();
+        let reconfigure = c.turn.is_none()
+            && config != c.thread_config
+            && (c.thread_config.is_object() || config != json!({}));
+        if (!c.resumed || reconfigure) && c.thread.is_some() {
+            let mut params = json!({"threadId":c.thread,"excludeTurns":true});
+            if reconfigure || config != json!({}) {
+                params["config"] = config;
+            }
             self.request(Request::Resume(id), params);
         } else if !c.resumed {
             self.request(
@@ -384,12 +396,15 @@ impl State {
         self.request(request, params);
     }
     pub fn stop(&mut self) {
-        let id = self.active;
+        self.stop_chat(self.active);
+    }
+    pub fn stop_chat(&mut self, id: usize) {
         if self.chats[id].stopping {
             return;
         }
         self.chats[id].stopping = true;
         self.chats[id].paused = true;
+        self.save_draft(id);
         if self.chats[id].turn.is_some() {
             self.interrupt(id);
         }

@@ -1,0 +1,231 @@
+use super::*;
+use crate::codex::Server;
+use rune::{Env, Runtime, col};
+use std::sync::mpsc::Receiver;
+
+pub(super) fn connected() -> (State, Receiver<Value>) {
+    let mut state = State::new();
+    let (server, requests) = Server::in_memory();
+    state.rpc.server = Some(server);
+    state.rpc.ready = true;
+    (state, requests)
+}
+fn runtime(state: State) -> Runtime<State> {
+    Runtime::new(
+        state,
+        |s, _| col().w_full().h_full().child(view(s)),
+        (840., 590.),
+        Env::new(true, 1.),
+    )
+}
+pub(super) fn pending(s: &State, op: Op) -> Request {
+    Request {
+        op,
+        serial: s.hub.pending[&op],
+    }
+}
+fn answer(s: &mut State, op: Op, r: Value) {
+    response(s, pending(s, op), &r);
+}
+fn config(version: &str) -> Value {
+    json!({"layers":[
+        {"name":{"type":"user","profile":"test"},"version":"profile"},
+        {"name":{"type":"user","profile":null},"version":version,"config":{"mcp_servers":{}}}
+    ],"config":{"mcp_servers":{}}})
+}
+fn next(requests: &Receiver<Value>, method: &str) -> Value {
+    let r = requests.try_recv().expect(method);
+    assert_eq!(r["method"], method);
+    r["params"].clone()
+}
+
+#[test]
+fn version_conflict_preserves_the_server_form_and_reloads_the_user_layer() {
+    let (mut s, requests) = connected();
+    s.open_hub();
+    assert_eq!(next(&requests, "config/read")["includeLayers"], true);
+    assert_eq!(next(&requests, "mcpServerStatus/list")["detail"], "full");
+    answer(&mut s, Op::Config, config("v1"));
+    answer(&mut s, Op::Servers, json!({"data":[]}));
+    let mut rt = runtime(s);
+    rt.click("hub-add-server");
+    rt.click("hub-service-name");
+    rt.paste("local.server");
+    rt.click("hub-endpoint");
+    rt.paste("example");
+    rt.click("hub-save-server");
+    let first = next(&requests, "config/batchWrite");
+    assert_eq!(first["expectedVersion"], "v1");
+    assert_eq!(
+        first["edits"],
+        json!([{"keyPath":"mcp_servers.\"local.server\"","value":{"command":"example","enabled":true,"args":[]},"mergeStrategy":"replace"}])
+    );
+    let req = pending(&rt.state, Op::WriteServer);
+    failed(
+        &mut rt.state,
+        req,
+        &json!({"message":"configuration changed"}),
+    );
+    next(&requests, "config/read");
+    answer(&mut rt.state, Op::Config, config("v2"));
+    rt.click("hub-save-server");
+    let retry = next(&requests, "config/batchWrite");
+    assert_eq!(retry["expectedVersion"], "v2");
+    assert_eq!(retry["edits"], first["edits"]);
+    answer(&mut rt.state, Op::WriteServer, json!({"status":"ok"}));
+    next(&requests, "config/mcpServer/reload");
+}
+
+#[test]
+fn scoped_mcp_pages_and_oauth_completion_use_the_selected_registration() {
+    let (mut s, requests) = connected();
+    s.chats[0].thread = Some("thread".into());
+    s.chats[0].resumed = true;
+    s.open_hub();
+    next(&requests, "config/read");
+    assert_eq!(
+        next(&requests, "mcpServerStatus/list")["threadId"],
+        "thread"
+    );
+    answer(
+        &mut s,
+        Op::Servers,
+        json!({"data":[{"name":"test","environmentId":"one","authStatus":"notLoggedIn"}],"nextCursor":"next"}),
+    );
+    assert_eq!(next(&requests, "mcpServerStatus/list")["cursor"], "next");
+    answer(
+        &mut s,
+        Op::Servers,
+        json!({"data":[{"name":"test","environmentId":"two","authStatus":"oAuth"}]}),
+    );
+    let mut rt = runtime(s);
+    rt.click("hub-server-1");
+    rt.click("hub-login");
+    assert_eq!(
+        next(&requests, "mcpServer/oauth/login"),
+        json!({"name":"test","threadId":"thread","environmentId":"two"})
+    );
+    answer(
+        &mut rt.state,
+        Op::Login,
+        json!({"loginId":"new","authorizationUrl":"https://example.org"}),
+    );
+    let event = |id: &str| json!({"threadId":"thread","name":"test","loginId":id,"success":true});
+    notify(
+        &mut rt.state,
+        "mcpServer/oauthLogin/completed",
+        &event("old"),
+    );
+    assert!(requests.try_recv().is_err());
+    notify(
+        &mut rt.state,
+        "mcpServer/oauthLogin/completed",
+        &event("new"),
+    );
+    next(&requests, "config/mcpServer/reload");
+}
+
+#[test]
+fn search_replaces_stale_details_and_toggle_only_writes_the_quoted_plugin_id() {
+    let (mut s, requests) = connected();
+    s.open_plugins();
+    next(&requests, "config/read");
+    next(&requests, "plugin/list");
+    next(&requests, "plugin/installed");
+    answer(&mut s, Op::Config, config("base"));
+    let local = std::env::current_dir().unwrap().join("market.json");
+    answer(
+        &mut s,
+        Op::Catalog,
+        json!({"marketplaces":[{"name":"local","path":local,"plugins":[{"name":"old"}]}]}),
+    );
+    let mut rt = runtime(s);
+    rt.click("hub-plugin-0");
+    let old = pending(&rt.state, Op::Plugin);
+    assert_eq!(
+        next(&requests, "plugin/read"),
+        json!({"marketplacePath":local,"pluginName":"old"})
+    );
+    rt.click("hub-plugin-query");
+    rt.paste("tools");
+    rt.frame(0.02);
+    rt.key(rune::Key::Enter.into());
+    rt.frame(0.02);
+    assert_eq!(next(&requests, "plugin/search")["searchTerm"], "tools");
+    let plugin =
+        json!({"id":"tools@market.example","name":"tools","installed":true,"enabled":true});
+    answer(
+        &mut rt.state,
+        Op::Search,
+        json!({"data":[{"marketplaceName":"remote","plugin":plugin}]}),
+    );
+    rt.click("hub-plugin-0");
+    assert_eq!(
+        next(&requests, "plugin/read"),
+        json!({"remoteMarketplaceName":"remote","pluginName":"tools"})
+    );
+    answer(
+        &mut rt.state,
+        Op::Plugin,
+        json!({"plugin":{"summary":plugin}}),
+    );
+    response(
+        &mut rt.state,
+        old,
+        &json!({"plugin":{"summary":{"name":"old"}}}),
+    );
+    rt.click("hub-toggle-plugin");
+    let write = next(&requests, "config/batchWrite");
+    assert_eq!(write["expectedVersion"], "base");
+    assert_eq!(
+        write["edits"],
+        json!([{"keyPath":"plugins.\"tools@market.example\".enabled","value":false,"mergeStrategy":"replace"}])
+    );
+}
+
+#[test]
+fn skills_use_paths_and_memory_reset_needs_explicit_confirmation() {
+    let (mut s, requests) = connected();
+    s.chats[0].thread = Some("saved".into());
+    open(&mut s, Tab::Skills);
+    let path = s.current().project.join("SKILL.md");
+    next(&requests, "skills/list");
+    answer(
+        &mut s,
+        Op::Skills,
+        json!({"data":[{"skills":[{"name":"test","path":path,"enabled":true,"scope":"repo"}]}]}),
+    );
+    let mut rt = runtime(s);
+    rt.click("hub-skill-0");
+    assert_eq!(next(&requests, "fs/readFile")["path"], json!(path));
+    answer(&mut rt.state, Op::File, json!({"dataBase64":"aGVsbG8="}));
+    rt.click("hub-toggle-skill");
+    assert_eq!(
+        next(&requests, "skills/config/write"),
+        json!({"path":path,"enabled":false})
+    );
+    rt.click("hub-memory");
+    next(&requests, "memory/status");
+    assert_eq!(next(&requests, "thread/resume")["threadId"], "saved");
+    answer(
+        &mut rt.state,
+        Op::ToggleSkill,
+        json!({"effectiveEnabled":false}),
+    );
+    answer(&mut rt.state, Op::Resume, json!({"thread":{"id":"saved"}}));
+    assert_eq!(next(&requests, "thread/memory/read")["threadId"], "saved");
+    rt.click("hub-memory-off");
+    assert_eq!(
+        next(&requests, "thread/memoryMode/set"),
+        json!({"threadId":"saved","mode":"disabled"})
+    );
+    answer(&mut rt.state, Op::Mode(false), json!({}));
+    next(&requests, "memory/status");
+    next(&requests, "thread/memory/read");
+    rt.click("hub-reset");
+    rt.click("hub-cancel");
+    assert!(requests.try_recv().is_err());
+    rt.click("hub-reset");
+    rt.click("hub-confirm");
+    next(&requests, "memory/reset");
+}

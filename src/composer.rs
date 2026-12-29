@@ -1,5 +1,13 @@
+mod context;
+mod editing;
+mod files;
+mod suggestions;
+
+pub use files::drop_target;
+pub use suggestions::{Request, disconnect, failed, notify, ready, response};
+
 use crate::references::{self, Reference};
-use crate::{State, attachments, chat::PERMISSIONS, preferences::Shortcut, rpc::Request, ui::*};
+use crate::{State, attachments, preferences::Shortcut, rpc::Request as Rpc, ui::*};
 use rune::{
     Align, Color, El, Key, KeyEvent, ScrollSpec, Side, TextStyle, Tx, auto_grow, col, el, icon,
     row, text_input,
@@ -10,19 +18,38 @@ use std::ops::Range;
 
 #[derive(Default)]
 pub struct Suggest {
-    pub version: u64,
-    pub picked: usize,
-    pub loading: bool,
+    pub(crate) queue_target: Option<u64>,
+    drop_hover: Option<bool>,
+    picked: usize,
     token: Option<Range<usize>>,
     query: String,
     choices: Vec<Choice>,
-    skills: Vec<Choice>,
-    skill_request: Option<u64>,
+    search: suggestions::Search,
+    recall: Option<editing::Recall>,
+    pending: Option<context::Pending>,
+    serial: u64,
 }
+
+impl Suggest {
+    fn next_id(&mut self) -> u64 {
+        self.serial += 1;
+        self.serial
+    }
+}
+
+pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    let changed = suggestions::poll(s);
+    context::poll(s, tx) || changed
+}
+
 #[derive(Clone)]
 enum Choice {
     Command(Command),
     Reference(Reference, String),
+    Folder(Reference, String),
+    Diff,
+    Clipboard,
+    Thread(usize),
 }
 #[derive(Clone, Copy)]
 enum Command {
@@ -33,6 +60,16 @@ enum Command {
     Permissions,
     Compact,
     New,
+    Plan,
+    Review,
+    Diff,
+    Fork,
+    Rename,
+    Undo,
+    Status,
+    Mcp,
+    Export,
+    Clear,
 }
 impl Command {
     fn info(self) -> (&'static rune::Icon, &'static str, &'static str) {
@@ -43,115 +80,29 @@ impl Command {
             Self::Model => (&ic::MODELS, "model", "选择模型与推理强度"),
             Self::Permissions => (&ic::SHIELD, "permissions", "选择权限"),
             Self::Compact => (&ic::COLLAPSE, "compact", "压缩上下文"),
+            Self::Plan => (&ic::OUTLINE_BRAIN, "plan", "切换规划模式"),
+            Self::Review => (&ic::REVIEW, "review", "启动代码审查"),
+            Self::Diff => (&ic::OUTLINE_LIST_CHANGELOG, "diff", "查看 Git 变更"),
+            Self::Fork => (&ic::BRANCH, "fork", "从当前进度创建分支"),
+            Self::Rename => (&ic::PENCIL_LINE, "rename", "重命名会话"),
+            Self::Undo => (&ic::RESET, "undo", "回退上一轮"),
+            Self::Status => (&ic::STATUS, "status", "账号、配额与会话信息"),
+            Self::Mcp => (&ic::EXTENSIONS, "mcp", "查看 MCP 服务状态"),
+            Self::Export => (&ic::DOWNLOAD, "export", "导出会话为 Markdown"),
+            Self::Clear => (&ic::NEW_SESSION, "clear", "在当前项目新建空白会话"),
             Self::New => (&ic::NEW_SESSION, "new", "新聊天"),
         }
-    }
-}
-impl Suggest {
-    pub fn files(
-        &mut self,
-        paths: impl Iterator<Item = std::path::PathBuf>,
-        project: &std::path::Path,
-    ) {
-        self.choices = paths
-            .map(|path| {
-                let relative = path.strip_prefix(project).unwrap_or(&path);
-                let folder = relative.parent().unwrap_or(project).display().to_string();
-                Choice::Reference(Reference::file(&path), folder)
-            })
-            .collect();
-        self.loading = false;
-        self.picked = 0;
-    }
-    pub fn skills(&mut self, version: u64, items: impl Iterator<Item = (Reference, String)>) {
-        if self.skill_request != Some(version) {
-            return;
-        }
-        self.skill_request = None;
-        self.loading = false;
-        self.skills = items
-            .map(|(reference, description)| Choice::Reference(reference, description))
-            .collect();
-        self.filter_skills();
-    }
-    fn filter_skills(&mut self) {
-        self.choices = self
-            .skills
-            .iter()
-            .filter(|choice| match choice {
-                Choice::Reference(r, description) => {
-                    r.name.to_lowercase().contains(&self.query)
-                        || description.to_lowercase().contains(&self.query)
-                }
-                _ => false,
-            })
-            .cloned()
-            .collect();
-        self.picked = 0;
     }
 }
 impl State {
     pub fn compact(&mut self) {
         self.menu = None;
         if let Some(thread) = &self.current().thread {
-            self.request(Request::Compact, json!({"threadId":thread}));
-        }
-    }
-    fn suggestions(&mut self, menu: Menu, token: Option<Range<usize>>, query: String) {
-        let refining = self.menu == Some(Menu::Skills) && menu == Menu::Skills;
-        self.menu = Some(menu);
-        let suggest = &mut self.suggest;
-        suggest.token = token;
-        suggest.picked = 0;
-        suggest.query = query;
-        suggest.choices.clear();
-        if refining {
-            suggest.filter_skills();
-            return;
-        }
-        suggest.version += 1;
-        suggest.skill_request = None;
-        suggest.skills.clear();
-        suggest.loading = self.rpc.ready && menu != Menu::Commands;
-        let version = suggest.version;
-        match menu {
-            Menu::Files if self.rpc.ready => {
-                let query = if suggest.query.is_empty() {
-                    "."
-                } else {
-                    &suggest.query
-                };
-                let params = json!({"query":query,"roots":[self.chats[self.active].project]});
-                self.request(Request::Files(version), params);
-            }
-            Menu::Skills if self.rpc.ready => {
-                suggest.skill_request = Some(version);
-                self.request(
-                    Request::Skills(version),
-                    json!({"cwds":[self.current().project]}),
-                );
-            }
-            Menu::Commands => {
-                use Command::*;
-                for command in [Attach, File, Skill, Model, Permissions, Compact, New] {
-                    if matches!(command, Compact) && self.chats[self.active].thread.is_none() {
-                        continue;
-                    }
-                    let (_, name, description) = command.info();
-                    if name.contains(&suggest.query)
-                        || description.to_lowercase().contains(&suggest.query)
-                    {
-                        suggest.choices.push(Choice::Command(command));
-                    }
-                }
-                if suggest.choices.is_empty() {
-                    self.menu = None;
-                }
-            }
-            _ => (),
+            self.request(Rpc::Compact, json!({"threadId":thread}));
         }
     }
     pub fn input_changed(&mut self, tx: &mut Tx) {
+        self.suggest.recall = None;
         self.draft_edited(tx);
         tx.follow_edge();
         let edit = &self.current().draft.text;
@@ -190,13 +141,20 @@ impl State {
     fn choose(&mut self, index: usize, tx: &mut Tx) {
         self.draft_edited(tx);
         tx.focus("prompt", false);
-        let edit = &mut self.chats[self.active].draft.text;
+        self.suggest.recall = None;
         let token = self.suggest.token.take();
         let choice = self.suggest.choices[index].clone();
         self.menu = None;
+        suggestions::stop(self);
+        let edit = &mut self.chats[self.active].draft.text;
         let command = match choice {
-            Choice::Reference(reference, _) => {
-                reference.insert(edit, token.unwrap());
+            Choice::Diff | Choice::Thread(_) | Choice::Clipboard => {
+                context::begin(self, choice, token.unwrap(), tx);
+                return;
+            }
+            Choice::Reference(reference, _) | Choice::Folder(reference, _) => {
+                let (a, b) = edit.range();
+                reference.insert(edit, token.unwrap_or(a..b));
                 tx.follow_edge();
                 return;
             }
@@ -222,15 +180,46 @@ impl State {
         match command {
             Command::Attach => self.attach(tx),
             Command::Model => self.show_models(tx),
-            Command::Permissions => self.menu = Some(Menu::Permission),
+            Command::Permissions => crate::controls::open(self),
             Command::Compact => self.compact(),
             Command::New => self.new_chat(tx),
+            Command::Plan => self.toggle_plan(tx),
+            Command::Review => self.open_review(),
+            Command::Diff => self.open_git(self.active),
+            Command::Fork | Command::Undo => {
+                if let Some(&last) = self.current().history.prompts.last() {
+                    if matches!(command, Command::Fork) {
+                        self.change_history(last, true);
+                    } else {
+                        self.confirm_revert(last);
+                    }
+                } else {
+                    self.toast("当前会话还没有可操作的轮次");
+                }
+            }
+            Command::Rename => self.start_rename(tx),
+            Command::Status => self.open_account(),
+            Command::Mcp => self.open_hub(),
+            Command::Export => crate::sidebar::export(self, self.active, tx),
+            Command::Clear => self.new_in(self.current().project.clone(), self.current().loose, tx),
             Command::File | Command::Skill => unreachable!(),
         }
+    }
+    fn submit_prompt(&mut self, steer: bool, tx: &mut Tx) {
+        if self.suggest.pending.is_some() {
+            self.toast("引用仍在加载，可先取消引用");
+            return;
+        }
+        self.suggest.recall = None;
+        self.submit(steer, tx);
     }
     fn input_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         if self.current().draft.text.is_composing() {
             return false;
+        }
+        if event.key == Key::Tab && event.mods.shift {
+            self.toggle_plan(tx);
+            return true;
         }
         if matches!(self.menu, Some(Menu::Files | Menu::Commands | Menu::Skills)) {
             let n = self.suggest.choices.len();
@@ -253,12 +242,13 @@ impl State {
                     self.choose(i, tx);
                     return true;
                 }
-                Key::Enter | Key::Tab if self.suggest.loading => return true,
+                Key::Enter | Key::Tab if !event.mods.shift => return true,
+                Key::Up | Key::Down => return false,
                 _ => (),
             }
         }
         if event.key != Key::Enter {
-            return false;
+            return editing::recall(self, event, tx);
         }
         let behavior = if event.mods.shift {
             Shortcut::Newline
@@ -272,19 +262,74 @@ impl State {
             self.draft_edited(tx);
             self.menu = None;
         } else {
-            self.submit(behavior == Shortcut::Steer, tx);
+            self.submit_prompt(behavior == Shortcut::Steer, tx);
         }
         true
     }
 }
+fn meter(s: &State) -> El {
+    let bar = crate::tooltip::context(s).trigger();
+    let usage = &s.current().usage;
+    let Some(used) = usage["last"]["totalTokens"].as_u64() else {
+        return bar;
+    };
+    let full = usage["modelContextWindow"]
+        .as_u64()
+        .or(s.config.values["model_context_window"].as_u64())
+        .filter(|v| *v > 0);
+    let limit = s.config.values["model_auto_compact_token_limit"]
+        .as_u64()
+        .filter(|v| *v > 0);
+    let Some(max) = limit.filter(|_| s.prefs.compact_meter).or(full) else {
+        return bar;
+    };
+    let warning_at = full.into_iter().chain(limit).min().unwrap();
+    let ratio = used as f64 / warning_at as f64;
+    let ink = if ratio >= 0.95 {
+        Color::srgba(0xff968aff)
+    } else if ratio >= 0.8 {
+        Color::srgba(0xffcc7aff)
+    } else {
+        muted()
+    };
+    bar.child(
+        label(
+            format!("{:.0}%", used as f64 * 100. / max as f64),
+            11.5,
+            590.,
+        )
+        .ml(3.)
+        .color(ink),
+    )
+}
+
+fn send_button(key: &'static str, title: &'static str, active: bool) -> El {
+    let button = el()
+        .key(key)
+        .size(32., 32.)
+        .radius(16.)
+        .center()
+        .role("button")
+        .label(title)
+        .help(title)
+        .motion(rune::tok::motion::SNAPPY);
+    if active {
+        button
+            .fill(Color::WHITE)
+            .press_scale(0.92)
+            .focusable(true)
+            .child(icon(&ic::ARROW_UP, 18.).color(Color::BLACK))
+            .on_press(|s: &mut State, tx: &mut Tx| s.submit_prompt(false, tx))
+    } else {
+        button
+            .fill(Color::WHITE.alpha(0.12))
+            .child(icon(&ic::ARROW_UP, 18.).color(Color::WHITE.alpha(0.48)))
+    }
+}
+
 fn controls(s: &State) -> El {
     let c = s.current();
-    let permission = c
-        .options
-        .permission
-        .map(|i| PERMISSIONS[i].0)
-        .unwrap_or("默认权限");
-    let name = crate::picker::caption(s);
+    let active = !c.draft.empty() && !c.archived && !c.deleted && s.suggest.pending.is_none();
     let mut bar = row()
         .w_full()
         .center_y()
@@ -301,24 +346,13 @@ fn controls(s: &State) -> El {
                     tx.focus("prompt", false);
                 }),
         )
-        .child(
-            button(permission)
-                .key("permission")
-                .gap(4.)
-                .child(icon(&ic::CHEVRON_DOWN, 12.).color(muted()))
-                .on_press(|s: &mut State| s.menu = Some(Menu::Permission)),
-        )
+        .child(crate::controls::trigger(s))
+        .child(crate::plan::toggle(s).focusable(true))
         .child(el().grow(1.))
-        .child(crate::tooltip::context(s).trigger())
-        .child(
-            button(name)
-                .key("model")
-                .shrink()
-                .gap(5.)
-                .child(icon(&ic::CHEVRON_DOWN, 13.).color(muted()))
-                .on_press(State::show_models),
-        );
-    if c.editing.is_some() {
+        .child(meter(s))
+        .child(crate::picker::trigger(s));
+    let editing = c.editing.is_some();
+    if editing {
         bar = bar.child(
             icon_button(&ic::CLOSE, "取消编辑")
                 .key("cancel-edit")
@@ -326,55 +360,48 @@ fn controls(s: &State) -> El {
                     s.finish_edit(crate::queue::EditAction::Cancel, tx)
                 }),
         );
-        if c.busy() && !c.stopping && !c.paused && !c.draft.empty() {
-            bar = bar.child(
-                icon_button(&ic::OUTLINE_STEER, "保存并插队")
-                    .key("steer-edit")
-                    .on_press(|s: &mut State, tx: &mut Tx| s.submit(true, tx)),
-            );
-        }
+    }
+    if active && c.busy() && !c.stopping && !c.paused {
         bar = bar.child(
-            icon_button(&ic::CHECK, "保存消息")
-                .key("save-edit")
-                .radius(16.)
-                .fill(Color::WHITE.alpha(if c.draft.empty() { 0.12 } else { 0.32 }))
-                .on_press(|s: &mut State, tx: &mut Tx| s.submit(false, tx)),
+            icon_button(
+                &ic::OUTLINE_STEER,
+                if editing { "保存并插队" } else { "插队" },
+            )
+            .key(if editing { "steer-edit" } else { "steer" })
+            .on_press(|s: &mut State, tx: &mut Tx| s.submit_prompt(true, tx)),
         );
-        if c.busy() {
-            bar = bar.child(
-                icon_button(&ic::STOP, "中断")
-                    .key("stop")
-                    .on_press(State::stop),
-            );
+    }
+    if editing {
+        let mut save = el()
+            .key("save-edit")
+            .role("button")
+            .label("保存消息")
+            .help("保存消息")
+            .size(32., 32.)
+            .center()
+            .radius(16.)
+            .fill(Color::WHITE.alpha(if active { 1. } else { 0.12 }))
+            .child(icon(&ic::CHECK, 17.).color(if active { Color::BLACK } else { muted() }));
+        if active {
+            save = save
+                .focusable(true)
+                .on_press(|s: &mut State, tx: &mut Tx| s.submit_prompt(false, tx));
         }
-    } else if c.busy() {
+        bar = bar.child(save);
+    } else if c.busy() || !c.queue.is_empty() {
         if !c.draft.empty() {
-            bar = bar
-                .child(
-                    icon_button(&ic::OUTLINE_STEER, "插队")
-                        .key("steer")
-                        .on_press(|s: &mut State, tx: &mut Tx| s.submit(true, tx)),
-                )
-                .child(
-                    icon_button(&ic::ARROW_UP, "排队")
-                        .key("queue")
-                        .on_press(|s: &mut State, tx: &mut Tx| s.submit(false, tx)),
-                );
+            bar = bar.child(send_button("queue", "排队", active));
         }
+    } else {
+        bar = bar.child(send_button("send", "发送", active));
+    }
+    if c.busy() {
         bar = bar.child(
             icon_button(&ic::STOP, "中断")
                 .key("stop")
                 .radius(16.)
                 .fill(Color::WHITE.alpha(0.18))
                 .on_press(State::stop),
-        );
-    } else {
-        bar = bar.child(
-            icon_button(&ic::ARROW_UP, "发送")
-                .key("send")
-                .radius(16.)
-                .fill(Color::WHITE.alpha(if c.draft.empty() { 0.12 } else { 0.32 }))
-                .on_press(|s: &mut State, tx: &mut Tx| s.submit(false, tx)),
         );
     }
     bar
@@ -421,21 +448,23 @@ pub fn view(s: &State) -> El {
     } else {
         let c = s.current();
         let mut body = col().w_full().px(12.).py(9.).gap(7.);
-        if let Some((_, detail)) = c.approvals.front() {
-            body = body
-                .child(
-                    col()
-                        .w_full()
-                        .max_h(130.)
-                        .scroll(ScrollSpec::default())
-                        .child(label(detail, 14., 520.).wrap_anywhere().selectable(true)),
-                )
-                .child(
-                    row()
-                        .gap(6.)
-                        .child(button("允许此次操作").on_press(|s: &mut State| s.decide("accept")))
-                        .child(button("拒绝").on_press(|s: &mut State| s.decide("decline"))),
-                );
+        if let Some(pending) = &s.suggest.pending {
+            body = body.child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .child(
+                        label(format!("正在引用{}…", pending.title), 13., 510.)
+                            .truncate()
+                            .grow(1.)
+                            .shrink(),
+                    )
+                    .child(
+                        button("取消引用")
+                            .focusable(true)
+                            .on_press(|s: &mut State| s.suggest.pending = None),
+                    ),
+            );
         }
         if let Some(issue) = &c.issue {
             body = body.child(issue.view(s));
@@ -447,6 +476,8 @@ pub fn view(s: &State) -> El {
             .key("prompt")
             .pill_style(references::style)
             .pill_copy_text(references::copy)
+            .on_pill_press(editing::expand)
+            .on_pill_secondary(editing::remove)
             .label("对话输入")
             .w_full()
             .wrap_anywhere()
@@ -468,10 +499,11 @@ pub fn view(s: &State) -> El {
                     && s.current().draft.text.range() != (token.end, token.end)
                 {
                     s.menu = None;
+                    suggestions::stop(s);
                 }
             })
             .on_input_key(State::input_key)
-            .on_input_paste(State::paste);
+            .on_input_paste(State::paste_prompt);
         body.child(auto_grow(input, 1, 7).min_h(43.).px(5.))
             .child(controls(s))
     };
@@ -483,27 +515,26 @@ pub fn view(s: &State) -> El {
         .fill(Color::BLACK.alpha(0.54))
         .child(body);
     let mut stack = col().w_full().key("composer-stack");
-    if !s.stress && !s.current().queue.is_empty() {
-        stack = stack.child(crate::queue::view(s));
+    if !s.stress {
+        stack = stack.child(crate::plan::tracker(s));
+        if !s.current().queue.is_empty() {
+            stack = stack.child(crate::queue::view(s));
+        }
+        if crate::requests::visible(s) {
+            stack = stack.child(
+                floating_panel()
+                    .w_full()
+                    .padding(12.)
+                    .child(crate::requests::view(s)),
+            );
+        }
     }
     stack.child(card)
 }
+
 pub fn menu(s: &State, m: Menu) -> El {
     match m {
-        Menu::Permission => {
-            let mut panel = popup("permission", Side::Top, Align::Start, 215.);
-            for (i, (name, _, _)) in PERMISSIONS.iter().enumerate() {
-                panel = panel.child(
-                    action(&ic::SHIELD, name, s.current().options.permission == Some(i)).on_press(
-                        move |s: &mut State| {
-                            s.chats[s.active].options.permission = Some(i);
-                            s.menu = None;
-                        },
-                    ),
-                );
-            }
-            panel
-        }
+        Menu::Permission => crate::controls::menu(s),
         _ => suggestions_view(s, m),
     }
 }
@@ -511,24 +542,34 @@ pub fn menu(s: &State, m: Menu) -> El {
 fn suggestions_view(s: &State, menu: Menu) -> El {
     let choices = &s.suggest.choices;
     let mut panel = popup("composer", Side::Top, Align::Start, 480.).padding(7.);
+    if let Some(hint) = suggestions::hint(s, menu) {
+        panel = panel.child(
+            label(hint, 13., 500.)
+                .color(muted())
+                .padding(8.)
+                .wrap_anywhere(),
+        );
+    }
     if choices.is_empty() {
-        let hint = if !s.rpc.ready {
-            "等待连接 Codex…"
-        } else if s.suggest.loading {
-            "正在查找…"
-        } else if menu == Menu::Skills {
-            "没有匹配的 Skill"
-        } else {
-            "没有匹配的文件"
-        };
-        return panel.child(label(hint, 13., 500.).color(muted()).padding(10.));
+        return panel;
     }
     let rows = col().w_full().virtual_rows(
         choices.len(),
         37.,
         |_: &State, i| format!("suggest-{i}").into(),
         |s: &State, i| {
+            let thread;
             let (symbol, name, description) = match &s.suggest.choices[i] {
+                Choice::Folder(reference, path) => {
+                    (&ic::FOLDER, reference.name.clone(), path.as_str())
+                }
+                Choice::Clipboard => (&ic::COPY, "@clipboard".into(), "剪贴板文本"),
+                Choice::Diff => (&ic::BRANCH, "@diff".into(), "当前 Git 变更"),
+                Choice::Thread(id) => {
+                    let c = &s.chats[*id];
+                    thread = format!("最近 8 轮 · {}", c.project.display());
+                    (&ic::SPEECH_BUBBLE, c.title(), thread.as_str())
+                }
                 Choice::Command(command) => {
                     let (symbol, name, description) = command.info();
                     (symbol, format!("/{name}"), description)
@@ -551,6 +592,7 @@ fn suggestions_view(s: &State, menu: Menu) -> El {
                 .radius(9.)
                 .role("button")
                 .label(&name)
+                .help(format!("{name}  {description}"))
                 .hover_fill(Color::WHITE.alpha(0.09))
                 .motion(rune::tok::motion::SNAPPY)
                 .child(icon(symbol, 16.).color(muted()))
@@ -591,22 +633,24 @@ fn completing_inline_tokens_respects_chinese_text_and_caret_moves() {
     rt.frame(0.02);
     assert_eq!(rt.state.menu, Some(Menu::Files));
     let root = rt.state.current().project.clone();
-    rt.state
-        .suggest
-        .files(std::iter::once(root.join("文 档.md")), &root);
+    rt.state.suggest.choices = vec![Choice::Reference(
+        Reference::file(&root.join("文 档.md")),
+        String::new(),
+    )];
     rt.key(Key::Enter.into());
     rt.frame(0.02);
     rt.paste("，调用$rev");
     rt.frame(0.02);
     assert_eq!(rt.state.menu, Some(Menu::Skills));
-    rt.state.suggest.choices.push(Choice::Reference(
+    rt.state.suggest.choices = vec![Choice::Reference(
         Reference {
             kind: references::Kind::Skill,
             name: "review".into(),
             path: "review/SKILL.md".into(),
         },
         String::new(),
-    ));
+    )];
+    rt.state.suggest.picked = 0;
     rt.key(Key::Tab.into());
     rt.frame(0.02);
     let draft = &rt.state.current().draft;

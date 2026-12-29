@@ -116,6 +116,14 @@ impl State {
         ));
     }
     pub fn next_image(&mut self, forward: bool) {
+        if self
+            .viewer
+            .as_ref()
+            .is_some_and(|viewer| viewer.gallery.is_some())
+        {
+            self.viewer.as_mut().unwrap().step(forward);
+            return;
+        }
         let files = &self.current().draft.files;
         let Some(index) = self.viewer.as_ref().unwrap().draft_index else {
             return;
@@ -139,47 +147,145 @@ impl State {
 pub struct Viewer {
     draft_index: Option<usize>,
     name: String,
-    zoom: f32,
+    zoom: rune_kit::ZoomPan,
     image: Image,
+    gallery: Option<Vec<(String, Image)>>,
+    index: usize,
 }
 
 impl Viewer {
+    pub fn image(name: String, image: Image) -> Self {
+        Self {
+            draft_index: None,
+            name,
+            zoom: rune_kit::ZoomPan::new(),
+            image,
+            gallery: None,
+            index: 0,
+        }
+    }
     pub fn new(file: &Attachment, draft_index: Option<usize>, cache: &ImageCache) -> Self {
         Self {
             draft_index,
             name: file.name(),
-            zoom: 1.,
+            zoom: rune_kit::ZoomPan::new(),
             image: file.preview(cache, 4096.).unwrap(),
+            gallery: None,
+            index: 0,
         }
+    }
+
+    pub fn from_parts(
+        parts: &[crate::items::UserPart],
+        index: usize,
+        cache: &ImageCache,
+    ) -> Option<Self> {
+        let gallery = parts
+            .iter()
+            .filter_map(|part| {
+                let (name, image) = match part {
+                    crate::items::UserPart::Image(path) => (
+                        path.file_name()
+                            .unwrap_or(path.as_os_str())
+                            .to_string_lossy()
+                            .into_owned(),
+                        cache.file_scaled(path, 4096., 1.),
+                    ),
+                    crate::items::UserPart::ImageData(bytes) => (
+                        "内嵌图片".to_owned(),
+                        cache.load_scaled(bytes.clone(), 4096., 1.),
+                    ),
+                    crate::items::UserPart::ImageUrl(url) => {
+                        (url.clone(), cache.url(url, 4096., 1.))
+                    }
+                    _ => return None,
+                };
+                Some((name, image))
+            })
+            .collect::<Vec<_>>();
+        if gallery.is_empty() {
+            return None;
+        }
+        let index = index.min(gallery.len() - 1);
+        let (name, image) = gallery[index].clone();
+        Some(Self {
+            draft_index: None,
+            name,
+            zoom: rune_kit::ZoomPan::new(),
+            image,
+            gallery: Some(gallery),
+            index,
+        })
+    }
+
+    fn step(&mut self, forward: bool) {
+        let gallery = self.gallery.as_ref().unwrap();
+        self.index = if forward {
+            (self.index + 1) % gallery.len()
+        } else {
+            (self.index + gallery.len() - 1) % gallery.len()
+        };
+        (self.name, self.image) = gallery[self.index].clone();
+        self.zoom = rune_kit::ZoomPan::new();
     }
 }
 
-pub fn viewer(v: &Viewer) -> El {
-    let zoom = v.zoom;
-    let mut picture = el()
-        .w_full()
-        .h_full()
-        .pixels_fit(v.image.pixels(), SurfaceFit::Fit);
-    if let Some(error) = v.image.error() {
-        picture = label(error.to_string(), 14., 500.);
-    } else if let Some([w, h]) = v.image.size()
-        && zoom != 1.
-    {
-        picture = picture.size(w as f32 * zoom, h as f32 * zoom);
-    }
+pub fn viewer(v: &Viewer, window: (f32, f32)) -> El {
+    let size = [
+        (window.0 - 40.).max(1.),
+        (window.1 - TITLEBAR_HEIGHT - 82.).max(1.),
+    ];
+    let picture = if let Some([w, h]) = v.image.size() {
+        let content = el().hit().pixels_fit(v.image.pixels(), SurfaceFit::Fit);
+        rune_kit::Canvas::new(
+            |s: &mut State| &mut s.viewer.as_mut().unwrap().zoom,
+            [w as f32, h as f32],
+            content,
+        )
+        .key("image-canvas")
+        .label(v.name.clone())
+        .max_scale(16.)
+        .build(&v.zoom, size)
+        .on_background_press(|s: &mut State| s.viewer = None)
+        .on_secondary_press(|s: &mut State, p, tx| {
+            let v = s.viewer.as_ref().unwrap();
+            crate::links::LinkMenu::image(s, v.name.clone(), v.image.clone(), p, tx);
+        })
+    } else {
+        el().w_full().grow(1.).center().child(label(
+            if v.image.error().is_some() {
+                "图片无法读取"
+            } else {
+                "正在加载图片…"
+            },
+            14.,
+            500.,
+        ))
+    };
+    let zoom = v.zoom.scale();
+    let multiple = v.draft_index.is_some() || v.gallery.as_ref().is_some_and(|g| g.len() > 1);
     let bar = row()
         .center_y()
         .gap(8.)
         .child(label(&v.name, 14., 550.).truncate().max_w(360.))
-        .children(v.draft_index.map(|_| {
+        .children(
+            v.gallery
+                .as_ref()
+                .filter(|images| images.len() > 1)
+                .map(|images| {
+                    label(format!("{} / {}", v.index + 1, images.len()), 13., 500.)
+                        .color(crate::ui::muted())
+                }),
+        )
+        .children(multiple.then(|| {
             icon_button(&ic::CHEVRON_LEFT, "上一张").on_press(|s: &mut State| s.next_image(false))
         }))
-        .children(v.draft_index.map(|_| {
+        .children(multiple.then(|| {
             icon_button(&ic::CHEVRON_RIGHT, "下一张").on_press(|s: &mut State| s.next_image(true))
         }))
         .child(
-            icon_button(&ic::MINUS, "缩小").on_press(move |s: &mut State| {
-                s.viewer.as_mut().unwrap().zoom = (zoom / 1.25).max(0.1)
+            icon_button(&ic::MINUS, "缩小").on_press(|s: &mut State, tx: &mut Tx| {
+                s.viewer.as_mut().unwrap().zoom.zoom_by(0.8, tx)
             }),
         )
         .child(
@@ -188,11 +294,11 @@ pub fn viewer(v: &Viewer) -> El {
             } else {
                 format!("{:.0}%", 100. * zoom)
             })
-            .on_press(|s: &mut State| s.viewer.as_mut().unwrap().zoom = 1.),
+            .on_press(|s: &mut State, tx: &mut Tx| s.viewer.as_mut().unwrap().zoom.fit(tx)),
         )
         .child(
-            icon_button(&ic::PLUS, "放大").on_press(move |s: &mut State| {
-                s.viewer.as_mut().unwrap().zoom = (zoom * 1.25).min(6.)
+            icon_button(&ic::PLUS, "放大").on_press(|s: &mut State, tx: &mut Tx| {
+                s.viewer.as_mut().unwrap().zoom.zoom_by(1.25, tx)
             }),
         )
         .child(
@@ -209,15 +315,7 @@ pub fn viewer(v: &Viewer) -> El {
             .hit()
             .items_center()
             .gap(10.)
-            .child(
-                col()
-                    .grow(1.)
-                    .shrink()
-                    .min_h(0.)
-                    .w_full()
-                    .scroll_xy()
-                    .child(picture),
-            )
+            .child(picture)
             .child(bar),
     )
 }
@@ -243,6 +341,15 @@ pub fn strip(s: &State) -> El {
                     .w_full()
                     .h_full()
                     .pixels_fit(image.pixels(), SurfaceFit::Fill)
+                    .on_secondary_press(move |s: &mut State, p, tx| {
+                        let file = &s.current().draft.files[index];
+                        let full = file.preview(s.cache.as_ref().unwrap(), 4096.).unwrap();
+                        let address = match file {
+                            Attachment::Image(path) => path.to_string_lossy().into_owned(),
+                            _ => file.name(),
+                        };
+                        crate::links::LinkMenu::image(s, address, full, p, tx);
+                    })
                     .on_press(move |s: &mut State| s.open_image(index)),
             );
         } else {

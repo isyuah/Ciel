@@ -1,0 +1,154 @@
+use crate::{
+    State,
+    chat::Draft,
+    references::{Inline, Reference},
+};
+use rune::{ClipboardContent, Key, KeyEvent, PointerPress, TextEdit, Tx};
+
+pub(super) struct Recall {
+    chat: usize,
+    editing: Option<u64>,
+    original: Draft,
+    // Use stable item keys: loading earlier turns shifts every index in the timeline.
+    key: String,
+}
+
+pub(super) fn recall(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if !matches!(event.key, Key::Up | Key::Down)
+        || event.mods.shift
+        || event.mods.ctrl
+        || event.mods.alt
+        || event.mods.cmd
+        || event.mods.logo
+        || s.menu.is_some()
+    {
+        return false;
+    }
+    let c = s.current();
+    let edit = &c.draft.text;
+    let editing = c.editing.as_ref().map(|e| e.id);
+    let old = s
+        .suggest
+        .recall
+        .as_ref()
+        .filter(|recall| recall.chat == s.active && recall.editing == editing);
+    let (a, b) = edit.range();
+    if a != b || (old.is_none() && edit.text[..a].contains('\n')) {
+        return false;
+    }
+    let history = &c.history;
+    let prompts = &history.prompts;
+    let index = old
+        .and_then(|r| prompts.iter().rposition(|&i| history.items[i].key == r.key))
+        .unwrap_or(prompts.len());
+    let next = match event.key {
+        Key::Up if index > 0 => index - 1,
+        Key::Down if index < prompts.len() => index + 1,
+        _ => return old.is_some(),
+    };
+    let mut draft = if next == prompts.len() {
+        s.suggest.recall.take().unwrap().original
+    } else {
+        let item = &history.items[prompts[next]];
+        let draft = match crate::history_actions::restore(item) {
+            Ok(draft) => draft,
+            Err(error) => {
+                s.toast(error);
+                return true;
+            }
+        };
+        let key = item.key.clone();
+        if old.is_some() {
+            s.suggest.recall.as_mut().unwrap().key = key;
+        } else {
+            s.suggest.recall = Some(Recall {
+                chat: s.active,
+                editing,
+                original: std::mem::take(&mut s.chats[s.active].draft),
+                key,
+            });
+        }
+        draft
+    };
+    draft.text.focused = true;
+    s.chats[s.active].draft = draft;
+    s.save_draft(s.active);
+    tx.follow_edge();
+    true
+}
+
+pub(super) fn insert_text(edit: &mut TextEdit, text: &str) -> bool {
+    let lines = text.lines().count();
+    if (lines <= 25 && text.chars().nth(2000).is_none()) || text.trim().is_empty() {
+        return false;
+    }
+    let (a, b) = edit.range();
+    Inline::Text(text).insert(edit, a..b, &format!("粘贴文本（{lines} 行）"));
+    true
+}
+
+impl State {
+    pub fn paste_prompt(&mut self, content: &ClipboardContent, tx: &mut Tx) -> bool {
+        self.suggest.recall = None;
+        if self.paste(content, tx) {
+            return true;
+        }
+        if content.has_own_pills()
+            || !insert_text(&mut self.chats[self.active].draft.text, content.text())
+        {
+            return false;
+        }
+        self.input_changed(tx);
+        true
+    }
+}
+
+fn replace(s: &mut State, id: &str, text: &str, tx: &mut Tx) -> bool {
+    let edit = &mut s.chats[s.active].draft.text;
+    let Some(range) = edit
+        .pills()
+        .find_map(|(span, key)| (key == id).then_some(span))
+    else {
+        return false;
+    };
+    edit.set_selection(range.start, range.end);
+    edit.insert(text);
+    if !text.is_empty() {
+        edit.set_selection(range.start, edit.focus);
+    }
+    s.suggest.recall = None;
+    s.menu = None;
+    s.draft_edited(tx);
+    tx.focus("prompt", false);
+    tx.follow_edge();
+    true
+}
+
+pub(super) fn expand(s: &mut State, id: &str, _: PointerPress, tx: &mut Tx) -> bool {
+    if let Some(mark) = Inline::decode(id) {
+        return match mark {
+            Inline::Text(text) => replace(s, id, text, tx),
+            Inline::Image(url) | Inline::Audio(url) => {
+                if url.starts_with("https://") || url.starts_with("http://") {
+                    if let Err(error) = tx.open_url(url) {
+                        s.toast(error.to_string());
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+        };
+    }
+    let Some(reference) = Reference::decode(id) else {
+        return false;
+    };
+    if let Err(error) = tx.reveal_path(s.current().project.join(reference.path)) {
+        s.toast(error.to_string());
+    }
+    true
+}
+
+pub(super) fn remove(s: &mut State, id: &str, _: PointerPress, tx: &mut Tx) -> bool {
+    replace(s, id, "", tx)
+}

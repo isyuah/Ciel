@@ -1,0 +1,221 @@
+use crate::{Menu, State, items::Kind, queue::EditAction, search, ui};
+use rune::{Key, KeyEvent, TextEdit, Tx};
+
+impl State {
+    pub fn start_rename(&mut self, tx: &mut Tx) {
+        if self.current().thread.is_none() {
+            self.toast("发送第一条消息后即可重命名");
+            return;
+        }
+        self.rename = TextEdit::new(self.current().title());
+        self.menu = Some(Menu::Rename);
+        tx.focus("rename", false);
+    }
+    pub fn open_account(&mut self) {
+        if !self.settings {
+            self.toggle_settings();
+        }
+        self.menu = None;
+        self.panel.tab = crate::config::Tab::Account;
+        self.panel.search = TextEdit::default();
+    }
+    pub fn new_here(&mut self, tx: &mut Tx) {
+        self.new_in(self.current().project.clone(), self.current().loose, tx);
+    }
+    fn recent_chat(&mut self, back: bool, tx: &mut Tx) {
+        let mut ids = self.recent.clone();
+        ids.retain(|&id| !self.chats[id].deleted);
+        if ids.len() < 2 {
+            ids = self
+                .chats
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| !c.deleted && !c.archived)
+                .map(|(i, _)| i)
+                .collect();
+        }
+        if ids.len() < 2 {
+            return;
+        }
+        let index = ids.iter().position(|id| *id == self.active).unwrap_or(0);
+        let next = (index + if back { ids.len() - 1 } else { 1 }) % ids.len();
+        self.select(ids[next], tx);
+        self.recent = ids;
+    }
+}
+fn escape(s: &mut State, tx: &mut Tx) -> bool {
+    if s.link_menu.take().is_some() {
+        return true;
+    }
+    if s.menu == Some(Menu::Palette) {
+        s.close_palette(tx);
+        return true;
+    }
+    if s.menu.take().is_some() {
+        tx.focus(
+            if s.settings {
+                "settings-search"
+            } else {
+                "prompt"
+            },
+            false,
+        );
+        return true;
+    }
+    if s.settings {
+        s.toggle_settings();
+        return true;
+    }
+    if s.search.finding {
+        search::close(s, tx);
+        return true;
+    }
+    if s.current().editing.is_some() {
+        s.finish_edit(EditAction::Cancel, tx);
+        return true;
+    }
+    if !s.current().busy()
+        || tx.focused().is_some_and(|f| f != "prompt")
+        || s.current().draft.text.is_composing()
+    {
+        return false;
+    }
+    if tx.key_repeat() {
+        return true;
+    }
+    if s.prefs.double_esc
+        && !s
+            .interrupt_at
+            .take()
+            .is_some_and(|at| tx.clock() - at < 0.8)
+    {
+        s.interrupt_at = Some(tx.clock());
+        s.toast("再按一次 Esc 中断生成");
+    } else {
+        s.stop();
+        s.toast = None;
+    }
+    true
+}
+pub fn handle(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
+    if crate::requests::key(s, key, tx) {
+        return true;
+    }
+    let shift = key.mods.shift;
+    if key.key == Key::Escape {
+        return escape(s, tx);
+    }
+    if key.mods.alt && matches!(key.key, Key::Down | Key::Up) {
+        s.recent_chat(key.key == Key::Up, tx);
+        return true;
+    }
+    if key.key == Key::Tab {
+        if key.mods.cmd || key.mods.ctrl {
+            s.recent_chat(shift, tx);
+            return true;
+        }
+        if shift && s.menu.is_none() && !s.settings && tx.focused().is_none_or(|k| k == "prompt") {
+            s.toggle_plan(tx);
+            return true;
+        }
+        return false;
+    }
+    let Key::Command(c) = key.key else {
+        return false;
+    };
+    if key.mods.alt {
+        return false;
+    }
+    match (c, shift) {
+        ('k', false) | ('p', true) => s.toggle_palette(tx),
+        ('n', false) => s.new_here(tx),
+        ('n', true) => s.new_chat(tx),
+        ('b', false) => s.sidebar = !s.sidebar,
+        (',', false) => s.toggle_settings(),
+        ('o', false) => ui::open_folder(s, tx),
+        ('m', false) => s.show_models(tx),
+        ('f', true) => s.global_search(String::new()),
+        ('f', false) if !s.settings => {
+            s.menu = None;
+            search::open(s, tx);
+        }
+        ('c', true) => {
+            if let Some(m) = s
+                .current()
+                .history
+                .items
+                .iter()
+                .rev()
+                .find(|m| m.kind == Kind::Reply)
+            {
+                tx.copy(m.body.clone());
+                s.toast("已复制最新回答");
+            }
+        }
+        ('=' | '+' | '-' | '0', _) => {
+            s.prefs.font_size = match c {
+                '0' => 15.,
+                '-' => (s.prefs.font_size - 1.).max(11.),
+                _ => (s.prefs.font_size + 1.).min(26.),
+            };
+            s.save_prefs();
+        }
+        _ => return false,
+    }
+    true
+}
+
+fn editor<'a>(s: &'a mut State, key: &str) -> Option<&'a mut TextEdit> {
+    match key {
+        "settings-search" => Some(&mut s.panel.search),
+        "search-threads" => Some(&mut s.nav.query),
+        "find-text" => Some(&mut s.search.local),
+        "prompt" => Some(&mut s.chats[s.active].draft.text),
+        _ => None,
+    }
+}
+pub fn edit(s: &mut State, cmd: usize, tx: &mut Tx) {
+    s.menu = None;
+    if cmd == 2
+        && let Some(selection) = tx.text_selection()
+    {
+        tx.copy(selection.text().to_string());
+        return;
+    }
+    let Some(key) = s.edit_target.take() else {
+        return;
+    };
+    let Some(field) = editor(s, &key) else {
+        return;
+    };
+    match cmd {
+        0 => field.undo(),
+        1 => field.redo(),
+        2 => tx.copy(field.selected_with_pills(crate::references::copy)),
+        3 => {
+            let target = key.clone();
+            tx.read_clipboard(move |s: &mut State, c, tx| {
+                if target == "prompt" && s.paste(c, tx) {
+                    return;
+                }
+                if let Some(field) = editor(s, &target) {
+                    field.insert(c.text());
+                    changed(s, &target, tx);
+                }
+            });
+        }
+        _ => field.set_selection(0, field.text.len()),
+    }
+    if cmd < 2 {
+        changed(s, &key, tx);
+    }
+    tx.focus(key, false);
+}
+fn changed(s: &mut State, key: &str, tx: &mut Tx) {
+    match key {
+        "prompt" => s.input_changed(tx),
+        "find-text" => search::open(s, tx),
+        "search-threads" => tx.scroll_to_y("history", 0.),
+        _ => tx.scroll_to_y("settings-body", 0.),
+    }
+}

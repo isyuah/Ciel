@@ -16,7 +16,10 @@ pub enum Menu {
     Title,
     Revert(usize),
     Rename,
-    Plugins,
+    Sidebar,
+    Hub,
+    Git,
+    GlobalSearch,
     Permission,
     Context,
     Model,
@@ -87,8 +90,9 @@ pub fn floating_panel() -> El {
 pub fn muted() -> Color {
     Color::srgba(0xdadadaff)
 }
+thread_local! {static ACCENT: std::cell::Cell<u32> = const { std::cell::Cell::new(0xffffffff) };}
 pub fn accent() -> Color {
-    Color::WHITE
+    Color::srgba(ACCENT.get())
 }
 pub fn label(value: impl Into<String>, size: f32, weight: f32) -> El {
     text(value.into())
@@ -138,13 +142,7 @@ pub fn open_folder(s: &mut State, tx: &mut Tx) {
     tx.open_folder(
         FileDialogOptions::new(),
         |s: &mut State, answer, tx| match answer {
-            Ok(Some(dir)) => {
-                if !s.prefs.folders.contains(&dir) {
-                    s.prefs.folders.push(dir.clone());
-                    s.save_prefs();
-                }
-                s.new_in(dir, false, tx);
-            }
+            Ok(Some(dir)) => sidebar::open(s, dir, tx),
             Err(error) => s.error = Some(error.to_string()),
             Ok(None) => (),
         },
@@ -163,6 +161,7 @@ pub fn button(title: impl Into<String>) -> El {
         .radius(8.)
         .center_y()
         .role("button")
+        .focusable(true)
         .label(value.clone())
         .hover_fill(Color::WHITE.alpha(0.12))
         .press_scale(0.96)
@@ -192,6 +191,7 @@ pub fn popup(key: &str, side: Side, align: Align, width: f32) -> El {
 pub fn search(input: &TextEdit, key: &str, placeholder: &str) -> El {
     text_input(input, TextStyle::new(14., 480.).lh(20.))
         .key(key.to_owned())
+        .label(placeholder.to_owned())
         .placeholder(placeholder.to_owned(), muted())
         .single_line()
         .color(Color::WHITE)
@@ -236,7 +236,12 @@ fn titlebar(s: &State, cx: &mut Cx<State>) -> El {
             button(name)
                 .key(format!("top-{menu:?}"))
                 .no_window_drag()
-                .on_press(move |s: &mut State| s.menu = Some(menu)),
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if menu == Menu::Edit {
+                        s.edit_target = tx.focused().map(str::to_owned);
+                    }
+                    s.menu = Some(menu);
+                }),
         );
     }
     bar
@@ -246,16 +251,20 @@ fn top_menu(s: &State, m: Menu) -> El {
     match m {
         Menu::File => {
             panel = panel
-                .child(action(&ic::NEW_SESSION, "新聊天", false).on_press(State::new_chat))
-                .child(action(&ic::FOLDER, "打开项目…", false).on_press(open_folder))
+                .child(
+                    action(&ic::NEW_SESSION, "新聊天     Ctrl+N", false).on_press(State::new_here),
+                )
+                .child(action(&ic::FOLDER, "打开项目…     Ctrl+O", false).on_press(open_folder))
                 .child(action(&ic::RESET, "重新连接 Codex", false).on_press(State::reconnect))
                 .child(
-                    action(&ic::SETTINGS_GEAR, "设置", false).on_press(|s: &mut State| {
-                        s.menu = None;
-                        if !s.settings {
-                            s.toggle_settings();
-                        }
-                    }),
+                    action(&ic::SETTINGS_GEAR, "设置     Ctrl+,", false).on_press(
+                        |s: &mut State| {
+                            s.menu = None;
+                            if !s.settings {
+                                s.toggle_settings();
+                            }
+                        },
+                    ),
                 )
                 .child(
                     action(&ic::CLOSE, "关闭窗口", false)
@@ -263,37 +272,30 @@ fn top_menu(s: &State, m: Menu) -> El {
                 );
         }
         Menu::Edit => {
-            for (i, name) in ["撤销", "重做", "复制", "粘贴", "全选"].iter().enumerate() {
-                panel = panel.child(button(*name).on_press(move |s: &mut State, tx: &mut Tx| {
-                    s.menu = None;
-                    let draft = &mut s.chats[s.active].draft.text;
-                    match i {
-                        0 => draft.undo(),
-                        1 => draft.redo(),
-                        2 => tx.copy(draft.selected_with_pills(crate::references::copy)),
-                        3 => tx.read_clipboard(|s: &mut State, c, tx| {
-                            if !s.paste(c, tx) {
-                                s.chats[s.active].draft.text.insert(c.text());
-                                s.input_changed(tx);
-                            }
-                        }),
-                        _ => draft.set_selection(0, draft.text.len()),
-                    }
-                    if i < 2 {
-                        s.draft_edited(tx);
-                    }
-                    tx.focus("prompt", false);
-                }));
+            for (i, name) in [
+                "撤销     Ctrl+Z",
+                "重做     Ctrl+Y",
+                "复制     Ctrl+C",
+                "粘贴     Ctrl+V",
+                "全选     Ctrl+A",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                panel =
+                    panel.child(button(name).on_press(move |s: &mut State, tx: &mut Tx| {
+                        crate::shortcuts::edit(s, i, tx)
+                    }));
             }
         }
         Menu::View => {
             panel = panel
-                .child(
-                    action(&ic::SIDEBAR, "切换侧栏", false).on_press(|s: &mut State| {
+                .child(action(&ic::SIDEBAR, "切换侧栏     Ctrl+B", false).on_press(
+                    |s: &mut State| {
                         s.sidebar = !s.sidebar;
                         s.menu = None;
-                    }),
-                )
+                    },
+                ))
                 .child(
                     action(&ic::PHOTO, "壁纸与外观", false)
                         .key("appearance")
@@ -366,27 +368,8 @@ fn title_menu(s: &State) -> El {
                 },
             ))
             .child(
-                action(
-                    &ic::FOLDER,
-                    if c.loose {
-                        "归入工作目录"
-                    } else {
-                        "移到无项目对话"
-                    },
-                    false,
-                )
-                .on_press(|s: &mut State| {
-                    let c = &mut s.chats[s.active];
-                    c.loose = !c.loose;
-                    let id = c.thread.clone().unwrap();
-                    if c.loose {
-                        s.prefs.loose.insert(id);
-                    } else {
-                        s.prefs.loose.remove(&id);
-                    }
-                    s.menu = None;
-                    s.save_prefs();
-                }),
+                action(&ic::FOLDER, "项目与会话操作", false)
+                    .on_press(|s: &mut State| sidebar::context(s, s.active)),
             )
             .child(action(&ic::COLLAPSE, "压缩上下文", false).on_press(State::compact));
         if let Some(&last) = c.history.prompts.last() {
@@ -435,7 +418,10 @@ fn overlay(s: &State, m: Menu, reduce: bool) -> El {
                     .on_submit(|s: &mut State, _: &mut Tx| rename(s)),
             )
             .child(button("保存").on_press(rename)),
-        Menu::User | Menu::Plugins => sidebar::menu(s, m),
+        Menu::User | Menu::Sidebar => sidebar::menu(s, m),
+        Menu::Git => crate::git::view(s),
+        Menu::Hub => crate::hub::view(s),
+        Menu::GlobalSearch => crate::search::global(s),
         Menu::Context => crate::tooltip::context(s).panel().hit(),
         Menu::Model => crate::picker::view(s, reduce),
         Menu::Palette => crate::palette::view(s),
@@ -481,14 +467,50 @@ fn conversation(s: &State, width: f32) -> El {
     if c.cursor.is_some() && !s.stress {
         header = header.child(button("更早的消息").on_press(State::earlier));
     }
-    header = header.child(el().grow(1.)).child(
-        icon_button(&ic::SLIDERS, "设置")
-            .key("settings")
-            .on_press(State::toggle_settings),
-    );
+    if let Some(parent) = &c.parent {
+        let parent = parent.clone();
+        header = header.child(
+            icon_button(&ic::ARROW_LEFT, "返回父会话")
+                .on_press(move |s: &mut State| s.open_thread(&parent)),
+        );
+    }
+    let project = sidebar::project_name(s, s.active);
+    if !project.is_empty() {
+        header = header.child(
+            label(project, 12., 500.)
+                .color(muted())
+                .max_w(165.)
+                .shrink()
+                .truncate()
+                .help(c.project.to_string_lossy().into_owned()),
+        );
+    }
+    if !c.branch.is_empty() {
+        header = header.child(
+            row()
+                .gap(4.)
+                .center_y()
+                .child(icon(&ic::BRANCH, 14.).color(muted()))
+                .child(label(&c.branch, 12., 500.).max_w(125.).truncate()),
+        );
+    }
+    header = header
+        .child(el().grow(1.))
+        .child(crate::git::header(s))
+        .child(
+            icon_button(&ic::MAGNIFYING_GLASS, "查找对话")
+                .key("find-message")
+                .on_press(crate::search::open),
+        );
+    if c.thread.is_some() {
+        header = header.child(
+            icon_button(&ic::FILE_DOCUMENT, "导出 Markdown")
+                .on_press(|s: &mut State, tx: &mut Tx| sidebar::export(s, s.active, tx)),
+        );
+    }
     let center = col()
         .w_full()
-        .max_w(848.)
+        .max_w(width + 60.)
         .px(30.)
         .grow(1.)
         .shrink()
@@ -498,12 +520,17 @@ fn conversation(s: &State, width: f32) -> El {
         .child(timeline::view(s, width))
         .child(composer::view(s));
     let mut main = surface(s).items_center().child(header).child(center);
+    if s.search.finding {
+        main = main.child(crate::search::bar(s));
+    }
     if !s.stress && !c.history.prompts.is_empty() {
         main = main.child(crate::rail::view(s));
     }
     main
 }
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    cx.zoom(s.prefs.ui_size.clamp(70., 160.) / 100.);
+    ACCENT.set(s.prefs.accent);
     cx.help_look(
         rune::HelpLook::system(true)
             .fill(Color::srgba(0x2b2b2bf2))
@@ -527,7 +554,13 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         workspace = workspace.child(sidebar::view(s)).child(conversation(
             s,
-            (cx.window_size().0 - 78. - if s.sidebar { SIDEBAR_WIDTH } else { 0. }).min(788.),
+            (cx.window_size().0 - 78. - if s.sidebar { sidebar::width(s) } else { 0. }).min(
+                match s.prefs.reading_width {
+                    0 => 788.,
+                    1 => 1080.,
+                    _ => f32::MAX,
+                },
+            ),
         ));
     }
     let mut root = col()
@@ -537,6 +570,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .clip_rounded(radius)
         .fill(Color::BLACK)
         .child(s.wallpaper.view(s.sidebar || s.settings))
+        .children((!cx.system_dark()).then(|| {
+            el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
+                .fill(Color::WHITE.alpha(0.14))
+        }))
         .child(titlebar(s, cx))
         .child(workspace);
     if let Some(menu) = s.menu {
@@ -556,6 +593,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         root = root.child(overlay(s, menu, cx.is_reduced_motion()).key(format!("menu-{menu:?}")));
     }
+    if let Some(v) = &s.viewer {
+        root = root.child(attachments::viewer(v, cx.window_size()));
+    }
     if let Some(menu) = &s.link_menu {
         root = root
             .child(
@@ -573,9 +613,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         && let Some(card) = s.tip.as_ref().and_then(|tip| tip.card(s))
     {
         root = root.child(card);
-    }
-    if let Some(v) = &s.viewer {
-        root = root.child(attachments::viewer(v));
     }
     let offline = !s.rpc.ready && s.rpc.server.is_none() && !rune::is_headless();
     if s.error.is_some() || s.toast.is_some() || offline {
@@ -625,5 +662,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         root = root.child(appear(panel));
     }
-    root
+    if s.settings || s.viewer.is_some() {
+        root
+    } else {
+        composer::drop_target(
+            s,
+            root,
+            if s.sidebar { sidebar::width(s) } else { 0. },
+            sidebar::open,
+        )
+    }
 }

@@ -1,13 +1,18 @@
 use std::{borrow::Cow, time::Duration};
 
 use rune::{Color, El, GrowthSpec, ScrollSpec, TextStyle, Tx, col, el, memo, row};
-use rune_kit::{Markdown, MarkdownStyle, markdown::StreamSourceKey};
+use rune_kit::{
+    Markdown, MarkdownStyle, ScrollBar, ScrollBarStyle,
+    markdown::{self, Block, StreamSourceKey},
+    math,
+};
 use rune_theme_opencode::{icons as ic, kit};
+use serde_json::Value;
+use std::collections::HashMap;
 
 use crate::{
     State,
-    attachments::{Attachment, Viewer},
-    items::{Activity, Item, Kind, Row, UserPart},
+    items::{Activity, Detail, Item, Kind, Row, UserPart},
     ui,
 };
 
@@ -122,6 +127,274 @@ impl Replay {
     }
 }
 
+#[derive(Default)]
+pub struct Navigation {
+    math: math::Client,
+    wake_attached: bool,
+    anchors: HashMap<usize, (String, f32)>,
+    distance: f32,
+    near_top: bool,
+    requested: Option<(usize, String)>,
+    pub editing: Option<String>,
+    pub agent_roles: HashMap<String, String>,
+}
+
+pub fn select(s: &mut State, id: usize, tx: &mut Tx) {
+    let old = s.active;
+    if old == id && !s.stress {
+        return;
+    }
+    if !s.stress && s.timeline.distance > 12. {
+        tx.read_anchor(format!("rows-{old}"), move |s: &mut State, anchor, _| {
+            if let Some(anchor) = anchor {
+                s.timeline.anchors.insert(old, anchor);
+            }
+        });
+    } else if !s.stress {
+        s.timeline.anchors.remove(&old);
+    }
+    s.timeline.near_top = false;
+    s.timeline.distance = 0.;
+    s.timeline.editing = None;
+    if let Some((key, offset)) = s.timeline.anchors.get(&id) {
+        tx.scroll_key_to(key.clone(), *offset);
+    } else {
+        tx.scroll_to_bottom_instant("timeline");
+    }
+}
+
+pub fn jump(s: &mut State, i: usize, tx: &mut Tx) {
+    let h = &mut s.chats[s.active].history;
+    let (row, inset) = match h.items[i].kind {
+        Kind::Work(_) => {
+            h.expand(i);
+            (Row::Output(i), 70.)
+        }
+        Kind::Gallery => {
+            let group = h
+                .rows
+                .iter()
+                .copied()
+                .find(|r| matches!(*r,Row::Gallery(start,end) if (start..end).contains(&i)))
+                .unwrap();
+            if let Row::Gallery(start, _) = group {
+                h.items[start].group_open = true;
+            }
+            (group, 8.)
+        }
+        Kind::Plan => {
+            h.items[i].expanded = false;
+            (Row::Message(i), 8.)
+        }
+        _ => (Row::Message(i), 8.),
+    };
+    h.items[i].revision += 1;
+    tx.scroll_key_to(row.key(h), inset);
+}
+
+pub fn notify(s: &mut State, method: &str, p: &Value) {
+    if method == "thread/started"
+        && let (Some(id), Some(role)) = (
+            p["thread"]["id"].as_str(),
+            p["thread"]["agentRole"].as_str(),
+        )
+    {
+        s.timeline.agent_roles.insert(id.into(), role.into());
+    }
+    let Some(&id) = p["threadId"].as_str().and_then(|t| s.rpc.threads.get(t)) else {
+        return;
+    };
+    let history = &mut s.chats[id].history;
+    history.event(method, p, s.prefs.auto_expand);
+    if method == "item/completed" && p["item"]["type"] == "collabAgentToolCall" {
+        for target in p["item"]["receiverThreadIds"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            s.preview_thread(target);
+        }
+    }
+}
+
+pub fn poll(s: &mut State, _tx: &mut Tx) -> bool {
+    if !s.timeline.wake_attached
+        && let Some(wake) = &s.waker
+    {
+        s.timeline.math.set_waker(wake.clone());
+        s.timeline.wake_attached = true;
+    }
+    let math = s.timeline.math.changed();
+    let c = s.current();
+    if !s.stress
+        && !s.settings
+        && s.menu.is_none()
+        && s.timeline.near_top
+        && s.rpc.ready
+        && !c.loading
+        && !c.failed
+        && c.read
+        && let Some(cursor) = &c.cursor
+    {
+        if !s
+            .timeline
+            .requested
+            .as_ref()
+            .is_some_and(|(id, last)| *id == s.active && last == cursor)
+        {
+            s.timeline.requested = Some((s.active, cursor.clone()));
+            s.earlier();
+            return true;
+        }
+    }
+    math
+}
+
+fn scrolled(s: &mut State, pos: rune::ScrollPos, tx: &mut Tx) {
+    let distance = (pos.max[1] - pos.offset[1]).max(0.);
+    let near_top = pos.offset[1] <= 140. && pos.max[1] > 0. && distance > 12.;
+    let changed = (distance > 160.) != (s.timeline.distance > 160.);
+    if near_top && !s.timeline.near_top {
+        tx.request_poll();
+    }
+    s.timeline.near_top = near_top;
+    s.timeline.distance = distance;
+    if !changed {
+        tx.live_only();
+    }
+}
+
+pub fn link(tile: El, target: &str) -> El {
+    let address = target.to_owned();
+    let context = address.clone();
+    tile.focusable(true)
+        .role("link")
+        .label(target.to_owned())
+        .hover_brightness(1.2)
+        .on_press(move |s: &mut State, tx: &mut Tx| crate::links::open(s, &address, tx))
+        .on_secondary_press(move |s: &mut State, p, tx| {
+            crate::links::LinkMenu::show(s, &context, p, tx)
+        })
+}
+
+pub fn parts(s: &State, parts: &[UserPart], key: &str) -> El {
+    let mut body = col().w_full().gap(6.);
+    let mut list = row().w_full().gap(6.).scroll_x().scroll_x_wheel(true);
+    let mut images = vec![];
+    for (index, part) in parts.iter().enumerate() {
+        let (symbol, kind, address) = match part {
+            UserPart::Audio(address) => (&ic::OUTLINE_WAVE_AUDIO, "音频", address),
+            UserPart::File(address) => (&ic::FILE_DOCUMENT, "文件", address),
+            UserPart::Skill(address) => (&ic::EXTENSIONS, "Skill", address),
+            _ => {
+                images.push(part.clone());
+                continue;
+            }
+        };
+        let name = address.rsplit(['/', '\\']).next().unwrap_or(address);
+        let tile = part_tile(format!("part-{key}-{index}"), symbol, kind, Some(name))
+            .help(address.clone());
+        list = list.child(link(tile, address));
+    }
+    if !images.is_empty() {
+        body = body.child(crate::media::gallery(s, &images, key));
+    }
+    if images.len() < parts.len() {
+        body = body.child(list);
+    }
+    body
+}
+
+fn images(blocks: &[Block], groups: &mut Vec<Vec<UserPart>>) {
+    let mut current = Vec::new();
+    for block in blocks {
+        if let Block::Image { src, .. } = block {
+            current.push(
+                crate::items::image_part(src).unwrap_or_else(|| UserPart::ImageUrl(src.clone())),
+            );
+            continue;
+        }
+        if !current.is_empty() {
+            groups.push(std::mem::take(&mut current));
+        }
+        match block {
+            Block::Quote(inner) => images(inner, groups),
+            Block::List { items, .. } => {
+                for item in items {
+                    images(item, groups);
+                }
+            }
+            _ => (),
+        }
+    }
+    if !current.is_empty() {
+        groups.push(current);
+    }
+}
+
+fn galleries(s: &State, i: usize, markdown: Markdown, body: &str) -> Markdown {
+    if !body.contains("![") {
+        return markdown;
+    }
+    let mut groups = vec![];
+    images(&markdown::parse_cached(body), &mut groups);
+    if groups.iter().all(|g| g.len() == 1) {
+        return markdown;
+    }
+    // Keep one Markdown document so fence IDs, references and text selection stay intact.
+    let mut cards = Vec::new();
+    for (n, group) in groups.iter().enumerate() {
+        let key = format!(
+            "inline-{}-{}-{n}",
+            s.active,
+            s.current().history.items[i].key
+        );
+        cards.push(crate::media::gallery(s, group, &key).py(5.));
+        cards.extend((1..group.len()).map(|_| el().h(0.)));
+    }
+    let index = std::cell::Cell::new(0usize);
+    markdown.image_fallback(move |_, _| {
+        let i = index.get();
+        index.set(i + 1);
+        cards.get(i).cloned()
+    })
+}
+
+fn formulas(body: &str) -> Vec<String> {
+    fn inline(e: &markdown::Inline, out: &mut Vec<String>) {
+        for &(a, b, style) in &e.spans {
+            if style == markdown::Style::Math {
+                out.push(e.text[a as usize..b as usize].to_owned());
+            }
+        }
+    }
+    if !math::may_have_math(body) {
+        return vec![];
+    }
+    let mut out = vec![];
+    let blocks = markdown::parse_cached(body);
+    let rendered = markdown::Rendered::new(body);
+    for (block, range) in blocks.iter().zip(rendered.block_sources()) {
+        match block {
+            Block::Code(code) => {
+                let src = body[range.clone()].trim();
+                if src.starts_with("$$") || src.starts_with("\\[") || math::may_have_math_fence(src)
+                {
+                    out.push(code.trim().to_owned());
+                }
+            }
+            Block::Heading(_, value) | Block::Para(value) => inline(value, &mut out),
+            Block::Table(table) => {
+                for cell in table.head.iter().chain(table.rows.iter().flatten()) {
+                    inline(cell, &mut out);
+                }
+            }
+            _ => (),
+        }
+    }
+    out
+}
 fn render_message(
     page: Page,
     i: usize,
@@ -149,11 +422,20 @@ fn render_message(
         }
         _ => Markdown::borrowed(),
     };
+    let font = s.prefs.font_size;
+    let code = s.prefs.code_size;
     let kit = kit(true);
     let style = MarkdownStyle::from_kit(kit)
-        .body_font(TextStyle::new(15.0, 450.0).lh(25.0))
-        .heading_font(2, TextStyle::new(20.0, 620.0).lh(30.0))
-        .heading_font(3, TextStyle::new(17.0, 600.0).lh(26.0))
+        .body_font(TextStyle::new(font, 450.0).lh(font * 1.64))
+        .code_block_font(TextStyle::new(code, 450.).mono().lh(code + 8.))
+        .inline_code_font(code / font, 480.)
+        .table_body(Color::BLACK.alpha(0.23), 9., &[])
+        .table_cell_padding(11., 7.)
+        .table_header_pad(11., 8.)
+        .table_font(TextStyle::new(font, 450.).lh(font + 8.))
+        .image_margin(0., 0.)
+        .heading_font(2, TextStyle::new(font + 5., 620.0).lh(font + 15.))
+        .heading_font(3, TextStyle::new(font + 2., 600.0).lh(font + 11.))
         .table_full_width(true)
         .table_header_fill(Color::WHITE.alpha(0.12))
         .table_header_text(Color::WHITE)
@@ -161,7 +443,7 @@ fn render_message(
         .text(Color::WHITE)
         .muted(ui::muted())
         .inline_code_bg(Color::WHITE.alpha(0.14))
-        .code_block(Color::BLACK.alpha(0.21), Color::TRANSPARENT)
+        .code_block(Color::TRANSPARENT, Color::TRANSPARENT)
         .diagram_surface(
             Color::srgba(0x48484869),
             Color::TRANSPARENT,
@@ -177,112 +459,206 @@ fn render_message(
     let native = s.prefs.generative == crate::preferences::Generative::Ciel;
     let markdown = match page {
         Page::Stress => markdown,
-        Page::Chat(_) => crate::links::wire(markdown, s, i),
+        Page::Chat(_) => galleries(s, i, crate::links::wire(markdown, s, i), &body),
+    };
+    let content = || {
+        if let Page::Chat(_) = page
+            && let Some(text) = crate::search::highlight(s, i, &body)
+        {
+            return text;
+        }
+        let md = crate::blocks::wire(markdown, !user && native, width, copies, s, &style)
+            .selectable(true)
+            .wrap_anywhere(true)
+            .render_str(&style, &body);
+        if matches!(page, Page::Chat(_)) && !s.current().history.items[i].live() {
+            let sources = formulas(&body);
+            if !sources.is_empty() {
+                let mut bar = row().w_full().justify_end().gap(4.).scroll_x();
+                let multiple = sources.len() > 1;
+                for (n, source) in sources.into_iter().enumerate() {
+                    let title = if multiple {
+                        format!("复制公式 {}", n + 1)
+                    } else {
+                        "复制公式".into()
+                    };
+                    bar = bar.child(
+                        ui::button(title)
+                            .focusable(true)
+                            .help(source.clone())
+                            .on_press(move |_: &mut State, tx: &mut Tx| {
+                                tx.copy_then(
+                                    source.clone(),
+                                    |s: &mut State, result, _| match result {
+                                        Ok(()) => s.toast("已复制公式源码"),
+                                        Err(e) => s.error = Some(e.to_string()),
+                                    },
+                                );
+                            }),
+                    );
+                }
+                return col().w_full().child(md).child(bar);
+            }
+        }
+        md
     };
     if user {
-        let mut message = col().w_full().py(12.).gap(4.);
+        let mut message = col()
+            .w_full()
+            .hover_group_focus()
+            .py(if s.prefs.compact { 6. } else { 12. })
+            .gap(4.);
         if !user_parts.is_empty() {
+            let key = &s.current().history.items[i].key;
             message = message.child(
                 row()
                     .w_full()
                     .justify_end()
-                    .child(user_parts_view(s, user_parts)),
+                    .child(col().w_full().max_w(550.).child(parts(s, user_parts, key))),
             );
         }
         if !body.trim().is_empty() {
-            let item = crate::blocks::wire(markdown, false, width, copies)
-                .selectable(true)
-                .wrap_anywhere(true)
-                .render_str(&style, &body);
             message = message.child(
                 row().w_full().justify_end().child(
                     col()
-                        .max_w(550.0)
+                        .max_w(550.)
                         .shrink()
-                        .radius(18.0)
+                        .radius(18.)
                         .fill(Color::BLACK.alpha(0.41))
-                        .px(17.0)
-                        .py(10.0)
-                        .child(item),
+                        .px(17.)
+                        .py(if s.prefs.compact { 6. } else { 10. })
+                        .child(content()),
                 ),
             );
         }
         if let Page::Chat(_) = page {
-            message = message.child(
-                row()
-                    .w_full()
-                    .justify_end()
-                    .child(crate::history_actions::message_actions(i)),
-            );
+            message = message.child(crate::history_actions::message_actions(s, i, copies));
         }
         return message;
     }
-    let item = crate::blocks::wire(markdown, native, width, copies)
-        .selectable(true)
-        .wrap_anywhere(true)
-        .render_str(&style, &body);
-    let copy = copies.button(crate::blocks::Part::Answer, "复制回答", move |s| {
-        page.message(s, i).1.into_owned()
-    });
-    col().w_full().py(10.0).gap(12.0).child(item).child(copy)
-}
-
-fn user_parts_view(s: &State, parts: &[UserPart]) -> El {
-    let mut list = row()
-        .max_w(550.)
-        .shrink()
-        .gap(6.)
-        .scroll_x()
-        .scroll_x_wheel(true);
-    for (index, part) in parts.iter().enumerate() {
-        let key = format!("user-part-{index}");
-        let tile = match part {
-            UserPart::Image(path) => {
-                let path = if path.is_absolute() {
-                    path.clone()
-                } else {
-                    s.current().project.join(path)
-                };
-                let image = s.cache.as_ref().unwrap().file_scaled(&path, 180., 1.);
-                let source = path;
-                let attachment = Attachment::Image(source);
-                el().size(92., 68.)
-                    .key(key)
-                    .radius(10.)
-                    .clip_rounded(10.)
-                    .pixels_fit(image.pixels(), rune::SurfaceFit::Fill)
-                    .cursor(rune::Cursor::ZoomIn)
-                    .on_press(move |s: &mut State| {
-                        s.viewer = Some(Viewer::new(&attachment, None, s.cache.as_ref().unwrap()));
-                    })
-            }
-            UserPart::ImageData(bytes) => {
-                let image = s
-                    .cache
-                    .as_ref()
-                    .unwrap()
-                    .load_scaled(bytes.clone(), 180., 1.);
-                let attachment = Attachment::Clipboard(bytes.clone());
-                el().size(92., 68.)
-                    .key(key)
-                    .radius(10.)
-                    .clip_rounded(10.)
-                    .pixels_fit(image.pixels(), rune::SurfaceFit::Fill)
-                    .cursor(rune::Cursor::ZoomIn)
-                    .on_press(move |s: &mut State| {
-                        s.viewer = Some(Viewer::new(&attachment, None, s.cache.as_ref().unwrap()));
-                    })
-            }
-            UserPart::ImageUrl(url) => part_tile(key, &ic::OUTLINE_PHOTO, "远程图片", Some(url)),
-            UserPart::Audio(name) => part_tile(key, &ic::OUTLINE_WAVE_AUDIO, "音频", Some(name)),
-            UserPart::File(name) => part_tile(key, &ic::FILE_DOCUMENT, "文件", Some(name)),
-            UserPart::Skill(name) => part_tile(key, &ic::EXTENSIONS, "Skill", Some(name)),
-        };
-        list = list.child(tile);
+    let mut message = col().w_full();
+    if !body.trim().is_empty() {
+        message = message.child(content());
     }
-    list
+    message
 }
 
+fn gallery(s: &State, start: usize, end: usize) -> El {
+    let items = &s.current().history.items[start..end];
+    let open = items[0].group_open;
+    let parts = items
+        .iter()
+        .flat_map(|i| i.user_parts.iter().cloned())
+        .collect::<Vec<_>>();
+    let mut panel = col().w_full().gap(5.).py(6.);
+    if items.len() > 1 {
+        let caption = if items
+            .iter()
+            .all(|i| matches!(i.detail, Detail::Image { generated: false }))
+        {
+            "已查看"
+        } else {
+            "共"
+        };
+        let text = format!(
+            "{}  {caption} {} 张图像",
+            if open { "▾" } else { "▸" },
+            parts.len()
+        );
+        panel = panel.child(
+            ui::button(text)
+                .focusable(true)
+                .on_press(move |s: &mut State| {
+                    s.chats[s.active].history.items[start].group_open = !open
+                }),
+        );
+    }
+    if (open || items.len() == 1) && !parts.is_empty() {
+        panel = panel.child(crate::media::gallery(s, &parts, &items[0].key));
+    }
+    for (offset, item) in items.iter().enumerate() {
+        if item.live()
+            || item.failed()
+            || item.user_parts.is_empty()
+            || matches!(item.detail, Detail::Image { generated: true })
+        {
+            let text = if !item.live() && item.user_parts.is_empty() && !item.failed() {
+                "图像数据不可用"
+            } else {
+                &item.title
+            };
+            panel = panel.child(
+                row()
+                    .center_y()
+                    .gap(8.)
+                    .child(ui::label(text, 13., 530.).color(ui::muted()))
+                    .child(crate::output::badge(item)),
+            );
+        }
+        if !item.body.is_empty() && (open || item.failed() || items.len() == 1) {
+            panel = panel.child(
+                crate::search::highlight(s, start + offset, &item.body).unwrap_or_else(|| {
+                    ui::label(&item.body, 13., 450.)
+                        .wrap_anywhere()
+                        .selectable(true)
+                        .color(ui::muted())
+                }),
+            );
+        }
+    }
+    panel
+}
+
+fn notice(s: &State, i: usize) -> El {
+    let item = &s.current().history.items[i];
+    if matches!(item.detail, Detail::Compaction) {
+        let line = || el().grow(1.).h(1.).fill(Color::WHITE.alpha(0.15));
+        return row()
+            .w_full()
+            .center_y()
+            .gap(9.)
+            .py(9.)
+            .child(line())
+            .child(
+                ui::label(
+                    if item.live() {
+                        "正在压缩上下文…"
+                    } else if item.failed() {
+                        "压缩已中断"
+                    } else {
+                        "已压缩上下文"
+                    },
+                    12.,
+                    480.,
+                )
+                .color(ui::muted()),
+            )
+            .child(line());
+    }
+    let mut panel = col().w_full().gap(4.).py(5.).child(
+        row()
+            .center_y()
+            .gap(9.)
+            .child(ui::label(&item.title, 13., 540.).color(ui::muted()))
+            .child(crate::output::badge(item)),
+    );
+    if !item.body.is_empty() {
+        let content = crate::search::highlight(s, i, &item.body).unwrap_or_else(|| {
+            if matches!(item.detail, Detail::Review) {
+                crate::links::wire(Markdown::borrowed(), s, i)
+                    .selectable(true)
+                    .render_str(&MarkdownStyle::from_kit(kit(true)), &item.body)
+            } else {
+                ui::label(&item.body, 13., 450.)
+                    .wrap_anywhere()
+                    .selectable(true)
+                    .color(ui::muted())
+            }
+        });
+        panel = panel.child(content);
+    }
+    panel
+}
 fn part_tile(key: String, symbol: &'static rune::Icon, kind: &str, name: Option<&str>) -> El {
     col()
         .key(key)
@@ -318,7 +694,6 @@ fn activity(kind: Activity) -> (&'static rune::Icon, &'static str) {
         Activity::Think => (&ic::OUTLINE_BRAIN, "思考"),
         Activity::Agent => (&ic::BRANCH, "协作"),
         Activity::Tool => (&ic::EXTENSIONS, "工具"),
-        Activity::Compact => (&ic::COLLAPSE, "压缩上下文"),
     }
 }
 
@@ -340,11 +715,36 @@ fn summary(items: &[Item]) -> (String, El) {
             *counts.entry(kind).or_insert(0usize) += 1;
         }
     }
+    let mut files = std::collections::HashSet::new();
+    let (mut added, mut removed) = (0, 0);
+    for change in items.iter().flat_map(|m| &m.changes) {
+        files.insert(&change.path);
+        let (a, d) = change.counts();
+        added += a;
+        removed += d;
+    }
     let mut labels = Vec::with_capacity(counts.len());
-    let mut line = row().center_y().gap(15.);
+    let mut line = row().center_y().shrink().min_w(0.).gap(10.).scroll_x();
     for (kind, count) in counts {
         let (symbol, name) = activity(kind);
-        let label = format!("{name} {count} 次");
+        let value = if kind == Activity::Edit && !files.is_empty() {
+            let file = if files.len() == 1 {
+                files
+                    .iter()
+                    .next()
+                    .unwrap()
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .unwrap()
+                    .to_owned()
+            } else {
+                format!("{} 个文件", files.len())
+            };
+            format!("{file}  +{added} −{removed}")
+        } else {
+            count.to_string()
+        };
+        let label = format!("{name} {value}");
         line = line.child(
             row()
                 .h(27.)
@@ -353,7 +753,7 @@ fn summary(items: &[Item]) -> (String, El) {
                 .help(label.clone())
                 .help_delay(0.22)
                 .child(rune::icon(symbol, 16.).color(ui::muted()))
-                .child(ui::label(count.to_string(), 13., 540.).color(ui::muted())),
+                .child(ui::label(value, 13., 540.).color(ui::muted())),
         );
         labels.push(label);
     }
@@ -362,24 +762,56 @@ fn summary(items: &[Item]) -> (String, El) {
 fn work(s: &State, id: usize, r: Row, width: f32) -> El {
     let h = &s.chats[id].history;
     match r {
+        Row::Gallery(start, end) => gallery(s, start, end),
         Row::Message(i) => {
-            let copies = s.copies.message(format!("{id}/{}", h.items[i].key));
-            let message = memo(
-                format!("message-{id}-{}-{i}", h.generation),
+            let item = &h.items[i];
+            if item.kind == Kind::Plan {
+                return crate::plan::card(s, i, width);
+            }
+            if item.kind == Kind::Notice {
+                return notice(s, i);
+            }
+            let key = format!("message-{id}-{}-{i}", h.generation);
+            let copies = s.copies.message(format!("{id}/{}", item.key));
+            let c = &s.chats[id];
+            let body = memo(
+                key.clone(),
                 (
-                    h.items[i].revision,
+                    item.revision,
                     width.to_bits(),
                     s.prefs.generative,
+                    s.prefs.font_size.to_bits(),
+                    s.prefs.code_size.to_bits(),
+                    (s.prefs.compact, s.prefs.accent),
+                    c.can_change_history(),
+                    math::version(&key),
                     &copies,
                 ),
-                || render_message(Page::Chat(id), i, s, width, &copies),
+                || {
+                    math::collect(&key, || {
+                        render_message(Page::Chat(id), i, s, width, &copies)
+                    })
+                },
             );
-            let item = &h.items[i];
+            let mut message = col().w_full().child(body);
+            if !item.questions.is_empty() {
+                message = message.child(crate::requests::inline(s, i));
+            }
+            if item.kind == Kind::Reply {
+                message = if h.is_final(i, c.turn.as_deref()) {
+                    message
+                        .py(if s.prefs.compact { 4. } else { 9. })
+                        .gap(5.)
+                        .child(crate::history_actions::answer_actions(s, i, &copies))
+                } else {
+                    message.py(if s.prefs.compact { 2. } else { 5. })
+                };
+            }
             if i + 1 == h.items.len()
                 && item.kind == Kind::User
-                && s.chats[id].turn.as_deref() == Some(item.turn())
+                && c.turn.as_deref() == Some(item.turn())
             {
-                return col().w_full().child(message).child(
+                message = message.child(
                     row()
                         .h(33.)
                         .center_y()
@@ -435,7 +867,7 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
             } else {
                 Color::srgba(0xcacacaff)
             };
-            let caption = row()
+            let mut caption = row()
                 .w_full()
                 .h(33.)
                 .center_y()
@@ -443,6 +875,27 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
                 .pl(if group { 6. } else { 25. })
                 .child(rune::icon(symbol, 14.).color(color))
                 .child(content);
+            if let Row::Group(_, end) = r {
+                let steps = &h.items[i..end];
+                if steps.iter().any(Item::failed) {
+                    caption = caption
+                        .child(rune::icon(&ic::WARNING, 15.).color(Color::srgba(0xff9c94ff)))
+                        .child(ui::label("失败", 12., 550.).color(Color::srgba(0xff9c94ff)));
+                }
+                let duration = steps
+                    .iter()
+                    .filter_map(|item| item.duration_ms)
+                    .reduce(u64::saturating_add);
+                if let Some(ms) = duration {
+                    caption = caption.child(
+                        ui::label(crate::output::duration(ms), 12., 470.)
+                            .color(ui::muted())
+                            .help("步骤累计耗时"),
+                    );
+                }
+            } else {
+                caption = caption.child(crate::output::badge(item));
+            }
             let mut bar = rune::el()
                 .w_full()
                 .h(33.)
@@ -541,6 +994,46 @@ pub fn view(s: &State, width: f32) -> El {
         if c.failed && c.issue.is_none() && c.thread.is_some() {
             welcome = welcome.child(ui::button("重新加载").on_press(State::earlier));
         }
+        if !c.loading && !c.busy() && c.thread.is_none() && !s.stress {
+            let cwd = c.project.to_string_lossy();
+            let mut location = row()
+                .center_y()
+                .gap(8.)
+                .child(rune::icon(&ic::FOLDER, 15.).color(ui::muted()))
+                .child(
+                    ui::label(cwd.as_ref(), 13., 500.)
+                        .truncate()
+                        .shrink()
+                        .help(cwd.to_string())
+                        .color(ui::muted()),
+                );
+            if !c.branch.is_empty() {
+                location = location
+                    .child(rune::icon(&ic::BRANCH, 14.).color(ui::muted()))
+                    .child(ui::label(&c.branch, 13., 530.).color(ui::muted()));
+            }
+            let mut starts = row().center_y().gap(6.);
+            for (name, prompt) in [
+                ("了解项目", "请介绍这个项目的结构、入口和主要模块。"),
+                (
+                    "审查改动",
+                    "请审查当前工作区的改动，重点检查潜在缺陷和缺失的测试。",
+                ),
+                ("规划任务", "请帮我拟定实施计划，目标是"),
+            ] {
+                starts = starts.child(ui::button(name).focusable(true).on_press(
+                    move |s: &mut State, tx: &mut Tx| {
+                        let draft = &mut s.chats[s.active].draft;
+                        if draft.text.text.is_empty() {
+                            draft.text.insert(prompt);
+                            s.save_draft(s.active);
+                        }
+                        tx.focus("prompt", false);
+                    },
+                ));
+            }
+            welcome = welcome.child(location).child(starts);
+        }
         return welcome;
     } else {
         col()
@@ -570,14 +1063,78 @@ pub fn view(s: &State, width: f32) -> El {
             .virtual_sticky_header_levels(h.headers.iter().copied())
     };
     col()
+        .w_full()
+        .grow(1.)
+        .shrink()
+        .min_h(0.)
+        .child(scroller(s, rows))
+        .child(navigation(s))
+}
+fn scroller(s: &State, rows: El) -> El {
+    let mut pane = col()
         .key("timeline")
         .w_full()
         .grow(1.)
         .shrink()
         .min_h(0.)
         .scroll(ScrollSpec { stick_bottom: true })
+        .maintain_visible_content_position(rune::MaintainVisibleContentPosition::follow_bottom(12.))
         .clip_fade(0., 3., 0., 12.)
-        .child(rows)
+        .child(rows);
+    if !s.stress {
+        pane = pane.on_scroll_offset_state(scrolled);
+    }
+    pane.scroll_bar_styled(
+        ScrollBarStyle::from_kit(kit(true))
+            .thumb(Color::WHITE.alpha(0.24))
+            .thumb_hover(Color::WHITE.alpha(0.42))
+            .inside(),
+    )
+}
+fn navigation(s: &State) -> El {
+    let mut controls = row()
+        .pin(None, None, Some(12.), Some(8.))
+        .gap(6.)
+        .center_y();
+    if s.stress {
+        return controls;
+    }
+    let h = &s.current().history;
+    if h.workflow_count > 0 {
+        let open = h.open_count < h.workflow_count;
+        let (icon, caption) = if open {
+            (&ic::CHEVRON_DOWN, "展开全部工作流")
+        } else {
+            (&ic::COLLAPSE, "收起全部工作流")
+        };
+        controls = controls.child(
+            ui::icon_button(icon, caption)
+                .fill(Color::srgba(0x25252bb0))
+                .radius(16.)
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    let h = &mut s.chats[s.active].history;
+                    for m in &mut h.items {
+                        if matches!(m.kind, Kind::Work(_)) {
+                            m.group_open = open;
+                            m.expanded = open;
+                        }
+                    }
+                    h.layout();
+                    tx.stop_scroll("timeline");
+                }),
+        );
+    }
+    if s.timeline.distance > 160. {
+        controls = controls.child(ui::appear(
+            ui::icon_button(&ic::ARROW_DOWN_TO_LINE, "回到底部")
+                .key("back-to-bottom")
+                .size(36., 36.)
+                .radius(18.)
+                .fill(Color::srgba(0x28282eef))
+                .on_press(|_: &mut State, tx: &mut Tx| tx.scroll_to_bottom("timeline")),
+        ));
+    }
+    controls
 }
 pub fn demo(s: &mut State) {
     use serde_json::json;

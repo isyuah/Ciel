@@ -1,0 +1,46 @@
+use super::*;
+use crate::chat::Chat;
+use std::path::PathBuf;
+
+#[test]
+fn subagents_are_nested_under_known_parents_and_orphans_stay_hidden() {
+    let mut state = State::new();
+    let root = PathBuf::from("workspace");
+    let mut parent = Chat::new(root.clone(), true);
+    parent.thread = Some("parent".into());
+    parent.updated = 2;
+    state.chats.push(parent);
+    let parent_index = state.chats.len() - 1;
+
+    let mut child = Chat::new(root.clone(), true);
+    child.thread = Some("child".into());
+    child.parent = Some("parent".into());
+    child.updated = 1;
+    state.chats.push(child);
+    let child_index = state.chats.len() - 1;
+
+    let mut orphan = Chat::new(root, true);
+    orphan.thread = Some("orphan".into());
+    orphan.parent = Some("missing-parent".into());
+    state.chats.push(orphan);
+    state.rpc.threads.insert("parent".into(), parent_index);
+    state.rpc.threads.insert("child".into(), child_index);
+    state.nav.expanded.insert(parent_index);
+
+    let rows = rows::entries(&state);
+    let chat_rows = rows
+        .iter()
+        .filter_map(|entry| match entry {
+            rows::Entry::Chat(id, depth, _, _) => Some((*id, *depth)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(chat_rows, vec![(parent_index, 0), (child_index, 1)]);
+}
+
+#[test]
+fn recent_chat_time_has_clear_relative_buckets() {
+    assert_eq!(rows::relative(10_000 - 20, 10_000), "刚刚");
+    assert_eq!(rows::relative(10_000 - 12 * 60, 10_000), "12m");
+    assert_eq!(rows::relative(0, 10_000), "");
+}

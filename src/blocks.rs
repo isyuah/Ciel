@@ -1,7 +1,13 @@
 use crate::{State, ui};
 use rune::{Color, El, TextStyle, Tx, col, row, text};
+use rune_kit::ZoomPan;
 use rune_kit::{FenceContext, Markdown, MarkdownRenderers, mermaid};
 use rune_theme_opencode::icons as ic;
+use std::{
+    cell::RefCell,
+    collections::{BTreeSet, HashMap},
+    rc::Rc,
+};
 
 #[derive(Clone, Copy, Eq, PartialEq, Hash)]
 pub enum Part {
@@ -14,6 +20,10 @@ pub enum Part {
 
 #[derive(Default)]
 pub struct Feedback {
+    wrapped: HashMap<String, BTreeSet<usize>>,
+    folded: HashMap<String, BTreeSet<usize>>,
+    charts: HashMap<(String, usize), Rc<RefCell<ZoomPan>>>,
+    versions: HashMap<String, u64>,
     active: Vec<(String, Part, f64)>,
 }
 
@@ -25,7 +35,13 @@ impl Feedback {
             .filter(|(key, ..)| *key == id)
             .map(|(_, part, _)| *part)
             .collect();
-        Copies { id, checked }
+        Copies {
+            wrapped: self.wrapped.get(&id).cloned().unwrap_or_default(),
+            folded: self.folded.get(&id).cloned().unwrap_or_default(),
+            version: self.versions.get(&id).copied().unwrap_or_default(),
+            id,
+            checked,
+        }
     }
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         let before = self.active.len();
@@ -41,6 +57,9 @@ impl Feedback {
 pub struct Copies {
     id: String,
     checked: Vec<Part>,
+    wrapped: BTreeSet<usize>,
+    folded: BTreeSet<usize>,
+    version: u64,
 }
 impl Copies {
     pub fn button(
@@ -78,12 +97,30 @@ thread_local! {
     static RENDERERS: MarkdownRenderers = MarkdownRenderers::new().with_diagram(diagram);
 }
 
-pub fn wire(markdown: Markdown, native_ui: bool, width: f32, copies: &Copies) -> Markdown {
+pub fn wire(
+    markdown: Markdown,
+    native_ui: bool,
+    width: f32,
+    copies: &Copies,
+    s: &State,
+    style: &rune_kit::MarkdownStyle,
+) -> Markdown {
+    let style = style.clone();
+    let wrapped = copies.wrapped.clone();
+    let charts = s
+        .copies
+        .charts
+        .iter()
+        .filter(|((id, _), _)| *id == copies.id)
+        .map(|((_, i), v)| (*i, v.clone()))
+        .collect::<HashMap<_, _>>();
     let code = copies.clone();
     let diff = copies.clone();
     let diagram = copies.clone();
     markdown
         .renderers(RENDERERS.with(Clone::clone))
+        .code_wrap(move |i, _| wrapped.contains(&i))
+        .code_wrap_key(&copies.wrapped)
         .code_frame(move |card, frame| {
             let card = if native_ui && frame.language == Some("ui") && !frame.open {
                 crate::parts::render(frame.source, width, card)
@@ -109,6 +146,117 @@ pub fn wire(markdown: Markdown, native_ui: bool, width: f32, copies: &Copies) ->
             )
         })
         .diagram_frame(move |card, frame| {
+            if !frame.open
+                && let Some(drawing) = mermaid::drawing(frame.source, &style, width)
+            {
+                let index = frame.index;
+                let id = diagram.id.clone();
+                let key = format!("chart-{id}-{index}");
+                let svg = Rc::new(drawing.to_svg());
+                let size = [width, drawing.size[1].clamp(200., 500.)];
+                let chart = charts
+                    .get(&index)
+                    .cloned()
+                    .unwrap_or_else(|| Rc::new(RefCell::new(ZoomPan::new())));
+                let zoom = chart.borrow();
+                let (scale, [x, y]) = zoom.measure(rune_kit::zoom_pan::ZoomPanGeom {
+                    content: drawing.size,
+                    viewport: size,
+                    padding: 10.,
+                    min_scale: 0.03,
+                    max_scale: 8.,
+                    grows: false,
+                    ..Default::default()
+                });
+                let content = drawing
+                    .el
+                    .key(key.clone())
+                    .absolute(x, y)
+                    .size(drawing.size[0], drawing.size[1])
+                    .origin(0., 0.)
+                    .scale(scale)
+                    .live_offset(zoom.pan_live_binding());
+                let lens = {
+                    let chart = chart.clone();
+                    move |s: &mut State| {
+                        *s.copies.versions.entry(id.clone()).or_default() += 1;
+                        s.copies
+                            .charts
+                            .entry((id.clone(), index))
+                            .or_insert_with(|| chart.clone())
+                            .clone()
+                    }
+                };
+                let drag = lens.clone();
+                let wheel = lens.clone();
+                let pinch = lens.clone();
+                let reset = lens.clone();
+                let minus = lens.clone();
+                let mut pane = rune::el()
+                    .w_full()
+                    .h(size[1])
+                    .clip_rounded(10.)
+                    .fill(drawing.surface)
+                    .cursor(rune::Cursor::Grab)
+                    .on_drag(move |s: &mut State, d, tx| drag(s).borrow_mut().handle_drag(d, tx))
+                    .on_wheel(move |s: &mut State, e, tx| {
+                        (e.mods.ctrl || e.mods.cmd) && wheel(s).borrow_mut().handle_wheel(e, tx)
+                    })
+                    .on_magnify(move |s: &mut State, e, tx| {
+                        pinch(s).borrow_mut().handle_magnify(e, tx)
+                    })
+                    .child(content);
+                let preview = svg.clone();
+                let controls = row()
+                    .pin(Some(8.), None, None, Some(8.))
+                    .center_y()
+                    .gap(2.)
+                    .radius(10.)
+                    .fill(Color::BLACK.alpha(0.62))
+                    .backdrop_blur(ui::frost(12.))
+                    .child(ui::button("−").on_press(move |s: &mut State, tx: &mut Tx| {
+                        minus(s).borrow_mut().zoom_by(0.8, tx)
+                    }))
+                    .child(
+                        ui::button(format!("{:.0}%", scale * 100.))
+                            .help("适应画布")
+                            .on_press(move |s: &mut State, tx: &mut Tx| {
+                                reset(s).borrow_mut().fit(tx)
+                            }),
+                    )
+                    .child(ui::button("+").on_press(move |s: &mut State, tx: &mut Tx| {
+                        lens(s).borrow_mut().zoom_by(1.25, tx)
+                    }))
+                    .child(ui::button("全屏").on_press(move |s: &mut State| {
+                        let image = s.cache.as_ref().unwrap().svg(preview.as_bytes(), 2400., 1.);
+                        s.viewer = Some(crate::attachments::Viewer::image("Mermaid".into(), image));
+                    }))
+                    .child(
+                        ui::button("SVG").on_press(move |_: &mut State, tx: &mut Tx| {
+                            crate::media::save("Mermaid", "svg", svg.as_bytes().to_vec(), tx)
+                        }),
+                    )
+                    .child(
+                        ui::button("PNG").on_press(move |_: &mut State, tx: &mut Tx| {
+                            tx.capture_subtree(
+                                key.clone(),
+                                |s: &mut State, result, tx| match result {
+                                    Ok(pixels) => crate::media::save_png(s, "Mermaid", &pixels, tx),
+                                    Err(e) => s.error = Some(e),
+                                },
+                            )
+                        }),
+                    );
+                pane = pane.child(controls).child(
+                    diagram
+                        .button(Part::Fence(index), "复制代码", {
+                            let src = frame.source.to_owned();
+                            move |_| src.clone()
+                        })
+                        .pin(None, Some(6.), Some(6.), None),
+                );
+                return pane;
+            }
             with_copy(
                 card,
                 "Mermaid",
@@ -146,27 +294,61 @@ fn with_copy(card: El, language: &str, source: &str, copies: &Copies, part: Part
     let copy = copies
         .button(part, "复制代码", move |_| code.clone())
         .size(28., 28.);
-    let header = row()
+    let mut header = row()
         .w_full()
         .center_y()
         .pl(12.)
         .pr(5.)
-        .h(34.)
+        .h(if language.is_empty() { 26. } else { 34. })
         .child(
             ui::label(language, 12., 500.)
                 .color(ui::muted())
                 .grow(1.)
                 .shrink()
                 .truncate(),
-        )
-        .child(copy);
+        );
+    let mut content = card;
+    if let Part::Fence(index) = part
+        && language != "Mermaid"
+    {
+        let id = copies.id.clone();
+        header = header.child(
+            ui::button(if copies.wrapped.contains(&index) {
+                "横向滚动"
+            } else {
+                "换行"
+            })
+            .on_press(move |s: &mut State| {
+                let set = s.copies.wrapped.entry(id.clone()).or_default();
+                if !set.remove(&index) {
+                    set.insert(index);
+                }
+            }),
+        );
+        if source.lines().take(41).count() > 40 {
+            let id = copies.id.clone();
+            let folded = copies.folded.contains(&index);
+            header = header.child(ui::button(if folded { "展开" } else { "收起" }).on_press(
+                move |s: &mut State| {
+                    let set = s.copies.folded.entry(id.clone()).or_default();
+                    if !set.remove(&index) {
+                        set.insert(index);
+                    }
+                },
+            ));
+            if folded {
+                content = col().h(190.).clip_rounded(0.).child(content);
+            }
+        }
+    }
+    let header = header.child(copy);
     col()
         .w_full()
         .radius(13.)
         .continuous_corners()
         .fill(Color::BLACK.alpha(0.26))
         .child(header)
-        .child(card)
+        .child(content)
 }
 
 #[test]

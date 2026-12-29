@@ -22,7 +22,7 @@ pub struct Panel {
     fonts: Vec<&'static str>,
     editor: TextEdit,
 }
-pub const TABS: [Tab; 7] = [
+pub const TABS: [Tab; 10] = [
     Tab::Appearance,
     Tab::Fonts,
     Tab::Input,
@@ -30,6 +30,9 @@ pub const TABS: [Tab; 7] = [
     Tab::Permissions,
     Tab::Agent,
     Tab::Profile,
+    Tab::Account,
+    Tab::Experiments,
+    Tab::Diagnostics,
 ];
 const FONT_NAMES: [&str; 4] = ["界面字体", "界面中文回退", "代码字体", "代码中文回退"];
 impl State {
@@ -89,6 +92,8 @@ fn tab_list(s: &State, mut list: El) -> El {
         &ic::SHIELD,
         &ic::BRAIN,
         &ic::EDIT,
+        &ic::SETTINGS_GEAR,
+        &ic::FILE_DOCUMENT,
     ]) {
         list = list.child(
             action(
@@ -210,7 +215,8 @@ fn display(v: &Value) -> String {
 fn shared(s: &State, i: usize) -> El {
     let Setting(_, name, key, kind) = FIELDS[i];
     let anchor = format!("setting-{i}");
-    let value = display(&s.config.values[key]);
+    let value = display(s.config.value(key));
+    let locked = s.config.locked(key);
     let control = if matches!(kind,Control::Choice(values) if values.len()<=3)
         || matches!(kind, Control::Toggle)
     {
@@ -227,10 +233,9 @@ fn shared(s: &State, i: usize) -> El {
                 &["不受信任", "按需", "从不"],
                 &["untrusted", "on-request", "never"],
             ),
-            "approvals_reviewer" => (&["用户", "自动"], &["user", "auto_review"]),
-            "personality" => (
-                &["默认", "友好", "务实"],
-                &["none", "friendly", "pragmatic"],
+            "approvals_reviewer" => (
+                &["用户", "自动", "Guardian"],
+                &["user", "auto_review", "guardian_subagent"],
             ),
             _ => (&["关闭", "开启"], &["关闭", "开启"]),
         };
@@ -272,9 +277,17 @@ fn shared(s: &State, i: usize) -> El {
                 .shrink()
                 .gap(3.)
                 .child(label(name, 14., 540.))
-                .child(label(key, 12., 450.).color(muted()).truncate()),
+                .child(
+                    label(format!("{key} · {}", s.config.source(key)), 12., 450.)
+                        .color(muted())
+                        .truncate(),
+                ),
         )
-        .child(control)
+        .child(if let Some(reason) = locked {
+            control.disabled(true).opacity(0.45).help(reason)
+        } else {
+            control.disabled(s.config.can_edit(s).is_err())
+        })
 }
 fn keyboard(s: &State, ctrl: bool) -> El {
     let selected = if ctrl {
@@ -429,6 +442,44 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
                         }),
                 );
             }
+            if matches("阅读宽度 对话") {
+                rows.push(field(
+                    "阅读宽度",
+                    segments(
+                        "reading-width",
+                        &["适中", "较宽", "铺满"],
+                        s.prefs.reading_width,
+                        226.,
+                    )
+                    .on_pick(|s: &mut State, i, _| {
+                        s.prefs.reading_width = i;
+                        s.save_prefs();
+                    })
+                    .build(&segment_theme()),
+                ));
+            }
+            if matches("外部编辑器 VS Code Cursor Zed") {
+                rows.push(field(
+                    "文件链接",
+                    segments(
+                        "file-editor",
+                        &["系统", "Code", "Cursor", "Zed"],
+                        ["", "code", "cursor", "zed"]
+                            .iter()
+                            .position(|v| *v == s.prefs.editor)
+                            .unwrap_or(0),
+                        258.,
+                    )
+                    .on_pick(|s: &mut State, i, _| {
+                        s.prefs.editor = ["", "code", "cursor", "zed"][i].into();
+                        s.save_prefs();
+                    })
+                    .build(&segment_theme()),
+                ));
+            }
+            if let Some(preferences) = crate::config::preference_rows(s, query) {
+                rows.push(preferences);
+            }
         }
         Tab::Fonts => {
             for (i, name) in FONT_NAMES.iter().enumerate() {
@@ -474,7 +525,25 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
                 ));
             }
         }
+        Tab::Account => {
+            if matches("账户 登录 配额 消息 Token 工作区") {
+                rows.push(crate::account::view(s));
+            }
+        }
+        Tab::Experiments => {
+            if let Some(panel) = crate::config::experiments(s, query) {
+                rows.push(panel);
+            }
+        }
+        Tab::Diagnostics => {
+            if let Some(panel) = crate::config::diagnostics(s, query) {
+                rows.push(panel);
+            }
+        }
         Tab::Profile => {
+            if matches("桌面 通知 任务栏 提示音") {
+                rows.push(crate::desktop::settings(s));
+            }
             if matches("昵称") {
                 rows.push(field(
                     "昵称",
@@ -501,6 +570,17 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
             }
         }
         _ => {
+            if matches!(tab, Tab::Models | Tab::Permissions | Tab::Agent) {
+                rows.push(crate::config::scope_bar(s));
+            }
+            if tab == Tab::Permissions {
+                rows.push(crate::config::sandbox(s));
+            }
+            if tab == Tab::Agent
+                && let Some(panel) = crate::config::import_view(s, query)
+            {
+                rows.push(panel);
+            }
             if tab == Tab::Agent && matches("生成式界面 Generative UI Ciel Codex Rune Parts 可视化")
             {
                 let modes = [Generative::Off, Generative::Codex, Generative::Ciel];
@@ -640,7 +720,7 @@ pub fn view(s: &State) -> El {
     } else if matches!(s.panel.tab, Tab::Models | Tab::Agent | Tab::Permissions) {
         header = header
             .child(label("Codex · config.toml", 13., 500.).color(muted()))
-            .child(icon_button(&ic::REFRESH, "刷新配置").on_press(State::read_config));
+            .child(icon_button(&ic::REFRESH, "刷新配置").on_press(crate::config::refresh_settings));
     }
     surface(s)
         .px(20.)
@@ -722,7 +802,9 @@ pub fn menu(s: &State, m: Menu) -> El {
                     json!(name)
                 };
                 list = list.child(
-                    button(name).on_press(move |s: &mut State| s.write_setting(i, v.clone())),
+                    button(&name)
+                        .disabled(!s.config.permits(field.2, &name))
+                        .on_press(move |s: &mut State| s.write_setting(i, v.clone())),
                 );
             }
             list

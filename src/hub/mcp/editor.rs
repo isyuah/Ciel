@@ -1,0 +1,275 @@
+use super::*;
+use rune::TextEdit;
+
+#[derive(Default)]
+pub(in crate::hub) struct Form {
+    original: Option<(String, Value)>,
+    name: TextEdit,
+    http: bool,
+    enabled: bool,
+    endpoint: TextEdit,
+    args: TextEdit,
+    cwd: TextEdit,
+    token_env: TextEdit,
+    timeout: TextEdit,
+}
+fn field(v: &Value) -> TextEdit {
+    TextEdit::new(string(v))
+}
+pub(super) fn new(s: &mut State) {
+    s.hub.mcp.editor = Some(Form {
+        enabled: true,
+        ..Default::default()
+    });
+}
+pub(super) fn edit_current(s: &mut State) {
+    let m = &mut s.hub.mcp;
+    let name = &m.selected.as_ref().unwrap().name;
+    let v = &m.user[name];
+    let http = v["url"].is_string();
+    m.editor = Some(Form {
+        original: Some((name.clone(), v.clone())),
+        name: TextEdit::new(name),
+        http,
+        enabled: v["enabled"] != false,
+        endpoint: field(&v[if http { "url" } else { "command" }]),
+        args: TextEdit::new(json!(list(&v["args"])).to_string()),
+        cwd: field(&v["cwd"]),
+        token_env: field(&v["bearer_token_env_var"]),
+        timeout: TextEdit::new(
+            v["tool_timeout_sec"]
+                .as_number()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
+        ),
+    });
+}
+pub(super) fn path(name: &str) -> String {
+    format!("mcp_servers.{}", json!(name))
+}
+fn optional(v: &mut Value, key: &str, field: &TextEdit) {
+    let text = field.text.trim();
+    if text.is_empty() {
+        v.as_object_mut().unwrap().remove(key);
+    } else {
+        v[key] = json!(text);
+    }
+}
+impl Form {
+    fn edits(&self, m: &Servers) -> Result<Vec<Value>, String> {
+        let name = self.name.text.trim();
+        if name.is_empty() || name.chars().any(char::is_control) {
+            return Err("请填写有效的服务名".into());
+        }
+        let mut edits = Vec::new();
+        let mut value = json!({});
+        let mut adding = true;
+        if let Some((old, base)) = &self.original {
+            if m.user[old] != *base {
+                return Err("服务配置已被修改，请返回列表重新编辑".into());
+            }
+            value = base.clone();
+            adding = old != name;
+            if adding {
+                edits.push(edit(path(old), Value::Null));
+            }
+        }
+        if adding && (m.user.get(name).is_some() || m.ids.iter().any(|id| id.name == name)) {
+            return Err("该服务名已存在".into());
+        }
+        let endpoint = self.endpoint.text.trim();
+        if self.http {
+            if !rune_url::Url::parse(endpoint).is_ok_and(|url| {
+                matches!(url.scheme(), "http" | "https") && url.host_str().is_some()
+            }) {
+                return Err("请填写有效的 HTTP 或 HTTPS 地址".into());
+            }
+            value["url"] = json!(endpoint);
+            optional(&mut value, "bearer_token_env_var", &self.token_env);
+        } else {
+            if endpoint.is_empty() {
+                return Err("请填写启动命令".into());
+            }
+            value["command"] = json!(endpoint);
+            let args = self.args.text.trim();
+            let args = if args.is_empty() {
+                vec![]
+            } else {
+                serde_json::from_str::<Vec<String>>(args)
+                    .map_err(|e| format!("参数需为 JSON 字符串数组 · {e}"))?
+            };
+            value["args"] = json!(args);
+            optional(&mut value, "cwd", &self.cwd);
+        }
+        let timeout = self.timeout.text.trim();
+        if timeout.is_empty() {
+            value.as_object_mut().unwrap().remove("tool_timeout_sec");
+        } else {
+            let seconds = timeout
+                .parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite() && *n > 0.)
+                .ok_or("超时秒数应为正数")?;
+            value["tool_timeout_sec"] = json!(seconds);
+        }
+        value["enabled"] = json!(self.enabled);
+        edits.push(edit(path(name), value));
+        Ok(edits)
+    }
+}
+fn save(s: &mut State) {
+    let m = &s.hub.mcp;
+    match m.editor.as_ref().unwrap().edits(m) {
+        Ok(edits) => write(s, Op::WriteServer, edits),
+        Err(error) => s.hub.warn(error),
+    }
+}
+
+#[test]
+fn rename_is_atomic_and_preserves_transport_options_and_concurrent_changes() {
+    let mut m = Servers::default();
+    let existing = json!({"command":"app","env_vars":["SERVICE_URL"],"disabled_tools":["build"]});
+    m.user = json!({"old":existing});
+    let form = Form {
+        original: Some(("old".into(), existing)),
+        name: TextEdit::new("new.name"),
+        endpoint: TextEdit::new("app2"),
+        ..Default::default()
+    };
+    let edits = form.edits(&m).unwrap();
+    assert_eq!(edits[0], edit(path("old"), Value::Null));
+    assert_eq!(edits[1]["keyPath"], "mcp_servers.\"new.name\"");
+    assert_eq!(edits[1]["value"]["env_vars"], json!(["SERVICE_URL"]));
+    assert_eq!(edits[1]["value"]["disabled_tools"], json!(["build"]));
+    m.user["old"]["command"] = json!("concurrent");
+    assert!(form.edits(&m).is_err());
+}
+fn line(
+    form: &Form,
+    key: &'static str,
+    label: &str,
+    hint: &str,
+    read: fn(&Form) -> &TextEdit,
+    change: fn(&mut Form) -> &mut TextEdit,
+) -> El {
+    bar().child(note(label).w(146.)).child(
+        col().grow(1.).shrink().min_w(0.).child(
+            ui::search(read(form), key, hint)
+                .label(label)
+                .on_edit_opt(move |s: &mut State| s.hub.mcp.editor.as_mut().map(change)),
+        ),
+    )
+}
+pub(super) fn view(s: &State, form: &Form) -> El {
+    let creating = form.original.is_none();
+    let locked = s.hub.busy();
+    let mut transport = bar().child(note("传输方式").w(146.));
+    for (http, title) in [(false, "本地命令"), (true, "HTTP")] {
+        if creating {
+            transport = transport.child(choice(title, form.http == http).on_press(
+                move |s: &mut State| {
+                    let form = s.hub.mcp.editor.as_mut().unwrap();
+                    if form.http != http {
+                        form.http = http;
+                        form.endpoint = TextEdit::default();
+                    }
+                },
+            ));
+        } else if form.http == http {
+            transport = transport.child(note(title));
+        }
+    }
+    let mut fields = card()
+        .child(heading(if creating {
+            "添加 MCP 服务"
+        } else {
+            "编辑 MCP 服务"
+        }))
+        .child(line(
+            form,
+            "hub-service-name",
+            "服务名",
+            "服务名",
+            |f| &f.name,
+            |f| &mut f.name,
+        ))
+        .child(transport)
+        .child(line(
+            form,
+            "hub-endpoint",
+            if form.http {
+                "服务地址"
+            } else {
+                "启动命令"
+            },
+            if form.http {
+                "https://…"
+            } else {
+                "可执行文件名或路径"
+            },
+            |f| &f.endpoint,
+            |f| &mut f.endpoint,
+        ));
+    if form.http {
+        fields = fields.child(line(
+            form,
+            "hub-token-env",
+            "令牌环境变量",
+            "可选，填环境变量名",
+            |f| &f.token_env,
+            |f| &mut f.token_env,
+        ));
+    } else {
+        fields = fields
+            .child(line(
+                form,
+                "hub-args",
+                "参数 · JSON 数组",
+                r#"["--port", "3000"]"#,
+                |f| &f.args,
+                |f| &mut f.args,
+            ))
+            .child(line(
+                form,
+                "hub-cwd",
+                "工作目录",
+                "可选",
+                |f| &f.cwd,
+                |f| &mut f.cwd,
+            ));
+    }
+    fields = fields
+        .child(line(
+            form,
+            "hub-timeout",
+            "工具超时（秒）",
+            "默认",
+            |f| &f.timeout,
+            |f| &mut f.timeout,
+        ))
+        .child(
+            bar().child(note("服务状态").w(146.)).child(
+                choice(
+                    if form.enabled {
+                        "已启用"
+                    } else {
+                        "已停用"
+                    },
+                    form.enabled,
+                )
+                .on_press(|s: &mut State| {
+                    let f = s.hub.mcp.editor.as_mut().unwrap();
+                    f.enabled = !f.enabled;
+                }),
+            ),
+        );
+    column().child(scroll("hub-editor").child(fields)).child(
+        bar()
+            .child(el().grow(1.))
+            .child(action("取消", locked, |s| s.hub.mcp.editor = None))
+            .child(
+                action("保存并重载", locked || s.hub.version.is_none(), save)
+                    .key("hub-save-server"),
+            ),
+    )
+}

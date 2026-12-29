@@ -1,26 +1,36 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod account;
 mod attachments;
 mod blocks;
 mod chat;
 mod codex;
 mod composer;
 mod config;
+mod controls;
+mod desktop;
 mod drafts;
+mod git;
 mod history_actions;
+mod hub;
 mod items;
 mod links;
+mod media;
 mod output;
 mod palette;
 mod parts;
 mod picker;
+mod plan;
 mod preferences;
 mod queue;
 mod rail;
 mod references;
+mod requests;
 mod rpc;
+mod search;
 mod settings;
+mod shortcuts;
 mod sidebar;
 mod timeline;
 mod tooltip;
@@ -35,6 +45,15 @@ use ui::Menu;
 use wallpaper::{Appearance, Wallpaper};
 
 struct State {
+    desktop: desktop::Desktop,
+    account: account::Account,
+    git: git::Panel,
+    hub: hub::Panel,
+    requests: requests::Panel,
+    search: search::Search,
+    timeline: timeline::Navigation,
+    recent: Vec<usize>,
+    interrupt_at: Option<f64>,
     wallpaper: Wallpaper,
     waker: Option<Waker>,
     sidebar: bool,
@@ -59,6 +78,7 @@ struct State {
     cache: Option<std::rc::Rc<rune::ImageCache>>,
     logo: Option<rune::Image>,
     viewer: Option<attachments::Viewer>,
+    edit_target: Option<String>,
     rename: TextEdit,
     nav: sidebar::Navigation,
     palette: palette::Palette,
@@ -72,6 +92,15 @@ struct State {
 impl State {
     fn new() -> Self {
         Self {
+            desktop: Default::default(),
+            account: Default::default(),
+            git: Default::default(),
+            hub: Default::default(),
+            requests: Default::default(),
+            search: Default::default(),
+            timeline: Default::default(),
+            recent: Default::default(),
+            interrupt_at: Default::default(),
             wallpaper: Wallpaper::default(),
             waker: None,
             sidebar: true,
@@ -99,6 +128,7 @@ impl State {
             cache: None,
             logo: None,
             viewer: None,
+            edit_target: None,
             rename: TextEdit::new(""),
             nav: Default::default(),
             palette: Default::default(),
@@ -111,7 +141,7 @@ impl State {
     }
 
     fn setup(&mut self, waker: Waker) {
-        if !rune::is_headless() && rune::extra_args().is_empty() {
+        if !cfg!(test) && !rune::is_headless() && rune::extra_args().is_empty() {
             match Appearance::read() {
                 Ok(settings) => self.wallpaper.appearance = settings,
                 Err(e) => self.error = Some(e.to_string()),
@@ -122,13 +152,13 @@ impl State {
         }
         let cache = rune::ImageCache::new(waker.clone());
         let logo = cache.load_scaled(ui::LOGO, 192., 1.);
-        if rune::is_headless() {
+        if cfg!(test) || rune::is_headless() {
             logo.wait().expect("内置图标解码失败");
         }
         self.logo = Some(logo);
         self.cache = Some(std::rc::Rc::new(cache));
         self.waker = Some(waker);
-        if !rune::is_headless() {
+        if !cfg!(test) && !rune::is_headless() {
             match preferences::Preferences::read() {
                 Ok(prefs) => {
                     self.prefs = prefs;
@@ -153,7 +183,8 @@ impl State {
     }
 
     fn save(&mut self) {
-        if !rune::is_headless()
+        if !cfg!(test)
+            && !rune::is_headless()
             && let Err(e) = self.wallpaper.appearance.save()
         {
             self.error = Some(format!("无法保存外观，{e}"));
@@ -169,7 +200,7 @@ impl State {
         self.menu = None;
         self.panel.search = TextEdit::new("");
         if !self.settings && self.rpc.ready && !self.config.writing {
-            self.read_config();
+            crate::config::refresh_settings(self);
         }
         self.settings = !self.settings;
         if !self.settings {
@@ -215,12 +246,29 @@ impl State {
         }
         self.rail.follow(tx);
         let copied = self.copies.poll(now, tx);
-        let folding = self.nav.tick(now, tx);
+        let folding = sidebar::poll(self, tx);
+        let composing = composer::poll(self, tx);
         let replay = self.stress && self.stream.tick(now, tx);
         let slider = self.menu == Some(Menu::Model) && self.picker.motion.tick(tx);
         let draft_error = self.poll_drafts(now, tx);
         let images = self.inline_images.poll(&mut self.chats);
-        self.poll_server(tx)
+        let updates = self.poll_server(tx);
+        let timelines = timeline::poll(self, tx);
+        let search = search::poll(self, tx);
+        let git = git::poll(self, tx);
+        let interactions = requests::poll(self, tx);
+        let hub = hub::poll(self, tx);
+        let account = account::poll(self, tx);
+        let desktop = desktop::poll(self, tx);
+        account
+            || desktop
+            || composing
+            || interactions
+            || hub
+            || updates
+            || timelines
+            || search
+            || git
             || expired
             || copied
             || folding
@@ -262,8 +310,12 @@ fn app() -> App<State> {
         ],
         ..AppSpec::new("Ciel", (1340.0, 840.0), State::new, ui::view)
     };
-    App::new(spec)
+    let app = App::new(spec)
         .on_key_capture(|s, key, tx| {
+            if s.link_menu.is_some() && key.key == Key::Escape {
+                s.link_menu = None;
+                return true;
+            }
             if s.viewer.is_some() {
                 match key.key {
                     Key::Left => s.next_image(false),
@@ -273,39 +325,22 @@ fn app() -> App<State> {
                 }
                 return true;
             }
-            if key.is_command('k') && !key.mods.shift && !key.mods.alt {
-                s.toggle_palette(tx);
-                return true;
-            }
-            if key.key == Key::Escape && s.menu == Some(Menu::Palette) {
-                s.close_palette(tx);
-                return true;
-            }
-            if key.key == Key::Escape && (s.link_menu.take().is_some() || s.menu.take().is_some()) {
-                return true;
-            }
-            if key.key == Key::Escape && s.settings {
-                s.toggle_settings();
-                return true;
-            }
-            if key.key == Key::Escape && s.current().editing.is_some() {
-                s.finish_edit(queue::EditAction::Cancel, tx);
-                return true;
-            }
-            false
+            shortcuts::handle(s, key, tx)
         })
         .titlebar(rune::Titlebar::new(ui::TITLEBAR_HEIGHT).own_frame(true))
-        .color_scheme(rune::ColorScheme::Dark)
+        .color_scheme(rune::ColorScheme::System)
         .font_smoothing(rune::FontSmoothing::System)
         .srgb_blend(true)
         .transparent(true)
         .on_visibility(|s, visible, _| s.wallpaper.visibility(visible))
         .on_close(|s, _| {
             s.close_drafts();
+            desktop::close(s);
             if s.settings {
                 s.save();
             }
-        })
+        });
+    desktop::app(app)
 }
 
 fn main() {
@@ -331,7 +366,7 @@ fn titlebar_routes_drag_and_double_click_but_keeps_controls_interactive() {
             drag_hit_at(&hits, width * 0.6, ui::TITLEBAR_HEIGHT / 2.0),
             DragHitKind::Caption { double_click: true }
         );
-        for key in ["toggle-sidebar", "settings", "prompt"] {
+        for key in ["toggle-sidebar", "find-message", "prompt"] {
             let (x, y) = rt.find(key).unwrap();
             assert_eq!(drag_hit_at(&hits, x, y), DragHitKind::Client, "{key}");
         }

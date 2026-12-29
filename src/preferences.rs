@@ -29,13 +29,27 @@ pub enum Generative {
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    pub desktop: crate::desktop::Preferences,
     pub generative: Generative,
     pub nickname: String,
     pub codex: String,
     pub avatar: String,
     pub fonts: [String; 4],
     pub pinned: HashSet<String>,
-    pub loose: HashSet<String>,
+    pub sidebar_width: f32,
+    pub last_thread: Option<String>,
+    pub plan_threads: HashSet<String>,
+    pub reading_width: usize,
+    pub font_size: f32,
+    pub code_size: f32,
+    pub ui_size: f32,
+    pub compact: bool,
+    pub auto_expand: bool,
+    pub double_esc: bool,
+    pub editor: String,
+    pub color_scheme: usize,
+    pub accent: u32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<PathBuf>,
     pub compact_meter: bool,
     pub enter: Shortcut,
@@ -45,13 +59,26 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            desktop: Default::default(),
             generative: Generative::Ciel,
             nickname: String::new(),
             codex: "codex".into(),
             avatar: String::new(),
             fonts: Default::default(),
             pinned: HashSet::new(),
-            loose: HashSet::new(),
+            sidebar_width: 268.,
+            last_thread: None,
+            plan_threads: HashSet::new(),
+            reading_width: 0,
+            font_size: 15.,
+            code_size: 13.,
+            ui_size: 100.,
+            compact: false,
+            auto_expand: false,
+            double_esc: true,
+            editor: String::new(),
+            color_scheme: 0,
+            accent: 0xffffffff,
             folders: vec![],
             compact_meter: false,
             enter: Shortcut::Queue,
@@ -71,7 +98,7 @@ impl Preferences {
         Ok(serde_json::from_slice(&fs::read(file)?)?)
     }
     pub fn save(&self) -> io::Result<()> {
-        if rune::is_headless() {
+        if cfg!(test) || rune::is_headless() {
             return Ok(());
         }
         let path = Self::file()?;
@@ -97,6 +124,11 @@ impl Preferences {
             names.push(default.into());
             names.join(", ")
         };
+        tx.set_color_scheme(match self.color_scheme {
+            1 => rune::ColorScheme::Light,
+            2 => rune::ColorScheme::Dark,
+            _ => rune::ColorScheme::System,
+        });
         tx.set_font_families(
             stack(&self.fonts[..2], "Inter, Microsoft YaHei UI, sans-serif"),
             stack(&self.fonts[2..], "ui-monospace, Microsoft YaHei UI"),

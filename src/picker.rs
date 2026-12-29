@@ -93,22 +93,50 @@ fn display<'a>(s: &'a State, id: &'a str) -> &'a str {
         .filter(|name| !name.is_empty())
         .unwrap_or(id)
 }
-pub fn caption(s: &State) -> String {
-    let mut name = display(s, model_name(s)).to_owned();
-    if name.is_empty() {
-        name = "默认模型".into();
-    }
+fn badge(value: &str, ink: Color) -> El {
+    el().h(19.)
+        .px(6.)
+        .radius(7.)
+        .center()
+        .fill(ink.alpha(0.12))
+        .child(label(value, 11.5, 590.).color(ink))
+}
+
+pub fn trigger(s: &State) -> El {
+    let name = display(s, model_name(s));
+    let name = if name.is_empty() {
+        "默认模型"
+    } else {
+        name
+    };
     let effort = effort(s);
     let tier = speed(s);
+    let mut picker = row()
+        .key("model")
+        .role("button")
+        .label(format!("选择模型，{name}"))
+        .help(name.to_owned())
+        .focusable(true)
+        .center_y()
+        .shrink()
+        .min_w(0.)
+        .h(31.)
+        .px(7.)
+        .gap(5.)
+        .radius(9.)
+        .hover_fill(Color::WHITE.alpha(0.12))
+        .press_scale(0.97)
+        .motion(motion::SNAPPY)
+        .child(label(name, 13., 600.).min_w(0.).shrink().truncate());
     if !effort.is_empty() {
-        name.push_str(" · ");
-        name.push_str(effort_name(effort));
+        picker = picker.child(badge(effort_name(effort), effort::palette(effort).1));
     }
     if tier != "default" {
-        name.push_str(" · ");
-        name.push_str(speed_name(tier));
+        picker = picker.child(badge(speed_name(tier), Color::srgba(0x85e2c7ff)));
     }
-    name
+    picker
+        .child(icon(&ic::CHEVRON_DOWN, 13.).color(muted()))
+        .on_press(State::show_models)
 }
 impl State {
     pub fn show_models(&mut self, tx: &mut Tx) {

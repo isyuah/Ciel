@@ -1,0 +1,386 @@
+mod controls;
+mod hooks;
+mod mcp;
+mod memory;
+mod plugins;
+mod skills;
+
+#[cfg(test)]
+mod tests;
+
+use crate::{Menu, State, rpc, ui};
+use controls::*;
+use rune::{El, Tx};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+enum Tab {
+    #[default]
+    Mcp,
+    Plugins,
+    Skills,
+    Hooks,
+    Memory,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Op {
+    Config,
+    Servers,
+    Login,
+    Reload,
+    WriteServer,
+    Catalog,
+    Installed,
+    Search,
+    Plugin,
+    PluginSkill,
+    PluginSkillFile,
+    Install,
+    Uninstall,
+    TogglePlugin,
+    AddMarket,
+    RemoveMarket,
+    Upgrade,
+    Skills,
+    File,
+    ToggleSkill,
+    Roots,
+    Hooks,
+    Memory,
+    Resume,
+    Summary,
+    Mode(bool),
+    Reset,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Request {
+    op: Op,
+    serial: u64,
+}
+impl Request {
+    pub fn method(self) -> &'static str {
+        match self.op {
+            Op::Config => "config/read",
+            Op::Servers => "mcpServerStatus/list",
+            Op::Login => "mcpServer/oauth/login",
+            Op::Reload => "config/mcpServer/reload",
+            Op::WriteServer | Op::TogglePlugin => "config/batchWrite",
+            Op::Catalog => "plugin/list",
+            Op::Installed => "plugin/installed",
+            Op::Search => "plugin/search",
+            Op::Plugin => "plugin/read",
+            Op::PluginSkill => "plugin/skill/read",
+            Op::Install => "plugin/install",
+            Op::Uninstall => "plugin/uninstall",
+            Op::AddMarket => "marketplace/add",
+            Op::RemoveMarket => "marketplace/remove",
+            Op::Upgrade => "marketplace/upgrade",
+            Op::Skills => "skills/list",
+            Op::File | Op::PluginSkillFile => "fs/readFile",
+            Op::ToggleSkill => "skills/config/write",
+            Op::Roots => "skills/extraRoots/set",
+            Op::Hooks => "hooks/list",
+            Op::Memory => "memory/status",
+            Op::Resume => "thread/resume",
+            Op::Summary => "thread/memory/read",
+            Op::Mode(_) => "thread/memoryMode/set",
+            Op::Reset => "memory/reset",
+        }
+    }
+}
+impl Op {
+    fn writes(self) -> bool {
+        matches!(
+            self,
+            Self::Reload
+                | Self::WriteServer
+                | Self::Install
+                | Self::Uninstall
+                | Self::TogglePlugin
+                | Self::AddMarket
+                | Self::RemoveMarket
+                | Self::Upgrade
+                | Self::ToggleSkill
+                | Self::Roots
+                | Self::Mode(_)
+                | Self::Reset
+        )
+    }
+}
+
+#[derive(Default)]
+pub struct Panel {
+    tab: Tab,
+    chat: usize,
+    thread: Option<String>,
+    serial: u64,
+    revision: u64,
+    pending: HashMap<Op, u64>,
+    messages: Vec<String>,
+    confirm: Option<Confirm>,
+    version: Option<String>,
+    mcp: mcp::Servers,
+    plugins: plugins::Catalog,
+    skills: skills::Skills,
+    hooks: hooks::Hooks,
+    memory: memory::Memory,
+}
+impl Panel {
+    fn busy(&self) -> bool {
+        self.pending.keys().any(|op| op.writes())
+    }
+    fn accept(&mut self, req: Request) -> bool {
+        if self.pending.get(&req.op) != Some(&req.serial) {
+            return false;
+        }
+        self.pending.remove(&req.op);
+        self.revision += 1;
+        true
+    }
+    fn warn(&mut self, message: impl Into<String>) {
+        let message = message.into();
+        if !self.messages.contains(&message) {
+            self.messages.push(message);
+        }
+    }
+    fn same_chat(&self, s: &State) -> bool {
+        self.chat == s.active && self.thread == s.current().thread
+    }
+}
+
+impl State {
+    pub fn open_hub(&mut self) {
+        open(self, Tab::Mcp);
+    }
+    pub fn open_plugins(&mut self) {
+        open(self, Tab::Plugins);
+    }
+}
+fn open(s: &mut State, tab: Tab) {
+    s.menu = Some(Menu::Hub);
+    s.link_menu = None;
+    s.tip = None;
+    s.hub.chat = s.active;
+    s.hub.thread = s.current().thread.clone();
+    s.hub.tab = tab;
+    s.hub.confirm = None;
+    s.hub.messages.clear();
+    s.hub.mcp.editor = None;
+    s.hub.plugins.reset();
+    s.hub.skills.reset();
+    s.hub.hooks.reset();
+    refresh(s);
+}
+fn send(s: &mut State, op: Op, params: Value) {
+    let panel = &mut s.hub;
+    panel.serial += 1;
+    let req = Request {
+        op,
+        serial: panel.serial,
+    };
+    panel.pending.insert(op, req.serial);
+    s.request(rpc::Request::Hub(req), params);
+}
+fn list(v: &Value) -> &[Value] {
+    v.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+fn string(v: &Value) -> &str {
+    v.as_str().unwrap_or_default()
+}
+fn cwds(s: &State) -> Value {
+    let path = &s.current().project;
+    if path.is_absolute() {
+        json!([path])
+    } else {
+        json!([])
+    }
+}
+fn loaded(s: &State) -> Option<&str> {
+    let thread = s.current().thread.as_deref()?;
+    (s.current().resumed || s.hub.memory.loaded.as_deref() == Some(thread)).then_some(thread)
+}
+fn read_config(s: &mut State) {
+    s.hub.version = None;
+    let mut params = json!({"includeLayers":true, "excludeOrigins":true});
+    if s.current().project.is_absolute() {
+        params["cwd"] = json!(s.current().project);
+    }
+    send(s, Op::Config, params);
+}
+fn edit(path: String, value: Value) -> Value {
+    json!({"keyPath":path,"value":value,"mergeStrategy":"replace"})
+}
+fn write(s: &mut State, op: Op, edits: Vec<Value>) {
+    let Some(version) = &s.hub.version else {
+        s.hub.warn("请刷新后再修改用户配置");
+        return;
+    };
+    send(
+        s,
+        op,
+        json!({"edits":edits,"expectedVersion":version,"reloadUserConfig":true}),
+    );
+}
+fn refresh(s: &mut State) {
+    s.hub.revision += 1;
+    // Reads belong to a page. Writes and OAuth must settle even after closing it.
+    s.hub
+        .pending
+        .retain(|op, _| op.writes() || *op == Op::Login);
+    if !s.rpc.ready {
+        return;
+    }
+    match s.hub.tab {
+        Tab::Mcp => {
+            read_config(s);
+            mcp::load(s);
+        }
+        Tab::Plugins => {
+            read_config(s);
+            plugins::load(s);
+        }
+        Tab::Skills => skills::load(s),
+        Tab::Hooks => hooks::load(s),
+        Tab::Memory => memory::load(s),
+    }
+}
+fn visible(s: &State, tab: Tab) -> bool {
+    s.menu == Some(Menu::Hub) && s.hub.tab == tab && s.hub.same_chat(s)
+}
+fn report(s: &mut State, message: impl Into<String>) {
+    let message = message.into();
+    if s.menu == Some(Menu::Hub) {
+        s.hub.warn(message);
+    } else {
+        s.toast(message);
+    }
+}
+
+pub fn response(s: &mut State, req: Request, r: &Value) {
+    if !s.hub.accept(req) {
+        return;
+    }
+    match req.op {
+        Op::Config => {
+            let user = list(&r["layers"])
+                .iter()
+                .find(|l| l["name"]["type"] == "user" && l["name"]["profile"].is_null());
+            s.hub.version = user.and_then(|l| l["version"].as_str()).map(str::to_owned);
+            if s.hub.version.is_none() {
+                s.hub.warn("未取得用户配置版本，暂时只能查看配置");
+            }
+            if s.hub.tab == Tab::Mcp {
+                s.hub.mcp.config(
+                    user.map(|l| &l["config"]["mcp_servers"]),
+                    &r["config"]["mcp_servers"],
+                );
+            }
+        }
+        Op::WriteServer | Op::TogglePlugin => {
+            if r["status"] == "okOverridden" {
+                report(
+                    s,
+                    format!(
+                        "配置已保存，当前值由其他层覆盖。{}",
+                        string(&r["overriddenMetadata"]["message"])
+                    ),
+                );
+            }
+            if req.op == Op::WriteServer {
+                s.hub.mcp.editor = None;
+                send(s, Op::Reload, Value::Null);
+            } else {
+                s.toast("已更新插件配置");
+                if visible(s, Tab::Plugins) {
+                    refresh(s);
+                }
+            }
+        }
+        Op::Servers | Op::Login | Op::Reload => mcp::response(s, req.op, r),
+        Op::Skills | Op::File | Op::ToggleSkill | Op::Roots => skills::response(s, req.op, r),
+        Op::Hooks => hooks::response(s, r),
+        Op::Memory | Op::Resume | Op::Summary | Op::Mode(_) | Op::Reset => {
+            memory::response(s, req.op, r)
+        }
+        Op::Catalog
+        | Op::Search
+        | Op::Installed
+        | Op::Plugin
+        | Op::PluginSkill
+        | Op::PluginSkillFile
+        | Op::Install
+        | Op::Uninstall
+        | Op::AddMarket
+        | Op::RemoveMarket
+        | Op::Upgrade => plugins::response(s, req.op, r),
+    }
+}
+
+pub fn failed(s: &mut State, req: Request, error: &Value) {
+    if !s.hub.accept(req) {
+        return;
+    }
+    let message = error["message"].as_str().unwrap_or("请求失败");
+    report(s, format!("{} · {message}", req.method()));
+    match req.op {
+        Op::Login => s.hub.mcp.login = None,
+        Op::Roots => s.hub.skills.pending_roots = None,
+        Op::Mode(_) => s.hub.memory.changing = None,
+        Op::WriteServer | Op::TogglePlugin | Op::Reload if s.rpc.ready => {
+            if matches!(s.hub.tab, Tab::Mcp | Tab::Plugins) {
+                read_config(s);
+            }
+            if req.op == Op::Reload && visible(s, Tab::Mcp) {
+                mcp::load(s);
+            }
+        }
+        _ => (),
+    }
+}
+
+pub fn notify(s: &mut State, method: &str, p: &Value) {
+    match method {
+        "mcpServer/startupStatus/updated" => mcp::status(s, p),
+        "mcpServer/oauthLogin/completed" => mcp::completed(s, p),
+        "skills/changed" if visible(s, Tab::Skills) => skills::load(s),
+        "hook/started" | "hook/completed" => hooks::notify(s, p),
+        "thread/closed" => {
+            let thread = p["threadId"].as_str();
+            if s.hub.memory.loaded.as_deref() == thread {
+                s.hub.memory.loaded = None;
+            }
+            s.hub.mcp.closed(thread);
+        }
+        _ => (),
+    }
+}
+pub fn ready(s: &mut State) {
+    skills::restore(s);
+    if s.menu == Some(Menu::Hub) {
+        open(s, s.hub.tab);
+    }
+}
+pub fn disconnect(s: &mut State) {
+    let tab = s.hub.tab;
+    let serial = s.hub.serial;
+    let revision = s.hub.revision + 1;
+    s.hub = Panel {
+        tab,
+        serial,
+        revision,
+        ..Default::default()
+    };
+}
+pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    if s.menu == Some(Menu::Hub) && !s.hub.same_chat(s) {
+        open(s, s.hub.tab);
+        return true;
+    }
+    mcp::poll(s, tx)
+}
+pub fn view(s: &State) -> El {
+    controls::panel(s)
+}

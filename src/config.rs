@@ -1,5 +1,27 @@
-use crate::{State, rpc::Request};
+mod appearance;
+mod diagnostics;
+mod experiments;
+mod layers;
+mod migration;
+mod request;
+#[cfg(test)]
+mod tests;
+mod warnings;
+mod windows;
+
+use crate::State;
 use serde_json::{Value, json};
+use std::{collections::VecDeque, path::PathBuf};
+
+pub use appearance::preference_rows;
+pub use diagnostics::diagnostics;
+pub use experiments::experiments;
+pub use layers::scope_bar;
+pub use migration::import_view;
+pub use request::load_profiles;
+use request::{Op, Requests, send};
+pub use request::{Request, disconnect, failed, notify, ready, refresh_settings, response};
+pub use windows::sandbox;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Tab {
@@ -11,6 +33,9 @@ pub enum Tab {
     Permissions,
     Agent,
     Profile,
+    Account,
+    Experiments,
+    Diagnostics,
 }
 impl Tab {
     pub fn title(self) -> &'static str {
@@ -22,9 +47,13 @@ impl Tab {
             Self::Permissions => "权限与沙箱",
             Self::Agent => "智能体",
             Self::Profile => "个人资料",
+            Self::Account => "账户",
+            Self::Experiments => "实验性功能",
+            Self::Diagnostics => "诊断与维护",
         }
     }
 }
+
 #[derive(Clone, Copy)]
 pub enum Control {
     Speed,
@@ -41,7 +70,7 @@ pub const FIELDS: &[Setting] = &[
     Setting(Tab::Models, "默认模型", "model", Model),
     Setting(Tab::Models, "代码审查模型", "review_model", Model),
     Setting(Tab::Models, "推理强度", "model_reasoning_effort", Effort),
-    Setting(Tab::Models, "默认速度", "service_tier", Control::Speed),
+    Setting(Tab::Models, "默认速度", "service_tier", Speed),
     Setting(
         Tab::Models,
         "推理摘要",
@@ -88,7 +117,7 @@ pub const FIELDS: &[Setting] = &[
         Tab::Permissions,
         "审批人",
         "approvals_reviewer",
-        Choice(&["user", "auto_review"]),
+        Choice(&["user", "auto_review", "guardian_subagent"]),
     ),
     Setting(
         Tab::Permissions,
@@ -101,12 +130,6 @@ pub const FIELDS: &[Setting] = &[
         "网络搜索",
         "web_search",
         Choice(&["disabled", "cached", "indexed", "live"]),
-    ),
-    Setting(
-        Tab::Agent,
-        "个性",
-        "personality",
-        Choice(&["none", "friendly", "pragmatic"]),
     ),
     Setting(
         Tab::Agent,
@@ -123,121 +146,155 @@ pub const FIELDS: &[Setting] = &[
     Setting(Tab::Agent, "开发者指令", "developer_instructions", Text),
 ];
 
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum Scope {
+    #[default]
+    User,
+    Project,
+}
+
 #[derive(Default)]
 pub struct Config {
+    // Chat and the model picker use global defaults. Project editing has its own snapshot.
     pub values: Value,
-    version: Option<String>,
-    pub writing: bool,
     pub models: Vec<Value>,
+    pub collaboration: bool,
+    pub requirements: Value,
+    pub writing: bool,
+    user: layers::Layer,
+    project: layers::Layer,
+    pub scope: Scope,
+    pub project_root: Option<PathBuf>,
+    pub profiles: Vec<Value>,
+    pub profiles_cwd: Option<PathBuf>,
+    pub profiles_loading: bool,
+    pub profiles_error: Option<String>,
+    requests: Requests,
+    windows: windows::Sandbox,
+    experiments: experiments::Catalog,
+    migration: migration::Migration,
+    diagnostics: diagnostics::Maintenance,
+    warnings: VecDeque<String>,
+    pub accent_input: rune::TextEdit,
 }
+
 impl Config {
     pub fn read(&mut self, response: &Value) {
-        self.version = response["layers"]
-            .as_array()
-            .and_then(|layers| {
-                layers.iter().find(|layer| {
-                    layer["name"]["type"] == "user" && layer["name"]["profile"].is_null()
-                })
-            })
-            .and_then(|l| l["version"].as_str())
-            .map(str::to_owned);
-        let config = &response["config"];
-        self.values = json!({"model_provider":config["model_provider"]});
-        for Setting(_, _, key, _) in FIELDS {
-            self.values[*key] = key.split('.').fold(config, |v, k| &v[k]).clone();
+        self.user = layers::Layer::read(response, None);
+        self.values = self.user.values.clone();
+    }
+
+    pub fn value(&self, key: &str) -> &Value {
+        match self.scope {
+            Scope::User => &self.values[key],
+            Scope::Project => &self.project.values[key],
         }
     }
-    fn batch(&self, values: &[(&str, Value)]) -> Result<Value, String> {
-        let version = self
-            .version
-            .as_ref()
-            .ok_or("尚未读取用户配置版本，请刷新配置。")?;
-        let edits = values
-            .iter()
-            .map(|(key, value)| {
-                assert!(FIELDS.iter().any(|f| f.2 == *key));
-                json!({"keyPath":key,"value":value,"mergeStrategy":"replace"})
-            })
-            .collect::<Vec<_>>();
-        Ok(json!({"expectedVersion":version,"reloadUserConfig":true,"edits":edits}))
-    }
+
     pub fn default_model(&self) -> &str {
         self.values["model"]
             .as_str()
-            .or_else(|| {
-                self.models
-                    .iter()
-                    .find(|m| m["isDefault"] == true)?
-                    .get("model")?
-                    .as_str()
-            })
+            .or_else(|| self.models_default())
             .unwrap_or("")
     }
+
+    fn models_default(&self) -> Option<&str> {
+        self.models
+            .iter()
+            .find(|model| model["isDefault"] == true)?
+            .get("model")?
+            .as_str()
+    }
+
     pub fn model(&self, name: &str) -> &Value {
         self.models
             .iter()
-            .find(|m| m["model"] == name || m["id"] == name)
+            .find(|model| model["model"] == name || model["id"] == name)
             .unwrap_or(&Value::Null)
     }
+
     pub fn names(&self) -> Vec<String> {
         let mut names = self
             .models
             .iter()
-            .filter_map(|m| m["model"].as_str().map(str::to_owned))
+            .filter_map(|model| model["model"].as_str().map(str::to_owned))
             .collect::<Vec<_>>();
         for key in ["model", "review_model"] {
             if let Some(name) = self.values[key].as_str()
-                && !names.iter().any(|n| n == name)
+                && !names.iter().any(|item| item == name)
             {
-                names.insert(0, name.into());
+                names.insert(0, name.to_owned());
             }
         }
         names
     }
+
     pub fn efforts(&self, name: &str) -> Vec<String> {
         self.model(name)["supportedReasoningEfforts"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|e| e["reasoningEffort"].as_str().map(str::to_owned))
+            .filter_map(|effort| effort["reasoningEffort"].as_str().map(str::to_owned))
             .collect()
     }
 }
+
 impl State {
+    pub fn detect_agent_config(&mut self) {
+        if !self.rpc.ready {
+            self.toast("请先连接 Codex");
+            return;
+        }
+        let mut params = json!({"includeHome":true});
+        if !self.current().loose {
+            params["cwds"] = json!([self.current().project]);
+        }
+        self.config.migration.items.clear();
+        self.config.migration.selected.clear();
+        self.config.migration.result.clear();
+        self.config.migration.source.clear();
+        send(self, Op::Detect, params);
+    }
+
     pub fn write_setting(&mut self, index: usize, value: Value) {
         self.write_settings(&[(FIELDS[index].2, value)]);
     }
     pub fn write_settings(&mut self, values: &[(&str, Value)]) {
-        if self.config.writing {
-            self.error = Some("上一次配置正在保存，请稍后重试。".into());
+        if let Err(error) = self.config.can_edit(self) {
+            self.error = Some(error.to_owned());
             return;
         }
-        match self.config.batch(values) {
-            Err(e) => self.error = Some(e),
+        match self.config.write_params(values) {
             Ok(params) => {
                 self.menu = None;
                 self.config.writing = true;
-                self.request(Request::Write, params);
+                send(self, Op::Write, params);
             }
+            Err(error) => self.error = Some(error),
         }
     }
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn shared_edits_are_versioned_and_provider_is_read_only() {
-        let mut cfg = Config::default();
-        cfg.read(&json!({
-            "layers":[{"name":{"type":"user"},"version":"abc"}],
-            "config":{"model_provider":"external","model_providers":{"external":{}},"model":"m"}
-        }));
-        assert_eq!(cfg.values["model_provider"], "external");
-        assert!(cfg.values.get("model_providers").is_none());
-        for field in FIELDS {
-            let request = cfg.batch(&[(field.2, Value::Null)]).unwrap();
-            assert_eq!(request["expectedVersion"], "abc");
-            assert!(!request.to_string().contains("provider"));
-        }
+
+fn note(text: impl Into<String>) -> rune::El {
+    crate::ui::label(text, 13., 460.)
+        .color(crate::ui::muted())
+        .wrap_anywhere()
+        .selectable(true)
+}
+fn bar() -> rune::El {
+    rune::row().w_full().center_y().gap(6.)
+}
+fn column() -> rune::El {
+    rune::col().w_full().gap(8.)
+}
+fn title(text: impl Into<String>) -> rune::El {
+    crate::ui::label(text, 15., 610.).wrap_anywhere()
+}
+fn choice(text: impl Into<String>, selected: bool) -> rune::El {
+    let button = crate::ui::button(text);
+    if selected {
+        button.fill(crate::ui::accent().alpha(0.17))
+    } else {
+        button
     }
 }

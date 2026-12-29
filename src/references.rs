@@ -1,6 +1,7 @@
 use rune::{Color, PillStyle, TextEdit};
 use rune_theme_opencode::icons as ic;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::{ops::Range, path::Path};
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq)]
@@ -34,10 +35,10 @@ impl Reference {
     pub fn decode(id: &str) -> Option<Self> {
         serde_json::from_str(id).ok()
     }
-    pub fn plain(&self) -> String {
+    fn plain(&self) -> String {
         match self.kind {
             Kind::Mention => format!("@{}", self.path),
-            Kind::Skill => format!("{}{}", '$', self.name),
+            Kind::Skill => format!("${}", self.name),
         }
     }
     pub fn insert(&self, edit: &mut TextEdit, range: Range<usize>) {
@@ -50,14 +51,93 @@ impl Reference {
     }
 }
 
+// These local marks expand to protocol text or media. Keep large pasted bodies unescaped
+// in the mark: layout only inspects the prefix, even for multi-megabyte logs.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Inline<'a> {
+    Text(&'a str),
+    Image(&'a str),
+    Audio(&'a str),
+}
+impl<'a> Inline<'a> {
+    pub fn decode(id: &'a str) -> Option<Self> {
+        let (kind, rest) = id.split_once(':')?;
+        let (_, body) = rest.split_once(':')?;
+        match kind {
+            "text" => Some(Self::Text(body)),
+            "image" => Some(Self::Image(body)),
+            "audio" => Some(Self::Audio(body)),
+            _ => None,
+        }
+    }
+    pub fn body(self) -> &'a str {
+        match self {
+            Self::Text(body) | Self::Image(body) | Self::Audio(body) => body,
+        }
+    }
+    pub fn insert(self, edit: &mut TextEdit, range: Range<usize>, label: &str) {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let kind = match self {
+            Self::Text(_) => "text",
+            Self::Image(_) => "image",
+            Self::Audio(_) => "audio",
+        };
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        edit.replace_with_pill(range, format!("{kind}:{stamp}:{}", self.body()), label);
+    }
+}
+
+pub fn valid(id: &str) -> bool {
+    Inline::decode(id).is_some() || Reference::decode(id).is_some()
+}
+
 pub fn copy(id: &str) -> Option<String> {
+    if let Some(mark) = Inline::decode(id) {
+        return Some(mark.body().to_owned());
+    }
     Reference::decode(id).map(|reference| reference.plain())
 }
 
+pub fn input(edit: &TextEdit) -> (String, Vec<Value>, Vec<Value>) {
+    let mut parts = vec![];
+    let mut text = String::new();
+    let mut elements = vec![];
+    let mut offset = 0;
+    for (range, id) in edit.pills() {
+        text.push_str(&edit.text[offset..range.start]);
+        offset = range.end;
+        match Inline::decode(id) {
+            Some(Inline::Text(body)) => text.push_str(body),
+            Some(Inline::Image(url)) => parts.push(json!({"type":"image","url":url})),
+            Some(Inline::Audio(url)) => parts.push(json!({"type":"audio","url":url})),
+            None => {
+                let reference = Reference::decode(id).unwrap();
+                let start = text.len();
+                text.push_str(&reference.plain());
+                elements.push(json!({
+                    "byteRange":{"start":start,"end":text.len()},
+                    "placeholder":&edit.text[range]
+                }));
+                parts.push(json!(reference));
+            }
+        }
+    }
+    text.push_str(edit.text[offset..].trim_end());
+    (text, elements, parts)
+}
+
 pub fn style(id: &str) -> PillStyle {
-    let (ink, symbol) = match Reference::decode(id).unwrap().kind {
-        Kind::Mention => (Color::srgba(0x89dcd4ff), &ic::FILE_DOCUMENT),
-        Kind::Skill => (Color::srgba(0xd3b6ffff), &ic::POST_SKILL),
+    let (ink, symbol) = match Inline::decode(id) {
+        Some(Inline::Text(_)) => (Color::srgba(0xa6d8ffff), &ic::OUTLINE_TEXT),
+        Some(Inline::Image(_)) => (Color::srgba(0x89dcd4ff), &ic::OUTLINE_PHOTO),
+        Some(Inline::Audio(_)) => (Color::srgba(0x89dcd4ff), &ic::OUTLINE_WAVE_AUDIO),
+        None => match Reference::decode(id).unwrap().kind {
+            Kind::Mention => (Color::srgba(0x89dcd4ff), &ic::FILE_DOCUMENT),
+            Kind::Skill => (Color::srgba(0xd3b6ffff), &ic::POST_SKILL),
+        },
     };
     PillStyle::new()
         .icon(symbol)

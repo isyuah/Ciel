@@ -7,13 +7,25 @@ use std::{path::PathBuf, time::Duration};
 pub enum Tip {
     Project(PathBuf),
     Thread(usize),
+    Link(String, [f32; 2]),
     Prompt(usize, usize),
     Context,
+}
+pub fn thread_hover(s: &mut State, id: &str, point: [f32; 2]) {
+    if s.menu.is_none() {
+        s.preview_thread(id);
+        s.tip = Some(Tip::Link(id.to_owned(), point));
+    }
+}
+pub fn leave_thread(s: &mut State) {
+    if matches!(s.tip, Some(Tip::Link(..))) {
+        s.tip = None;
+    }
 }
 impl Tip {
     pub fn bind(self, element: El) -> El {
         let delay = match self {
-            Self::Prompt(..) => 45,
+            Self::Prompt(..) => 0,
             Self::Context => 160,
             _ => 320,
         };
@@ -45,9 +57,18 @@ impl Tip {
                     .child(description(&path.to_string_lossy(), 190));
                 (format!("nav-{}", path.display()), panel)
             }
-            Self::Thread(id) => {
+            Self::Thread(_) | Self::Link(..) => {
+                let id = match self {
+                    Self::Thread(id) => id,
+                    Self::Link(key, _) => s.rpc.threads.get(key)?,
+                    _ => unreachable!(),
+                };
                 let c = &s.chats[*id];
-                let status = if c.waiting() {
+                let status = if c.status == "waitingOnUserInput"
+                    || c.approvals.iter().any(|request| request.is_question())
+                {
+                    "等待输入"
+                } else if c.waiting() {
                     "等待审批"
                 } else if c.failed || c.status == "systemError" {
                     "出错"
@@ -56,7 +77,7 @@ impl Tip {
                 } else if s.has_draft(c) {
                     "草稿"
                 } else {
-                    ""
+                    "空闲"
                 };
                 let mut panel = card().child(heading(&ic::NEW_SESSION, &c.title(), status));
                 if !c.preview.is_empty() && c.preview != c.title() {
@@ -67,6 +88,14 @@ impl Tip {
                     .child(detail(&ic::FOLDER, &c.project.to_string_lossy()));
                 if !c.branch.is_empty() {
                     panel = panel.child(detail(&ic::BRANCH, &c.branch));
+                }
+                if let Self::Link(_, [x, y]) = self {
+                    return Some(reveal(panel, Side::Bottom).anchored_rect_fit(
+                        [*x, *y, 0., 0.],
+                        Side::Bottom,
+                        Align::Start,
+                        10.,
+                    ));
                 }
                 (format!("nav-{id}"), panel)
             }
@@ -79,7 +108,14 @@ impl Tip {
                         "我的提问",
                         &format!("{} / {}", i + 1, h.prompts.len()),
                     ))
-                    .child(description(&msg.body, 280));
+                    .child(description(
+                        if msg.body.is_empty() {
+                            "附件消息"
+                        } else {
+                            &msg.body
+                        },
+                        280,
+                    ));
                 (format!("mark-{id}-{i}"), panel)
             }
         };

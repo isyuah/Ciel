@@ -7,6 +7,9 @@ use std::{collections::HashMap, path::PathBuf};
 pub enum Kind {
     User,
     Reply,
+    Plan,
+    Gallery,
+    Notice,
     Work(Activity),
 }
 
@@ -29,7 +32,6 @@ pub enum Activity {
     Think,
     Agent,
     Tool,
-    Compact,
 }
 impl Activity {
     fn command(v: &Value) -> Self {
@@ -69,11 +71,78 @@ pub struct History {
     pub prompts: Vec<usize>,
     pub generation: u64,
     pub layout_version: u64,
+    pub workflow_count: usize,
+    pub open_count: usize,
+    last_group_row: usize,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Commentary,
+    Partial,
+    Final,
+}
+
+pub struct Agent {
+    pub thread: String,
+    pub path: String,
+    pub status: String,
+    pub message: String,
+}
+
+pub struct Search {
+    pub action: String,
+    pub url: String,
+    pub results: Vec<Value>,
+}
+
+#[derive(Default)]
+pub struct Command {
+    pub cwd: String,
+    pub interactions: Vec<(String, String)>,
+    pub log: std::cell::OnceCell<Box<rune_kit::AnsiLog>>,
+    pub show_all: bool,
+}
+
+pub enum Detail {
+    Message,
+    Reasoning {
+        content: String,
+        last_index: Option<u64>,
+    },
+    Command(Command),
+    Patch,
+    Tool {
+        arguments: String,
+        show_input: bool,
+    },
+    Search(Search),
+    Agents {
+        targets: Vec<Agent>,
+        model: String,
+        effort: String,
+    },
+    Image {
+        generated: bool,
+    },
+    Compaction,
+    Hook,
+    Sleep,
+    Review,
+}
+
 pub struct Item {
     pub key: String,
     pub kind: Kind,
     pub title: String,
+    pub phase: Option<Phase>,
+    pub questions: Vec<Value>,
+    pub detail: Detail,
+    pub status: String,
+    pub duration_ms: Option<u64>,
+    started_ms: Option<u64>,
+    pub references: Vec<(std::ops::Range<usize>, crate::references::Reference)>,
+    pub remote_inputs: Vec<(usize, Value)>,
+    pub skills: Vec<crate::references::Reference>,
     pub body: String,
     pub user_parts: Vec<UserPart>,
     pub changes: Vec<crate::output::Change>,
@@ -91,6 +160,7 @@ enum Progress {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Row {
     Message(usize),
+    Gallery(usize, usize),
     Group(usize, usize),
     Detail(usize),
     Output(usize),
@@ -100,6 +170,7 @@ impl Row {
     pub fn key(self, history: &History) -> String {
         let (kind, i) = match self {
             Self::Message(i) => ("message", i),
+            Self::Gallery(i, _) => ("gallery", i),
             Self::Group(i, _) => ("group", i),
             Self::Detail(i) => ("detail", i),
             Self::Output(i) => ("output", i),
@@ -156,7 +227,12 @@ fn absolute_path_start(value: &str) -> Option<usize> {
             return Some(start);
         }
     }
-    value.find("//").or_else(|| value.find("\\\\"))
+    value.find("//").or_else(|| value.find("\\\\")).or_else(|| {
+        value
+            .starts_with('/')
+            .then_some(0)
+            .or_else(|| value.find(": /").map(|i| i + 2))
+    })
 }
 
 fn is_image_path(path: &str) -> bool {
@@ -192,7 +268,7 @@ fn manifest_parts(text: &str) -> Vec<UserPart> {
                 if is_image_path(path) || is_image_path(name) {
                     parts.push(UserPart::Image(path.into()));
                 } else {
-                    parts.push(UserPart::File(name.to_owned()));
+                    parts.push(UserPart::File(path.to_owned()));
                 }
                 pending_name = None;
             } else {
@@ -207,7 +283,7 @@ fn manifest_parts(text: &str) -> Vec<UserPart> {
             if is_image_path(line) || is_image_path(&name) {
                 parts.push(UserPart::Image(line.into()));
             } else {
-                parts.push(UserPart::File(name));
+                parts.push(UserPart::File(line.to_owned()));
             }
         } else {
             pending_name = Some(name);
@@ -216,127 +292,168 @@ fn manifest_parts(text: &str) -> Vec<UserPart> {
     parts
 }
 
-fn message_text<'a>(part: &'a Value, inline: &mut std::collections::HashSet<&'a str>) -> String {
-    let text = part["text"].as_str().unwrap_or_default();
-    let mut result = String::new();
-    let mut offset = 0;
-    for element in part["text_elements"].as_array().into_iter().flatten() {
-        let range = &element["byteRange"];
-        let (Some(start), Some(end), Some(label)) = (
-            range["start"].as_u64(),
-            range["end"].as_u64(),
-            element["placeholder"].as_str(),
-        ) else {
-            continue;
-        };
-        let (start, end) = (start as usize, end as usize);
-        let Some(value) = text.get(start..end) else {
-            continue;
-        };
-        if start < offset
-            || !(value.starts_with('@') && label.starts_with('@')
-                || value.starts_with('$') && label == value)
-        {
-            continue;
-        }
-        inline.insert(value);
-        result.push_str(&text[offset..start]);
-        result.push_str(label);
-        offset = end;
+pub fn image_part(src: &str) -> Option<UserPart> {
+    if let Some(data) = src.strip_prefix("data:image/") {
+        let (meta, encoded) = data.split_once(',')?;
+        return meta
+            .ends_with(";base64")
+            .then(|| STANDARD.decode(encoded).ok())
+            .flatten()
+            .filter(|bytes| !bytes.is_empty())
+            .map(|bytes| UserPart::ImageData(bytes.into()));
     }
-    result.push_str(&text[offset..]);
-    result
+    if src.starts_with("http://") || src.starts_with("https://") {
+        return Some(UserPart::ImageUrl(src.to_owned()));
+    }
+    if src.starts_with("file:") {
+        return rune_url::Url::parse(src)
+            .ok()?
+            .to_file_path()
+            .ok()
+            .map(UserPart::Image);
+    }
+    if src.is_empty() || src.contains("://") || src.starts_with("data:") {
+        return None;
+    }
+    let path = rune_url::percent_decode_str(src).decode_utf8().ok()?;
+    let path = if cfg!(windows) && path.as_bytes().get(2..4) == Some(b":/") {
+        path.strip_prefix('/').unwrap_or(&path)
+    } else {
+        &path
+    };
+    Some(UserPart::Image(path.into()))
 }
 
-fn user_content(v: &Value) -> (String, Vec<UserPart>) {
+fn user_content(v: &Value, item: &mut Item) {
     let content = v["content"].as_array().into_iter().flatten();
-    let mut inline = std::collections::HashSet::new();
-    let raw_text = content
+    let refs = content
         .clone()
-        .filter(|part| part["type"] == "text")
-        .map(|part| message_text(part, &mut inline))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let mut parts = vec![];
+        .filter_map(|p| {
+            if !matches!(p["type"].as_str(), Some("mention" | "skill")) {
+                return None;
+            }
+            let r: crate::references::Reference = serde_json::from_value(p.clone()).ok()?;
+            let key = match r.kind {
+                crate::references::Kind::Mention => format!("@{}", r.path),
+                crate::references::Kind::Skill => format!("${}", r.name),
+            };
+            Some((key, r))
+        })
+        .collect::<HashMap<_, _>>();
+    let mut inline = std::collections::HashSet::new();
+    let mut raw = String::new();
+    for (index, part) in content.clone().filter(|p| p["type"] == "text").enumerate() {
+        if index > 0 {
+            raw.push('\n');
+        }
+        let text = part["text"].as_str().unwrap_or_default();
+        let mut offset = 0;
+        for element in part["text_elements"].as_array().into_iter().flatten() {
+            let range = &element["byteRange"];
+            let (Some(start), Some(end), Some(label)) = (
+                range["start"].as_u64(),
+                range["end"].as_u64(),
+                element["placeholder"].as_str(),
+            ) else {
+                continue;
+            };
+            let (start, end) = (start as usize, end as usize);
+            let Some(value) = text.get(start..end) else {
+                continue;
+            };
+            let Some(reference) = refs.get(value) else {
+                continue;
+            };
+            if start < offset || label.is_empty() {
+                continue;
+            }
+            inline.insert(value);
+            raw.push_str(&text[offset..start].replace("\r\n", "\n"));
+            let begin = raw.len();
+            raw.push_str(label);
+            item.references.push((begin..raw.len(), reference.clone()));
+            offset = end;
+        }
+        raw.push_str(&text[offset..].replace("\r\n", "\n"));
+    }
+    item.body = clean_user_text(&raw);
+    let removed = raw.len() - item.body.len();
+    item.references.retain_mut(|(span, _)| {
+        if span.start < removed {
+            return false;
+        }
+        span.start -= removed;
+        span.end -= removed;
+        true
+    });
+    let parts = &mut item.user_parts;
+    let mut attachments = Vec::new();
     for part in content {
-        match part["type"].as_str().unwrap_or_default() {
-            "localImage" => {
-                if let Some(path) = part["path"].as_str() {
-                    parts.push(UserPart::Image(path.into()));
-                }
-            }
-            "image" => {
-                if let Some(url) = part["url"]
+        let path = part["path"].as_str();
+        let input = match part["type"].as_str() {
+            Some("localImage") => path.map(|p| UserPart::Image(p.into())),
+            Some("localAudio") => path.map(|p| UserPart::Audio(p.to_owned())),
+            Some("image" | "audio") => {
+                let image = part["type"] == "image";
+                let alt = if image { "image_url" } else { "audio_url" };
+                let url = part["url"]
                     .as_str()
-                    .or_else(|| part["image_url"].as_str())
-                    .or_else(|| part["image_url"]["url"].as_str())
-                {
-                    if let Some(encoded) = url.strip_prefix("data:image/").and_then(|value| {
-                        value
-                            .split_once(",")
-                            .filter(|(meta, _)| meta.ends_with(";base64"))
-                            .map(|(_, data)| data)
-                    }) && let Ok(bytes) = STANDARD.decode(encoded)
-                    {
-                        parts.push(UserPart::ImageData(bytes.into()));
-                    } else {
-                        parts.push(UserPart::ImageUrl(url.to_owned()));
+                    .or_else(|| part[alt].as_str())
+                    .or_else(|| part[alt]["url"].as_str());
+                let Some(address) = url.or_else(|| part["fileId"].as_str()) else {
+                    continue;
+                };
+                let input = if !image {
+                    UserPart::Audio(address.into())
+                } else if url.is_none() {
+                    UserPart::File(address.into())
+                } else {
+                    image_part(address).unwrap_or_else(|| UserPart::ImageUrl(address.into()))
+                };
+                if !matches!(input, UserPart::ImageData(_)) {
+                    item.remote_inputs.push((parts.len(), part.clone()));
+                }
+                Some(input)
+            }
+            Some("mention" | "skill") => {
+                let Some(path) = path else { continue };
+                let name = part["name"].as_str().unwrap_or(path);
+                if part["type"] == "skill" {
+                    if inline.contains(format!("${name}").as_str()) {
+                        continue;
                     }
-                } else if let Some(id) = part["fileId"].as_str() {
-                    parts.push(UserPart::File(id.to_owned()));
+                    item.skills.push(crate::references::Reference {
+                        kind: crate::references::Kind::Skill,
+                        name: name.into(),
+                        path: path.into(),
+                    });
+                    Some(UserPart::Skill(path.into()))
+                } else {
+                    if inline.contains(format!("@{path}").as_str()) {
+                        continue;
+                    }
+                    attachments.push(path);
+                    Some(UserPart::File(path.into()))
                 }
             }
-            "localAudio" => {
-                if let Some(path) = part["path"].as_str() {
-                    parts.push(UserPart::Audio(path.to_owned()));
-                }
-            }
-            "audio" => {
-                let label = part["url"]
-                    .as_str()
-                    .or_else(|| part["audio_url"].as_str())
-                    .or_else(|| part["audio_url"]["url"].as_str())
-                    .or_else(|| part["fileId"].as_str())
-                    .unwrap_or("音频附件");
-                parts.push(UserPart::Audio(label.to_owned()));
-            }
-            "mention"
-                if part["path"]
-                    .as_str()
-                    .is_some_and(|path| inline.contains(format!("@{path}").as_str())) =>
-            {
-                continue;
-            }
-            "skill"
-                if part["name"]
-                    .as_str()
-                    .is_some_and(|name| inline.contains(format!("${name}").as_str())) =>
-            {
-                continue;
-            }
-            "mention" => parts.push(UserPart::File(
-                part["name"]
-                    .as_str()
-                    .or_else(|| part["path"].as_str())
-                    .unwrap_or("项目文件")
-                    .to_owned(),
-            )),
-            "skill" => parts.push(UserPart::Skill(
-                part["name"]
-                    .as_str()
-                    .or_else(|| part["path"].as_str())
-                    .unwrap_or("Skill")
-                    .to_owned(),
-            )),
-            _ => (),
+            _ => None,
+        };
+        parts.extend(input);
+    }
+    // Draft::input appends a plaintext @path for each separate file mention.
+    for path in attachments.into_iter().rev() {
+        if let Some(prefix) = item.body.strip_suffix(&format!("\n@{path}")) {
+            item.body.truncate(prefix.len());
+        } else {
+            break;
         }
     }
-    // Codex may include the same pasted image both inline and in its file manifest.
+    // A pasted image can be present both inline and in the file manifest.
     let mut embedded = parts
         .iter()
         .filter(|p| matches!(p, UserPart::ImageData(_) | UserPart::ImageUrl(_)))
         .count();
-    for part in manifest_parts(&raw_text) {
+    for part in manifest_parts(&raw) {
         if parts.contains(&part) {
             continue;
         }
@@ -346,7 +463,62 @@ fn user_content(v: &Value) -> (String, Vec<UserPart>) {
         }
         parts.push(part);
     }
-    (clean_user_text(&raw_text), parts)
+}
+
+fn text_list(v: &Value, field: &str) -> String {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|part| part[field].as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn output_parts(item: &mut Item, parts: &Value) {
+    let mut text = Vec::new();
+    for part in parts.as_array().into_iter().flatten() {
+        match part["type"].as_str() {
+            Some("inputImage" | "input_image") => {
+                if let Some(image) = part["imageUrl"]
+                    .as_str()
+                    .or_else(|| part["image_url"].as_str())
+                    .and_then(image_part)
+                {
+                    item.user_parts.push(image);
+                } else {
+                    text.push(
+                        part["file_id"]
+                            .as_str()
+                            .unwrap_or("图片数据不可用")
+                            .to_owned(),
+                    );
+                }
+            }
+            Some("inputAudio" | "input_audio") => {
+                if let Some(url) = part["audioUrl"]
+                    .as_str()
+                    .or_else(|| part["audio_url"].as_str())
+                {
+                    item.user_parts.push(UserPart::Audio(url.into()));
+                } else if let Some(id) = part["file_id"].as_str() {
+                    text.push(id.into());
+                }
+            }
+            Some("image") if part["data"].is_string() => {
+                match STANDARD.decode(part["data"].as_str().unwrap()) {
+                    Ok(bytes) => item.user_parts.push(UserPart::ImageData(bytes.into())),
+                    Err(_) => text.push("图片数据解码失败".to_owned()),
+                }
+            }
+            Some("encrypted_content") => text.push("已加密的输出".into()),
+            _ => text.push(
+                part["text"]
+                    .as_str()
+                    .map_or_else(|| format!("{part:#}"), str::to_owned),
+            ),
+        }
+    }
+    item.body = text.join("\n\n");
 }
 impl Item {
     pub fn live(&self) -> bool {
@@ -384,86 +556,321 @@ impl Item {
     pub fn turn(&self) -> &str {
         self.key.split_once('/').unwrap().0
     }
-    pub fn parse(turn: &str, v: &Value, live: bool) -> Option<Self> {
-        let key = format!("{turn}/{}", v["id"].as_str()?);
-        let get = |k: &str| v[k].as_str().unwrap_or_default();
-        let (kind, title, body, user_parts) = match get("type") {
-            "userMessage" => {
-                let (body, parts) = user_content(v);
-                (Kind::User, String::new(), body, parts)
-            }
-            "agentMessage" | "plan" => (Kind::Reply, String::new(), get("text").into(), vec![]),
-            "reasoning" => (
-                Kind::Work(Activity::Think),
-                "思考摘要".into(),
-                strings(&v["summary"]),
-                vec![],
-            ),
-            "commandExecution" => (
-                Kind::Work(Activity::command(v)),
-                format!("运行  {}", get("command")),
-                get("aggregatedOutput").into(),
-                vec![],
-            ),
-            "fileChange" => (
-                Kind::Work(Activity::Edit),
-                "文件更改".into(),
-                String::new(),
-                vec![],
-            ),
-            "mcpToolCall" | "dynamicToolCall" => (
-                Kind::Work(Activity::tool(get("tool"))),
-                format!("调用  {} {}", get("server"), get("tool")),
-                format!(
-                    "{:#}\n{:#}",
-                    v["arguments"],
-                    if v["error"].is_null() {
-                        &v["result"]
-                    } else {
-                        &v["error"]
-                    }
-                ),
-                vec![],
-            ),
-            "webSearch" => (
-                Kind::Work(Activity::Search),
-                "搜索网页".into(),
-                get("query").into(),
-                vec![],
-            ),
-            "collabAgentToolCall" => (
-                Kind::Work(Activity::Agent),
-                format!("协作  {}", get("tool")),
-                get("prompt").into(),
-                vec![],
-            ),
-            "contextCompaction" => (
-                Kind::Work(Activity::Compact),
-                "压缩上下文".into(),
-                get("status").into(),
-                vec![],
-            ),
-            "imageView" | "imageGeneration" => (
-                Kind::Work(Activity::Image),
-                "图片".into(),
-                get("path").into(),
-                vec![],
-            ),
-            _ => return None,
-        };
-        Some(Self {
+    pub fn failed(&self) -> bool {
+        self.exit_code.is_some_and(|n| n != 0)
+            || matches!(
+                self.status.as_str(),
+                "failed"
+                    | "declined"
+                    | "blocked"
+                    | "interrupted"
+                    | "errored"
+                    | "stopped"
+                    | "cancelled"
+                    | "canceled"
+            )
+    }
+    pub fn timing(&mut self, v: &Value) {
+        self.started_ms = self.started_ms.or(v["startedAtMs"].as_u64());
+        self.duration_ms = self
+            .duration_ms
+            .or_else(|| v["durationMs"].as_u64())
+            .or_else(|| v["completedAtMs"].as_u64()?.checked_sub(self.started_ms?));
+    }
+    fn new(key: String, live: bool) -> Self {
+        Self {
             key,
-            kind,
-            title,
-            body,
-            user_parts,
-            changes: crate::output::Change::list(&v["changes"]),
-            exit_code: v["exitCode"].as_i64(),
+            kind: Kind::Notice,
+            title: String::new(),
+            body: String::new(),
+            phase: None,
+            questions: vec![],
+            detail: Detail::Message,
+            status: String::new(),
+            duration_ms: None,
+            started_ms: None,
+            references: vec![],
+            skills: vec![],
+            remote_inputs: vec![],
+            user_parts: vec![],
+            changes: vec![],
+            exit_code: None,
             live: live.then_some(Progress::Started),
             revision: 0,
             expanded: false,
             group_open: false,
-        })
+        }
+    }
+    pub fn parse(turn: &str, v: &Value, live: bool) -> Option<Self> {
+        let mut item = Self::new(format!("{turn}/{}", v["id"].as_str()?), live);
+        let get = |k: &str| v[k].as_str().unwrap_or_default();
+        item.status = get("status").into();
+        item.timing(v);
+        match get("type") {
+            "userMessage" => {
+                item.kind = Kind::User;
+                user_content(v, &mut item);
+            }
+            "agentMessage" => {
+                item.kind = Kind::Reply;
+                item.body = get("text").into();
+                item.phase = match get("phase") {
+                    "commentary" => Some(Phase::Commentary),
+                    "partial_answer" => Some(Phase::Partial),
+                    "final_answer" => Some(Phase::Final),
+                    _ => None,
+                };
+                item.questions = v["questions"].as_array().cloned().unwrap_or_default();
+            }
+            "plan" => {
+                item.kind = Kind::Plan;
+                item.body = get("text").into();
+            }
+            "reasoning" => {
+                item.kind = Kind::Work(Activity::Think);
+                item.title = "思考摘要".into();
+                item.body = strings(&v["summary"]);
+                item.detail = Detail::Reasoning {
+                    content: strings(&v["content"]),
+                    last_index: v["content"]
+                        .as_array()
+                        .and_then(|a| a.len().checked_sub(1))
+                        .map(|n| n as u64),
+                };
+            }
+            "commandExecution" => {
+                item.kind = Kind::Work(Activity::command(v));
+                item.title = format!("运行  {}", get("command"));
+                item.body = get("aggregatedOutput").into();
+                item.exit_code = v["exitCode"].as_i64();
+                item.detail = Detail::Command(Command {
+                    cwd: get("cwd").into(),
+                    ..Default::default()
+                });
+            }
+            "fileChange" => {
+                item.kind = Kind::Work(Activity::Edit);
+                item.title = "文件更改".into();
+                item.changes = crate::output::Change::list(&v["changes"]);
+                item.detail = Detail::Patch;
+            }
+            "mcpToolCall" | "dynamicToolCall" => {
+                let server = v["server"]
+                    .as_str()
+                    .or_else(|| v["namespace"].as_str())
+                    .unwrap_or_default();
+                let tool = get("tool");
+                item.kind = Kind::Work(Activity::tool(tool));
+                item.title = if server.is_empty() {
+                    format!("调用  {tool}")
+                } else {
+                    format!("调用  {server} / {tool}")
+                };
+                item.detail = Detail::Tool {
+                    arguments: format!("{:#}", v["arguments"]),
+                    show_input: false,
+                };
+                if v["success"] == false || !v["error"].is_null() {
+                    item.status = "failed".into();
+                }
+                if !v["error"].is_null() {
+                    item.body = v["error"]["message"]
+                        .as_str()
+                        .map_or_else(|| format!("{:#}", v["error"]), str::to_owned);
+                } else if get("type") == "dynamicToolCall" {
+                    output_parts(&mut item, &v["contentItems"]);
+                } else {
+                    let result = &v["result"];
+                    output_parts(&mut item, &result["content"]);
+                    if !result["structuredContent"].is_null() {
+                        item.body
+                            .push_str(&format!("\n{:#}", result["structuredContent"]));
+                    } else if !result.is_null() && result.get("content").is_none() {
+                        item.body = format!("{result:#}");
+                    }
+                }
+            }
+            "functionCallOutput" => {
+                item.kind = Kind::Work(Activity::tool(get("name")));
+                item.title = format!("工具输出  {} {}", get("namespace"), get("name"));
+                if let Some(body) = v["output"].as_str() {
+                    item.body = body.into();
+                } else {
+                    output_parts(&mut item, &v["output"]);
+                }
+            }
+            "webSearch" => {
+                let a = &v["action"];
+                let url = a["url"].as_str().unwrap_or_default();
+                let action = match a["type"].as_str() {
+                    Some("open_page") => "打开页面",
+                    Some("find_in_page") => "页内查找",
+                    _ => "搜索网页",
+                };
+                let mut queries = vec![];
+                for q in [
+                    a["pattern"].as_str(),
+                    v["query"].as_str(),
+                    a["query"].as_str(),
+                ]
+                .into_iter()
+                .flatten()
+                .chain(
+                    a["queries"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str),
+                ) {
+                    if !q.is_empty() && !queries.contains(&q) {
+                        queries.push(q);
+                    }
+                }
+                item.kind = Kind::Work(Activity::Search);
+                item.title = format!("{action}  {}", queries.first().copied().unwrap_or(url));
+                item.body = queries.join("\n");
+                item.detail = Detail::Search(Search {
+                    action: action.into(),
+                    url: url.into(),
+                    results: v["results"].as_array().cloned().unwrap_or_default(),
+                });
+            }
+            "collabAgentToolCall" | "subAgentActivity" => {
+                item.kind = Kind::Work(Activity::Agent);
+                item.body = get("prompt").into();
+                let mut targets = Vec::new();
+                if get("type") == "subAgentActivity" {
+                    item.title = format!("子任务  {}", get("agentPath"));
+                    item.status = get("kind").into();
+                    targets.push(Agent {
+                        thread: get("agentThreadId").into(),
+                        path: get("agentPath").into(),
+                        status: item.status.clone(),
+                        message: String::new(),
+                    });
+                } else {
+                    item.title = match get("tool") {
+                        "spawnAgent" => "启动子任务",
+                        "wait" => "等待子任务",
+                        "sendInput" | "sendMessage" => "发送消息",
+                        "closeAgent" => "关闭子任务",
+                        "resumeAgent" => "恢复子任务",
+                        "interruptAgent" => "中断子任务",
+                        "listAgents" => "列出子任务",
+                        "followupTask" => "追加任务",
+                        _ => "协作",
+                    }
+                    .into();
+                    let states = &v["agentsStates"];
+                    let mut seen = std::collections::HashSet::new();
+                    for thread in v["receiverThreadIds"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .chain(
+                            states
+                                .as_object()
+                                .into_iter()
+                                .flat_map(|map| map.keys().map(String::as_str)),
+                        )
+                    {
+                        if !seen.insert(thread) {
+                            continue;
+                        }
+                        targets.push(Agent {
+                            thread: thread.into(),
+                            path: String::new(),
+                            status: states[thread]["status"].as_str().unwrap_or_default().into(),
+                            message: states[thread]["message"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .into(),
+                        });
+                    }
+                }
+                item.detail = Detail::Agents {
+                    targets,
+                    model: get("model").into(),
+                    effort: get("reasoningEffort").into(),
+                };
+            }
+            "contextCompaction" => {
+                item.title = "压缩上下文".into();
+                item.detail = Detail::Compaction;
+            }
+            "imageGeneration" | "imageView" => {
+                let generated = get("type") == "imageGeneration";
+                item.kind = Kind::Gallery;
+                item.detail = Detail::Image { generated };
+                item.group_open = true;
+                item.title = if generated {
+                    "生成图像"
+                } else {
+                    "查看图像"
+                }
+                .into();
+                item.body = get("revisedPrompt").into();
+                let path = if generated {
+                    get("savedPath")
+                } else {
+                    get("path")
+                };
+                if !path.is_empty() {
+                    item.user_parts.push(UserPart::Image(path.into()));
+                } else if !get("result").is_empty() {
+                    let raw = get("result");
+                    let part = if raw.starts_with("data:") {
+                        image_part(raw)
+                    } else {
+                        STANDARD
+                            .decode(raw)
+                            .ok()
+                            .map(|data| UserPart::ImageData(data.into()))
+                    };
+                    item.user_parts.extend(part);
+                } else if !get("fileId").is_empty() {
+                    item.body
+                        .push_str(&format!("\n文件 ID · {}", get("fileId")));
+                }
+                if !v["failure"].is_null() {
+                    item.status = "failed".into();
+                    let failure = &v["failure"];
+                    if failure["type"] == "usageLimitExceeded" {
+                        item.body.push_str(&format!(
+                            "\n图像生成额度已用尽 · {}",
+                            failure["limitId"].as_str().unwrap_or_default()
+                        ));
+                        if let Some(t) = failure["resetsAt"].as_i64() {
+                            item.body.push_str(&format!(" · 重置时间戳 {t}"));
+                        }
+                    } else {
+                        item.body.push_str(&format!("\n{failure}"));
+                    }
+                }
+            }
+            "hookPrompt" => {
+                item.title = "Hook 提示".into();
+                item.detail = Detail::Hook;
+                item.body = text_list(&v["fragments"], "text");
+            }
+            "sleep" => {
+                item.title = "等待".into();
+                item.detail = Detail::Sleep;
+            }
+            "enteredReviewMode" | "exitedReviewMode" => {
+                item.title = if get("type") == "enteredReviewMode" {
+                    "开始审查"
+                } else {
+                    "审查结束"
+                }
+                .into();
+                item.body = get("review").into();
+                item.detail = Detail::Review;
+            }
+            _ => return None,
+        }
+        Some(item)
     }
 }
 impl History {
@@ -481,6 +888,11 @@ impl History {
         self.layout();
     }
     pub fn snapshot(&mut self, mut item: Item) {
+        if matches!(item.detail, Detail::Compaction)
+            && let Some(index) = self.index.remove(&format!("{}/compacted", item.turn()))
+        {
+            self.index.insert(item.key.clone(), index);
+        }
         if let Some(&index) = self.index.get(&item.key) {
             let old = &mut self.items[index];
             item.revision = old.revision + 1;
@@ -495,11 +907,50 @@ impl History {
             if item.user_parts.is_empty() {
                 item.user_parts = std::mem::take(&mut old.user_parts);
             }
+            item.phase = item.phase.or(old.phase);
+            item.started_ms = item.started_ms.or(old.started_ms);
+            item.duration_ms = item.duration_ms.or(old.duration_ms);
+            if item.questions.is_empty() {
+                item.questions = std::mem::take(&mut old.questions);
+            }
+            if item.kind == Kind::User && item.references.is_empty() && old.body.is_empty() {
+                item.references = std::mem::take(&mut old.references);
+                item.remote_inputs = std::mem::take(&mut old.remote_inputs);
+                item.skills = std::mem::take(&mut old.skills);
+            }
+            match (&mut item.detail, &mut old.detail) {
+                (
+                    Detail::Reasoning { content, .. },
+                    Detail::Reasoning {
+                        content: previous, ..
+                    },
+                ) if content.is_empty() => *content = std::mem::take(previous),
+                (Detail::Command(next), Detail::Command(previous)) => {
+                    next.interactions = std::mem::take(&mut previous.interactions);
+                    next.show_all = previous.show_all;
+                    if next.cwd.is_empty() {
+                        next.cwd = std::mem::take(&mut previous.cwd);
+                    }
+                }
+                (
+                    Detail::Tool { show_input, .. },
+                    Detail::Tool {
+                        show_input: old, ..
+                    },
+                ) => *show_input = *old,
+                _ => (),
+            }
+            let relayout = item.kind != old.kind;
             *old = item;
+            if relayout {
+                self.layout();
+            }
         } else {
             self.index.insert(item.key.clone(), self.items.len());
+            let i = self.items.len();
             self.items.push(item);
-            self.layout();
+            self.append_row(i);
+            self.layout_version += 1;
         }
     }
     pub fn patch_updated(&mut self, turn: &str, id: &str, changes: &Value) {
@@ -515,6 +966,11 @@ impl History {
             && self.items[i].live()
         {
             let item = &mut self.items[i];
+            if let Detail::Command(cmd) = &mut item.detail
+                && let Some(log) = cmd.log.get_mut()
+            {
+                log.push(text);
+            }
             item.body.push_str(text);
             item.revision += 1;
         }
@@ -527,6 +983,7 @@ impl History {
         let Some(progress) = &mut item.live else {
             return;
         };
+        item.revision += 1;
         if let Some(message) = event["message"]
             .as_str()
             .map(str::trim)
@@ -560,51 +1017,204 @@ impl History {
             .items
             .iter_mut()
             .rev()
-            .take_while(|item| item.turn() == turn)
+            .filter(|item| item.live() && item.turn() == turn)
         {
-            if item.live.take().is_some() {
+            item.live = None;
+            if matches!(item.status.as_str(), "inProgress" | "running") {
+                item.status = "interrupted".into();
+            }
+            item.revision += 1;
+        }
+    }
+    pub fn event(&mut self, method: &str, p: &Value, auto_expand: bool) {
+        let turn = p["turnId"].as_str().unwrap_or_default();
+        match method {
+            "thread/compacted" => {
+                if !self
+                    .items
+                    .iter()
+                    .rev()
+                    .any(|item| item.turn() == turn && matches!(item.detail, Detail::Compaction))
+                {
+                    let mut item = Item::new(format!("{turn}/compacted"), false);
+                    item.detail = Detail::Compaction;
+                    item.title = "压缩上下文".into();
+                    self.snapshot(item);
+                }
+            }
+            "hook/started" | "hook/completed" => {
+                let run = &p["run"];
+                let Some(id) = run["id"].as_str() else { return };
+                let mut item = Item::new(format!("{turn}/hook-{id}"), method == "hook/started");
+                item.title = format!("Hook · {}", run["eventName"].as_str().unwrap_or_default());
+                item.detail = Detail::Hook;
+                item.status = run["status"].as_str().unwrap_or_default().into();
+                item.duration_ms = run["durationMs"].as_u64();
+                let entries = text_list(&run["entries"], "text");
+                item.body = [run["statusMessage"].as_str().unwrap_or_default(), &entries]
+                    .into_iter()
+                    .filter(|x| !x.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                self.snapshot(item);
+            }
+            "item/started" | "item/completed" => {
+                let Some(id) = p["item"]["id"].as_str() else {
+                    return;
+                };
+                let Some(&i) = self.index.get(&format!("{turn}/{id}")) else {
+                    return;
+                };
+                self.items[i].timing(p);
+                if auto_expand
+                    && method == "item/started"
+                    && matches!(self.items[i].kind, Kind::Work(_))
+                {
+                    self.expand(i);
+                }
+            }
+            "item/commandExecution/terminalInteraction" | "item/reasoning/textDelta" => {
+                let Some(id) = p["itemId"].as_str() else {
+                    return;
+                };
+                let Some(&i) = self.index.get(&format!("{turn}/{id}")) else {
+                    return;
+                };
+                let item = &mut self.items[i];
+                if !item.live() {
+                    return;
+                }
+                match &mut item.detail {
+                    Detail::Command(cmd) => {
+                        if let (Some(pid), Some(input)) =
+                            (p["processId"].as_str(), p["stdin"].as_str())
+                        {
+                            cmd.interactions.push((pid.into(), input.into()));
+                        }
+                    }
+                    Detail::Reasoning {
+                        content,
+                        last_index,
+                    } => {
+                        let (Some(index), Some(text)) =
+                            (p["contentIndex"].as_u64(), p["delta"].as_str())
+                        else {
+                            return;
+                        };
+                        if last_index.is_some_and(|prev| index < prev) {
+                            return;
+                        }
+                        if *last_index != Some(index) && !content.is_empty() {
+                            content.push_str("\n\n");
+                        }
+                        content.push_str(text);
+                        *last_index = Some(index);
+                    }
+                    _ => return,
+                }
                 item.revision += 1;
             }
+            _ => (),
         }
+    }
+    pub fn is_final(&self, i: usize, active: Option<&str>) -> bool {
+        let item = &self.items[i];
+        if item.kind != Kind::Reply
+            || item.live()
+            || matches!(item.phase, Some(Phase::Commentary | Phase::Partial))
+        {
+            return false;
+        }
+        if item.phase.is_none() && active == Some(item.turn()) {
+            return false;
+        }
+        !self.items[i + 1..]
+            .iter()
+            .take_while(|m| m.turn() == item.turn())
+            .any(|m| m.kind != Kind::Notice)
+    }
+    pub fn group_start(&self, i: usize) -> usize {
+        let mut start = i;
+        while start > 0
+            && self.items[start - 1].turn() == self.items[i].turn()
+            && matches!(self.items[start - 1].kind, Kind::Work(_))
+        {
+            start -= 1;
+        }
+        start
+    }
+    pub fn expand(&mut self, i: usize) {
+        let first = self.group_start(i);
+        self.items[first].group_open = true;
+        self.items[i].expanded = true;
+        self.layout();
     }
     pub fn layout(&mut self) {
         self.layout_version += 1;
         self.rows.clear();
         self.headers.clear();
         self.prompts.clear();
-        let mut i = 0;
-        while i < self.items.len() {
-            let item = &self.items[i];
-            if !matches!(item.kind, Kind::Work(_)) {
-                if item.kind == Kind::User {
-                    self.prompts.push(i);
-                }
-                self.rows.push(Row::Message(i));
-                i += 1;
-                continue;
-            }
-            let start = i;
-            while i < self.items.len() && matches!(self.items[i].kind, Kind::Work(_)) {
-                i += 1;
-            }
-            if item.group_open {
-                self.headers.push((self.rows.len(), 0));
-            }
-            self.rows.push(Row::Group(start, i));
-            if item.group_open {
-                for j in start..i {
-                    self.headers.push((self.rows.len(), 1));
-                    self.rows.push(Row::Detail(j));
-                    if self.items[j].expanded {
-                        // A leaf participates in both ancestor clips without pinning any text.
-                        self.headers.push((self.rows.len(), 2));
-                        self.rows.push(Row::Output(j));
-                    }
-                }
-                self.headers.push((self.rows.len(), 0));
-                self.rows.push(Row::End(start));
-            }
+        self.workflow_count = 0;
+        self.open_count = 0;
+        for i in 0..self.items.len() {
+            self.append_row(i);
         }
+    }
+    fn append_row(&mut self, i: usize) {
+        let item = &self.items[i];
+        let same_turn = i > 0 && self.items[i - 1].turn() == item.turn();
+        if item.kind == Kind::Gallery {
+            if let Some(Row::Gallery(_, end)) = self.rows.last_mut()
+                && same_turn
+            {
+                *end = i + 1;
+            } else {
+                self.rows.push(Row::Gallery(i, i + 1));
+            }
+            return;
+        }
+        if !matches!(item.kind, Kind::Work(_)) {
+            if item.kind == Kind::User {
+                self.prompts.push(i);
+            }
+            self.rows.push(Row::Message(i));
+            return;
+        }
+        self.workflow_count += 1;
+        // Keep the header index so appending an expanded step only replaces the end marker.
+        let start = match self.rows.last_mut() {
+            Some(Row::Group(_, end)) if same_turn => {
+                *end = i + 1;
+                return;
+            }
+            Some(Row::End(start)) if same_turn => {
+                let start = *start;
+                self.rows.pop();
+                self.headers.pop();
+                self.rows[self.last_group_row] = Row::Group(start, i + 1);
+                start
+            }
+            _ => {
+                if item.group_open {
+                    self.headers.push((self.rows.len(), 0));
+                }
+                self.last_group_row = self.rows.len();
+                self.rows.push(Row::Group(i, i + 1));
+                if !item.group_open {
+                    return;
+                }
+                i
+            }
+        };
+        self.headers.push((self.rows.len(), 1));
+        self.rows.push(Row::Detail(i));
+        if item.expanded {
+            self.open_count += 1;
+            self.headers.push((self.rows.len(), 2));
+            self.rows.push(Row::Output(i));
+        }
+        self.headers.push((self.rows.len(), 0));
+        self.rows.push(Row::End(start));
     }
 }
 #[test]
@@ -695,10 +1305,13 @@ fn user_message_accepts_structured_image_and_audio_urls() {
 
 #[test]
 fn embedded_image_replaces_its_manifest_entry() {
-    let (text, parts) = user_content(&serde_json::json!({"content":[
+    let item = Item::parse("turn",&serde_json::json!({"type":"userMessage","id":"u","content":[
         {"type":"image","url":"data:image/png;base64,aGVsbG8="},
         {"type":"text","text":"# Files mentioned by the user:\n## pic.png: E:/Temp/pic.png\nImage attachment: true\n## My request:\n这张图"}
-    ]}));
-    assert_eq!(text, "这张图");
-    assert!(matches!(parts.as_slice(), [UserPart::ImageData(_)]));
+    ]}),false).unwrap();
+    assert_eq!(item.body, "这张图");
+    assert!(matches!(
+        item.user_parts.as_slice(),
+        [UserPart::ImageData(_)]
+    ));
 }

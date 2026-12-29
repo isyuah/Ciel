@@ -1,0 +1,511 @@
+use super::{Group, Request, Sort, catalog, export, rows, scroll, send, sync};
+use crate::{State, ui::*};
+use rune::{Align, El, Icon, ScrollSpec, Side, TextEdit, Tx, col, row};
+use rune_theme_opencode::icons as ic;
+use serde_json::json;
+use std::path::PathBuf;
+
+#[derive(Default)]
+pub(super) struct Panel {
+    anchor: String,
+    page: Page,
+    name: TextEdit,
+}
+
+#[derive(Default)]
+enum Page {
+    #[default]
+    Sort,
+    Chat(usize),
+    Group(Group),
+    Projects(usize),
+    Sections(usize),
+    Edit(Edit),
+    Confirm(Removal),
+}
+
+#[derive(Clone)]
+enum Edit {
+    Create(Option<usize>),
+    Rename(Group),
+}
+
+#[derive(Clone)]
+enum Removal {
+    Chat(usize),
+    Draft(usize),
+    Group(Group),
+}
+
+fn show(s: &mut State, page: Page) {
+    s.tip = None;
+    s.nav.menu.page = page;
+    s.menu = Some(Menu::Sidebar);
+}
+
+pub(super) fn chat(s: &mut State, id: usize) {
+    s.nav.menu.anchor = format!("chat-{id}");
+    show(s, Page::Chat(id));
+}
+
+pub fn context(s: &mut State, id: usize) {
+    s.nav.menu.anchor = "chat-title".into();
+    show(s, Page::Chat(id));
+}
+
+pub(super) fn group(s: &mut State, group: Group) {
+    s.nav.menu.anchor = format!("nav-{group:?}");
+    show(s, Page::Group(group));
+}
+
+pub(super) fn sort(s: &mut State) {
+    s.nav.menu.anchor = "nav-sort".into();
+    show(s, Page::Sort);
+}
+
+pub(super) fn new_section(s: &mut State, tx: &mut Tx) {
+    s.nav.menu.anchor = "new-section".into();
+    edit(s, Edit::Create(None), "", tx);
+}
+
+fn command(symbol: &'static Icon, title: &str, run: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    action(symbol, title, false).on_press(move |s: &mut State, tx: &mut Tx| {
+        s.menu = None;
+        run(s, tx);
+    })
+}
+
+fn user(s: &State) -> El {
+    popup("user", Side::Top, Align::Start, 285.)
+        .child(
+            label(crate::account::summary(s), 13., 520.)
+                .color(muted())
+                .wrap_anywhere()
+                .padding(9.),
+        )
+        .child(
+            action(&ic::STATUS, "账户与用量", false)
+                .key("account")
+                .on_press(State::open_account),
+        )
+        .child(
+            action(&ic::SETTINGS_GEAR, "设置", false)
+                .key("preferences")
+                .on_press(State::toggle_settings),
+        )
+        .child(
+            action(&ic::EDIT_SMALL_2, "编辑个人资料", false).on_press(|s: &mut State| {
+                s.panel.tab = crate::config::Tab::Profile;
+                s.toggle_settings();
+            }),
+        )
+}
+
+pub fn menu(s: &State, m: Menu) -> El {
+    if m == Menu::User {
+        return user(s);
+    }
+    let panel = &s.nav.menu;
+    let body = match &panel.page {
+        Page::Sort => sorting(s),
+        Page::Chat(id) => conversation(s, *id),
+        Page::Group(key) => group_menu(s, key),
+        Page::Projects(id) => projects(s, *id),
+        Page::Sections(id) => sections(s, *id),
+        Page::Edit(edit) => editor(s, edit),
+        Page::Confirm(target) => confirm(s, target),
+    };
+    let side = if panel.anchor == "chat-title" {
+        Side::Bottom
+    } else {
+        Side::Right
+    };
+    popup(&panel.anchor, side, Align::Start, 254.).child(scroll(
+        body.w_full().max_h(444.).scroll(ScrollSpec::default()),
+    ))
+}
+
+fn sorting(s: &State) -> El {
+    let mut list = col();
+    for (sort, name) in [
+        (Sort::Position, "手动排序"),
+        (Sort::Recent, "最近活动"),
+        (Sort::Name, "按名称排序"),
+    ] {
+        list = list.child(action(&ic::SELECTOR, name, s.nav.sort == sort).on_press(
+            move |s: &mut State, tx: &mut Tx| {
+                s.menu = None;
+                s.nav.sort = sort;
+                tx.scroll_to_y("history", 0.);
+            },
+        ));
+    }
+    list
+}
+
+fn directory(list: El, path: PathBuf) -> El {
+    let copy = path.to_string_lossy().into_owned();
+    list.child(command(
+        &ic::FOLDER,
+        "打开所在文件夹",
+        move |s, tx| {
+            if let Err(error) = tx.open_path(&path) {
+                s.error = Some(error.to_string());
+            }
+        },
+    ))
+    .child(command(&ic::COPY, "复制路径", move |s, tx| {
+        tx.copy(copy.clone());
+        s.toast("已复制路径");
+    }))
+}
+
+fn conversation(s: &State, id: usize) -> El {
+    let c = &s.chats[id];
+    let mut list = col().key("chat-actions");
+    if id != s.active {
+        list = list.child(command(&ic::SPEECH_BUBBLE, "打开对话", move |s, tx| {
+            s.select(id, tx)
+        }));
+    }
+    if !c.project.as_os_str().is_empty() {
+        list = directory(list, c.project.clone());
+    }
+    let Some(thread) = &c.thread else {
+        if !c.busy() && s.has_draft(c) {
+            list = list.child(remove("清除草稿", Removal::Draft(id)));
+        }
+        return list;
+    };
+    let pinned = s.prefs.pinned.contains(thread);
+    let unread = c.unread;
+    let archived = c.archived;
+    let running = c.busy() || c.waiting() || c.status == "active";
+    if running && !c.stopping {
+        list = list.child(command(&ic::STOP, "停止生成", move |s, _| {
+            sync::stop(s, id)
+        }));
+    }
+    if !archived {
+        list = list.child(command(
+            &ic::STATUS,
+            if pinned {
+                "取消置顶"
+            } else {
+                "置顶对话"
+            },
+            move |s, _| {
+                let thread = s.chats[id].thread.as_ref().unwrap();
+                if !s.prefs.pinned.remove(thread) {
+                    s.prefs.pinned.insert(thread.clone());
+                }
+                s.save_prefs();
+            },
+        ));
+    }
+    list = list
+        .child(command(&ic::PENCIL_LINE, "重命名", move |s, tx| {
+            rows::begin_rename(s, id, tx)
+        }))
+        .child(command(
+            &ic::SPEECH_BUBBLE,
+            if unread {
+                "标为已读"
+            } else {
+                "标为未读"
+            },
+            move |s, _| sync::mark(s, id, !unread),
+        ))
+        .child(command(&ic::FOLDER, "移动到项目…", move |s, _| {
+            show(s, Page::Projects(id))
+        }))
+        .child(command(
+            &ic::BULLET_LIST,
+            "移动到分组…",
+            move |s, _| show(s, Page::Sections(id)),
+        ))
+        .child(command(&ic::COPY, "复制会话 ID", move |s, tx| {
+            tx.copy(s.chats[id].thread.clone().unwrap());
+            s.toast("已复制会话 ID");
+        }))
+        .child(command(&ic::DOWNLOAD, "导出 Markdown", move |s, tx| {
+            export(s, id, tx)
+        }));
+    if !running {
+        list = list
+            .child(command(
+                &ic::ARCHIVE,
+                if archived {
+                    "取消归档"
+                } else {
+                    "归档对话"
+                },
+                move |s, _| sync::archive(s, id, !archived),
+            ))
+            .child(remove("删除对话", Removal::Chat(id)));
+    }
+    list
+}
+
+fn back(id: usize) -> El {
+    col().child(command(
+        &ic::ARROW_LEFT,
+        "返回对话操作",
+        move |s, _| show(s, Page::Chat(id)),
+    ))
+}
+
+fn projects(s: &State, id: usize) -> El {
+    let current = s.chats[id].project_id.as_deref();
+    let mut list = back(id).key("project-list");
+    if current.is_some() {
+        list = list.child(command(&ic::MINUS, "移出项目", move |s, _| {
+            sync::assign(s, id, "")
+        }));
+    }
+    for project in &s.nav.catalog.projects {
+        let key = project.id.clone();
+        let selected = current == Some(&key);
+        list = list.child(action(&ic::FOLDER, &project.name, selected).on_press(
+            move |s: &mut State| {
+                s.menu = None;
+                if !selected {
+                    sync::assign(s, id, &key);
+                }
+            },
+        ));
+    }
+    list.child(action(&ic::FOLDER_ADD_LEFT, "打开项目…", false).on_press(open_folder))
+}
+
+fn sections(s: &State, id: usize) -> El {
+    let current = s.chats[id].section["id"].as_str();
+    let mut list = back(id).key("section-list").child(command(
+        &ic::GRID_PLUS,
+        "新建分组并移入",
+        move |s, tx| edit(s, Edit::Create(Some(id)), "", tx),
+    ));
+    if let Some(section) = current {
+        list = list.child(command(&ic::MINUS, "移出分组", move |s, _| {
+            catalog::move_thread(s, id, None, None)
+        }));
+        let positions = &s.nav.catalog.positions;
+        let mut members: Vec<_> = s
+            .chats
+            .iter()
+            .filter(|c| !c.archived && !c.deleted && c.section["id"] == section)
+            .filter_map(|c| c.thread.as_ref())
+            .filter(|key| positions.contains_key(*key))
+            .collect();
+        members.sort_unstable_by_key(|key| positions[*key]);
+        if let Some(index) = members
+            .iter()
+            .position(|key| Some(*key) == s.chats[id].thread.as_ref())
+        {
+            list = reorder(list, &members, index, move |s, before| {
+                let section = s.chats[id].section["id"].as_str().map(str::to_owned);
+                catalog::move_thread(s, id, section, before);
+            });
+        }
+    }
+    for section in &s.nav.catalog.sections {
+        let key = section.id.clone();
+        let selected = current == Some(&key);
+        list = list.child(action(&ic::BULLET_LIST, &section.name, selected).on_press(
+            move |s: &mut State| {
+                s.menu = None;
+                if !selected {
+                    catalog::move_thread(s, id, Some(key.clone()), None);
+                }
+            },
+        ));
+    }
+    list
+}
+
+// Both move APIs insert before a stable ID. Moving down skips the next sibling.
+fn reorder(
+    mut list: El,
+    ids: &[&String],
+    index: usize,
+    apply: impl Fn(&mut State, Option<String>) + Clone + 'static,
+) -> El {
+    if index > 0 {
+        let before = ids[index - 1].clone();
+        let up = apply.clone();
+        list = list.child(command(&ic::ARROW_UP, "上移", move |s, _| {
+            up(s, Some(before.clone()))
+        }));
+    }
+    if index + 1 < ids.len() {
+        let before = ids.get(index + 2).map(|id| (*id).clone());
+        list = list.child(command(&ic::CHEVRON_DOWN, "下移", move |s, _| {
+            apply(s, before.clone())
+        }));
+    }
+    list
+}
+
+fn group_name<'a>(s: &'a State, key: &Group) -> Option<&'a str> {
+    match key {
+        Group::Project(id) => s.nav.catalog.project(id).map(|p| p.name.as_str()),
+        Group::Section(id) => s
+            .nav
+            .catalog
+            .section(id)
+            .map(|section| section.name.as_str()),
+    }
+}
+
+fn group_menu(s: &State, key: &Group) -> El {
+    let Some(name) = group_name(s, key) else {
+        return button("分组已移除").on_press(close);
+    };
+    let mut list = col().key("group-actions");
+    let (rename, delete) = match key {
+        Group::Project(id) => {
+            let project = s.nav.catalog.project(id).unwrap();
+            for root in &project.roots {
+                let dir = root.path.clone();
+                if project.roots.len() > 1 {
+                    list = list.child(
+                        label(dir.to_string_lossy(), 12., 500.)
+                            .color(muted())
+                            .padding(7.)
+                            .wrap_anywhere(),
+                    );
+                }
+                list = list.child(command(&ic::NEW_SESSION, "新建聊天", move |s, tx| {
+                    catalog::new_chat(s, dir.clone(), tx)
+                }));
+                list = directory(list, root.path.clone());
+            }
+            if s.nav.sort == Sort::Position {
+                let ids: Vec<_> = s.nav.catalog.projects.iter().map(|p| &p.id).collect();
+                let index = ids.iter().position(|key| *key == id).unwrap();
+                let id = id.clone();
+                list = reorder(list, &ids, index, move |s, before| {
+                    send(
+                        s,
+                        Request::MoveProject,
+                        json!({"projectId":id,"beforeProjectId":before}),
+                    );
+                });
+            }
+            ("重命名项目", "移除项目")
+        }
+        Group::Section(_) => ("重命名分组", "删除分组"),
+    };
+    let name = name.to_owned();
+    let target = key.clone();
+    list.child(command(&ic::PENCIL_LINE, rename, move |s, tx| {
+        edit(s, Edit::Rename(target.clone()), &name, tx)
+    }))
+    .child(remove(delete, Removal::Group(key.clone())))
+}
+
+fn edit(s: &mut State, target: Edit, name: &str, tx: &mut Tx) {
+    let field = &mut s.nav.menu.name;
+    *field = TextEdit::new(name);
+    field.set_selection(0, field.text.len());
+    show(s, Page::Edit(target));
+    tx.focus("group-name", false);
+}
+
+fn editor(s: &State, target: &Edit) -> El {
+    let title = match target {
+        Edit::Create(_) => "新建分组",
+        Edit::Rename(Group::Project(_)) => "重命名项目",
+        Edit::Rename(Group::Section(_)) => "重命名分组",
+    };
+    col()
+        .gap(5.)
+        .child(label(title, 14., 600.).padding(6.))
+        .child(
+            search(&s.nav.menu.name, "group-name", "输入名称")
+                .on_edit(|s: &mut State| &mut s.nav.menu.name)
+                .on_submit(|s: &mut State, _: &mut Tx| save(s)),
+        )
+        .child(
+            row()
+                .child(button("取消").on_press(close))
+                .child(button("保存").on_press(save)),
+        )
+}
+
+fn close(s: &mut State) {
+    s.menu = None;
+}
+
+fn save(s: &mut State) {
+    let name = s.nav.menu.name.text.trim();
+    if name.is_empty() {
+        s.toast("请输入名称");
+        return;
+    }
+    let Page::Edit(target) = &s.nav.menu.page else {
+        return;
+    };
+    let (request, params) = match target {
+        Edit::Create(id) => (Request::CreateSection(*id), json!({"name":name})),
+        Edit::Rename(Group::Project(id)) => {
+            (Request::UpdateProject, json!({"projectId":id,"name":name}))
+        }
+        Edit::Rename(Group::Section(id)) => {
+            (Request::UpdateSection, json!({"sectionId":id,"name":name}))
+        }
+    };
+    s.menu = None;
+    send(s, request, params);
+}
+
+fn remove(title: &str, target: Removal) -> El {
+    command(&ic::TRASH, title, move |s, _| {
+        show(s, Page::Confirm(target.clone()))
+    })
+}
+
+fn confirm(s: &State, target: &Removal) -> El {
+    let message = match target {
+        Removal::Chat(id) => format!(
+            "永久删除对话“{}”及其草稿？此操作无法撤销。",
+            s.chats[*id].title()
+        ),
+        Removal::Draft(_) => "清除这份草稿和附件？".into(),
+        Removal::Group(key) => {
+            let Some(name) = group_name(s, key) else {
+                return button("分组已移除").on_press(close);
+            };
+            match key {
+                Group::Project(_) => format!("移除项目“{name}”？保留本地文件和会话。"),
+                Group::Section(_) => format!("删除分组“{name}”？组内会话将保留。"),
+            }
+        }
+    };
+    let target = target.clone();
+    col()
+        .child(label(message, 14., 530.).wrap_anywhere().padding(10.))
+        .child(
+            row().child(button("取消").on_press(close)).child(
+                button("确认删除")
+                    .key("nav-confirm")
+                    .on_press(move |s: &mut State| {
+                        s.menu = None;
+                        match &target {
+                            Removal::Chat(id) => sync::lifecycle(s, *id, Request::Delete(*id)),
+                            Removal::Draft(id) => {
+                                if s.chats[*id].thread.is_none() && !s.chats[*id].busy() {
+                                    s.remove_drafts(*id);
+                                }
+                            }
+                            Removal::Group(Group::Project(id)) => {
+                                send(s, Request::DeleteProject, json!({"projectId":id}))
+                            }
+                            Removal::Group(Group::Section(id)) => {
+                                send(s, Request::DeleteSection, json!({"sectionId":id}))
+                            }
+                        }
+                    }),
+            ),
+        )
+}

@@ -19,6 +19,23 @@ enum Target {
     Local(PathBuf),
 }
 
+fn thread_id(address: &str) -> Option<&str> {
+    let (scheme, rest) = address.trim().split_once("://")?;
+    let path = rest.split(['?', '#']).next()?.trim_end_matches('/');
+    let id = match scheme {
+        "codex" => path
+            .strip_prefix("threads/")
+            .or_else(|| path.strip_prefix("thread/"))?,
+        "thread" | "conversation" => path,
+        _ => return None,
+    };
+    (!id.is_empty()
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')))
+    .then_some(id)
+}
+
 fn without_location(mut path: &str) -> &str {
     for _ in 0..2 {
         if let Some((prefix, line)) = path.rsplit_once(':')
@@ -100,8 +117,37 @@ impl Target {
     }
 }
 
-fn open(s: &mut State, address: &str, tx: &mut Tx) {
+pub fn open(s: &mut State, address: &str, tx: &mut Tx) {
+    if let Some(thread) = thread_id(address) {
+        if let Some(&id) = s.rpc.threads.get(thread) {
+            s.select(id, tx);
+        } else if s.rpc.ready {
+            s.open_thread(thread);
+        } else {
+            s.toast("请先连接 Codex");
+        }
+        return;
+    }
     let target = Target::resolve(address, &s.current().project).map_err(str::to_owned);
+    if let Ok(Target::Local(path)) = &target
+        && path.is_file()
+        && matches!(s.prefs.editor.as_str(), "code" | "cursor" | "zed")
+        && !matches!(
+            Attachment::from(path.clone()),
+            Attachment::Image(_) | Attachment::Audio(_)
+        )
+    {
+        let raw = address.split(['?', '#']).next().unwrap();
+        let location = &raw[without_location(raw).len()..];
+        let mut cmd = std::process::Command::new(&s.prefs.editor);
+        if !location.is_empty() && s.prefs.editor != "zed" {
+            cmd.arg("-g");
+        }
+        if let Err(error) = cmd.arg(format!("{}{location}", path.display())).spawn() {
+            s.error = Some(format!("无法启动编辑器，{error}"));
+        }
+        return;
+    }
     if let Err(error) = target.and_then(|t| t.open(s, tx)) {
         s.error = Some(error);
     }
@@ -112,9 +158,24 @@ pub struct LinkMenu {
     address: String,
     path: Option<PathBuf>,
     selection: Option<String>,
+    image: Option<rune::Image>,
 }
 impl LinkMenu {
-    fn show(s: &mut State, address: &str, press: PointerPress, tx: &mut Tx) {
+    pub fn image(
+        s: &mut State,
+        address: String,
+        image: rune::Image,
+        press: PointerPress,
+        tx: &mut Tx,
+    ) {
+        Self::show(s, &address, press, tx);
+        let menu = s.link_menu.as_mut().unwrap();
+        if !Path::new(&address).is_absolute() {
+            menu.path = None;
+        }
+        menu.image = Some(image);
+    }
+    pub fn show(s: &mut State, address: &str, press: PointerPress, tx: &mut Tx) {
         let path = match Target::resolve(address, &s.current().project) {
             Ok(Target::Local(path)) => Some(path),
             _ => None,
@@ -124,6 +185,10 @@ impl LinkMenu {
         s.link_menu = Some(Self {
             point: [press.x, press.y],
             address: address.into(),
+            image: path
+                .as_ref()
+                .filter(|p| matches!(Attachment::from((*p).clone()), Attachment::Image(_)))
+                .map(|p| s.cache.as_ref().unwrap().file_scaled(p, 4096., 1.)),
             path,
             selection: tx
                 .text_selection()
@@ -138,6 +203,8 @@ impl LinkMenu {
                 ("预览图片", "复制路径")
             }
             Some(_) => ("打开文件", "复制路径"),
+            None if self.image.is_some() => ("预览图片", "复制名称或链接"),
+            None if thread_id(&self.address).is_some() => ("跳转到会话", "复制会话链接"),
             None => ("打开链接", "复制链接"),
         };
         let mut panel = ui::floating_panel()
@@ -146,13 +213,17 @@ impl LinkMenu {
             .padding(6.)
             .gap(2.)
             .hit()
-            .anchored_rect([x, y, 0., 0.], Side::Bottom, Align::Start, 3.)
+            .anchored_rect_fit([x, y, 0., 0.], Side::Bottom, Align::Start, 3.)
             .child(
                 ui::action(&ic::OPEN_FILE, label, false)
                     .key("open-link")
                     .on_press(|s: &mut State, tx: &mut Tx| {
                         let menu = s.link_menu.take().unwrap();
-                        open(s, &menu.address, tx);
+                        if let Some(image) = menu.image {
+                            s.viewer = Some(Viewer::image(menu.address, image));
+                        } else {
+                            open(s, &menu.address, tx);
+                        }
                     }),
             )
             .child(
@@ -166,6 +237,43 @@ impl LinkMenu {
                         );
                     }),
             );
+        if let Some(image) = &self.image {
+            let pending = image.size().is_none();
+            panel = panel
+                .child(ui::button("复制图片").disabled(pending).on_press(
+                    |s: &mut State, tx: &mut Tx| {
+                        tx.copy_image(&s.link_menu.take().unwrap().image.unwrap());
+                    },
+                ))
+                .child(ui::button("另存为…").disabled(pending).on_press(
+                    |s: &mut State, tx: &mut Tx| {
+                        let menu = s.link_menu.take().unwrap();
+                        let name = Path::new(&menu.address)
+                            .file_stem()
+                            .unwrap_or_default()
+                            .to_string_lossy();
+                        crate::media::save_png(s, &name, menu.image.unwrap().pixels(), tx);
+                    },
+                ));
+            if self.path.is_some() {
+                panel = panel.child(ui::button("系统默认应用打开").on_press(
+                    |s: &mut State, tx: &mut Tx| {
+                        if let Err(e) = tx.open_path(s.link_menu.take().unwrap().path.unwrap()) {
+                            s.error = Some(e.to_string());
+                        }
+                    },
+                ));
+            }
+        }
+        if let Some(id) = thread_id(&self.address) {
+            let id = id.to_owned();
+            panel = panel.child(ui::action(&ic::COPY, "复制会话 ID", false).on_press(
+                move |s: &mut State, tx: &mut Tx| {
+                    s.link_menu = None;
+                    tx.copy(id.clone());
+                },
+            ));
+        }
         if self.path.is_some() {
             panel = panel.child(ui::action(&ic::FOLDER, "在文件夹中显示", false).on_press(
                 |s: &mut State, tx: &mut Tx| {
@@ -256,6 +364,13 @@ pub fn wire(markdown: Markdown, s: &State, index: usize) -> Markdown {
         .link_mark_key(())
         .link_menu(false)
         .on_link_tx(open)
+        .on_link_hover(|s: &mut State, address, rect, _| {
+            if let (Some(thread), Some([x, y, _, height])) = (address.and_then(thread_id), rect) {
+                crate::tooltip::thread_hover(s, thread, [x, y + height]);
+            } else {
+                crate::tooltip::leave_thread(s);
+            }
+        })
         .on_link_secondary(LinkMenu::show)
         .image_fallback(move |src, alt| {
             let title = if alt.is_empty() { src } else { alt };

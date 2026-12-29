@@ -74,7 +74,7 @@ fn select(s: &mut State, levels: &[String], value: f32, done: bool, reduce: bool
     }
     s.model_options().effort = Some(levels[to].clone());
 }
-fn palette(level: &str) -> (f32, Color) {
+pub(super) fn palette(level: &str) -> (f32, Color) {
     match level {
         "none" | "minimal" | "low" => (0., Color::srgba(0xcbd5e1ff)),
         "medium" => (1., Color::srgba(0x7dd3fcff)),
