@@ -376,7 +376,7 @@ fn missing_audio_keeps_a_copyable_path() {
 }
 
 #[test]
-fn local_clip_probes_and_accepts_a_seek_before_playback() {
+fn local_clip_probes_seeks_and_pauses_when_another_card_plays() {
     let dir = std::env::temp_dir();
     let path = dir.join(format!("ciel-audio-{}.wav", std::process::id()));
     let mut wav = b"RIFF".to_vec();
@@ -404,5 +404,17 @@ fn local_clip_probes_and_accepts_a_seek_before_playback() {
     assert_eq!(info.duration.map(clock).as_deref(), Some("00:01"));
     audio.seek(id, 0.5);
     assert_eq!(audio.tracks.get_mut()[id].position, 0.5);
+    let mut rt = crate::app().headless_runtime((1080., 850.), rune::Env::new(true, 1.));
+    rt.frame(0.);
+    audio.toggle(id, &wake);
+    let first = audio.player(id).unwrap().clone();
+    assert!(first.is_playing(), "{:?}", first.state());
+    assert!((first.time() - 0.5).abs() < 0.01);
+    let other = rune_url::Url::from_file_path(&path).unwrap();
+    audio.toggle(other.as_str(), &wake);
+    assert!(!first.is_playing());
+    assert!(audio.player(other.as_str()).unwrap().is_playing());
+    audio.toggle(other.as_str(), &wake);
+    assert!(!audio.player(other.as_str()).unwrap().is_playing());
     std::fs::remove_file(path).unwrap();
 }

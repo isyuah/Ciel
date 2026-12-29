@@ -146,7 +146,23 @@ fn tile(
     tile
 }
 
-pub fn gallery(s: &State, parts: &[UserPart], key: &str, inline: Option<usize>) -> El {
+pub fn strip(content: El, right: bool) -> El {
+    // A flexible spacer consumes only positive free space. End justification puts
+    // the first card before scroll offset zero when the strip overflows.
+    row()
+        .w_full()
+        .scroll_x()
+        .scroll_x_wheel(true)
+        .children(right.then(|| el().grow(1.)))
+        .child(content)
+}
+
+pub enum Gallery {
+    User,
+    Tool,
+    Inline(usize),
+}
+pub fn gallery(s: &State, parts: &[UserPart], key: &str, placement: Gallery) -> El {
     let parts = parts
         .iter()
         .filter(|part| {
@@ -163,14 +179,13 @@ pub fn gallery(s: &State, parts: &[UserPart], key: &str, inline: Option<usize>) 
     let parts = std::rc::Rc::new(parts);
     let multiple = parts.len() > 1;
     let size = if multiple { (176., 132.) } else { (550., 300.) };
-    let mut strip = row()
-        .key(format!("media-{key}"))
-        .w_full()
-        .gap(8.)
-        .scroll_x()
-        .scroll_x_wheel(true);
+    let inline = match placement {
+        Gallery::Inline(i) => Some(i),
+        _ => None,
+    };
+    let mut cards = row().gap(8.);
     for index in 0..parts.len() {
-        strip = strip.child(tile(
+        cards = cards.child(tile(
             parts.clone(),
             index,
             format!("media-{key}-{index}"),
@@ -179,5 +194,5 @@ pub fn gallery(s: &State, parts: &[UserPart], key: &str, inline: Option<usize>) 
             inline,
         ));
     }
-    strip
+    strip(cards, matches!(placement, Gallery::User)).key(format!("media-{key}"))
 }

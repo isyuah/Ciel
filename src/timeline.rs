@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use crate::{
     State,
     items::{Activity, Detail, Item, Kind, Row, UserPart},
+    media::Gallery,
     ui,
 };
 
@@ -286,10 +287,7 @@ pub fn link(tile: El, target: &str) -> El {
 
 pub fn parts(s: &State, parts: &[UserPart], key: &str, right: bool) -> El {
     let mut body = col().w_full().gap(6.);
-    let mut list = row().w_full().gap(6.).scroll_x().scroll_x_wheel(true);
-    if right {
-        list = list.justify_end();
-    }
+    let mut list = row().gap(6.);
     let mut images = vec![];
     for (index, part) in parts.iter().enumerate() {
         let (symbol, kind, address) = match part {
@@ -315,15 +313,11 @@ pub fn parts(s: &State, parts: &[UserPart], key: &str, right: bool) -> El {
         list = list.child(link(tile, address));
     }
     if !images.is_empty() {
-        let gallery = crate::media::gallery(s, &images, key, None);
-        body = body.child(if right {
-            gallery.justify_end()
-        } else {
-            gallery
-        });
+        let placement = if right { Gallery::User } else { Gallery::Tool };
+        body = body.child(crate::media::gallery(s, &images, key, placement));
     }
     if images.len() < parts.len() {
-        body = body.child(list);
+        body = body.child(crate::media::strip(list, right).key(format!("parts-{key}")));
     }
     body
 }
@@ -377,7 +371,7 @@ fn galleries(s: &State, i: usize, markdown: Markdown, body: &str) -> Markdown {
             s.active,
             s.current().history.items[i].key
         );
-        cards.push(crate::media::gallery(s, group, &key, Some(i)).py(5.));
+        cards.push(crate::media::gallery(s, group, &key, Gallery::Inline(i)).py(5.));
         cards.extend((1..group.len()).map(|_| el().h(0.)));
     }
     let index = std::cell::Cell::new(0usize);
@@ -636,7 +630,12 @@ fn gallery(s: &State, start: usize, end: usize) -> El {
         );
     }
     if (open || items.len() == 1) && !parts.is_empty() {
-        panel = panel.child(crate::media::gallery(s, &parts, &items[0].key, None));
+        panel = panel.child(crate::media::gallery(
+            s,
+            &parts,
+            &items[0].key,
+            Gallery::Tool,
+        ));
     }
     for (offset, item) in items.iter().enumerate() {
         if item.live()
@@ -1422,4 +1421,35 @@ fn visually_long_prompt_folds_without_truncating_history() {
     assert_eq!(rt.state.current().history.items[0].body, text);
     rt.click("prompt-fold-0");
     assert!(!rt.state.current().history.items[0].expanded);
+}
+
+#[test]
+fn short_attachment_rows_align_right_and_overflow_keeps_first_card_reachable() {
+    let mut rt = rune::Runtime::new(
+        State::new(),
+        |s, _| {
+            let files = [
+                UserPart::Audio("one.wav".into()),
+                UserPart::Audio("two.wav".into()),
+            ];
+            col()
+                .w_full()
+                .child(parts(s, &files[..1], "one", true))
+                .child(parts(s, &files, "both", true))
+        },
+        (550., 240.),
+        rune::Env::new(true, 1.),
+    );
+    rt.frame(0.);
+    let (short, _) = rt.find("audio-one-0").unwrap();
+    let (first, _) = rt.find("audio-both-0").unwrap();
+    assert!((short + 174. - 550.).abs() < 1., "{short}");
+    assert!((first - 174.).abs() < 1., "{first}");
+    let (max, _) = rt.scroll_max_f64("parts-both").unwrap();
+    assert!((max - 152.).abs() < 1., "{max}");
+    rt.update(|_, tx| tx.scroll_to_x_f64("parts-both", max));
+    rt.frame(0.);
+    assert_eq!(rt.scroll_offset_f64("parts-both").unwrap().0, max);
+    let (last, _) = rt.find("audio-both-1").unwrap();
+    assert!((last + 174. - 550.).abs() < 1., "{last}");
 }
