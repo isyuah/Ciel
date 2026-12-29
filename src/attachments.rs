@@ -1,4 +1,4 @@
-use crate::{State, items::UserPart, ui::*, wallpaper::PICTURES};
+use crate::{State, items::UserPart, media::ImageLoad, ui::*, wallpaper::PICTURES};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rune::{
     ClipboardContent, Color, El, FileDialogOptions, Image, ImageCache, SurfaceFit, Tx, col, el,
@@ -169,13 +169,13 @@ impl State {
 
 enum Pictures {
     Gallery(Rc<Vec<UserPart>>),
-    Rendered(Image),
+    Rendered(ImageLoad),
 }
 
 // Retain the previous image only while the next zoom level is decoding.
 struct Raster {
     target: [u32; 2],
-    requested: Image,
+    requested: ImageLoad,
     previous: Option<Image>,
 }
 
@@ -190,7 +190,7 @@ pub struct Viewer {
 
 impl Viewer {
     pub fn image(name: String, image: Image) -> Self {
-        Self::open(name, Pictures::Rendered(image), 0)
+        Self::open(name, Pictures::Rendered(ImageLoad::new(image)), 0)
     }
     pub fn new(file: &Attachment, draft_index: Option<usize>) -> Self {
         let part = file.image_part();
@@ -225,9 +225,19 @@ impl Viewer {
             *self = Self::from_parts(parts.clone(), index);
         }
     }
+    pub fn poll(&mut self) -> bool {
+        match &mut self.pictures {
+            Pictures::Rendered(load) => load.poll(),
+            Pictures::Gallery(_) => self
+                .raster
+                .get_mut()
+                .as_mut()
+                .is_some_and(|r| r.requested.poll()),
+        }
+    }
     fn display(&self, cache: &ImageCache, viewport: [f32; 2], scale: f32) -> Image {
         let parts = match &self.pictures {
-            Pictures::Rendered(image) => return image.clone(),
+            Pictures::Rendered(load) => return load.handle.clone(),
             Pictures::Gallery(parts) => parts,
         };
         let mut raster = self.raster.borrow_mut();
@@ -236,6 +246,7 @@ impl Viewer {
             && let Some(current) = raster.as_ref()
             && let Some(original) = current
                 .requested
+                .handle
                 .intrinsic_size()
                 .or_else(|| current.previous.as_ref()?.intrinsic_size())
         {
@@ -261,32 +272,32 @@ impl Viewer {
                 _ => unreachable!("viewer requires an image"),
             };
             let previous = raster.take().and_then(|r| {
-                if r.requested.is_ready() {
-                    Some(r.requested)
+                if r.requested.handle.is_ready() {
+                    Some(r.requested.handle)
                 } else {
                     r.previous
                 }
             });
             *raster = Some(Raster {
                 target,
-                requested,
+                requested: ImageLoad::new(requested),
                 previous,
             });
         }
         let current = raster.as_mut().unwrap();
-        if current.requested.is_ready() || current.requested.error().is_some() {
+        if crate::media::image_settled(&current.requested.handle) {
             current.previous = None;
         }
         current
             .previous
             .as_ref()
-            .unwrap_or(&current.requested)
+            .unwrap_or(&current.requested.handle)
             .clone()
     }
     fn export(&self, cache: &ImageCache) -> Image {
         match &self.pictures {
             Pictures::Gallery(parts) => crate::media::export(&parts[self.index], cache),
-            Pictures::Rendered(image) => image.clone(),
+            Pictures::Rendered(load) => load.handle.clone(),
         }
     }
 }
@@ -478,6 +489,45 @@ pub fn strip(s: &State, scale: f32) -> El {
 }
 
 #[test]
+fn viewer_repaints_once_when_a_local_image_finishes_decoding() {
+    for (path, valid) in [("assets/ciel.png", true), ("Cargo.toml", false)] {
+        let (mut state, image, release) = crate::media::deferred_image(path);
+        state.viewer = Some(Viewer::image(path.into(), image.clone()));
+        let mut rt = rune::Runtime::new(
+            state,
+            |s, _| {
+                col().w_full().h_full().child(viewer(
+                    s.viewer.as_ref().unwrap(),
+                    s.cache.as_ref().unwrap(),
+                    (1040., 800.),
+                    1.,
+                ))
+            },
+            (1040., 800.),
+            rune::Env::new(true, 1.),
+        );
+        rt.frame(0.);
+        let has_text = |rt: &rune::Runtime<State>, text: &str| {
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some(text))
+        };
+        assert!(has_text(&rt, "正在加载图片…"));
+        let mut tx = Tx::default();
+        assert!(!rt.state.poll(1., &mut tx));
+        assert!(!tx.request_poll && tx.wakes.is_empty());
+
+        release();
+        assert_eq!(image.wait().is_ok(), valid);
+        assert!(rt.update_if(|s, tx| s.poll(2., tx)));
+        rt.frame(1. / 60.);
+        assert_eq!(rt.find("image-canvas").is_some(), valid);
+        assert_eq!(has_text(&rt, "图片无法读取"), !valid);
+        assert!(!rt.state.poll(3., &mut Tx::default()));
+    }
+}
+
+#[test]
 fn gallery_displays_a_window_sized_preview_but_exports_the_selected_original() {
     let cache = ImageCache::new(Arc::new(|| {})).with_default_limits(
         rune::ImageLimits::new()
@@ -490,14 +540,20 @@ fn gallery_displays_a_window_sized_preview_but_exports_the_selected_original() {
     ]);
     let mut viewer = Viewer::from_parts(parts, 0);
     let preview = viewer.display(&cache, [320., 200.], 1.);
+    let loading = preview.intrinsic_size().is_none();
     let [w, _] = preview.wait().unwrap();
+    assert!(viewer.poll() || !loading);
+    assert!(!viewer.poll());
     let original = viewer.export(&cache);
     assert!(original.wait().unwrap()[0] > w);
     assert_eq!(preview.intrinsic_size(), original.intrinsic_size());
     assert!(original.pixels().to_png().is_ok());
     viewer.step(true);
     let icon = viewer.display(&cache, [320., 200.], 1.);
+    let loading = icon.intrinsic_size().is_none();
     icon.wait().unwrap();
+    assert!(viewer.poll() || !loading);
+    assert!(!viewer.poll());
     assert_ne!(icon.intrinsic_size(), preview.intrinsic_size());
     viewer.step(false);
     assert_eq!(viewer.export(&cache).wait(), original.wait());

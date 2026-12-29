@@ -1,6 +1,7 @@
 use crate::{
     State,
     attachments::{Attachment, Viewer},
+    media::{ImageLoad, image_settled},
     ui,
 };
 use rune::{Align, Cursor, El, PointerPress, Side, Tx, el};
@@ -159,7 +160,7 @@ pub struct LinkMenu {
     path: Option<PathBuf>,
     selection: Option<String>,
     audio: bool,
-    image: Option<rune::Image>,
+    image: Option<ImageLoad>,
 }
 fn quote(s: &mut State, tx: &mut Tx) {
     let selection = s.link_menu.take().unwrap().selection.unwrap();
@@ -168,6 +169,9 @@ fn quote(s: &mut State, tx: &mut Tx) {
     crate::composer::focus_prompt(s, tx);
 }
 impl LinkMenu {
+    pub fn poll(&mut self) -> bool {
+        self.image.as_mut().is_some_and(ImageLoad::poll)
+    }
     pub fn file(s: &mut State, path: PathBuf, press: PointerPress) {
         s.tip = None;
         s.menu = None;
@@ -249,7 +253,7 @@ impl LinkMenu {
             point: [press.x, press.y],
             address,
             audio: false,
-            image,
+            image: image.map(ImageLoad::new),
             path,
             selection: tx
                 .text_selection()
@@ -295,8 +299,8 @@ impl LinkMenu {
                         .key("open-link")
                         .on_press(|s: &mut State, tx: &mut Tx| {
                             let menu = s.link_menu.take().unwrap();
-                            if let Some(image) = menu.image {
-                                s.viewer = Some(Viewer::image(menu.address, image));
+                            if let Some(load) = menu.image {
+                                s.viewer = Some(Viewer::image(menu.address, load.handle));
                             } else {
                                 open(s, &menu.address, tx);
                             }
@@ -314,12 +318,13 @@ impl LinkMenu {
                         }),
                 );
         }
-        if let Some(image) = &self.image {
-            let pending = image.size().is_none();
+        if let Some(load) = &self.image {
+            let pending = load.handle.size().is_none();
             panel = panel
                 .child(ui::button("复制图片").disabled(pending).on_press(
                     |s: &mut State, tx: &mut Tx| {
-                        tx.copy_image(&s.link_menu.take().unwrap().image.unwrap());
+                        let menu = s.link_menu.take().unwrap();
+                        tx.copy_image(&menu.image.unwrap().handle);
                     },
                 ))
                 .child(ui::button("另存为…").disabled(pending).on_press(
@@ -329,7 +334,7 @@ impl LinkMenu {
                             .file_stem()
                             .unwrap_or_default()
                             .to_string_lossy();
-                        crate::media::save_png(s, &name, menu.image.unwrap().pixels(), tx);
+                        crate::media::save_png(s, &name, menu.image.unwrap().handle.pixels(), tx);
                     },
                 ));
             if self.path.is_some() {
@@ -461,7 +466,7 @@ impl InlineImages {
             return None;
         }
         let image = load();
-        if !image.is_ready() && image.error().is_none() {
+        if !image_settled(&image) {
             pending.insert(request, image.clone());
         }
         Some(image)
@@ -477,7 +482,7 @@ impl InlineImages {
             if h.generation != row.generation {
                 return false;
             }
-            if row.chat == active && !image.is_ready() && image.error().is_none() {
+            if row.chat == active && !image_settled(image) {
                 return true;
             }
             h.items[row.index].revision += 1;
@@ -597,6 +602,41 @@ pub fn wire(markdown: Markdown, s: &State, index: usize) -> Markdown {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_menu_enables_export_once_after_decode() {
+        let (mut state, image, release) = crate::media::deferred_image("assets/ciel.png");
+        LinkMenu::image(
+            &mut state,
+            "ciel.png".into(),
+            image.clone(),
+            PointerPress { x: 120., y: 100. },
+            &mut Tx::default(),
+        );
+        let mut rt = rune::Runtime::new(
+            state,
+            |s, _| {
+                el().w_full()
+                    .h_full()
+                    .child(s.link_menu.as_ref().unwrap().view(s))
+            },
+            (600., 400.),
+            rune::Env::new(true, 1.),
+        );
+        rt.frame(0.);
+        let buttons_disabled = |rt: &rune::Runtime<State>| {
+            ["复制图片", "另存为…"].map(|label| rt.find_by_role("button", label).unwrap().disabled)
+        };
+        assert_eq!(buttons_disabled(&rt), [true; 2]);
+        assert!(!rt.state.poll(1., &mut Tx::default()));
+
+        release();
+        image.wait().unwrap();
+        assert!(rt.update_if(|s, tx| s.poll(2., tx)));
+        rt.frame(1. / 60.);
+        assert_eq!(buttons_disabled(&rt), [false; 2]);
+        assert!(!rt.state.poll(3., &mut Tx::default()));
+    }
 
     #[test]
     fn plain_selection_adds_a_quote_without_changing_the_editor() {

@@ -286,6 +286,8 @@ impl State {
         let config_file = config::poll_file(self, tx);
         let audio = self.audio.poll(tx);
         let images = self.inline_images.poll(&mut self.chats, self.active);
+        let viewer = self.viewer.as_mut().is_some_and(attachments::Viewer::poll);
+        let link_menu = self.link_menu.as_mut().is_some_and(links::LinkMenu::poll);
         let updates = self.poll_server(tx);
         let timelines = timeline::poll(self, tx);
         let search = search::poll(self, tx);
@@ -313,6 +315,8 @@ impl State {
             || previews
             || fonts
             || images
+            || viewer
+            || link_menu
             || audio
             || config_file
     }

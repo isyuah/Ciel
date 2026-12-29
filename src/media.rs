@@ -3,6 +3,49 @@ use rune::{Cursor, El, Image, ImageCache, SurfaceFit, col, el, icon, row};
 use rune_theme_opencode::icons as ic;
 use std::path::Path;
 
+// A placeholder, a previous zoom level or a disabled menu has no pixel subscription
+// to the new image. Invalidate that view once when the cache wakes us.
+pub struct ImageLoad {
+    pub handle: Image,
+    pending: bool,
+}
+
+pub fn image_settled(image: &Image) -> bool {
+    image.is_ready() || image.error().is_some()
+}
+
+impl ImageLoad {
+    pub fn new(handle: Image) -> Self {
+        Self {
+            pending: !image_settled(&handle),
+            handle,
+        }
+    }
+
+    pub fn poll(&mut self) -> bool {
+        if self.pending && image_settled(&self.handle) {
+            self.pending = false;
+            return true;
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+pub fn deferred_image(path: &'static str) -> (State, Image, impl FnOnce()) {
+    // Hold the worker until the first frame has actually shown the loading state.
+    let cache = ImageCache::new(std::sync::Arc::new(|| {}));
+    let (release, start) = std::sync::mpsc::channel();
+    let image = cache.fetch_keyed([1; 32], move |_| {
+        start.recv().unwrap();
+        Ok(std::fs::read(path).unwrap().into())
+    });
+    let mut s = State::new();
+    s.cache = Some(std::rc::Rc::new(cache));
+    s.poll(0., &mut rune::Tx::default());
+    (s, image, move || release.send(()).unwrap())
+}
+
 pub fn save_png(s: &mut State, name: &str, pixels: &rune::Pixels, tx: &mut rune::Tx) {
     let Ok(data) = pixels.to_png() else {
         s.toast("图片编码失败");
