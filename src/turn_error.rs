@@ -1,0 +1,181 @@
+use crate::{State, ui::*};
+use rune::{Color, El, ScrollSpec, Tx, col, icon, row};
+use rune_theme_opencode::icons as ic;
+use serde_json::Value;
+
+pub struct Problem {
+    pub code: Option<u16>,
+    pub retrying: bool,
+    detail: String,
+    expanded: bool,
+}
+impl Problem {
+    pub fn new(error: &Value, retrying: bool) -> Self {
+        let message = error["message"].as_str().unwrap_or("请求未完成");
+        let mut detail = message.to_owned();
+        if let Some(extra) = error["additionalDetails"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+        {
+            detail.push('\n');
+            detail.push_str(extra);
+        }
+        let info = &error["codexErrorInfo"];
+        let code = info
+            .as_object()
+            .and_then(|variants| variants.values().find_map(|v| v["httpStatusCode"].as_u64()))
+            .or_else(|| error["data"]["httpStatusCode"].as_u64())
+            .and_then(|n| u16::try_from(n).ok())
+            .or_else(|| match info.as_str() {
+                Some("rateLimitExceeded") => Some(429),
+                _ => detail
+                    .split(|c: char| !c.is_ascii_digit())
+                    .find_map(|token| match token {
+                        "429" | "502" | "503" | "504" => token.parse().ok(),
+                        _ => None,
+                    }),
+            });
+        Self {
+            code,
+            retrying,
+            detail,
+            expanded: false,
+        }
+    }
+    pub fn finish(error: &Value, previous: Option<Self>) -> Self {
+        let mut problem = Self::new(error, false);
+        if let Some(prior) = previous {
+            problem.code = problem.code.or(prior.code);
+            problem.expanded = prior.expanded;
+            if error["message"].is_null() {
+                problem.detail = prior.detail;
+            }
+        }
+        problem
+    }
+    fn title(&self) -> String {
+        let title = match self.code {
+            Some(429) => "请求频率受限",
+            Some(502) => "网关响应异常",
+            Some(503) => "服务暂不可用",
+            Some(504) => "网关超时",
+            _ => "请求异常",
+        };
+        let code = self
+            .code
+            .map(|code| format!("{code}  "))
+            .unwrap_or_default();
+        let state = if self.retrying {
+            " · 正在重试"
+        } else {
+            ""
+        };
+        format!("{code}{title}{state}")
+    }
+    pub fn view(&self, s: &State) -> El {
+        let tint = if self.retrying {
+            Color::srgba(0xffd795ff)
+        } else {
+            Color::srgba(0xffacafff)
+        };
+        let symbol = if self.retrying {
+            &ic::REFRESH
+        } else {
+            &ic::WARNING
+        };
+        let c = s.current();
+        let mut header = row()
+            .w_full()
+            .gap(8.)
+            .center_y()
+            .child(icon(symbol, 16.).color(tint))
+            .child(
+                label(self.title(), 13., 560.)
+                    .color(tint)
+                    .shrink()
+                    .truncate()
+                    .grow(1.),
+            )
+            .child(
+                button(if self.expanded { "收起" } else { "详情" })
+                    .key("issue-detail")
+                    .on_press(|s: &mut State| {
+                        let p = s.chats[s.active].issue.as_mut().unwrap();
+                        p.expanded = !p.expanded;
+                    }),
+            );
+        if !self.retrying && !c.busy() && !c.loading && c.retry.is_some() {
+            header = header.child(
+                button("重新发送")
+                    .key("retry")
+                    .fill(tint.alpha(0.12))
+                    .on_press(State::retry),
+            );
+        }
+        if !self.retrying {
+            header = header.child(
+                icon_button(&ic::CLOSE_SMALL, "关闭错误详情")
+                    .size(24., 24.)
+                    .on_press(|s: &mut State| {
+                        let chat = &mut s.chats[s.active];
+                        chat.issue = None;
+                        chat.retry = None;
+                        chat.failed = false;
+                    }),
+            );
+        }
+        let mut panel = col()
+            .key("turn-issue")
+            .w_full()
+            .gap(5.)
+            .px(10.)
+            .py(5.)
+            .radius(12.)
+            .fill(tint.alpha(0.08))
+            .child(header);
+        if self.expanded {
+            panel = panel.child(
+                col()
+                    .w_full()
+                    .max_h(98.)
+                    .pb(6.)
+                    .scroll(ScrollSpec::default())
+                    .child(
+                        label(&self.detail, 13., 450.)
+                            .color(muted())
+                            .wrap_anywhere()
+                            .selectable(true),
+                    ),
+            );
+        }
+        appear(panel)
+    }
+}
+impl State {
+    pub fn retry(&mut self, tx: &mut Tx) {
+        let id = self.active;
+        let c = &mut self.chats[id];
+        if let Some(message) = c.retry.take() {
+            c.queue.push_front(message);
+            c.paused = false;
+            self.advance(id);
+            tx.scroll_to_bottom_instant("timeline");
+        }
+    }
+}
+
+pub fn demo(s: &mut State) {
+    crate::timeline::demo(s);
+    let c = &mut s.chats[0];
+    c.failed = true;
+    c.paused = true;
+    let problem = serde_json::json!({"message":"HTTP 503 Service Unavailable","additionalDetails":"The upstream service is temporarily unavailable. Please try again later."});
+    c.issue = Some(Problem::new(&problem, false));
+    let mut draft = crate::chat::Draft::default();
+    draft.text.insert("继续检查渲染耗时");
+    c.retry = Some(crate::chat::Outgoing {
+        draft,
+        options: Default::default(),
+        steer: false,
+    });
+}

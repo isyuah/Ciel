@@ -18,6 +18,7 @@ mod settings;
 mod sidebar;
 mod timeline;
 mod tooltip;
+mod turn_error;
 mod ui;
 mod wallpaper;
 
@@ -203,6 +204,7 @@ fn app() -> App<State> {
             ("sticky", timeline::sticky_demo),
             ("navigation", timeline::navigation_demo),
             ("models", picker::demo),
+            ("error", turn_error::demo),
             ("attachments", |s| {
                 timeline::demo(s);
                 s.chats[s.active].draft.files = vec![

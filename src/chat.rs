@@ -128,6 +128,8 @@ pub struct Chat {
     pub completed_turn: Option<String>,
     pub stopping: bool,
     pub failed: bool,
+    pub issue: Option<crate::turn_error::Problem>,
+    pub retry: Option<Outgoing>,
     pub queue: VecDeque<Outgoing>,
     pub sending: Option<Outgoing>,
     pub paused: bool,
@@ -288,6 +290,10 @@ impl State {
         }
         let mut msg = c.queue.pop_front().unwrap();
         msg.steer &= c.turn.is_some();
+        if !msg.steer {
+            c.issue = None;
+            c.retry = None;
+        }
         c.sending = Some(msg);
         c.failed = false;
         if !c.resumed && c.thread.is_some() {

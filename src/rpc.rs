@@ -1,3 +1,4 @@
+use crate::turn_error::Problem;
 use crate::{State, chat::Chat, codex::Server, items::Item};
 use rune::Tx;
 use serde_json::{Value, json};
@@ -78,7 +79,10 @@ impl State {
     }
     pub fn request(&mut self, req: Request, params: Value) {
         if !self.rpc.ready {
-            self.failed_request(req, "Codex 尚未连接，请从文件菜单重新连接。".into());
+            self.failed_request(
+                req,
+                &json!({"message":"Codex 尚未连接，请从文件菜单重新连接。"}),
+            );
             return;
         }
         self.rpc.serial += 1;
@@ -119,6 +123,10 @@ impl State {
         for id in 0..self.chats.len() {
             if self.chats[id].busy() {
                 self.chats[id].restore();
+                self.chats[id].issue = Some(Problem::new(
+                    &json!({"message":format!("Codex 连接中断，{error}")}),
+                    false,
+                ));
                 self.save_draft(id);
             }
             let c = &mut self.chats[id];
@@ -129,7 +137,7 @@ impl State {
         }
         self.error = Some(format!("Codex 连接中断，{error}"));
     }
-    fn failed_request(&mut self, req: Request, error: String) {
+    fn failed_request(&mut self, req: Request, error: &Value) {
         match req {
             Request::Project(id)
             | Request::Start(id)
@@ -137,8 +145,11 @@ impl State {
             | Request::Mode(id, _)
             | Request::Send(id)
             | Request::Steer(id) => {
-                self.chats[id].restore();
+                let c = &mut self.chats[id];
+                c.restore();
+                c.issue = Some(Problem::new(error, false));
                 self.save_draft(id);
+                return;
             }
             Request::Turns(id) => {
                 let c = &mut self.chats[id];
@@ -164,7 +175,8 @@ impl State {
             Request::Files(version) if version != self.suggest.version => return,
             _ => (),
         }
-        self.error = Some(format!("{} • {error}", req.method()));
+        let message = error["message"].as_str().unwrap_or("请求失败");
+        self.error = Some(format!("{} • {message}", req.method()));
     }
     pub fn poll_server(&mut self, tx: &mut Tx) -> bool {
         for n in 0..128 {
@@ -244,8 +256,8 @@ impl State {
             .as_u64()
             .and_then(|i| self.rpc.pending.remove(&i))
         {
-            if let Some(error) = event["error"]["message"].as_str() {
-                self.failed_request(request, error.to_owned());
+            if let Some(error) = event.get("error").filter(|v| v.is_object()) {
+                self.failed_request(request, error);
             } else {
                 self.response(request, &event["result"])?;
             }
@@ -367,6 +379,8 @@ impl State {
                 c.loading = false;
                 c.read = false;
                 c.completed_turn = None;
+                c.issue = None;
+                c.retry = None;
                 if id == self.active {
                     self.rail = Default::default();
                     self.tip = None;
@@ -381,10 +395,13 @@ impl State {
                     let key = turn["id"].as_str().unwrap_or_default();
                     items.extend(list(&turn["items"]).filter_map(|i| Item::parse(key, i, false)));
                 }
+                if !c.read && r["data"][0]["status"] == "failed" {
+                    c.issue = Some(Problem::new(&r["data"][0]["error"], false));
+                }
                 c.history.prepend(items);
                 c.loading = false;
                 c.read = true;
-                c.failed = false;
+                c.failed = c.issue.as_ref().is_some_and(|issue| !issue.retrying);
                 c.cursor = string(&r["nextCursor"]);
                 self.advance(id);
             }
@@ -410,11 +427,14 @@ impl State {
             }
             Request::Send(id) => {
                 let c = &mut self.chats[id];
-                c.sending = None;
                 let turn =
                     string(&r["turn"]["id"]).ok_or_else(|| io::Error::other("缺少轮次 ID"))?;
+                c.retry = c.sending.take();
                 // Completion may precede the response to turn/start on a fast local server.
                 if c.completed_turn.as_ref() == Some(&turn) {
+                    if !c.failed {
+                        c.retry = None;
+                    }
                     self.advance(id);
                     return Ok(());
                 }
@@ -457,6 +477,10 @@ impl State {
             "thread/name/updated" => c.name = string(&p["threadName"]).unwrap_or_default(),
             "thread/tokenUsage/updated" => c.usage = p["tokenUsage"].clone(),
             "serverRequest/resolved" => c.approvals.retain(|(call, _)| call != &p["requestId"]),
+            "error" if c.turn.as_deref() == Some(turn) => {
+                let retrying = p["willRetry"] == true;
+                c.issue = Some(Problem::new(&p["error"], retrying));
+            }
             "turn/started" => {
                 let interrupt = c.stopping && c.turn.is_none();
                 c.turn = string(&p["turn"]["id"]);
@@ -478,8 +502,10 @@ impl State {
                 c.failed = p["turn"]["status"] == "failed";
                 if c.failed {
                     c.paused = true;
-                    self.error = string(&p["turn"]["error"]["message"]);
+                    c.issue = Some(Problem::finish(&p["turn"]["error"], c.issue.take()));
                 } else {
+                    c.issue = None;
+                    c.retry = None;
                     self.advance(id);
                 }
             }
@@ -676,6 +702,45 @@ mod tests {
         state.receive(json!({"id":page["id"],"result":{"data":[{"id":"a","items":[{"id":"1","type":"userMessage"}]}]}})).unwrap();
         assert_eq!(state.current().history.items.len(), 1);
         assert_eq!(state.current().draft.text.text, "unrelated draft");
+        assert!(requests.try_recv().is_err());
+    }
+    #[test]
+    fn automatic_retries_hold_queue_and_manual_retry_preserves_input() {
+        let (mut state, requests) = connected();
+        state.chats[0]
+            .draft
+            .files
+            .push(Attachment::File("example.txt".into()));
+        send(&mut state, "first", false);
+        let first = requests.try_recv().unwrap();
+        accept(&mut state, &first, "one");
+        send(&mut state, "queued", false);
+        state.chats[0].draft.text.insert("new draft");
+        state.notification(0,"error",&json!({"turnId":"one","willRetry":true,"error":{"message":"Gateway error","codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":502}}}}));
+        let issue = state.current().issue.as_ref().unwrap();
+        assert_eq!(issue.code, Some(502));
+        assert!(issue.retrying && requests.try_recv().is_err());
+        state.notification(0,"turn/completed",&json!({"turn":{"id":"one","status":"failed","error":{"message":"HTTP 503 Service Unavailable"}}}));
+        let issue = state.current().issue.as_ref().unwrap();
+        assert_eq!(issue.code, Some(503));
+        assert!(!issue.retrying && state.current().paused && requests.try_recv().is_err());
+        state.retry(&mut Tx::default());
+        let retry = requests.try_recv().unwrap();
+        assert_eq!(retry["params"], first["params"]);
+        accept(&mut state, &retry, "two");
+        state.notification(
+            0,
+            "error",
+            &json!({"turnId":"two","willRetry":true,"error":{"message":"HTTP 429"}}),
+        );
+        assert_eq!(state.current().issue.as_ref().unwrap().code, Some(429));
+        complete(&mut state, "two");
+        assert!(state.current().issue.is_none());
+        assert_eq!(
+            requests.try_recv().unwrap()["params"]["input"][0]["text"],
+            "queued"
+        );
+        assert_eq!(state.current().draft.text.text, "new draft");
         assert!(requests.try_recv().is_err());
     }
 }

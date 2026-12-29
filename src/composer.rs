@@ -353,6 +353,9 @@ pub fn view(s: &State) -> El {
                         .child(button("拒绝").on_press(|s: &mut State| s.decide("decline"))),
                 );
         }
+        if let Some(issue) = &c.issue {
+            body = body.child(issue.view(s));
+        }
         if !c.queue.is_empty() {
             body = body.child(pending(s));
         }

@@ -394,7 +394,7 @@ pub fn view(s: &State, width: f32) -> El {
             "正在加载对话…"
         } else if c.busy() {
             "正在思考…"
-        } else if c.failed {
+        } else if c.failed && c.issue.is_none() {
             "加载失败"
         } else {
             "今天想做点什么？"
@@ -405,7 +405,7 @@ pub fn view(s: &State, width: f32) -> El {
             .gap(15.)
             .child(ui::brand(s, 72.))
             .child(ui::label(title, 26., 580.));
-        if c.failed && c.thread.is_some() {
+        if c.failed && c.issue.is_none() && c.thread.is_some() {
             welcome = welcome.child(ui::button("重新加载").on_press(State::earlier));
         }
         return welcome;
