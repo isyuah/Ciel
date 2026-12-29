@@ -135,15 +135,60 @@ impl State {
 }
 pub fn toggle(s: &State) -> El {
     let on = s.current().options.plan;
-    button(if on { "Plan 规划" } else { "默认" })
+    let tint = if on {
+        Color::srgba(0xc2d8ffff)
+    } else {
+        Color::WHITE.alpha(0.70)
+    };
+    let pill = row()
         .key("plan-mode")
-        .help("切换协作模式  Shift+Tab")
-        .fill(if on {
-            Color::srgba(0x668ae766)
-        } else {
-            Color::TRANSPARENT
-        })
-        .on_press(State::toggle_plan)
+        .h(28.)
+        .px(9.)
+        .center_y()
+        .gap(5.)
+        .radius(14.)
+        .role("button")
+        .label("Plan")
+        .hover_fill(Color::WHITE.alpha(0.10))
+        .help("切换 Plan 规划模式 · Shift+Tab")
+        .child(rune::icon(&ic::CHECKLIST, 16.).color(tint))
+        .child(label("Plan", 12.5, 560.).color(tint))
+        .on_press(State::toggle_plan);
+    if on {
+        pill.fill(Color::srgba(0x5b82f62b))
+            .border_gradient(1., Color::srgba(0x95b6ff66), Color::srgba(0x5b82f624))
+            .child(
+                rune::el()
+                    .size(5., 5.)
+                    .radius(3.)
+                    .fill(tint)
+                    .shadow(0., 5., tint),
+            )
+    } else {
+        pill
+    }
+}
+pub fn banner() -> El {
+    row()
+        .w_full()
+        .px(9.)
+        .center_y()
+        .gap(6.)
+        .radius(10.)
+        .fill(Color::srgba(0x5b82f618))
+        .child(rune::icon(&ic::CHECKLIST, 16.).color(Color::srgba(0xbcd4ffff)))
+        .child(
+            label("Plan 规划模式 · 仅输出方案，不直接改代码", 12.5, 520.)
+                .color(Color::srgba(0xc4d9ffff))
+                .grow(1.)
+                .shrink()
+                .wrap_anywhere(),
+        )
+        .child(
+            ghost("退出")
+                .child(keycap("Shift+Tab"))
+                .on_press(State::toggle_plan),
+        )
 }
 pub fn tracker(s: &State) -> El {
     let p = &s.current().plan;

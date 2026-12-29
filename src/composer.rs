@@ -489,6 +489,9 @@ pub fn view(s: &State, height: f32) -> El {
             .gap(7.)
             .cursor(rune::Cursor::Text)
             .on_press(focus_prompt);
+        if c.options.plan {
+            body = body.child(crate::plan::banner());
+        }
         if let Some(pending) = &s.suggest.pending {
             body = body.child(
                 row()

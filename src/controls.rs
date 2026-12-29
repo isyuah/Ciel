@@ -1,5 +1,6 @@
 use crate::{State, chat::Options, config::Config, ui::*};
-use rune::{El, FileDialogOptions, ScrollSpec, Tx};
+use rune::{Color, El, FileDialogOptions, Tx, col, el, icon, row};
+use rune_theme_opencode::icons as ic;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -57,153 +58,313 @@ pub fn open(s: &mut State) {
     }
     s.menu = Some(crate::Menu::Permission);
 }
-pub fn trigger(s: &State) -> El {
+const ACCESS: [(&str, &str, &str, &rune::Icon); 3] = [
+    (
+        "read-only",
+        "只读",
+        "仅浏览与分析代码，禁止写入与危险命令",
+        &ic::LOCK,
+    ),
+    (
+        "workspace-write",
+        "工作区写入",
+        "允许在当前项目目录内读写与运行开发命令",
+        &ic::FOLDER,
+    ),
+    (
+        "danger-full-access",
+        "完全访问",
+        "解除沙箱限制，直接访问本机环境",
+        &ic::WARNING,
+    ),
+];
+fn mode(s: &State) -> Option<&str> {
     let o = &s.current().options.controls;
-    let mode = o
-        .sandbox
+    o.profile
         .as_deref()
-        .or_else(|| s.config.values["sandbox_mode"].as_str());
-    let label = o.profile.as_deref().unwrap_or(match mode {
-        Some("workspace-write") => "工作区写入",
-        Some("danger-full-access") => "完全访问",
-        Some("read-only") => "只读",
-        _ => "权限设置",
-    });
-    button(label).key("permission").on_press(open)
+        .map(|v| match v {
+            ":workspace" => "workspace-write",
+            ":read-only" => "read-only",
+            ":danger-full-access" => "danger-full-access",
+            _ => v,
+        })
+        .or(o.sandbox.as_deref())
+        .or_else(|| s.config.values["sandbox_mode"].as_str())
+}
+fn ink(value: &str) -> Color {
+    if value == "danger-full-access" {
+        Color::srgba(0xffc586ff)
+    } else {
+        Color::WHITE.alpha(0.9)
+    }
+}
+pub fn trigger(s: &State) -> El {
+    let value = mode(s).unwrap_or("默认权限");
+    let (name, symbol) = match value {
+        "workspace-write" => ("工作区", &ic::SHIELD),
+        "read-only" => ("只读", &ic::LOCK),
+        "danger-full-access" => ("完全访问", &ic::WARNING),
+        _ => (value, &ic::SHIELD),
+    };
+    row()
+        .key("permission")
+        .role("button")
+        .label(name.to_owned())
+        .focusable(true)
+        .h(30.)
+        .px(7.)
+        .center_y()
+        .gap(5.)
+        .radius(9.)
+        .hover_fill(Color::WHITE.alpha(0.08))
+        .child(icon(symbol, 15.).color(ink(value)))
+        .child(
+            label(name, 12.5, 540.)
+                .color(ink(value))
+                .max_w(88.)
+                .truncate(),
+        )
+        .child(icon(&ic::CHEVRON_DOWN, 11.).color(muted()))
+        .on_press(open)
 }
 fn add_root(s: &mut State, tx: &mut Tx) {
     let id = s.active;
     tx.open_folder(
         FileDialogOptions::new(),
-        move |s: &mut State, result, _| match result {
-            Ok(Some(dir)) => {
-                let roots = &mut s.chats[id].options.controls.roots;
-                let path = dir.to_string_lossy().into_owned();
-                if !roots.contains(&path) {
-                    roots.push(path);
-                }
+        move |s: &mut State, result, tx| {
+            if s.active == id {
+                crate::composer::focus_prompt(s, tx);
             }
-            Err(error) => s.error = Some(error.to_string()),
-            Ok(None) => (),
+            match result {
+                Ok(Some(dir)) => {
+                    let roots = &mut s.chats[id].options.controls.roots;
+                    let path = dir.to_string_lossy().into_owned();
+                    if !roots.contains(&path) {
+                        roots.push(path);
+                    }
+                }
+                Err(error) => s.error = Some(error.to_string()),
+                Ok(None) => (),
+            }
         },
     );
 }
-pub fn menu(s: &State) -> El {
-    let mut panel = popup("permission", rune::Side::Top, rune::Align::Start, 338.)
-        .on_press_within(crate::composer::focus_prompt)
-        .max_h(430.)
-        .scroll(ScrollSpec::default());
-    let controls = &s.current().options.controls;
-    for (key, title, names, values, current) in [
-        (
-            "sandbox_mode",
-            "沙箱",
-            &["只读", "工作区", "完全访问"][..],
-            &["read-only", "workspace-write", "danger-full-access"][..],
-            &controls.sandbox,
-        ),
-        (
-            "approval_policy",
-            "审批",
-            &["不受信任", "按需", "从不"][..],
-            &["untrusted", "on-request", "never"][..],
-            &controls.approval,
-        ),
-        (
-            "approvals_reviewer",
-            "审批人",
-            &["用户", "自动审查"][..],
-            &["user", "auto_review"][..],
-            &controls.reviewer,
-        ),
-        (
-            "web_search",
-            "搜索",
-            &["关闭", "缓存", "在线"][..],
-            &["disabled", "cached", "live"][..],
-            &controls.web_search,
-        ),
-        (
-            "model_verbosity",
-            "详细度",
-            &["简洁", "适中", "详细"][..],
-            &["low", "medium", "high"][..],
-            &controls.verbosity,
-        ),
-    ] {
-        let current = current.as_deref().or_else(|| s.config.values[key].as_str());
-        let mut line = rune::row()
-            .center_y()
-            .w_full()
-            .gap(3.)
-            .child(label(title, 12., 500.).w(46.));
-        for (n, &value) in names.iter().zip(values) {
-            let selected =
-                current == Some(value) && (key != "sandbox_mode" || controls.profile.is_none());
-            let mut choice = button(*n).disabled(!s.config.permits(key, value));
-            if key == "sandbox_mode" {
-                choice = choice.key(format!("access-{value}"));
-            }
-            if selected {
-                choice = choice.fill(accent().alpha(0.18));
-            }
-            line = line.child(choice.on_press(move |s: &mut State| {
-                let o = &mut s.chats[s.active].options.controls;
-                let next = Some(value.to_owned());
-                match key {
-                    "sandbox_mode" => {
-                        o.profile = None;
-                        o.sandbox = next;
-                    }
-                    "approval_policy" => o.approval = next,
-                    "approvals_reviewer" => o.reviewer = next,
-                    "web_search" => o.web_search = next,
-                    _ => o.verbosity = next,
-                }
-            }));
+fn heading(title: &str) -> El {
+    label(title, 11., 570.)
+        .color(Color::WHITE.alpha(0.62))
+        .py(3.)
+}
+fn segment(
+    s: &State,
+    key: &'static str,
+    title: &str,
+    values: &'static [(&str, &str)],
+    current: &Option<String>,
+) -> El {
+    let default = values[0].0.is_empty();
+    let selected = current.as_deref().or_else(|| {
+        if default {
+            Some("")
+        } else {
+            s.config.values[key].as_str()
         }
-        panel = panel.child(line);
+    });
+    let mut track = inset(row()).center_y().padding(3.).gap(2.);
+    for &(value, name) in values {
+        let active = selected == Some(value)
+            || (value == "auto_review" && selected == Some("guardian_subagent"));
+        let option = ghost(name)
+            .h(26.)
+            .px(8.)
+            .radius(7.)
+            .key(format!("{key}-{value}"))
+            .disabled(!value.is_empty() && !s.config.permits(key, value))
+            .fill(Color::WHITE.alpha(if active { 0.16 } else { 0. }))
+            .on_press(move |s: &mut State| {
+                let o = &mut s.chats[s.active].options.controls;
+                let field = match key {
+                    "approval_policy" => &mut o.approval,
+                    "approvals_reviewer" => &mut o.reviewer,
+                    "web_search" => &mut o.web_search,
+                    "model_verbosity" => &mut o.verbosity,
+                    _ => unreachable!(),
+                };
+                *field = (!value.is_empty()).then(|| value.to_owned());
+            });
+        track = track.child(option);
     }
-    if s.config.profiles_loading {
-        panel = panel.child(label("正在加载权限配置集…", 12., 480.));
+    row()
+        .center_y()
+        .w_full()
+        .justify_between()
+        .child(label(title, 12.5, 500.))
+        .child(track)
+}
+pub fn menu(s: &State) -> El {
+    let o = &s.current().options.controls;
+    let mut panel = popup("permission", rune::Side::Top, rune::Align::Start, 368.)
+        .padding(12.)
+        .gap(6.)
+        .max_h(650.)
+        .on_press_within(crate::composer::focus_prompt)
+        .child(heading("访问权限"));
+    for (value, title, subtitle, symbol) in ACCESS {
+        let selected = mode(s) == Some(value);
+        let mark = el()
+            .size(16., 16.)
+            .radius(8.)
+            .center()
+            .border(1., Color::WHITE.alpha(if selected { 0.7 } else { 0.24 }));
+        let mark = if selected {
+            mark.child(el().size(8., 8.).radius(4.).fill(accent()))
+        } else {
+            mark
+        };
+        panel = panel.child(
+            option_card(selected)
+                .key(format!("access-{value}"))
+                .role("button")
+                .label(title)
+                .focusable(true)
+                .child(icon(symbol, 18.).color(ink(value)))
+                .child(
+                    col()
+                        .grow(1.)
+                        .shrink()
+                        .gap(3.)
+                        .child(label(title, 13.5, 570.).color(ink(value)))
+                        .child(label(subtitle, 11.5, 460.).color(muted()).wrap_anywhere()),
+                )
+                .child(mark)
+                .disabled(!s.config.permits("sandbox_mode", value))
+                .on_press(move |s: &mut State| {
+                    let o = &mut s.chats[s.active].options.controls;
+                    o.profile = None;
+                    o.sandbox = Some(value.to_owned());
+                }),
+        );
     }
     if let Some(error) = &s.config.profiles_error {
         panel = panel.child(
-            button("重试加载权限配置集")
+            ghost("重试加载权限集")
                 .help(error.clone())
                 .on_press(crate::config::load_profiles),
         );
     }
-    for profile in &s.config.profiles {
-        let id = profile["id"].as_str().unwrap().to_owned();
-        let name = profile["description"].as_str().unwrap_or(&id);
+    let mut custom = s
+        .config
+        .profiles
+        .iter()
+        .filter_map(|p| {
+            let id = p["id"].as_str()?;
+            (!id.starts_with(':')).then_some((id, p))
+        })
+        .peekable();
+    if custom.peek().is_some() {
+        panel = panel.child(heading("自定义权限集"));
+    }
+    for (id, p) in custom {
+        let title = p["description"]
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .unwrap_or(id);
+        let selected = o.profile.as_deref() == Some(id);
+        let id = id.to_owned();
         panel = panel.child(
-            action(
-                &rune_theme_opencode::icons::SHIELD,
-                name,
-                controls.profile.as_ref() == Some(&id),
-            )
-            .disabled(profile["allowed"] != true)
-            .on_press(move |s: &mut State| {
-                let o = &mut s.chats[s.active].options.controls;
-                o.sandbox = None;
-                o.profile = Some(id.clone());
-            }),
+            action(&ic::SHIELD, title, selected)
+                .disabled(p["allowed"] != true)
+                .on_press(move |s: &mut State| {
+                    let o = &mut s.chats[s.active].options.controls;
+                    o.sandbox = None;
+                    o.profile = Some(id.clone());
+                }),
         );
     }
-    for (index, path) in controls.roots.iter().enumerate() {
+    panel = panel
+        .child(divider())
+        .child(heading("审批与目录"))
+        .child(segment(
+            s,
+            "approval_policy",
+            "审批时机",
+            &[
+                ("untrusted", "不受信任"),
+                ("on-request", "按需"),
+                ("never", "从不"),
+            ],
+            &o.approval,
+        ))
+        .child(segment(
+            s,
+            "approvals_reviewer",
+            "审批方式",
+            &[("user", "人工确认"), ("auto_review", "自动审查")],
+            &o.reviewer,
+        ));
+    for (i, path) in o.roots.iter().enumerate() {
         panel = panel.child(
-            button(format!("移除 · {path}")).on_press(move |s: &mut State| {
-                s.chats[s.active].options.controls.roots.remove(index);
-            }),
+            row()
+                .center_y()
+                .radius(8.)
+                .fill(Color::WHITE.alpha(0.06))
+                .px(7.)
+                .child(
+                    label(path, 12., 490.)
+                        .shrink()
+                        .truncate()
+                        .grow(1.)
+                        .help(path.clone()),
+                )
+                .child(
+                    icon_button(&ic::CLOSE_SMALL, "移除目录")
+                        .size(24., 24.)
+                        .on_press(move |s: &mut State| {
+                            s.chats[s.active].options.controls.roots.remove(i);
+                        }),
+                ),
+        );
+    }
+    panel = panel
+        .child(ghost("＋ 添加可写目录…").on_press(add_root))
+        .child(divider())
+        .child(heading("会话偏好"))
+        .child(segment(
+            s,
+            "web_search",
+            "联网搜索",
+            &[
+                ("", "默认"),
+                ("disabled", "关闭"),
+                ("cached", "缓存"),
+                ("live", "在线"),
+            ],
+            &o.web_search,
+        ))
+        .child(segment(
+            s,
+            "model_verbosity",
+            "回答详细度",
+            &[
+                ("", "默认"),
+                ("low", "简洁"),
+                ("medium", "适中"),
+                ("high", "详细"),
+            ],
+            &o.verbosity,
+        ));
+    if o != &Overrides::default() {
+        panel = panel.child(divider()).child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(heading("当前会话已自定义"))
+                .child(ghost("恢复默认").on_press(|s: &mut State| {
+                    s.chats[s.active].options.controls = Overrides::default();
+                })),
         );
     }
     panel
-        .child(button("添加工作区目录…").on_press(add_root))
-        .child(button("恢复默认权限").on_press(|s: &mut State| {
-            s.chats[s.active].options.controls = Overrides::default();
-            s.menu = None;
-        }))
 }
 #[test]
 fn named_profile_excludes_sandbox() {
