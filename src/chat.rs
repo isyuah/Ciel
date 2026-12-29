@@ -117,7 +117,7 @@ pub struct Chat {
     pub read: bool,
     pub cursor: Option<String>,
     pub resumed: bool,
-    pub generative: crate::preferences::Generative,
+    pub generative: Option<crate::preferences::Generative>,
     pub draft: Draft,
     pub options: Options,
     pub usage: Value,
@@ -287,7 +287,10 @@ impl State {
         msg.steer &= c.turn.is_some();
         c.sending = Some(msg);
         c.failed = false;
-        if !c.resumed || (c.generative != self.prefs.generative && c.turn.is_none()) {
+        if !c.resumed && c.thread.is_some() {
+            let params = json!({"threadId":c.thread,"excludeTurns":true});
+            self.request(Request::Resume(id), params);
+        } else if !c.resumed {
             self.request(
                 Request::Project(id),
                 json!({"cwd":self.chats[id].project,"excludeOrigins":true}),
@@ -302,6 +305,13 @@ impl State {
             c.restore();
             c.failed = false;
             self.save_draft(id);
+            return;
+        }
+        if c.turn.is_none() && c.generative != Some(self.prefs.generative) {
+            let mode = self.prefs.generative;
+            let instructions = crate::parts::instructions("", mode);
+            let params = json!({"threadId":c.thread,"items":[{"type":"message","role":"developer","content":[{"type":"input_text","text":instructions}]}]});
+            self.request(Request::Mode(id, mode), params);
             return;
         }
         let message = c.sending.as_ref().unwrap();

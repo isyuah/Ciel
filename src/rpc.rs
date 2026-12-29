@@ -13,6 +13,7 @@ pub enum Request {
     Turns(usize),
     Start(usize),
     Resume(usize),
+    Mode(usize, crate::preferences::Generative),
     Send(usize),
     Steer(usize),
     Stop(usize),
@@ -30,6 +31,7 @@ impl Request {
             Self::Threads => "thread/list",
             Self::Turns(_) => "thread/turns/list",
             Self::Start(_) => "thread/start",
+            Self::Mode(..) => "thread/inject_items",
             Self::Resume(_) => "thread/resume",
             Self::Send(_) => "turn/start",
             Self::Steer(_) => "turn/steer",
@@ -126,6 +128,7 @@ impl State {
             Request::Project(id)
             | Request::Start(id)
             | Request::Resume(id)
+            | Request::Mode(id, _)
             | Request::Send(id)
             | Request::Steer(id) => {
                 self.chats[id].restore();
@@ -278,17 +281,13 @@ impl State {
                 let existing = r["config"]["developer_instructions"]
                     .as_str()
                     .unwrap_or_default();
-                self.chats[id].generative = self.prefs.generative;
-                let c = &self.chats[id];
-                let mut params = json!({"cwd":c.project,"developerInstructions":crate::parts::instructions(existing,self.prefs.generative)});
-                let req = if let Some(thread) = &c.thread {
-                    params["threadId"] = json!(thread);
-                    params["excludeTurns"] = json!(true);
-                    Request::Resume(id)
-                } else {
-                    Request::Start(id)
-                };
-                self.request(req, params);
+                self.chats[id].generative = Some(self.prefs.generative);
+                let params = json!({"cwd":self.chats[id].project,"developerInstructions":crate::parts::instructions(existing,self.prefs.generative)});
+                self.request(Request::Start(id), params);
+            }
+            Request::Mode(id, mode) => {
+                self.chats[id].generative = Some(mode);
+                self.dispatch(id);
             }
             Request::Models => {
                 self.config.models.extend(list(&r["data"]).cloned());
@@ -468,6 +467,7 @@ mod tests {
         state.rpc.threads.insert("thread".into(), 0);
         state.chats[0].thread = Some("thread".into());
         state.chats[0].resumed = true;
+        state.chats[0].generative = Some(state.prefs.generative);
         state.config.models = vec![
             json!({"model":"voice","inputModalities":["audio","text"]}),
             json!({"model":"simple","inputModalities":["text"]}),
@@ -562,5 +562,24 @@ mod tests {
         assert_eq!(state.current().draft.text.text, "unsent draft");
         assert_eq!(state.current().queue[0].draft.files[0].name(), "report.pdf");
         assert!(state.current().paused);
+    }
+    #[test]
+    fn mode_change_is_applied_before_the_next_turn() {
+        let (mut state, requests) = connected();
+        state.prefs.generative = crate::preferences::Generative::Off;
+        send(&mut state, "hello", false);
+        let change = requests.try_recv().unwrap();
+        assert_eq!(change["method"], "thread/inject_items");
+        assert!(
+            change["params"]["items"][0]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Disable generative UI")
+        );
+        assert!(requests.try_recv().is_err());
+        state
+            .receive(json!({"id":change["id"],"result":{}}))
+            .unwrap();
+        assert_eq!(requests.try_recv().unwrap()["method"], "turn/start");
     }
 }

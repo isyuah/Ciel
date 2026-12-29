@@ -8,6 +8,9 @@ use rune_parts::{
 const SKILL: &str = include_str!("../skills/rune-ui/SKILL.md");
 
 pub fn instructions(existing: &str, mode: Generative) -> String {
+    let existing = format!(
+        "{existing}\n\nThe following display preference supersedes earlier Ciel display preferences for this conversation."
+    );
     match mode {
         Generative::Off => {
             return format!(
@@ -16,7 +19,7 @@ pub fn instructions(existing: &str, mode: Generative) -> String {
         }
         Generative::Codex => {
             return format!(
-                "{existing}\n\nFor inline interactive visualizations, follow the Codex desktop visualize skill and its native HTML artifact format when available. Use Markdown when the skill is unavailable."
+                "{existing}\n\nFor inline interactive visualizations, use the Codex desktop visualize skill and its native HTML artifact format. Follow the skill for creation and emit its inline visualize marker. Use Markdown when the skill is unavailable. Disable Rune Parts and ui outlines."
             );
         }
         Generative::Ciel => (),
