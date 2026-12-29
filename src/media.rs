@@ -121,11 +121,13 @@ fn tile(
     } else {
         Some(load())
     };
+    let mut failed = None;
     if let Some(image) = image {
         if image.error().is_some() {
             if let UserPart::Image(path) = &parts[index] {
                 return broken(path, image).key(key).size(size.0, size.1);
             }
+            failed = Some(image);
             picture = picture.child(
                 col()
                     .center()
@@ -150,9 +152,12 @@ fn tile(
         _ => alt.clone(),
     };
     let source = parts.clone();
-    let tile = picture
+    picture
         .key(key)
         .on_secondary_press(move |s: &mut State, p, tx| {
+            // Failed previews have no mounted pixels to keep Rune's weak cache entry alive.
+            // Keep the error with its tile so later batches can finish without retrying it.
+            let _keep_alive = &failed;
             let image = export(&source[index], s.cache.as_ref().unwrap());
             crate::links::LinkMenu::image(s, address.clone(), image, p, tx);
         })
@@ -161,8 +166,7 @@ fn tile(
         .label(alt)
         .on_press(move |s: &mut State| {
             s.viewer = Some(Viewer::from_parts(parts.clone(), index));
-        });
-    tile
+        })
 }
 
 pub fn strip(content: El, right: bool) -> El {

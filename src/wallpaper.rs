@@ -282,10 +282,10 @@ impl Wallpaper {
             return Err(e);
         }
         #[cfg(windows)]
-        if self.thumbnails.get_mut().poll(&self.appearance.recent) {
-            return Ok(true);
-        }
-        Ok(false)
+        let changed = self.thumbnails.get_mut().poll(&self.appearance.recent);
+        #[cfg(not(windows))]
+        let changed = false;
+        Ok(changed)
     }
 
     pub fn empty(&self) -> bool {
