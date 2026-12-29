@@ -533,7 +533,7 @@ mod tests {
                             ),
                     )
                     .child(
-                        ui::search(&s.current().draft.text, "prompt", "")
+                        ui::search(&s.current().draft.text, "prompt", "对话输入")
                             .on_edit(|s: &mut State| &mut s.chats[0].draft.text),
                     );
                 if let Some(menu) = &s.link_menu {

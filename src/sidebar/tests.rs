@@ -70,3 +70,29 @@ fn recent_chat_time_has_clear_relative_buckets() {
     assert_eq!(rows::relative(10_000 - 12 * 60, 10_000), "12m");
     assert_eq!(rows::relative(0, 10_000), "");
 }
+
+#[test]
+fn disclosures_toggle_nested_agents_without_selecting_a_conversation() {
+    let mut rt = crate::app().headless_runtime((1080., 800.), rune::Env::new(true, 1.));
+    for (thread, parent) in [
+        ("root", None),
+        ("child", Some("root")),
+        ("leaf", Some("child")),
+    ] {
+        rt.state
+            .register(&serde_json::json!({"id":thread, "name":thread, "parentThreadId":parent}));
+        rt.state.chats.last_mut().unwrap().read = true;
+    }
+    rt.frame(0.);
+    assert!(rt.find("chat-2").is_none());
+    rt.click("subagents-1");
+    rt.click("subagents-2");
+    assert_eq!(rt.state.active, 0);
+    rt.click("chat-3");
+    assert_eq!(rt.state.active, 3);
+    rt.click("subagents-1");
+    assert_eq!(rt.state.active, 3);
+    assert!(rt.find("chat-2").is_none() && rt.find("chat-3").is_none());
+    rt.click("chat-1");
+    assert_eq!(rt.state.active, 1);
+}

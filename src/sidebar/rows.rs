@@ -616,7 +616,8 @@ fn chat(s: &State, id: usize, depth: usize, has_children: bool, height: f32) -> 
     }
     if c.unread {
         line = line.child(
-            el().size(6., 6.)
+            el().key("unread")
+                .size(6., 6.)
                 .radius(3.)
                 .fill(Color::srgba(0x96d6ffff))
                 .help("未读"),
@@ -648,17 +649,26 @@ fn chat(s: &State, id: usize, depth: usize, has_children: bool, height: f32) -> 
             .on_press(move |s: &mut State, tx: &mut Tx| s.select(id, tx)),
     );
     if c.thread.is_some() && s.has_draft(c) {
-        line = line.child(draft_tag().on_press(move |s: &mut State, tx: &mut Tx| s.select(id, tx)));
+        line = line.child(
+            draft_tag()
+                .key("draft")
+                .on_press(move |s: &mut State, tx: &mut Tx| s.select(id, tx)),
+        );
     }
     if crate::git::is_worktree(s, id) {
-        line = line.child(label("WT", 11., 600.).help("独立 Git 工作区"));
+        line = line.child(
+            label("WT", 11., 600.)
+                .key("worktree")
+                .help("独立 Git 工作区"),
+        );
     }
     if let Some(indicator) = status(c) {
-        line = line.child(indicator);
+        line = line.child(indicator.key("status"));
     }
     let time = relative(c.updated, now());
     line = line.child(
-        el().size(34., 28.)
+        el().key("recency")
+            .size(34., 28.)
             .center()
             .child(
                 label(time, 11., 460.)

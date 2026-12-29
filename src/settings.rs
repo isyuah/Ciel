@@ -385,6 +385,7 @@ fn surface_controls(a: &Appearance, sidebar: bool) -> El {
     .on_pick(move |s: &mut State, i, _| select(&mut s.wallpaper.appearance).glass = modes[i])
     .build(&segment_theme());
     let mut panel = col()
+        .key(format!("{key}-surface"))
         .w_full()
         .gap(13.)
         .child(rune::el().w_full().h(1.).fill(Color::WHITE.alpha(0.10)))
@@ -532,7 +533,7 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
                 ));
             }
             if let Some(preferences) = crate::config::preference_rows(s, query) {
-                rows.push(preferences);
+                rows.push(preferences.key("appearance-preferences"));
             }
         }
         Tab::Fonts => {

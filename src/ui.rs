@@ -493,12 +493,13 @@ fn conversation(s: &State, width: f32, height: f32) -> El {
         );
     }
     if c.cursor.is_some() && !s.stress {
-        header = header.child(button("更早的消息").on_press(State::earlier));
+        header = header.child(button("更早的消息").key("earlier").on_press(State::earlier));
     }
     if let Some(parent) = &c.parent {
         let parent = parent.clone();
         header = header.child(
             icon_button(&ic::ARROW_LEFT, "返回父会话")
+                .key("parent-thread")
                 .on_press(move |s: &mut State| s.open_thread(&parent)),
         );
     }
@@ -506,6 +507,7 @@ fn conversation(s: &State, width: f32, height: f32) -> El {
     if !project.is_empty() {
         header = header.child(
             label(project, 12., 500.)
+                .key("chat-project")
                 .color(muted())
                 .max_w(165.)
                 .shrink()
@@ -516,6 +518,7 @@ fn conversation(s: &State, width: f32, height: f32) -> El {
     if !c.branch.is_empty() {
         header = header.child(
             row()
+                .key("chat-branch")
                 .gap(4.)
                 .center_y()
                 .child(icon(&ic::BRANCH, 14.).color(muted()))
@@ -533,6 +536,7 @@ fn conversation(s: &State, width: f32, height: f32) -> El {
     if c.thread.is_some() {
         header = header.child(
             icon_button(&ic::FILE_DOCUMENT, "导出 Markdown")
+                .key("export-thread")
                 .on_press(|s: &mut State, tx: &mut Tx| sidebar::export(s, s.active, tx)),
         );
     }
@@ -624,6 +628,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 0.
             };
         let mut panel = floating_panel()
+            .key("notifications")
             .pin(None, Some(top), Some(16.), None)
             .w(360.)
             .max_w((cx.window_size().0 - 32.).max(1.))
@@ -633,6 +638,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .gap(5.)
             .hit();
         let mut bar = row()
+            .key("notification-actions")
             .w_full()
             .center_y()
             .gap(4.)
@@ -654,19 +660,31 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             }
         }
         if offline {
-            bar = bar.child(button("重启 Codex 服务").on_press(State::reconnect));
+            bar = bar.child(
+                button("重启 Codex 服务")
+                    .key("restart-codex")
+                    .on_press(State::reconnect),
+            );
         }
         if s.error.is_some() {
-            bar = bar.child(button("详情").on_press(|s: &mut State| s.details = !s.details));
+            bar = bar.child(
+                button("详情")
+                    .key("error-details")
+                    .on_press(|s: &mut State| s.details = !s.details),
+            );
         }
-        panel = panel.child(bar.child(icon_button(&ic::CLOSE, "关闭提示").on_press(
-            |s: &mut State| {
-                s.error = None;
-                s.details = false;
-                s.toast = None;
-                s.removed.clear();
-            },
-        )));
+        panel = panel.child(
+            bar.child(
+                icon_button(&ic::CLOSE, "关闭提示")
+                    .key("close-notification")
+                    .on_press(|s: &mut State| {
+                        s.error = None;
+                        s.details = false;
+                        s.toast = None;
+                        s.removed.clear();
+                    }),
+            ),
+        );
         if s.details && s.error.is_some() {
             let detail = format!("{}\n{}", message, s.rpc.logs());
             panel = panel
