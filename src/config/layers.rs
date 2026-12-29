@@ -53,7 +53,11 @@ impl Layer {
         let mut values = json!({"sandbox_workspace_write":config["sandbox_workspace_write"]});
         let mut origins = HashMap::new();
         let mut overrides = json!({});
-        for key in FIELDS.iter().map(|f| f.2).chain(["model_provider"]) {
+        for key in FIELDS
+            .iter()
+            .map(|f| f.2)
+            .chain(["model_provider", "default_permissions"])
+        {
             values[key] = field(config, key).clone();
             if let Some(layer) = target {
                 overrides[key] = field(&layer["config"], key).clone();

@@ -166,11 +166,10 @@ pub(super) fn response(s: &mut State, req: Request, r: &Value) {
                 dest
             };
             let c = &mut s.chats[id];
-            c.resumed = true;
+            c.resumed_from(r);
             if matches!(req, Request::Start(..)) {
                 c.read = true;
             }
-            c.resolved_model = r["model"].as_str().map(str::to_owned);
             send(s, id);
         }
         Request::Review(id) => {

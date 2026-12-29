@@ -28,8 +28,68 @@ impl Overrides {
         config
     }
 }
-pub fn apply(params: &mut Value, options: &Options, cfg: &Config) {
+// turn/start overrides persist on the server. Retain the initial policy so clearing
+// a field can explicitly restore it, including when queued messages differ.
+pub struct SessionPolicy {
+    profile: Option<String>,
+    sandbox: Value,
+    approval: Value,
+    reviewer: Value,
+    roots: Value,
+    pub applied: Overrides,
+}
+impl SessionPolicy {
+    pub fn read(r: &Value) -> Self {
+        Self {
+            profile: r["activePermissionProfile"]["id"]
+                .as_str()
+                .map(str::to_owned),
+            sandbox: r["sandbox"].clone(),
+            approval: r["approvalPolicy"].clone(),
+            reviewer: r["approvalsReviewer"].clone(),
+            roots: r["runtimeWorkspaceRoots"].clone(),
+            applied: Overrides::default(),
+        }
+    }
+    fn access(&self) -> Option<&str> {
+        self.profile
+            .as_deref()
+            .or_else(|| match self.sandbox["type"].as_str()? {
+                "workspaceWrite" => Some("workspace-write"),
+                "readOnly" => Some("read-only"),
+                "dangerFullAccess" => Some("danger-full-access"),
+                "externalSandbox" => Some("外部沙箱"),
+                _ => None,
+            })
+    }
+    fn restore_removed(&self, params: &mut Value, next: &Overrides) {
+        let old = &self.applied;
+        if (old.profile.is_some() || old.sandbox.is_some())
+            && next.profile.is_none()
+            && next.sandbox.is_none()
+        {
+            if let Some(id) = &self.profile {
+                params["permissions"] = json!(id);
+            } else {
+                params["sandboxPolicy"] = self.sandbox.clone();
+            }
+        }
+        if old.approval.is_some() && next.approval.is_none() {
+            params["approvalPolicy"] = self.approval.clone();
+        }
+        if old.reviewer.is_some() && next.reviewer.is_none() {
+            params["approvalsReviewer"] = self.reviewer.clone();
+        }
+        if !old.roots.is_empty() && next.roots.is_empty() {
+            params["runtimeWorkspaceRoots"] = self.roots.clone();
+        }
+    }
+}
+pub fn apply(params: &mut Value, options: &Options, policy: Option<&SessionPolicy>, cfg: &Config) {
     let o = &options.controls;
+    if let Some(policy) = policy {
+        policy.restore_removed(params, o);
+    }
     if let Some(profile) = &o.profile {
         params["permissions"] = json!(profile);
     } else if let Some(mode) = &o.sandbox {
@@ -49,7 +109,16 @@ pub fn apply(params: &mut Value, options: &Options, cfg: &Config) {
         params["approvalsReviewer"] = json!(reviewer);
     }
     if !o.roots.is_empty() {
-        params["runtimeWorkspaceRoots"] = json!(o.roots);
+        let mut roots = policy
+            .and_then(|p| p.roots.as_array())
+            .cloned()
+            .unwrap_or_default();
+        for root in &o.roots {
+            if !roots.iter().any(|path| path == root) {
+                roots.push(json!(root));
+            }
+        }
+        params["runtimeWorkspaceRoots"] = Value::Array(roots);
     }
 }
 pub fn open(s: &mut State) {
@@ -82,14 +151,21 @@ fn mode(s: &State) -> Option<&str> {
     let o = &s.current().options.controls;
     o.profile
         .as_deref()
+        .or(o.sandbox.as_deref())
+        .or_else(|| {
+            s.current()
+                .policy
+                .as_deref()
+                .and_then(SessionPolicy::access)
+        })
+        .or_else(|| s.config.values["default_permissions"].as_str())
+        .or_else(|| s.config.values["sandbox_mode"].as_str())
         .map(|v| match v {
             ":workspace" => "workspace-write",
             ":read-only" => "read-only",
             ":danger-full-access" => "danger-full-access",
             _ => v,
         })
-        .or(o.sandbox.as_deref())
-        .or_else(|| s.config.values["sandbox_mode"].as_str())
 }
 fn ink(value: &str) -> Color {
     if value == "danger-full-access" {
@@ -104,7 +180,17 @@ pub fn trigger(s: &State) -> El {
         "workspace-write" => ("工作区", &ic::SHIELD),
         "read-only" => ("只读", &ic::LOCK),
         "danger-full-access" => ("完全访问", &ic::WARNING),
-        _ => (value, &ic::SHIELD),
+        _ => {
+            let title = s
+                .config
+                .profiles
+                .iter()
+                .find(|p| p["id"] == value)
+                .and_then(|p| p["description"].as_str())
+                .filter(|title| !title.is_empty())
+                .unwrap_or(value);
+            (title, &ic::SHIELD)
+        }
     };
     row()
         .key("permission")
@@ -166,7 +252,15 @@ fn segment(
         if default {
             Some("")
         } else {
-            s.config.values[key].as_str()
+            s.current()
+                .policy
+                .as_ref()
+                .and_then(|policy| match key {
+                    "approval_policy" => policy.approval.as_str(),
+                    "approvals_reviewer" => policy.reviewer.as_str(),
+                    _ => None,
+                })
+                .or_else(|| s.config.values[key].as_str())
         }
     });
     let mut track = inset(row()).center_y().padding(3.).gap(2.);
@@ -268,7 +362,7 @@ pub fn menu(s: &State) -> El {
             .as_str()
             .filter(|v| !v.is_empty())
             .unwrap_or(id);
-        let selected = o.profile.as_deref() == Some(id);
+        let selected = mode(s) == Some(id);
         let id = id.to_owned();
         panel = panel.child(
             action(&ic::SHIELD, title, selected)
@@ -367,6 +461,17 @@ pub fn menu(s: &State) -> El {
     panel
 }
 #[test]
+fn access_uses_effective_thread_policy_before_global_defaults() {
+    let mut s = State::new();
+    s.config
+        .read(&json!({"config":{"default_permissions":":read-only"}}));
+    assert_eq!(mode(&s), Some("read-only"));
+    s.chats[0].resumed_from(&json!({"sandbox":{"type":"workspaceWrite"}}));
+    assert_eq!(mode(&s), Some("workspace-write"));
+    s.chats[0].options.controls.profile = Some("custom".into());
+    assert_eq!(mode(&s), Some("custom"));
+}
+#[test]
 fn named_profile_excludes_sandbox() {
     let o = Options {
         controls: Overrides {
@@ -377,7 +482,7 @@ fn named_profile_excludes_sandbox() {
         ..Default::default()
     };
     let mut p = json!({});
-    apply(&mut p, &o, &Config::default());
+    apply(&mut p, &o, None, &Config::default());
     assert_eq!(p["permissions"], "safe");
     assert!(p.get("sandboxPolicy").is_none());
 }

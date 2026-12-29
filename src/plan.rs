@@ -112,12 +112,11 @@ impl State {
         let dest = self.rpc.threads[thread];
         let options = self.chats[id].options.clone();
         let c = &mut self.chats[dest];
-        c.resumed = true;
+        c.resumed_from(r);
         c.read = true;
         c.loading = true;
         c.options = options;
         c.options.plan = false;
-        c.resolved_model = r["model"].as_str().map(str::to_owned);
         let params = json!({"threadId":thread,"markdown":self.chats[id].plan.creating});
         self.request(Request::PreparePlan(id, dest), params);
     }

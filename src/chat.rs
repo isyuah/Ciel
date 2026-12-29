@@ -96,7 +96,7 @@ impl Outgoing {
         if let Some(speed) = &self.options.speed {
             params["serviceTierForTurn"] = json!(speed);
         }
-        crate::controls::apply(&mut params, &self.options, cfg);
+        crate::controls::apply(&mut params, &self.options, c.policy.as_deref(), cfg);
         if !model.is_empty() && (cfg.collaboration || self.options.plan) {
             let mode = if self.options.plan { "plan" } else { "default" };
             let effort = self
@@ -130,6 +130,7 @@ pub struct Chat {
     pub cursor: Option<String>,
     pub resumed: bool,
     pub thread_config: Value,
+    pub policy: Option<Box<crate::controls::SessionPolicy>>,
     pub generative: Option<crate::preferences::Generative>,
     pub draft: Draft,
     pub prompt_height: Option<f32>,
@@ -168,6 +169,13 @@ impl Chat {
             loose,
             ..Self::default()
         }
+    }
+    pub fn resumed_from(&mut self, response: &Value) {
+        if !self.resumed {
+            self.policy = Some(Box::new(crate::controls::SessionPolicy::read(response)));
+        }
+        self.resumed = true;
+        self.resolved_model = response["model"].as_str().map(str::to_owned);
     }
     pub fn title(&self) -> String {
         if !self.name.is_empty() {
@@ -328,9 +336,6 @@ impl State {
             options: c.options.clone(),
             steer,
         };
-        if !steer {
-            c.options.controls = Default::default();
-        }
         if steer {
             let pos = c.queue.partition_point(|m| m.steer);
             c.queue.insert(pos, message);

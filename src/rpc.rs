@@ -618,16 +618,14 @@ impl State {
 
                 let c = &mut self.chats[branch];
 
-                c.resumed = true;
-                c.resolved_model = string(&r["model"]);
+                c.resumed_from(r);
                 c.options = options;
 
                 self.rpc.select_branch = Some((id, branch));
                 self.advance(id);
             }
             Request::BeforeRevert(id, item) => {
-                self.chats[id].resumed = true;
-                self.chats[id].resolved_model = string(&r["model"]);
+                self.chats[id].resumed_from(r);
                 self.revert(id, item);
             }
             Request::Revert(id) => {
@@ -708,8 +706,7 @@ impl State {
                     }
                 }
                 let c = &mut self.chats[id];
-                c.resumed = true;
-                c.resolved_model = string(&r["model"]);
+                c.resumed_from(r);
                 c.thread_config = c.sending.as_ref().unwrap().options.controls.config();
                 c.read = true;
                 c.branch = string(&r["thread"]["gitInfo"]["branch"]).unwrap_or_default();
@@ -724,6 +721,11 @@ impl State {
                 let c = &mut self.chats[id];
                 let turn =
                     string(&r["turn"]["id"]).ok_or_else(|| io::Error::other("缺少轮次 ID"))?;
+                if let Some(policy) = &mut c.policy {
+                    policy
+                        .applied
+                        .clone_from(&c.sending.as_ref().unwrap().options.controls);
+                }
                 c.retry = c.sending.take();
                 self.save_draft(id);
                 let c = &mut self.chats[id];
@@ -895,6 +897,49 @@ mod tests {
     }
     fn complete(state: &mut State, turn: &str) {
         state.receive(json!({"method":"turn/completed","params":{"threadId":"thread","turn":{"id":turn,"status":"completed"}}})).unwrap();
+    }
+    #[test]
+    fn reset_after_queued_turn_restores_the_session_policy_on_the_server() {
+        let (mut state, requests) = connected();
+        let c = &mut state.chats[0];
+        c.resumed = false;
+        c.resumed_from(&json!({
+            "activePermissionProfile":{"id":":workspace"},
+            "approvalPolicy":"on-request", "approvalsReviewer":"user",
+            "runtimeWorkspaceRoots":["/project"]
+        }));
+        c.options.controls = crate::controls::Overrides {
+            sandbox: Some("read-only".into()),
+            approval: Some("untrusted".into()),
+            reviewer: Some("auto_review".into()),
+            roots: vec!["/extra".into()],
+            ..Default::default()
+        };
+        send(&mut state, "first", false);
+        let first = requests.try_recv().unwrap();
+        assert_eq!(first["params"]["sandboxPolicy"]["type"], "readOnly");
+        assert_eq!(
+            first["params"]["runtimeWorkspaceRoots"],
+            json!(["/project", "/extra"])
+        );
+        assert_eq!(
+            state.current().options.controls.sandbox.as_deref(),
+            Some("read-only")
+        );
+        state.chats[0].options.controls = Default::default();
+        send(&mut state, "next", false);
+        accept(&mut state, &first, "one");
+        complete(&mut state, "one");
+        let next = requests
+            .try_iter()
+            .find(|r| r["method"] == "turn/start")
+            .unwrap();
+        let p = &next["params"];
+        assert_eq!(p["permissions"], ":workspace");
+        assert!(p.get("sandboxPolicy").is_none());
+        assert_eq!(p["approvalPolicy"], "on-request");
+        assert_eq!(p["approvalsReviewer"], "user");
+        assert_eq!(p["runtimeWorkspaceRoots"], json!(["/project"]));
     }
     #[test]
     fn background_deltas_and_health_checks_do_not_redraw_an_idle_chat() {
