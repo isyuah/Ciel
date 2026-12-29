@@ -1111,16 +1111,22 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
                     // Sticky positions include the parent's header. Read the last drawn frame
                     // before the virtual list drops its rows and clamps the old scroll offset.
                     tx.read_elements(move |_: &mut State, els, tx| {
-                        let find = |key: &str| els.iter().find(|e| e.key.as_deref() == Some(key));
-                        if let (Some(view), Some(header)) = (find("timeline"), find(&anchor)) {
+                        let find = |key: &str| {
+                            els.iter()
+                                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                        };
+                        if open
+                            && let (Some(view), Some(header)) = (find("timeline"), find(&anchor))
+                            && header.stuck > 0.
+                        {
                             let inset = if group { 0. } else { 33. };
                             let offset = header.rect[1] - view.rect[1];
-                            // A pinned collapse rebases the viewport. An exiting output would
-                            // otherwise fade over the next row at the new scroll position.
-                            if open && header.stuck > 0. {
-                                tx.instant();
-                            }
+                            // Rebase a stuck header without fading its output over the next row.
+                            tx.instant();
                             tx.scroll_key_to(anchor, offset.max(inset));
+                        } else {
+                            // Hold the header during layout so unpinned rows can spring open.
+                            tx.keep_on_screen(anchor);
                         }
                     });
                     h.toggle_work(i, group);
@@ -1450,6 +1456,73 @@ pub fn navigation_demo(s: &mut State) {
         }
         s.chats.push(chat);
     }
+}
+
+#[test]
+fn unpinned_disclosures_animate_after_the_previous_fold_has_settled() {
+    let mut rt = crate::app().headless_runtime((1040., 760.), rune::Env::new(true, 1.));
+    sticky_demo(&mut rt.state);
+    rt.frame(0.);
+    rt.settle_all();
+    rt.frame(1. / 60.);
+    assert_eq!(rt.scroll_pinned("timeline"), Some(true));
+    rt.update(|_, tx| tx.scroll_key_to("detail-demo/5", 100.));
+    rt.frame(1. / 60.);
+    let stuck = |rt: &rune::Runtime<State>, key: &str| {
+        rt.elements()
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap()
+            .stuck
+    };
+    assert!(stuck(&rt, "group-demo/2") > 0.);
+
+    // Measure the space opened below the header, including exiting rows on collapse.
+    let animate = |rt: &mut rune::Runtime<State>, header: &str, next: &str, opening: bool| {
+        assert_eq!(rt.scroll_pinned("timeline"), Some(false));
+        let (x, y) = rt.find(header).unwrap();
+        let start = rt.find(next).unwrap().1;
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        // Run past the spring's invisible tail before clicking the same row again.
+        let mut distances = [0.; 72];
+        for distance in &mut distances {
+            rt.frame(1. / 60.);
+            assert!(
+                (rt.find(header).unwrap().1 - y).abs() < 1.,
+                "{header} jumped"
+            );
+            let delta = rt.find(next).unwrap().1 - start;
+            *distance = if opening { delta } else { -delta };
+        }
+        let end = *distances.last().unwrap();
+        assert!(
+            end > 0. && distances[0] < end,
+            "{header}: {} to {end}",
+            distances[0]
+        );
+        let steps = distances.windows(2).filter(|d| d[1] - d[0] > 0.5).count();
+        assert!(steps >= 5, "{header}: {distances:?}");
+    };
+    animate(&mut rt, "detail-demo/6", "end-demo/2", true);
+    animate(&mut rt, "detail-demo/6", "end-demo/2", false);
+    animate(&mut rt, "detail-demo/6", "end-demo/2", true);
+    animate(&mut rt, "detail-demo/5", "detail-demo/6", true);
+
+    // Collapsing a stuck step or group must reposition the rows in the same frame.
+    for (header, removed) in [
+        ("detail-demo/3", "output-demo/3"),
+        ("group-demo/2", "detail-demo/3"),
+    ] {
+        assert!(stuck(&rt, header) > 0.);
+        let (x, y) = rt.find(header).unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1. / 60.);
+        assert!((rt.find(header).unwrap().1 - y).abs() < 1.);
+        assert!(rt.presented(removed).is_none(), "ghost of {removed}");
+    }
+    animate(&mut rt, "group-demo/2", "gallery-demo/7", true);
 }
 
 #[test]
