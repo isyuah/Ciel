@@ -11,6 +11,7 @@ mod codex;
 mod composer;
 mod config;
 mod controls;
+mod crash;
 mod desktop;
 mod drafts;
 mod font_preview;
@@ -431,6 +432,7 @@ fn run<S: 'static>(app: App<S>) {
 }
 
 fn main() -> std::io::Result<()> {
+    crash::install();
     #[cfg(feature = "memory-profile")]
     rune::render::set_residency_tracking(true);
     if let Ok(case @ ("blank" | "text")) = std::env::var("CIEL_BENCH").as_deref() {
