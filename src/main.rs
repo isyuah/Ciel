@@ -15,6 +15,7 @@ mod output;
 mod parts;
 mod picker;
 mod preferences;
+mod queue;
 mod rail;
 mod references;
 mod rpc;
@@ -238,7 +239,7 @@ fn app() -> App<State> {
             }),
             ("appearance", |s| s.settings = true),
         ],
-        on_key: Some(|s, key, _| {
+        on_key: Some(|s, key, tx| {
             if s.viewer.is_some() {
                 match key.key {
                     Key::Left => s.next_image(false),
@@ -253,6 +254,10 @@ fn app() -> App<State> {
             }
             if key.key == Key::Escape && s.settings {
                 s.toggle_settings();
+                return true;
+            }
+            if key.key == Key::Escape && s.current().editing.is_some() {
+                s.finish_edit(queue::EditAction::Cancel, tx);
                 return true;
             }
             false

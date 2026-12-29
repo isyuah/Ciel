@@ -47,7 +47,7 @@ impl Attachment {
             Self::Clipboard(_) => "剪贴板图片.png".into(),
         }
     }
-    fn preview(&self, cache: &ImageCache, size: f32) -> Option<Image> {
+    pub fn preview(&self, cache: &ImageCache, size: f32) -> Option<Image> {
         match self {
             Self::Image(p) => Some(cache.file_scaled(p, size, 1.)),
             Self::Clipboard(bytes) => Some(cache.load_scaled(bytes.clone(), size, 1.)),

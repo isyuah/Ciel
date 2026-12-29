@@ -174,6 +174,7 @@ pub fn demo(s: &mut State) {
     let mut draft = crate::chat::Draft::default();
     draft.text.insert("继续检查渲染耗时");
     c.retry = Some(crate::chat::Outgoing {
+        id: 0,
         draft,
         options: Default::default(),
         steer: false,

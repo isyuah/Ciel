@@ -707,6 +707,63 @@ mod tests {
         );
     }
     #[test]
+    fn queue_edit_holds_its_slot_and_restores_the_unsent_draft() {
+        let (mut state, requests) = connected();
+        let mut tx = Tx::default();
+        send(&mut state, "first", false);
+        accept(&mut state, &requests.try_recv().unwrap(), "one");
+        state.chats[0].options.model = Some("voice".into());
+        state.chats[0]
+            .draft
+            .files
+            .push(Attachment::Audio("note.wav".into()));
+        send(&mut state, "second", false);
+        send(&mut state, "third", false);
+        let id = state.current().queue[0].id;
+        state.chats[0].options.model = Some("simple".into());
+        state.chats[0].draft.text.insert("unsent");
+        state.chats[0]
+            .draft
+            .files
+            .push(Attachment::File("draft.md".into()));
+        state.edit_pending(id, &mut tx);
+        state.chats[0].draft.files.clear();
+        state.chats[0].draft.text.insert(" cancelled");
+        state.finish_edit(crate::queue::EditAction::Cancel, &mut tx);
+        assert_eq!(state.current().draft.text.text, "unsent");
+        state.edit_pending(id, &mut tx);
+        assert_eq!(state.current().saved_draft().files[0].name(), "draft.md");
+        complete(&mut state, "one");
+        assert!(requests.try_recv().is_err());
+        send(&mut state, " updated", false);
+        let second = requests.try_recv().unwrap();
+        assert_eq!(second["params"]["input"][0]["text"], "second updated");
+        assert_eq!(second["params"]["input"][1]["type"], "localAudio");
+        assert_eq!(second["params"]["model"], "voice");
+        assert_eq!(state.current().queue[0].draft.text.text, "third");
+        assert_eq!(state.current().draft.text.text, "unsent");
+        assert_eq!(state.current().options.model.as_deref(), Some("simple"));
+        assert_eq!(state.current().draft.files[0].name(), "draft.md");
+    }
+    #[test]
+    fn promoting_pending_targets_the_right_message_during_a_turn() {
+        let (mut state, requests) = connected();
+        send(&mut state, "start", false);
+        accept(&mut state, &requests.try_recv().unwrap(), "running");
+        send(&mut state, "wait", false);
+        send(&mut state, "urgent", false);
+        let id = state.current().queue[1].id;
+        state.steer_pending(id);
+        state.steer_pending(id);
+        let request = requests.try_recv().unwrap();
+        assert_eq!(request["method"], "turn/steer");
+        assert_eq!(request["params"]["expectedTurnId"], "running");
+        assert_eq!(request["params"]["input"][0]["text"], "urgent");
+        accept(&mut state, &request, "running");
+        assert!(requests.try_recv().is_err());
+        assert_eq!(state.current().queue[0].draft.text.text, "wait");
+    }
+    #[test]
     fn steer_uses_running_model_and_queue_keeps_its_own_options() {
         let (mut state, requests) = connected();
         let options = &mut state.chats[0].options;

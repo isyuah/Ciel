@@ -318,7 +318,36 @@ fn controls(s: &State) -> El {
                 .child(icon(&ic::CHEVRON_DOWN, 13.).color(muted()))
                 .on_press(State::show_models),
         );
-    if c.busy() {
+    if c.editing.is_some() {
+        bar = bar.child(
+            icon_button(&ic::CLOSE, "取消编辑")
+                .key("cancel-edit")
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    s.finish_edit(crate::queue::EditAction::Cancel, tx)
+                }),
+        );
+        if c.busy() && !c.stopping && !c.paused && !c.draft.empty() {
+            bar = bar.child(
+                icon_button(&ic::OUTLINE_STEER, "保存并插队")
+                    .key("steer-edit")
+                    .on_press(|s: &mut State, tx: &mut Tx| s.submit(true, tx)),
+            );
+        }
+        bar = bar.child(
+            icon_button(&ic::CHECK, "保存消息")
+                .key("save-edit")
+                .radius(16.)
+                .fill(Color::WHITE.alpha(if c.draft.empty() { 0.12 } else { 0.32 }))
+                .on_press(|s: &mut State, tx: &mut Tx| s.submit(false, tx)),
+        );
+        if c.busy() {
+            bar = bar.child(
+                icon_button(&ic::STOP, "中断")
+                    .key("stop")
+                    .on_press(State::stop),
+            );
+        }
+    } else if c.busy() {
         if !c.draft.empty() {
             bar = bar
                 .child(
@@ -349,71 +378,6 @@ fn controls(s: &State) -> El {
         );
     }
     bar
-}
-fn pending(s: &State) -> El {
-    let c = s.current();
-    let mut list = col()
-        .w_full()
-        .max_h(120.)
-        .scroll(ScrollSpec::default())
-        .gap(4.);
-    for (i, msg) in c.queue.iter().enumerate() {
-        let mut line = row()
-            .w_full()
-            .center_y()
-            .gap(8.)
-            .pl(10.)
-            .pr(3.)
-            .radius(10.)
-            .fill(Color::WHITE.alpha(0.055))
-            .hover_fill(Color::WHITE.alpha(0.09))
-            .motion(rune::tok::motion::SNAPPY)
-            .child(
-                icon(
-                    if msg.steer {
-                        &ic::OUTLINE_STEER
-                    } else {
-                        &ic::BULLET_LIST
-                    },
-                    15.,
-                )
-                .color(if msg.steer { accent() } else { muted() })
-                .help(if msg.steer { "插队" } else { "排队" }),
-            )
-            .child(
-                label(msg.draft.summary(), 13., 470.)
-                    .grow(1.)
-                    .shrink()
-                    .truncate(),
-            );
-        if !msg.draft.files.is_empty() {
-            line = line.child(
-                label(format!("{} 个附件", msg.draft.files.len()), 12., 500.).color(muted()),
-            );
-        }
-        if c.paused {
-            line = line.child(button("继续").on_press(|s: &mut State| {
-                s.chats[s.active].paused = false;
-                s.advance(s.active);
-            }));
-        } else if !msg.steer && c.busy() {
-            line = line.child(icon_button(&ic::OUTLINE_STEER, "现在插队").on_press(
-                move |s: &mut State| {
-                    let c = &mut s.chats[s.active];
-                    let mut msg = c.queue.remove(i).unwrap();
-                    msg.steer = true;
-                    c.queue.push_front(msg);
-                    s.advance(s.active);
-                },
-            ));
-        }
-        list = list.child(line.child(icon_button(&ic::CLOSE, "移出队列").on_press(
-            move |s: &mut State| {
-                s.chats[s.active].queue.remove(i);
-            },
-        )));
-    }
-    list
 }
 pub fn view(s: &State) -> El {
     let playing = s.stream.playing();
@@ -476,9 +440,6 @@ pub fn view(s: &State) -> El {
         if let Some(issue) = &c.issue {
             body = body.child(issue.view(s));
         }
-        if !c.queue.is_empty() {
-            body = body.child(pending(s));
-        }
         if !c.draft.files.is_empty() {
             body = body.child(attachments::strip(s));
         }
@@ -514,13 +475,18 @@ pub fn view(s: &State) -> El {
         body.child(auto_grow(input, 1, 7).min_h(43.).px(5.))
             .child(controls(s))
     };
-    col()
+    let card = col()
         .key("composer")
         .w_full()
         .radius(20.)
         .continuous_corners()
         .fill(Color::BLACK.alpha(0.54))
-        .child(body)
+        .child(body);
+    let mut stack = col().w_full().key("composer-stack");
+    if !s.stress && !s.current().queue.is_empty() {
+        stack = stack.child(crate::queue::view(s));
+    }
+    stack.child(card)
 }
 pub fn menu(s: &State, m: Menu) -> El {
     match m {

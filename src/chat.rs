@@ -3,6 +3,7 @@ use rune::{TextEdit, Tx};
 use serde_json::{Value, json};
 use std::{collections::VecDeque, path::PathBuf};
 
+#[derive(Clone)]
 pub struct Draft {
     pub text: TextEdit,
     pub files: Vec<Attachment>,
@@ -80,6 +81,7 @@ pub const PERMISSIONS: [(&str, &str, &str); 3] = [
     ("完全访问", "dangerFullAccess", "never"),
 ];
 pub struct Outgoing {
+    pub id: u64,
     pub draft: Draft,
     pub options: Options,
     pub steer: bool,
@@ -151,6 +153,8 @@ pub struct Chat {
     pub issue: Option<crate::turn_error::Problem>,
     pub retry: Option<Outgoing>,
     pub queue: VecDeque<Outgoing>,
+    pub editing: Option<crate::queue::Edit>,
+    next_message: u64,
     pub sending: Option<Outgoing>,
     pub paused: bool,
 }
@@ -195,7 +199,7 @@ impl Chat {
     }
     pub fn restore(&mut self) {
         if let Some(mut msg) = self.sending.take() {
-            if self.draft.empty() {
+            if self.editing.is_none() && self.draft.empty() {
                 self.draft = msg.draft;
                 self.options = msg.options;
             } else {
@@ -278,11 +282,25 @@ impl State {
         if c.draft.empty() {
             return;
         }
+        if c.editing.is_some() {
+            use crate::queue::EditAction;
+            self.finish_edit(
+                if steer {
+                    EditAction::Steer
+                } else {
+                    EditAction::Save
+                },
+                tx,
+            );
+            return;
+        }
         let steer = steer && c.busy() && !c.stopping;
         let draft = std::mem::take(&mut c.draft);
         c.draft.text.focused = draft.text.focused;
         tx.focus("prompt", false);
+        c.next_message += 1;
         let message = Outgoing {
+            id: c.next_message,
             draft,
             options: c.options.clone(),
             steer,
@@ -306,7 +324,11 @@ impl State {
         if c.paused || c.stopping || c.sending.is_some() || c.queue.is_empty() || c.loading {
             return;
         }
-        if c.turn.is_some() && !c.queue[0].steer {
+        if c.editing
+            .as_ref()
+            .is_some_and(|edit| edit.id == c.queue[0].id)
+            || c.turn.is_some() && !c.queue[0].steer
+        {
             return;
         }
         let mut msg = c.queue.pop_front().unwrap();

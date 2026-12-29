@@ -220,13 +220,15 @@ impl State {
         Ok(())
     }
     pub fn has_draft(&self, c: &Chat) -> bool {
-        !c.draft.empty()
+        !c.saved_draft().empty()
             || self.drafts.as_ref().is_some_and(|store| {
                 !store.unloaded.is_empty() && store.unloaded.contains(&c.scope())
             })
     }
     pub fn draft_edited(&mut self, tx: &mut Tx) {
-        if let Some(store) = &mut self.drafts {
+        if self.current().editing.is_none()
+            && let Some(store) = &mut self.drafts
+        {
             store.due = Some(tx.clock() + 0.26);
             tx.wake_after(Duration::from_millis(260));
         }
@@ -268,18 +270,18 @@ impl State {
             store.due = None;
         }
         let c = &self.chats[id];
+        let draft = c.saved_draft();
         let update = Update {
             key: c.scope(),
             previous,
-            body: c.draft.text.text.clone(),
-            references: c
-                .draft
+            body: draft.text.text.clone(),
+            references: draft
                 .text
                 .pills()
                 .map(|(range, id)| (range, id.to_owned()))
                 .collect(),
-            files: attachments.then(|| c.draft.files.clone()),
-            empty: c.draft.empty(),
+            files: attachments.then(|| draft.files.clone()),
+            empty: draft.empty(),
         };
         if store.updates.send(update).is_err() {
             self.error = Some("无法写入草稿，存储已关闭".into());
