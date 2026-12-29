@@ -221,6 +221,30 @@ impl InlineImages {
     }
 }
 
+fn file_icon(address: &str) -> Option<rune::InlineIcon> {
+    let raw = address.split(['?', '#']).next()?;
+    let decoded = percent_decode_str(raw).decode_utf8().ok()?;
+    let path = Path::new(without_location(&decoded));
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    let symbol = match Attachment::from(path.to_owned()) {
+        Attachment::Image(_) => &ic::OUTLINE_PHOTO,
+        Attachment::Audio(_) => &ic::OUTLINE_WAVE_AUDIO,
+        _ if crate::wallpaper::VIDEOS.contains(&ext.as_str())
+            || matches!(ext.as_str(), "mkv" | "avi" | "webm") =>
+        {
+            &ic::OUTLINE_VIDEO
+        }
+        _ => match ext.as_str() {
+            "zip" | "rar" | "7z" | "tar" | "gz" => &ic::ARCHIVE,
+            "rs" | "py" | "ts" | "tsx" | "js" | "jsx" | "cpp" | "h" | "go" | "css" | "json"
+            | "toml" | "yaml" | "yml" => &ic::CODE,
+            "md" | "txt" | "pdf" | "csv" | "doc" | "docx" | "xlsx" | "pptx" => &ic::FILE_DOCUMENT,
+            _ => return None,
+        },
+    };
+    Some(rune::InlineIcon::glyph(symbol).size(14.).gap(4.))
+}
+
 pub fn wire(markdown: Markdown, s: &State, index: usize) -> Markdown {
     let cache = s.cache.as_ref().unwrap().clone();
     let project = s.current().project.clone();
@@ -228,6 +252,8 @@ pub fn wire(markdown: Markdown, s: &State, index: usize) -> Markdown {
     let generation = s.current().history.generation;
     let images = s.inline_images.clone();
     markdown
+        .link_mark(file_icon)
+        .link_mark_key(())
         .link_menu(false)
         .on_link_tx(open)
         .on_link_secondary(LinkMenu::show)

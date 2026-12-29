@@ -39,6 +39,7 @@ struct State {
     error: Option<String>,
     stress: bool,
     stream: Replay,
+    copies: blocks::Feedback,
     drafts: Option<drafts::Store>,
     chats: Vec<chat::Chat>,
     active: usize,
@@ -72,6 +73,7 @@ impl State {
             error: None,
             stress: false,
             stream: Replay::default(),
+            copies: Default::default(),
             drafts: None,
             chats: vec![chat::Chat::new(
                 std::env::current_dir().expect("无法访问当前工作目录"),
@@ -189,12 +191,14 @@ impl State {
             self.save();
         }
         self.rail.follow(tx);
+        let copied = self.copies.poll(now, tx);
         let folding = self.nav.tick(now, tx);
         let replay = self.stress && self.stream.tick(now, tx);
         let slider = self.menu == Some(Menu::Model) && self.picker.motion.tick(tx);
         let draft_error = self.poll_drafts(now, tx);
         let images = self.inline_images.poll(&mut self.chats);
         self.poll_server(tx)
+            || copied
             || folding
             || draft_error
             || slider

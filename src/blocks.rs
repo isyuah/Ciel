@@ -3,12 +3,83 @@ use rune::{Color, El, TextStyle, Tx, col, row, text};
 use rune_kit::{FenceContext, Markdown, MarkdownRenderers, mermaid};
 use rune_theme_opencode::icons as ic;
 
+#[derive(Clone, Copy, Eq, PartialEq, Hash)]
+pub enum Part {
+    Answer,
+    Fence(usize),
+    Diff(usize),
+}
+
+#[derive(Default)]
+pub struct Feedback {
+    active: Vec<(String, Part, f64)>,
+}
+
+impl Feedback {
+    pub fn message(&self, id: String) -> Copies {
+        let checked = self
+            .active
+            .iter()
+            .filter(|(key, ..)| *key == id)
+            .map(|(_, part, _)| *part)
+            .collect();
+        Copies { id, checked }
+    }
+    pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
+        let before = self.active.len();
+        self.active.retain(|&(_, _, due)| due > now);
+        if let Some(due) = self.active.iter().map(|item| item.2).reduce(f64::min) {
+            tx.wake_at(due);
+        }
+        before != self.active.len()
+    }
+}
+
+#[derive(Clone, Hash)]
+pub struct Copies {
+    id: String,
+    checked: Vec<Part>,
+}
+impl Copies {
+    pub fn button(
+        &self,
+        part: Part,
+        title: &'static str,
+        content: impl Fn(&State) -> String + 'static,
+    ) -> El {
+        let id = self.id.clone();
+        let (symbol, title) = if self.checked.contains(&part) {
+            (&ic::CHECK, "已复制")
+        } else {
+            (&ic::COPY, title)
+        };
+        ui::icon_button(symbol, title).on_press(move |s: &mut State, tx: &mut Tx| {
+            let id = id.clone();
+            tx.copy_then(content(s), move |s: &mut State, result, tx| {
+                if let Err(err) = result {
+                    s.error = Some(err.to_string());
+                    return;
+                }
+                let due = tx.clock() + 1.6;
+                s.copies
+                    .active
+                    .retain(|(key, p, _)| *key != id || *p != part);
+                s.copies.active.push((id, part, due));
+                tx.wake_at(due);
+            });
+        })
+    }
+}
+
 // Reuse the renderer identity so a delta doesn't invalidate settled Markdown blocks.
 thread_local! {
     static RENDERERS: MarkdownRenderers = MarkdownRenderers::new().with_diagram(diagram);
 }
 
-pub fn wire(markdown: Markdown, native_ui: bool, width: f32) -> Markdown {
+pub fn wire(markdown: Markdown, native_ui: bool, width: f32, copies: &Copies) -> Markdown {
+    let code = copies.clone();
+    let diff = copies.clone();
+    let diagram = copies.clone();
     markdown
         .renderers(RENDERERS.with(Clone::clone))
         .code_frame(move |card, frame| {
@@ -17,11 +88,28 @@ pub fn wire(markdown: Markdown, native_ui: bool, width: f32) -> Markdown {
             } else {
                 card
             };
-            with_copy(card, frame.language.unwrap_or_default(), frame.source)
+            with_copy(
+                card,
+                frame.language.unwrap_or_default(),
+                frame.source,
+                &code,
+                Part::Fence(frame.index),
+            )
         })
-        .code_frame_key((native_ui, width.to_bits()))
-        .diff_frame(|card, frame| with_copy(card, "diff", frame.source))
-        .diagram_frame(|card, frame| with_copy(card, "Mermaid", frame.source))
+        .code_frame_key((native_ui, width.to_bits(), copies))
+        .diff_frame(move |card, frame| {
+            with_copy(card, "diff", frame.source, &diff, Part::Diff(frame.index))
+        })
+        .diagram_frame(move |card, frame| {
+            with_copy(
+                card,
+                "Mermaid",
+                frame.source,
+                &diagram,
+                Part::Fence(frame.index),
+            )
+        })
+        .diagram_frame_key(copies)
 }
 
 // Rune's automatic Mermaid fallback bypasses both the diagram and code frames.
@@ -45,17 +133,11 @@ fn diagram(src: &str, ctx: &FenceContext<'_>) -> Option<El> {
     )
 }
 
-fn with_copy(card: El, language: &str, source: &str) -> El {
+fn with_copy(card: El, language: &str, source: &str, copies: &Copies, part: Part) -> El {
     let code = source.to_owned();
-    let copy = ui::icon_button(&ic::COPY, "复制代码")
-        .size(28., 28.)
-        .on_press(move |_: &mut State, tx: &mut Tx| {
-            tx.copy_then(code.clone(), |s: &mut State, result, _| {
-                if let Err(err) = result {
-                    s.error = Some(err.to_string());
-                }
-            });
-        });
+    let copy = copies
+        .button(part, "复制代码", move |_| code.clone())
+        .size(28., 28.);
     let header = row()
         .w_full()
         .center_y()
@@ -96,11 +178,21 @@ fn copying_a_block_excludes_the_fence_and_surrounding_text() {
         "unknown",
     ];
     assert_eq!(buttons.len(), expected.len());
-    for (button, code) in buttons.iter().zip(expected) {
+    for (index, (button, code)) in buttons.iter().zip(expected).enumerate() {
         let [x, y, w, h] = button.rect;
         rt.pointer_down(x + w / 2., y + h / 2.);
         rt.pointer_up(x + w / 2., y + h / 2.);
         rt.frame(1. / 60.);
+        // The host delivers the clipboard result on the next frame.
+        rt.frame(0.);
         assert_eq!(clip.text().unwrap().trim_end_matches('\n'), code);
+        assert_eq!(rt.find_all_by_role("button", "已复制").len(), index + 1);
     }
+    for _ in 0..105 {
+        rt.frame(1. / 60.);
+    }
+    assert_eq!(
+        rt.find_all_by_role("button", "复制代码").len(),
+        expected.len()
+    );
 }

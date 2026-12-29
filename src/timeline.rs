@@ -122,7 +122,13 @@ impl Replay {
     }
 }
 
-fn render_message(page: Page, i: usize, s: &State, width: f32) -> El {
+fn render_message(
+    page: Page,
+    i: usize,
+    s: &State,
+    width: f32,
+    copies: &crate::blocks::Copies,
+) -> El {
     let (user, body) = page.message(s, i);
     let user_parts: &[UserPart] = match page {
         Page::Chat(id) => s.chats[id].history.items[i].user_parts.as_slice(),
@@ -184,7 +190,7 @@ fn render_message(page: Page, i: usize, s: &State, width: f32) -> El {
             );
         }
         if !body.trim().is_empty() {
-            let item = crate::blocks::wire(markdown, false, width)
+            let item = crate::blocks::wire(markdown, false, width, copies)
                 .selectable(true)
                 .wrap_anywhere(true)
                 .render_str(&style, &body);
@@ -211,14 +217,13 @@ fn render_message(page: Page, i: usize, s: &State, width: f32) -> El {
         }
         return message;
     }
-    let item = crate::blocks::wire(markdown, native, width)
+    let item = crate::blocks::wire(markdown, native, width, copies)
         .selectable(true)
         .wrap_anywhere(true)
         .render_str(&style, &body);
-    let copy =
-        ui::icon_button(&ic::COPY, "复制回答").on_press(move |s: &mut State, tx: &mut Tx| {
-            tx.copy(page.message(s, i).1.into_owned());
-        });
+    let copy = copies.button(crate::blocks::Part::Answer, "复制回答", move |s| {
+        page.message(s, i).1.into_owned()
+    });
     col().w_full().py(10.0).gap(12.0).child(item).child(copy)
 }
 
@@ -358,10 +363,16 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
     let h = &s.chats[id].history;
     match r {
         Row::Message(i) => {
+            let copies = s.copies.message(format!("{id}/{}", h.items[i].key));
             let message = memo(
                 format!("message-{id}-{}-{i}", h.generation),
-                (h.items[i].revision, width.to_bits(), s.prefs.generative),
-                || render_message(Page::Chat(id), i, s, width),
+                (
+                    h.items[i].revision,
+                    width.to_bits(),
+                    s.prefs.generative,
+                    &copies,
+                ),
+                || render_message(Page::Chat(id), i, s, width, &copies),
             );
             let item = &h.items[i];
             if i + 1 == h.items.len()
@@ -512,14 +523,18 @@ pub fn view(s: &State, width: f32) -> El {
                 180.,
                 |_: &State, i| format!("stress-{i}").into(),
                 |s: &State, i| {
+                    let copies = s.copies.message(format!("stress-{i}"));
                     memo(
                         format!("stress-msg-{i}"),
-                        if i + 1 == STRESS_ROWS {
-                            s.stream.end as u64
-                        } else {
-                            0
-                        },
-                        || render_message(Page::Stress, i, s, 788.),
+                        (
+                            &copies,
+                            if i + 1 == STRESS_ROWS {
+                                s.stream.end as u64
+                            } else {
+                                0
+                            },
+                        ),
+                        || render_message(Page::Stress, i, s, 788., &copies),
                     )
                 },
             )
