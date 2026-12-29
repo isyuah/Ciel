@@ -412,11 +412,20 @@ impl State {
         c.section = t["section"].clone();
         c.thread = Some(thread.clone());
         c.preview = string(&t["preview"]).unwrap_or_default();
-        c.name = string(&t["name"])
-            .or_else(|| string(&t["agentNickname"]))
+        let source = &t["source"]["subAgent"];
+        let spawn = &source["thread_spawn"];
+        c.parent = string(&t["parentThreadId"])
+            .or_else(|| string(&spawn["parent_thread_id"]))
+            .or_else(|| string(&t["attachedToThreadId"]));
+        c.subagent = !source.is_null() || c.parent.is_some();
+        c.nickname = string(&t["agentNickname"])
+            .or_else(|| string(&spawn["agent_nickname"]))
             .unwrap_or_default();
+        c.agent_role = string(&t["agentRole"])
+            .or_else(|| string(&spawn["agent_role"]))
+            .unwrap_or_default();
+        c.name = string(&t["name"]).unwrap_or_else(|| c.nickname.clone());
         c.branch = string(&t["gitInfo"]["branch"]).unwrap_or_default();
-        c.parent = string(&t["parentThreadId"]);
         c.updated = t["recencyAt"]
             .as_i64()
             .or_else(|| t["updatedAt"].as_i64())

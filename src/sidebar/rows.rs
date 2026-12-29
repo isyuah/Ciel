@@ -41,9 +41,23 @@ fn active(c: &Chat) -> bool {
 }
 fn matches(c: &Chat, query: &str, group: &str) -> bool {
     query.is_empty()
-        || [&c.name, &c.preview, group, &c.project.to_string_lossy()]
-            .iter()
-            .any(|value| value.to_lowercase().contains(query))
+        || [
+            &c.name,
+            &c.nickname,
+            &c.agent_role,
+            &c.preview,
+            group,
+            &c.project.to_string_lossy(),
+        ]
+        .iter()
+        .any(|value| value.to_lowercase().contains(query))
+}
+fn expanded(s: &State, id: usize) -> bool {
+    if s.nav.activity || !s.nav.query.text.trim().is_empty() {
+        !s.nav.filter_collapsed.contains(&id)
+    } else {
+        s.nav.expanded.contains(&id)
+    }
 }
 fn append(
     rows: &mut Vec<Entry>,
@@ -55,7 +69,7 @@ fn append(
     let mut stack: Vec<_> = ids.iter().rev().map(|id| (*id, depth)).collect();
     while let Some((id, depth)) = stack.pop() {
         rows.push(Entry::Chat(id, depth, children.contains_key(&id), ROW));
-        if s.nav.expanded.contains(&id)
+        if expanded(s, id)
             && let Some(sub) = children.get(&id)
         {
             stack.extend(sub.iter().rev().map(|id| (*id, depth + 1)));
@@ -154,10 +168,42 @@ pub(super) fn entries(s: &State) -> Vec<Entry> {
         .map(|(i, p)| (p.id.as_str(), i))
         .collect();
     let mut children: HashMap<usize, Vec<usize>> = HashMap::new();
+    // Include each matching path once, even if only a grandchild matched.
+    let mut visible = vec![false; s.chats.len()];
+    if filtered {
+        for (id, c) in s.chats.iter().enumerate() {
+            if c.deleted || nav.archived != c.archived || (nav.activity && !active(c)) {
+                continue;
+            }
+            let group = c
+                .project_id
+                .as_deref()
+                .and_then(|k| by_project.get(k))
+                .map_or("", |&i| projects[i].name);
+            let section = c.section["id"].as_str().and_then(|k| by_section.get(k));
+            if !matches(c, &query, group)
+                && !section.is_some_and(|&i| sections[i].name.to_lowercase().contains(&query))
+            {
+                continue;
+            }
+            let mut node = id;
+            while !visible[node] {
+                visible[node] = true;
+                let Some(&parent) = s.chats[node]
+                    .parent
+                    .as_ref()
+                    .and_then(|t| s.rpc.threads.get(t))
+                else {
+                    break;
+                };
+                node = parent;
+            }
+        }
+    }
     let mut loose = vec![];
     let mut pinned = vec![];
     for (id, c) in s.chats.iter().enumerate() {
-        if c.deleted || nav.archived != c.archived || nav.activity && !active(c) {
+        if c.deleted || nav.archived != c.archived || filtered && !visible[id] {
             continue;
         }
         let project = c
@@ -181,9 +227,15 @@ pub(super) fn entries(s: &State) -> Vec<Entry> {
                 continue;
             }
         }
-        if !matches(c, &query, project.map_or("", |i| projects[i].name))
-            && !section.is_some_and(|i| sections[i].name.to_lowercase().contains(&query))
-        {
+        if c.subagent || c.parent.is_some() {
+            if let Some(&parent) = c
+                .parent
+                .as_ref()
+                .and_then(|thread| s.rpc.threads.get(thread))
+                && parent != id
+            {
+                children.entry(parent).or_default().push(id);
+            }
             continue;
         }
         if nav.archived {
@@ -203,14 +255,6 @@ pub(super) fn entries(s: &State) -> Vec<Entry> {
             pinned.push(id);
         } else if let Some(index) = section {
             sections[index].chats.push(id);
-        } else if let Some(thread) = &c.parent {
-            if let Some(&parent) = s.rpc.threads.get(thread)
-                && parent != id
-                && !s.chats[parent].archived
-                && !s.chats[parent].deleted
-            {
-                children.entry(parent).or_default().push(id);
-            }
         } else if let Some(index) = project {
             projects[index].chats.push(id);
         } else {
@@ -480,6 +524,8 @@ fn status(c: &Chat) -> Option<El> {
         ("出错", &ic::WARNING, Color::srgba(0xff989fff))
     } else if c.busy() || c.loading || c.status == "active" {
         ("进行中", &ic::REFRESH, accent())
+    } else if c.subagent && c.status == "idle" {
+        ("已完成", &ic::CHECK, Color::srgba(0x86dfc2ff))
     } else if !matches!(c.branch.as_str(), "" | "main" | "master" | "HEAD" | "trunk")
         || !c.diff.is_empty()
     {
@@ -510,6 +556,12 @@ fn chat(s: &State, id: usize, depth: usize, has_children: bool, height: f32) -> 
     let selected = id == s.active && !s.stress;
     let title = if c.thread.is_none() {
         c.draft.summary()
+    } else if c.subagent && !c.nickname.is_empty() {
+        if c.agent_role.is_empty() {
+            c.nickname.clone()
+        } else {
+            format!("{} · {}", c.nickname, c.agent_role)
+        }
     } else {
         c.title()
     };
@@ -532,17 +584,23 @@ fn chat(s: &State, id: usize, depth: usize, has_children: bool, height: f32) -> 
     if has_children {
         line = line.child(
             icon_button(
-                if s.nav.expanded.contains(&id) {
+                if expanded(s, id) {
                     &ic::CHEVRON_DOWN
                 } else {
                     &ic::CHEVRON_RIGHT
                 },
                 "子智能体",
             )
+            .key(format!("subagents-{id}"))
             .size(18., 24.)
             .on_press(move |s: &mut State| {
-                if !s.nav.expanded.remove(&id) {
-                    s.nav.expanded.insert(id);
+                let set = if s.nav.activity || !s.nav.query.text.trim().is_empty() {
+                    &mut s.nav.filter_collapsed
+                } else {
+                    &mut s.nav.expanded
+                };
+                if !set.remove(&id) {
+                    set.insert(id);
                 }
             }),
         );

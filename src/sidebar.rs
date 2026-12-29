@@ -30,6 +30,7 @@ pub struct Navigation {
     sort: Sort,
     closed: HashSet<Group>,
     expanded: HashSet<usize>,
+    filter_collapsed: HashSet<usize>,
     folds: HashMap<Group, Fold>,
     catalog: catalog::Catalog,
     sessions: sync::Sessions,
@@ -205,6 +206,7 @@ fn global(s: &mut State) {
 }
 
 fn clear_filter(s: &mut State, tx: &mut Tx) {
+    s.nav.filter_collapsed.clear();
     s.nav.query = TextEdit::new("");
     tx.scroll_to_y("history", 0.);
     tx.focus("search-threads", false);
@@ -216,7 +218,10 @@ fn filter(nav: &Navigation) -> El {
             .pr(if nav.query.text.is_empty() { 32. } else { 58. })
             .on_submit(|s: &mut State, _: &mut Tx| global(s))
             .on_edit(|s: &mut State| &mut s.nav.query)
-            .on_input_change(|_: &mut State, tx| tx.scroll_to_y("history", 0.))
+            .on_input_change(|s: &mut State, tx| {
+                s.nav.filter_collapsed.clear();
+                tx.scroll_to_y("history", 0.);
+            })
             .on_input_key(|s: &mut State, key, tx| {
                 if key.key == rune::Key::Escape && !s.nav.query.is_composing() {
                     clear_filter(s, tx);

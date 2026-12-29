@@ -39,6 +39,32 @@ fn subagents_are_nested_under_known_parents_and_orphans_stay_hidden() {
 }
 
 #[test]
+fn filtered_descendants_remain_nested_when_their_parents_arrive_late() {
+    let mut s = State::new();
+    s.register(
+        &serde_json::json!({"id":"leaf","attachedToThreadId":"child","agentNickname":"Euler"}),
+    );
+    s.register(&serde_json::json!({"id":"child","source":{"subAgent":{"thread_spawn":{"parent_thread_id":"root"}}}}));
+    s.register(&serde_json::json!({"id":"review","source":{"subAgent":"review"}}));
+    s.prefs.pinned.insert("leaf".into());
+    let tree = |s: &State| {
+        rows::entries(s)
+            .iter()
+            .filter_map(|row| match row {
+                rows::Entry::Chat(id, d, ..) => Some((*id, *d)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(tree(&s).is_empty());
+    s.register(&serde_json::json!({"id":"root"}));
+    assert_eq!(tree(&s), vec![(4, 0)]);
+    s.nav.query = TextEdit::new("Euler");
+    assert_eq!(tree(&s), vec![(4, 0), (2, 1), (1, 2)]);
+    s.nav.query = TextEdit::default();
+    assert_eq!(tree(&s), vec![(4, 0)]);
+}
+#[test]
 fn recent_chat_time_has_clear_relative_buckets() {
     assert_eq!(rows::relative(10_000 - 20, 10_000), "刚刚");
     assert_eq!(rows::relative(10_000 - 12 * 60, 10_000), "12m");
