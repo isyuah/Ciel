@@ -272,7 +272,7 @@ pub fn reveal(panel: El, side: Side) -> El {
         Side::Left => Edge::Trailing,
     };
     panel
-        .transition(Transition::reveal(edge))
+        .transition(Transition::reveal(edge).springs(motion::pair::INSTANT))
         .motion(motion::SNAPPY)
 }
 pub fn popup(key: &str, side: Side, align: Align, width: f32) -> El {
