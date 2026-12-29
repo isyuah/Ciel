@@ -312,6 +312,7 @@ fn closed(s: &mut State, id: usize) {
     let c = &mut s.chats[id];
     c.resumed = false;
     c.status = "notLoaded".into();
+    c.clear_retry_notice();
     c.approvals.clear();
     c.stopping = false;
     if let Some(turn) = c.turn.take() {

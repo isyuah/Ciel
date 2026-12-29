@@ -179,6 +179,9 @@ impl Chat {
         }
         "新对话".into()
     }
+    pub fn clear_retry_notice(&mut self) {
+        self.issue.take_if(|issue| issue.retrying);
+    }
     pub fn busy(&self) -> bool {
         self.turn.is_some() || self.sending.is_some()
     }

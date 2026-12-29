@@ -53,6 +53,23 @@ impl Problem {
         }
         problem
     }
+    fn attempts(&self) -> Option<(u32, u32)> {
+        self.detail.match_indices('/').find_map(|(slash, _)| {
+            let left = self.detail[..slash].trim_end();
+            let right = self.detail[slash + 1..].trim_start();
+            let current = left
+                .rsplit(|c: char| !c.is_ascii_digit())
+                .next()?
+                .parse()
+                .ok()?;
+            let total = right
+                .split(|c: char| !c.is_ascii_digit())
+                .next()?
+                .parse()
+                .ok()?;
+            (current > 0 && current <= total).then_some((current, total))
+        })
+    }
     fn title(&self) -> String {
         let title = match self.code {
             Some(429) => "请求频率受限",
@@ -61,16 +78,15 @@ impl Problem {
             Some(504) => "网关超时",
             _ => "请求异常",
         };
-        let code = self
-            .code
-            .map(|code| format!("{code}  "))
-            .unwrap_or_default();
-        let state = if self.retrying {
-            " · 正在重试"
-        } else {
-            ""
-        };
-        format!("{code}{title}{state}")
+        let code = self.code.map(|code| format!("{code} ")).unwrap_or_default();
+        let mut label = format!("{code}{title}");
+        if self.retrying {
+            label.push_str(" · 正在重试");
+            if let Some((n, total)) = self.attempts() {
+                label.push_str(&format!(" {n} / {total}"));
+            }
+        }
+        label
     }
     pub fn view(&self, s: &State) -> El {
         let tint = if self.retrying {
@@ -179,4 +195,13 @@ pub fn demo(s: &mut State) {
         options: Default::default(),
         steer: false,
     });
+}
+#[test]
+fn retry_counts_are_visible_only_while_retrying() {
+    let e = serde_json::json!({"message":"HTTP 502","additionalDetails":"Reconnecting... 2 / 5"});
+    assert_eq!(
+        Problem::new(&e, true).title(),
+        "502 网关响应异常 · 正在重试 2 / 5"
+    );
+    assert_eq!(Problem::new(&e, false).title(), "502 网关响应异常");
 }

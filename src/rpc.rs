@@ -382,6 +382,13 @@ impl State {
                     self.register(&json!({"id":t,"name":"待处理的请求"}));
                     id = self.rpc.threads.get(t).copied();
                 }
+                if let Some(id) = id
+                    && p["turnId"]
+                        .as_str()
+                        .is_none_or(|turn| self.chats[id].turn.as_deref() == Some(turn))
+                {
+                    self.chats[id].clear_retry_notice();
+                }
                 if !id.is_some_and(|id| crate::requests::receive(self, id, call, method, p)) {
                     self.error = Some(format!("无法处理该交互请求 {method}"));
                     self.rpc.server.as_mut().unwrap().send(json!({"id":call,"error":{"code":-32601,"message":"Unsupported client request"}}))?;
@@ -757,6 +764,16 @@ impl State {
     fn notification(&mut self, id: usize, method: &str, p: &Value) {
         let c = &mut self.chats[id];
         let turn = p["turnId"].as_str().unwrap_or_default();
+        if (c.turn.as_deref() == Some(turn)
+            && (method.starts_with("item/")
+                || matches!(method, "turn/plan/updated" | "turn/diff/updated")
+                || method.ends_with("/delta")))
+            || method == "turn/started"
+            || (method == "serverRequest/resolved"
+                && c.approvals.iter().any(|a| a.id == p["requestId"]))
+        {
+            c.clear_retry_notice();
+        }
         if matches!(method, "turn/started" | "turn/completed")
             && let Some(key) = p["turn"]["id"].as_str()
         {
@@ -871,6 +888,23 @@ mod tests {
     }
     fn complete(state: &mut State, turn: &str) {
         state.receive(json!({"method":"turn/completed","params":{"threadId":"thread","turn":{"id":turn,"status":"completed"}}})).unwrap();
+    }
+    #[test]
+    fn retry_clears_on_current_progress_only() {
+        let (mut s, _requests) = connected();
+        s.chats[0].turn = Some("live".into());
+        for method in [
+            "item/started",
+            "item/reasoning/summaryTextDelta",
+            "item/agentMessage/delta",
+            "turn/plan/updated",
+        ] {
+            s.notification(0,"error",&json!({"turnId":"live","willRetry":true,"error":{"message":"Reconnecting... 1/5"}}));
+            s.notification(0, method, &json!({"turnId":"old"}));
+            assert!(s.current().issue.is_some());
+            s.notification(0, method, &json!({"turnId":"live","plan":[]}));
+            assert!(s.current().issue.is_none());
+        }
     }
     #[test]
     fn metadata_refresh_keeps_local_draft_and_rejects_stale_pages() {
