@@ -65,8 +65,9 @@ public static class CielBenchWindow {
     static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
     public static bool KeepVisible(IntPtr hwnd) {
         // Keep the test window partly visible at the right edge without taking focus.
-        const uint noSizeOrActivation = 0x0001 | 0x0010;
-        return SetWindowPos(hwnd, new IntPtr(-1), Math.Max(0, GetSystemMetrics(0)-180), 24, 0, 0, noSizeOrActivation);
+        // SWP_ASYNCWINDOWPOS keeps the sampler running during a slow first draw.
+        const uint asyncNoSizeOrActivation = 0x4000 | 0x0001 | 0x0010;
+        return SetWindowPos(hwnd, new IntPtr(-1), Math.Max(0, GetSystemMetrics(0)-180), 24, 0, 0, asyncNoSizeOrActivation);
     }
     [DllImport("user32.dll")]
     static extern int GetSystemMetrics(int index);
