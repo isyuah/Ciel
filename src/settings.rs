@@ -86,21 +86,28 @@ impl State {
         }
     }
 }
+impl Tab {
+    pub fn icon(self) -> &'static rune::Icon {
+        match self {
+            Self::Appearance => &ic::APPEARANCE,
+            Self::Fonts => &ic::OUTLINE_TEXT,
+            Self::Input => &ic::KEYBOARD,
+            Self::Models => &ic::MODELS,
+            Self::Permissions => &ic::SHIELD,
+            Self::Agent => &ic::BRAIN,
+            Self::Profile => &ic::EDIT,
+            Self::Account => &ic::SETTINGS_GEAR,
+            Self::Experiments => &ic::FLASK,
+            Self::Diagnostics => &ic::FILE_DOCUMENT,
+        }
+    }
+}
+
 fn tab_list(s: &State, mut list: El) -> El {
-    for (tab, symbol) in TABS.into_iter().zip([
-        &ic::APPEARANCE,
-        &ic::OUTLINE_TEXT,
-        &ic::KEYBOARD,
-        &ic::MODELS,
-        &ic::SHIELD,
-        &ic::BRAIN,
-        &ic::EDIT,
-        &ic::SETTINGS_GEAR,
-        &ic::FILE_DOCUMENT,
-    ]) {
+    for tab in TABS {
         list = list.child(
             action(
-                symbol,
+                tab.icon(),
                 tab.title(),
                 s.panel.tab == tab && s.panel.search.text.is_empty(),
             )
@@ -901,5 +908,19 @@ pub fn menu(s: &State, m: Menu) -> El {
                 .child(button("保存").on_press(State::save_edit))
         }
         _ => unreachable!(),
+    }
+}
+
+#[test]
+fn every_settings_tab_can_be_opened() {
+    let mut rt = rune::Runtime::new(
+        State::new(),
+        |s, _| tabs(s),
+        (840., 590.),
+        rune::Env::new(true, 1.),
+    );
+    for tab in TABS.into_iter().rev() {
+        rt.click(&format!("tab-{tab:?}"));
+        assert_eq!(rt.state.panel.tab, tab);
     }
 }
