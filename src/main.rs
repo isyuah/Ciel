@@ -16,6 +16,7 @@ mod parts;
 mod picker;
 mod preferences;
 mod rail;
+mod references;
 mod rpc;
 mod settings;
 mod sidebar;

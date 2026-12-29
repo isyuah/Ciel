@@ -32,7 +32,23 @@ impl Draft {
     }
     fn input(&self, model: &Value) -> Vec<Value> {
         let mut input = vec![];
-        let mut text = self.text.text.trim().to_owned();
+        let mut text = String::new();
+        let mut elements = vec![];
+        let mut offset = 0;
+        for (range, id) in self.text.pills() {
+            let reference = crate::references::Reference::decode(id).unwrap();
+            text.push_str(&self.text.text[offset..range.start]);
+            let start = text.len();
+            text.push_str(&reference.plain());
+            elements.push(json!({
+                "byteRange": {"start":start, "end":text.len()},
+                "placeholder": &self.text.text[range.clone()]
+            }));
+            offset = range.end;
+            input.push(json!(reference));
+        }
+        text.push_str(&self.text.text[offset..]);
+        text.truncate(text.trim_end().len());
         for f in &self.files {
             let part = f.input(model);
             // Codex consumes mentions as metadata. Include file references in the prompt too.
@@ -42,7 +58,11 @@ impl Draft {
             input.push(part);
         }
         if !text.is_empty() {
-            input.insert(0, json!({"type":"text","text":text}));
+            let mut body = json!({"type":"text","text":text});
+            if !elements.is_empty() {
+                body["text_elements"] = Value::Array(elements);
+            }
+            input.insert(0, body);
         }
         input
     }

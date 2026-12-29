@@ -25,6 +25,7 @@ pub enum Request {
     Compact,
     Plugins,
     Files(u64),
+    Skills(u64),
 }
 impl Request {
     fn method(self) -> &'static str {
@@ -46,6 +47,7 @@ impl Request {
             Self::Compact => "thread/compact/start",
             Self::Plugins => "plugin/installed",
             Self::Files(_) => "fuzzyFileSearch",
+            Self::Skills(_) => "skills/list",
         }
     }
 }
@@ -174,7 +176,12 @@ impl State {
                 }
             }
             Request::Threads => self.rpc.loading = false,
-            Request::Files(version) if version != self.suggest.version => return,
+            Request::Files(version) | Request::Skills(version) => {
+                if version != self.suggest.version {
+                    return;
+                }
+                self.suggest.loading = false;
+            }
             _ => (),
         }
         let message = error["message"].as_str().unwrap_or("请求失败");
@@ -459,13 +466,28 @@ impl State {
                     .collect()
             }
             Request::Files(version) if self.suggest.version == version => {
-                self.suggest.files = list(&r["files"])
-                    .take(30)
-                    .filter_map(|f| {
-                        Some(PathBuf::from(f["root"].as_str()?).join(f["path"].as_str()?))
-                    })
-                    .collect();
-                self.suggest.picked = 0;
+                let files = list(&r["files"]).take(30).filter_map(|f| {
+                    Some(PathBuf::from(f["root"].as_str()?).join(f["path"].as_str()?))
+                });
+                self.suggest.files(files, &self.chats[self.active].project);
+            }
+            Request::Skills(version) if self.suggest.version == version => {
+                let items = list(&r["data"])
+                    .flat_map(|group| list(&group["skills"]))
+                    .filter(|skill| skill["enabled"] == true)
+                    .filter_map(|skill| {
+                        let reference = crate::references::Reference {
+                            kind: crate::references::Kind::Skill,
+                            name: string(&skill["name"])?,
+                            path: string(&skill["path"])?,
+                        };
+                        let description = string(&skill["interface"]["shortDescription"])
+                            .or_else(|| string(&skill["shortDescription"]))
+                            .or_else(|| string(&skill["description"]))
+                            .unwrap_or_default();
+                        Some((reference, description))
+                    });
+                self.suggest.skills(version, items);
             }
             _ => (),
         }
@@ -640,6 +662,49 @@ mod tests {
         );
         state.notification(0, "item/mcpToolCall/progress", &update);
         assert!(state.current().history.items.iter().all(|i| !i.live()));
+    }
+    #[test]
+    fn inline_references_roundtrip_with_utf8_ranges_and_attachments() {
+        use crate::references::{Kind, Reference};
+        let (mut state, requests) = connected();
+        let draft = &mut state.chats[0].draft;
+        let edit = &mut draft.text;
+        edit.insert("请看");
+        let path = "D:/项目/文 档.md";
+        Reference::file(std::path::Path::new(path)).insert(edit, edit.focus..edit.focus);
+        edit.key(&rune::Key::Backspace.into(), None);
+        assert_eq!(edit.text, "请看");
+        edit.undo();
+        assert_eq!(edit.pills().count(), 1);
+        edit.redo();
+        assert_eq!(edit.pills().count(), 0);
+        edit.undo();
+        edit.insert("，用");
+        Reference {
+            kind: Kind::Skill,
+            name: "review".into(),
+            path: "D:/review/SKILL.md".into(),
+        }
+        .insert(edit, edit.focus..edit.focus);
+        draft.files.push(Attachment::Image("sample.png".into()));
+        state.submit(false, &mut Tx::default());
+        let input = &requests.try_recv().unwrap()["params"]["input"];
+        let text = input[0]["text"].as_str().unwrap();
+        assert_eq!(text, "请看@D:/项目/文 档.md，用$review");
+        assert_eq!(input[1]["path"], path);
+        assert_eq!(input[2]["type"], "skill");
+        assert_eq!(input[3]["type"], "localImage");
+        let item = Item::parse(
+            "t",
+            &json!({"type":"userMessage", "id":"m", "content":input}),
+            false,
+        )
+        .unwrap();
+        assert_eq!(item.body, "请看@文 档.md，用$review");
+        assert_eq!(
+            item.user_parts,
+            [crate::items::UserPart::Image("sample.png".into())]
+        );
     }
     #[test]
     fn steer_uses_running_model_and_queue_keeps_its_own_options() {

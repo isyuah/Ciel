@@ -216,12 +216,50 @@ fn manifest_parts(text: &str) -> Vec<UserPart> {
     parts
 }
 
+fn message_text<'a>(part: &'a Value, inline: &mut std::collections::HashSet<&'a str>) -> String {
+    let text = part["text"].as_str().unwrap_or_default();
+    let mut result = String::new();
+    let mut offset = 0;
+    for element in part["text_elements"].as_array().into_iter().flatten() {
+        let range = &element["byteRange"];
+        let (Some(start), Some(end), Some(label)) = (
+            range["start"].as_u64(),
+            range["end"].as_u64(),
+            element["placeholder"].as_str(),
+        ) else {
+            continue;
+        };
+        let (start, end) = (start as usize, end as usize);
+        let Some(value) = text.get(start..end) else {
+            continue;
+        };
+        if start < offset
+            || !(value.starts_with('@') && label.starts_with('@')
+                || value.starts_with('$') && label == value)
+        {
+            continue;
+        }
+        inline.insert(value);
+        result.push_str(&text[offset..start]);
+        result.push_str(label);
+        offset = end;
+    }
+    result.push_str(&text[offset..]);
+    result
+}
+
 fn user_content(v: &Value) -> (String, Vec<UserPart>) {
-    let mut text = vec![];
+    let content = v["content"].as_array().into_iter().flatten();
+    let mut inline = std::collections::HashSet::new();
+    let raw_text = content
+        .clone()
+        .filter(|part| part["type"] == "text")
+        .map(|part| message_text(part, &mut inline))
+        .collect::<Vec<_>>()
+        .join("\n");
     let mut parts = vec![];
-    for part in v["content"].as_array().into_iter().flatten() {
+    for part in content {
         match part["type"].as_str().unwrap_or_default() {
-            "text" => text.push(part["text"].as_str().unwrap_or_default()),
             "localImage" => {
                 if let Some(path) = part["path"].as_str() {
                     parts.push(UserPart::Image(path.into()));
@@ -262,6 +300,20 @@ fn user_content(v: &Value) -> (String, Vec<UserPart>) {
                     .unwrap_or("音频附件");
                 parts.push(UserPart::Audio(label.to_owned()));
             }
+            "mention"
+                if part["path"]
+                    .as_str()
+                    .is_some_and(|path| inline.contains(format!("@{path}").as_str())) =>
+            {
+                continue;
+            }
+            "skill"
+                if part["name"]
+                    .as_str()
+                    .is_some_and(|name| inline.contains(format!("${name}").as_str())) =>
+            {
+                continue;
+            }
             "mention" => parts.push(UserPart::File(
                 part["name"]
                     .as_str()
@@ -279,11 +331,20 @@ fn user_content(v: &Value) -> (String, Vec<UserPart>) {
             _ => (),
         }
     }
-    let raw_text = text.join("\n");
+    // Codex may include the same pasted image both inline and in its file manifest.
+    let mut embedded = parts
+        .iter()
+        .filter(|p| matches!(p, UserPart::ImageData(_) | UserPart::ImageUrl(_)))
+        .count();
     for part in manifest_parts(&raw_text) {
-        if !parts.contains(&part) {
-            parts.push(part);
+        if parts.contains(&part) {
+            continue;
         }
+        if matches!(part, UserPart::Image(_)) && embedded > 0 {
+            embedded -= 1;
+            continue;
+        }
+        parts.push(part);
     }
     (clean_user_text(&raw_text), parts)
 }
@@ -630,4 +691,14 @@ fn user_message_accepts_structured_image_and_audio_urls() {
         item.user_parts[1],
         UserPart::Audio("C:/Temp/voice.wav".into())
     );
+}
+
+#[test]
+fn embedded_image_replaces_its_manifest_entry() {
+    let (text, parts) = user_content(&serde_json::json!({"content":[
+        {"type":"image","url":"data:image/png;base64,aGVsbG8="},
+        {"type":"text","text":"# Files mentioned by the user:\n## pic.png: E:/Temp/pic.png\nImage attachment: true\n## My request:\n这张图"}
+    ]}));
+    assert_eq!(text, "这张图");
+    assert!(matches!(parts.as_slice(), [UserPart::ImageData(_)]));
 }

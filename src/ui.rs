@@ -22,6 +22,7 @@ pub enum Menu {
     Model,
     Commands,
     Files,
+    Skills,
     Font(usize),
     Setting(usize),
     EditSetting(usize),
@@ -279,7 +280,7 @@ fn top_menu(s: &State, m: Menu) -> El {
                     match i {
                         0 => draft.undo(),
                         1 => draft.redo(),
-                        2 => tx.copy(draft.selected().to_owned()),
+                        2 => tx.copy(draft.selected_with_pills(crate::references::copy)),
                         3 => tx.read_clipboard(|s: &mut State, c, tx| {
                             if !s.paste(c, tx) {
                                 s.chats[s.active].draft.text.insert(c.text());
@@ -447,7 +448,7 @@ fn overlay(s: &State, m: Menu, reduce: bool) -> El {
         Menu::User | Menu::Plugins => sidebar::menu(s, m),
         Menu::Context => crate::tooltip::context(s).panel().hit(),
         Menu::Model => crate::picker::view(s, reduce),
-        Menu::Permission | Menu::Commands | Menu::Files => composer::menu(s, m),
+        Menu::Permission | Menu::Commands | Menu::Files | Menu::Skills => composer::menu(s, m),
         _ => settings::menu(s, m),
     }
 }
@@ -548,7 +549,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(titlebar(s, cx))
         .child(workspace);
     if let Some(menu) = s.menu {
-        if !matches!(menu, Menu::Commands | Menu::Files) {
+        if !matches!(menu, Menu::Commands | Menu::Files | Menu::Skills) {
             root = root.child(
                 el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
                     .hit()

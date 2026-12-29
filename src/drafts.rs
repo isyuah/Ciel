@@ -4,7 +4,7 @@ use crate::{
     chat::{Chat, Draft},
     wallpaper::Appearance,
 };
-use rune::{TextEdit, Tx, Waker};
+use rune::{Mark, MarkRange, TextEdit, Tx, Waker};
 use rusqlite::{Connection, params};
 use std::{
     collections::HashSet,
@@ -31,6 +31,7 @@ struct Update {
     key: String,
     previous: Option<String>,
     body: String,
+    references: Vec<(std::ops::Range<usize>, String)>,
     files: Option<Vec<Attachment>>,
     empty: bool,
 }
@@ -44,6 +45,20 @@ impl Update {
             tx.execute("DELETE FROM drafts WHERE scope=?1", [&self.key])?;
         } else {
             tx.execute("INSERT INTO drafts(scope,body) VALUES(?1,?2) ON CONFLICT(scope) DO UPDATE SET body=excluded.body",params![self.key,self.body])?;
+            tx.execute("DELETE FROM draft_references WHERE scope=?1", [&self.key])?;
+            if !self.references.is_empty() {
+                let mut insert = tx.prepare_cached(
+                    "INSERT INTO draft_references(scope,start,end,reference) VALUES(?1,?2,?3,?4)",
+                )?;
+                for (range, reference) in &self.references {
+                    insert.execute(params![
+                        self.key,
+                        range.start as i64,
+                        range.end as i64,
+                        reference
+                    ])?;
+                }
+            }
             if let Some(files) = &self.files {
                 tx.execute("DELETE FROM attachments WHERE scope=?1", [&self.key])?;
                 let mut insert = tx.prepare_cached(
@@ -85,6 +100,10 @@ impl Store {
             "PRAGMA journal_mode=WAL;
             PRAGMA foreign_keys=ON;
             CREATE TABLE IF NOT EXISTS drafts(scope TEXT PRIMARY KEY, body TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS draft_references(
+                scope TEXT NOT NULL REFERENCES drafts(scope) ON DELETE CASCADE,
+                start INTEGER NOT NULL, end INTEGER NOT NULL, reference TEXT NOT NULL,
+                PRIMARY KEY(scope,start));
             CREATE TABLE IF NOT EXISTS attachments(
                 scope TEXT NOT NULL REFERENCES drafts(scope) ON DELETE CASCADE,
                 position INTEGER NOT NULL, kind TEXT NOT NULL, path TEXT, png BLOB,
@@ -121,6 +140,34 @@ impl Store {
         let body: String = tx.query_row("SELECT body FROM drafts WHERE scope=?1", [key], |r| {
             r.get(0)
         })?;
+        let mut marks = Vec::new();
+        let mut last_end = 0;
+        for row in tx
+            .prepare(
+                "SELECT start,end,reference FROM draft_references WHERE scope=?1 ORDER BY start",
+            )?
+            .query_map([key], |r| {
+                let offset = |column| {
+                    let value = r.get::<_, i64>(column)?;
+                    usize::try_from(value)
+                        .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(column, value))
+                };
+                Ok((offset(0)?..offset(1)?, r.get::<_, String>(2)?))
+            })?
+        {
+            let (range, id) = row?;
+            if range.start < last_end
+                || range.is_empty()
+                || body.get(range.clone()).is_none()
+                || crate::references::Reference::decode(&id).is_none()
+            {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+            last_end = range.end;
+            marks.push(MarkRange::new(range, Mark::Pill(id)));
+        }
+        let mut text = TextEdit::new(body);
+        text.set_marks(marks);
         let files = tx
             .prepare("SELECT kind,path,png FROM attachments WHERE scope=?1 ORDER BY position")?
             .query_map([key], |row| {
@@ -136,10 +183,7 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?;
         tx.commit()?;
         self.unloaded.remove(key);
-        Ok(Draft {
-            text: TextEdit::new(body),
-            files,
-        })
+        Ok(Draft { text, files })
     }
     fn finish(self) -> Result<(), String> {
         drop(self.updates);
@@ -228,6 +272,12 @@ impl State {
             key: c.scope(),
             previous,
             body: c.draft.text.text.clone(),
+            references: c
+                .draft
+                .text
+                .pills()
+                .map(|(range, id)| (range, id.to_owned()))
+                .collect(),
             files: attachments.then(|| c.draft.files.clone()),
             empty: c.draft.empty(),
         };
@@ -270,7 +320,10 @@ fn independent_drafts_follow_new_threads_and_restore_attachments() {
         Attachment::File("manual.md".into()),
     ];
     s.save_draft(project);
-    s.chats[project].draft.text.insert("pending");
+    let edit = &mut s.chats[project].draft.text;
+    edit.insert("检查 ");
+    let end = edit.focus;
+    crate::references::Reference::file(Path::new("src/中文 文件.rs")).insert(edit, end..end);
     s.draft_edited(&mut tx);
     s.new_chat(&mut tx);
     assert_eq!(s.active, global);
@@ -286,7 +339,10 @@ fn independent_drafts_follow_new_threads_and_restore_attachments() {
     assert_eq!(db.read("loose").unwrap().text.text, "loose");
     assert_eq!(db.read("project:work").unwrap().text.text, "next");
     let restored = db.read("thread:abc").unwrap();
-    assert_eq!(restored.text.text, "pending");
+    assert_eq!(restored.text.text, "检查 @中文 文件.rs");
+    let (range, id) = restored.text.pills().next().unwrap();
+    assert_eq!(&restored.text.text[range], "@中文 文件.rs");
+    assert_eq!(crate::references::copy(id).unwrap(), "@src/中文 文件.rs");
     assert!(matches!(&restored.files[0],Attachment::Clipboard(b) if **b==[1,2,3]));
     assert_eq!(restored.files[1].name(), "a.wav");
     assert_eq!(restored.files[2].name(), "manual.md");
