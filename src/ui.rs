@@ -693,10 +693,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .clip_rounded(radius)
         .fill(Color::BLACK)
         .child(s.wallpaper.view(s.sidebar || s.settings))
-        .children((!cx.system_dark()).then(|| {
-            el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
-                .fill(Color::WHITE.alpha(0.14))
-        }))
         .child(titlebar(s, cx))
         .child(workspace);
     let offline = !s.rpc.ready && s.rpc.server.is_none() && !rune::is_headless();

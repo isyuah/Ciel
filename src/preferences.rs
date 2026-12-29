@@ -48,7 +48,6 @@ pub struct Preferences {
     pub follow_latest: bool,
     pub double_esc: bool,
     pub editor: String,
-    pub color_scheme: usize,
     pub accent: u32,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<PathBuf>,
@@ -79,7 +78,6 @@ impl Default for Preferences {
             follow_latest: true,
             double_esc: true,
             editor: String::new(),
-            color_scheme: 0,
             accent: 0xffffffff,
             folders: vec![],
             compact_meter: false,
@@ -126,14 +124,28 @@ impl Preferences {
             names.push(default.into());
             names.join(", ")
         };
-        tx.set_color_scheme(match self.color_scheme {
-            1 => rune::ColorScheme::Light,
-            2 => rune::ColorScheme::Dark,
-            _ => rune::ColorScheme::System,
-        });
         tx.set_font_families(
             stack(&self.fonts[..2], "Inter, Microsoft YaHei UI, sans-serif"),
             stack(&self.fonts[2..], "ui-monospace, Microsoft YaHei UI"),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_theme_preference_does_not_discard_user_settings() {
+        let prefs: Preferences =
+            serde_json::from_str(r#"{"color_scheme":1,"font_size":19.0,"compact":true}"#).unwrap();
+        assert_eq!(prefs.font_size, 19.);
+        assert!(prefs.compact);
+        assert!(
+            serde_json::to_value(prefs)
+                .unwrap()
+                .get("color_scheme")
+                .is_none()
         );
     }
 }

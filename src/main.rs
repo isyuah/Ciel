@@ -353,7 +353,7 @@ fn app() -> App<State> {
             shortcuts::handle(s, key, tx)
         })
         .titlebar(rune::Titlebar::new(ui::TITLEBAR_HEIGHT).own_frame(true))
-        .color_scheme(rune::ColorScheme::System)
+        .color_scheme(rune::ColorScheme::Dark)
         .font_smoothing(rune::FontSmoothing::System)
         .srgb_blend(true)
         .transparent(true)

@@ -52,24 +52,11 @@ fn scale(s: &State, title: &'static str, value: f32, limit: f32, key: &'static s
         )
 }
 pub fn preference_rows(s: &State, query: &str) -> Option<El> {
-    if !query.is_empty()
-        && !"外观颜色浅色深色跟随系统强调色界面字号正文代码紧凑舒适消息密度".contains(query)
+    if !query.is_empty() && !"外观颜色强调色界面字号正文代码紧凑舒适消息密度".contains(query)
     {
         return None;
     }
     let p = &s.prefs;
-    let schemes = ["跟随系统", "浅色", "深色"];
-    let scheme = ui::segments(
-        "preference-color-scheme",
-        &schemes,
-        p.color_scheme.min(2),
-        240.,
-    )
-    .on_pick(|s: &mut State, index, tx| {
-        s.prefs.color_scheme = index;
-        save(s, tx);
-    })
-    .build(&ui::segment_theme());
     let densities = ["舒适", "紧凑"];
     let density = ui::segments(
         "preference-density",
@@ -83,7 +70,6 @@ pub fn preference_rows(s: &State, query: &str) -> Option<El> {
     })
     .build(&ui::segment_theme());
     let panel = column()
-        .child(field("配色模式", scheme))
         .child(field(
             "强调色",
             ui::search(
