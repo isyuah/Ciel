@@ -114,12 +114,15 @@ pub fn view(s: &State) -> El {
         return panel;
     };
     let queue = &s.current().approvals;
-    let mut header = row()
-        .w_full()
-        .center_y()
-        .gap(7.)
-        .child(badge(entry))
-        .child(ui::label(entry.title(), 14., 610.).shrink().truncate());
+    let mut header = match &entry.kind {
+        Kind::Ask(a) => a.header(),
+        _ => row()
+            .w_full()
+            .center_y()
+            .gap(7.)
+            .child(badge(entry))
+            .child(ui::label(entry.title(), 14., 610.).shrink().truncate()),
+    };
     if let Some(dir) = entry.params["cwd"].as_str().filter(|d| !d.is_empty()) {
         let name = dir
             .trim_end_matches(['/', '\\'])
@@ -138,11 +141,6 @@ pub fn view(s: &State) -> El {
                 .fill(Color::WHITE.alpha(0.07))
                 .help(dir.to_owned()),
         );
-    }
-    if let Kind::Ask(a) = &entry.kind
-        && a.deadline.is_some()
-    {
-        header = header.child(detail(format!("{} 秒后跳过", a.seconds)));
     }
     header = header.child(el().grow(1.));
     if queue.len() > 1 {
@@ -174,7 +172,7 @@ pub fn view(s: &State) -> El {
             _ => approval::view(s, entry),
         };
         let content = match entry.kind {
-            Kind::Mcp(_) | Kind::Ask(_) => col()
+            Kind::Mcp(_) => col()
                 .w_full()
                 .max_h(248.)
                 .scroll(ScrollSpec::default())

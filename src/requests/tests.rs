@@ -112,6 +112,34 @@ fn nonblocking_timeout_skips_only_its_own_background_callback() {
     assert!(rx.try_recv().is_err());
 }
 #[test]
+fn choosing_a_preset_replaces_inline_answer_without_losing_its_draft() {
+    let mut rt = crate::app().headless_runtime((980., 720.), rune::Env::new(true, 1.));
+    let (server, rx) = Server::in_memory();
+    rt.state.rpc.server = Some(server);
+    let p = json!({"questions":[{"id":"q","question":"选一项","isOther":true,"options":[{"label":"A (Recommended)"}]}]});
+    receive(
+        &mut rt.state,
+        0,
+        &json!(5),
+        "item/tool/requestUserInput",
+        &p,
+    );
+    rt.frame(0.);
+    rt.click("ask-input");
+    rt.paste("自定义");
+    rt.frame(0.02);
+    let Kind::Ask(a) = &current(&rt.state).unwrap().kind else {
+        panic!()
+    };
+    assert_eq!(a.result().unwrap()["answers"]["q"]["answers"][0], "自定义");
+    rt.click("ask-option-0");
+    rt.click("ask-submit");
+    assert!(
+        rx.try_iter()
+            .any(|r| r["result"]["answers"]["q"]["answers"][0] == "A (Recommended)")
+    );
+}
+#[test]
 fn long_commands_leave_the_denial_actions_reachable_in_a_small_window() {
     let mut rt = crate::app().headless_runtime((840., 590.), rune::Env::new(true, 1.));
     let (server, rx) = Server::in_memory();
