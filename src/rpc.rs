@@ -408,11 +408,20 @@ impl State {
                     let Some(id) = id else {
                         return Ok(false);
                     };
+                    let retrying = self.chats[id]
+                        .issue
+                        .as_ref()
+                        .is_some_and(|issue| issue.retrying);
+                    let defer_reply = id == self.active
+                        && method == "item/agentMessage/delta"
+                        && !retrying
+                        && !crate::timeline::redraw_reply(self, p);
                     self.notification(id, method, p);
                     if method == "item/reasoning/textDelta" {
                         crate::timeline::notify(self, method, p);
                     }
                     return Ok(!self.settings
+                        && !defer_reply
                         && (id == self.active
                             || thread.is_some_and(|t| {
                                 self.current().history.agent_events.contains_key(t)
@@ -955,6 +964,36 @@ mod tests {
         assert!(s.receive(delta).unwrap());
         s.rpc.pending.insert(1, Request::Probe);
         assert!(!s.receive(json!({"id":1,"result":{}})).unwrap());
+    }
+    #[test]
+    fn offscreen_streaming_updates_history_and_redraws_on_return() {
+        let mut rt = crate::app().headless_runtime((1000., 660.), rune::Env::new(true, 1.));
+        let s = &mut rt.state;
+        s.rpc.threads.insert("thread".into(), 0);
+        s.chats[0].thread = Some("thread".into());
+        s.chats[0].turn = Some("t".into());
+        for i in 0..50 {
+            let item = json!({"id":i.to_string(),"type":"agentMessage","text":"visible text"});
+            s.chats[0]
+                .history
+                .snapshot(Item::parse("t", &item, i == 49).unwrap());
+        }
+        let delta = json!({"method":"item/agentMessage/delta","params":{"threadId":"thread","turnId":"t","itemId":"49","delta":"!"}});
+        rt.frame(0.);
+        rt.update(|_, tx| tx.scroll_to_y("timeline", 0.));
+        rt.frame(0.);
+        assert!(!rt.state.receive(delta.clone()).unwrap());
+        assert_eq!(rt.state.current().history.items[49].body, "visible text!");
+        rt.state.notification(
+            0,
+            "error",
+            &json!({"turnId":"t","willRetry":true,"error":{"message":"Reconnecting... 1/5"}}),
+        );
+        assert!(rt.state.receive(delta.clone()).unwrap());
+        assert!(rt.state.current().issue.is_none());
+        rt.update(|_, tx| tx.scroll_to_bottom_instant("timeline"));
+        rt.frame(0.);
+        assert!(rt.state.receive(delta).unwrap());
     }
     #[test]
     fn retry_clears_on_current_progress_only() {

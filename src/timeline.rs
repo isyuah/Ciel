@@ -110,7 +110,7 @@ impl Replay {
         self.end = ANSWER.len();
     }
 
-    pub fn tick(&mut self, now: f64, tx: &mut Tx) -> bool {
+    fn tick(&mut self, now: f64, tx: &mut Tx) -> bool {
         if !self.playing() {
             return false;
         }
@@ -123,13 +123,62 @@ impl Replay {
                 .map_or(addition.len(), |(n, _)| n);
             self.next = now + 0.033;
         }
-        tx.wake_after(Duration::from_secs_f64(self.next - now));
+        if self.playing() {
+            tx.wake_after(Duration::from_secs_f64(self.next - now));
+        }
         advance
+    }
+}
+
+struct DeferredRow {
+    row: usize,
+    revision: u64,
+}
+#[derive(Default)]
+struct StreamViewport {
+    visible_end: Option<(Page, usize)>,
+    deferred: Option<DeferredRow>,
+}
+impl StreamViewport {
+    fn observe(&mut self, page: Page, end: usize) -> bool {
+        let previous = self.visible_end.replace((page, end));
+        if previous.is_none_or(|(old, _)| old != page) {
+            self.deferred = None;
+        }
+        self.deferred.take_if(|pending| pending.row < end).is_some()
+    }
+    // Rune keeps overscan rows mounted. Keep their memo keys stable until the
+    // row becomes visible, even if scrolling commits another part of the view.
+    fn revision(&self, page: Page, row: usize, current: u64) -> u64 {
+        if self.visible_end.is_some_and(|(shown, _)| shown == page)
+            && let Some(pending) = &self.deferred
+            && pending.row == row
+        {
+            return pending.revision;
+        }
+        current
+    }
+    fn needs_redraw(&mut self, page: Page, row: usize, revision: u64) -> bool {
+        if let Some((shown, end)) = self.visible_end
+            && shown == page
+            && row >= end
+        {
+            if self
+                .deferred
+                .as_ref()
+                .is_none_or(|previous| previous.row != row)
+            {
+                self.deferred = Some(DeferredRow { row, revision });
+            }
+            return false;
+        }
+        true
     }
 }
 
 #[derive(Default)]
 pub struct Navigation {
+    viewport: StreamViewport,
     math: math::Client,
     wake_attached: bool,
     pub timers: crate::agents::Timers,
@@ -153,6 +202,7 @@ pub fn select(s: &mut State, id: usize, tx: &mut Tx) {
     } else if !s.stress {
         s.timeline.anchors.remove(&old);
     }
+    s.timeline.viewport = StreamViewport::default();
     s.timeline.near_top = false;
     s.timeline.distance = 0.;
     if let Some((key, offset)) = s.timeline.anchors.get(&id) {
@@ -197,6 +247,33 @@ pub fn jump(s: &mut State, i: usize, tx: &mut Tx) {
     };
     h.items[i].revision += 1;
     tx.scroll_key_to(row.key(h), inset);
+}
+
+// Only defer text appended to a known offscreen message. Changes to layout,
+// retry notices and interaction cards still have to reach the view immediately.
+pub fn redraw_reply(s: &mut State, p: &Value) -> bool {
+    let h = &s.chats[s.active].history;
+    if let Some(&Row::Message(i)) = h.rows.last()
+        && let Some((turn, item)) = h.items[i].key.split_once('/')
+        && p["turnId"] == turn
+        && p["itemId"] == item
+    {
+        return s.timeline.viewport.needs_redraw(
+            Page::Chat(s.active),
+            h.rows.len() - 1,
+            h.items[i].revision,
+        );
+    }
+    true
+}
+
+pub fn replay(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let previous = s.stream.end as u64;
+    s.stream.tick(now, tx)
+        && (!s.stream.playing()
+            || s.timeline
+                .viewport
+                .needs_redraw(Page::Stress, STRESS_ROWS - 1, previous))
 }
 
 pub fn notify(s: &mut State, method: &str, p: &Value) {
@@ -835,10 +912,17 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
             let copies = s.copies.message(format!("{id}/{}", item.key));
             let c = &s.chats[id];
             let width = if plan { (width - 28.).max(1.) } else { width };
+            let revision = if item.live() && h.rows.last() == Some(&r) {
+                s.timeline
+                    .viewport
+                    .revision(Page::Chat(id), h.rows.len() - 1, item.revision)
+            } else {
+                item.revision
+            };
             let body = memo(
                 key.clone(),
                 (
-                    item.revision,
+                    revision,
                     width.to_bits(),
                     s.prefs.generative,
                     s.prefs.font_size.to_bits(),
@@ -1052,7 +1136,9 @@ pub fn view(s: &State, width: f32) -> El {
                         (
                             &copies,
                             if i + 1 == STRESS_ROWS {
-                                s.stream.end as u64
+                                s.timeline
+                                    .viewport
+                                    .revision(Page::Stress, i, s.stream.end as u64)
                             } else {
                                 0
                             },
@@ -1061,6 +1147,9 @@ pub fn view(s: &State, width: f32) -> El {
                     )
                 },
             )
+            .on_visible_rows(|s: &mut State, range| {
+                s.timeline.viewport.observe(Page::Stress, range.end)
+            })
             .virtual_rows_version(STRESS_ROWS)
     } else if h.rows.is_empty() {
         let c = s.current();
@@ -1158,7 +1247,10 @@ pub fn view(s: &State, width: f32) -> El {
                     }
                 },
             )
-            .on_visible_rows(move |s: &mut State, range| crate::rail::Rail::observe(s, id, range))
+            .on_visible_rows(move |s: &mut State, range| {
+                let refresh = s.timeline.viewport.observe(Page::Chat(id), range.end);
+                crate::rail::Rail::observe(s, id, range) || refresh
+            })
             .virtual_rows_version(h.layout_version)
             .virtual_sticky_header_levels(h.headers.iter().copied())
     };

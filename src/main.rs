@@ -266,7 +266,7 @@ impl State {
         let copied = self.copies.poll(now, tx);
         let folding = sidebar::poll(self, tx);
         let composing = composer::poll(self, tx);
-        let replay = self.stress && self.stream.tick(now, tx);
+        let replay = self.stress && timeline::replay(self, now, tx);
         let slider = self.menu == Some(Menu::Model) && self.picker.motion.tick(tx);
         let draft_error = self.poll_drafts(now, tx);
         let config_file = config::poll_file(self, tx);
