@@ -29,6 +29,7 @@ pub enum Menu {
     Tab,
 }
 pub const TITLEBAR_HEIGHT: f32 = 39.0;
+pub const SIDEBAR_WIDTH: f32 = 268.0;
 pub const LOGO: &[u8] = include_bytes!("../assets/ciel.png");
 
 pub fn brand(s: &State, size: f32) -> El {
@@ -42,14 +43,30 @@ pub fn segments(
     active: usize,
     width: f32,
 ) -> rune_kit::SegmentedControl {
-    let mut control =
-        rune_kit::SegmentedControl::new(names, (active < names.len()).then_some(active))
-            .key(key)
-            .width(Some(width));
-    for i in 0..names.len() {
-        control = control.segment_active_tint(i, Color::WHITE.alpha(0.18), Color::WHITE);
-    }
-    control
+    rune_kit::SegmentedControl::new(names, (active < names.len()).then_some(active))
+        .key(key)
+        .width(Some(width))
+        .flat()
+}
+
+pub fn segment_theme() -> rune_kit::Kit {
+    let mut theme = rune_theme_opencode::kit(true).clone();
+    theme.metrics.segmented = Some(rune_kit::SegmentedMetrics {
+        height: 35.,
+        padding_x: 6.,
+        radius: 17.5,
+        inset: 3.,
+        gap: 2.,
+    });
+    theme.metrics.segmented_look = Some(rune_kit::SegmentedLook {
+        track_fill: Color::BLACK.alpha(0.26),
+        indicator_fill: Color::WHITE.alpha(0.91),
+        active_ink: Color::srgba(0x202020ff),
+        inactive_ink: Color::WHITE.alpha(0.82),
+        hover_fill: Color::WHITE.alpha(0.10),
+        ..rune_kit::SegmentedLook::kit(&theme)
+    });
+    theme
 }
 
 pub fn frost(sigma: f32) -> rune::BackdropBlur {
@@ -58,11 +75,11 @@ pub fn frost(sigma: f32) -> rune::BackdropBlur {
 
 pub fn floating_panel() -> El {
     col()
-        .radius(16.)
+        .radius(14.)
         .continuous_corners()
-        .backdrop_blur(frost(19.))
-        .fill(Color::BLACK.alpha(0.45))
-        .border_gradient(1., Color::WHITE.alpha(0.22), Color::WHITE.alpha(0.09))
+        .backdrop_blur(rune::BackdropBlur::new(26.).saturate(0.55).contrast(0.82))
+        .fill(Color::srgba(0x262626bd))
+        .shadow(8., 26., Color::BLACK.alpha(0.32))
 }
 
 pub fn muted() -> Color {
@@ -108,11 +125,7 @@ pub fn action(symbol: &'static Icon, title: &str, selected: bool) -> El {
         .child(icon(symbol, 17.0).color(if selected { accent() } else { muted() }))
         .child(label(title, 13.5, 510.0).shrink().truncate());
     if selected {
-        base.fill(Color::WHITE.alpha(0.15)).border_gradient(
-            1.0,
-            Color::WHITE.alpha(0.18),
-            Color::WHITE.alpha(0.05),
-        )
+        base.fill(Color::WHITE.alpha(0.15))
     } else {
         base
     }
@@ -154,8 +167,20 @@ pub fn button(title: impl Into<String>) -> El {
         .motion(motion::SNAPPY)
         .child(label(value, 13., 540.).shrink().truncate())
 }
+pub fn reveal(panel: El, side: Side) -> El {
+    use rune::Edge;
+    let edge = match side {
+        Side::Bottom => Edge::Top,
+        Side::Top => Edge::Bottom,
+        Side::Right => Edge::Leading,
+        Side::Left => Edge::Trailing,
+    };
+    panel
+        .transition(Transition::reveal(edge))
+        .motion(motion::SNAPPY)
+}
 pub fn popup(key: &str, side: Side, align: Align, width: f32) -> El {
-    floating_panel()
+    reveal(floating_panel(), side)
         .anchored_fit(key, side, align, 6.)
         .w(width)
         .padding(6.)
@@ -426,16 +451,16 @@ fn overlay(s: &State, m: Menu, reduce: bool) -> El {
         _ => settings::menu(s, m),
     }
 }
-pub fn surface() -> El {
-    col()
-        .h_full()
-        .grow(1.)
-        .shrink()
-        .min_w(0.)
-        .radius(18.)
-        .continuous_corners()
-        .fill(Color::BLACK.alpha(0.16))
-        .border_gradient(1., Color::WHITE.alpha(0.15), Color::WHITE.alpha(0.07))
+pub fn surface(s: &State) -> El {
+    s.wallpaper.appearance.content.paint(
+        col()
+            .h_full()
+            .grow(1.)
+            .shrink()
+            .min_w(0.)
+            .radius(18.)
+            .continuous_corners(),
+    )
 }
 fn conversation(s: &State, width: f32) -> El {
     let c = s.current();
@@ -480,7 +505,7 @@ fn conversation(s: &State, width: f32) -> El {
         .pb(11.)
         .child(timeline::view(s, width))
         .child(composer::view(s));
-    let mut main = surface().items_center().child(header).child(center);
+    let mut main = surface(s).items_center().child(header).child(center);
     if !s.stress && !c.history.prompts.is_empty() {
         main = main.child(crate::rail::view(s));
     }
@@ -489,9 +514,9 @@ fn conversation(s: &State, width: f32) -> El {
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     cx.help_look(
         rune::HelpLook::system(true)
-            .fill(Color::BLACK.alpha(0.72))
+            .fill(Color::srgba(0x2b2b2bf2))
             .ink(Color::WHITE)
-            .ring(1., Color::WHITE.alpha(0.16))
+            .ring(0., Color::TRANSPARENT)
             .radius(9.)
             .padding(10., 6.)
             .fade(0.12, 0.08, 0.98),
@@ -510,7 +535,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         workspace = workspace.child(sidebar::view(s)).child(conversation(
             s,
-            (cx.window_size().0 - 78. - if s.sidebar { 268. } else { 0. }).min(788.),
+            (cx.window_size().0 - 78. - if s.sidebar { SIDEBAR_WIDTH } else { 0. }).min(788.),
         ));
     }
     let mut root = col()
@@ -519,7 +544,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .radius(radius)
         .clip_rounded(radius)
         .fill(Color::BLACK)
-        .child(s.wallpaper.view())
+        .child(s.wallpaper.view(s.sidebar || s.settings))
         .child(titlebar(s, cx))
         .child(workspace);
     if let Some(menu) = s.menu {
@@ -530,9 +555,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .on_press(|s: &mut State| s.menu = None),
             );
         }
-        root = root.child(appear(
-            overlay(s, menu, cx.is_reduced_motion()).key(format!("menu-{menu:?}")),
-        ));
+        root = root.child(overlay(s, menu, cx.is_reduced_motion()).key(format!("menu-{menu:?}")));
     }
     if let Some(menu) = &s.link_menu {
         root = root
@@ -542,7 +565,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .on_secondary_press(|s: &mut State, _, _| s.link_menu = None)
                     .on_press(|s: &mut State| s.link_menu = None),
             )
-            .child(appear(menu.view()));
+            .child(reveal(menu.view(), Side::Bottom));
     }
     if !s.settings
         && s.link_menu.is_none()
@@ -550,7 +573,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         && s.viewer.is_none()
         && let Some(card) = s.tip.as_ref().and_then(|tip| tip.card(s))
     {
-        root = root.child(appear(card));
+        root = root.child(card);
     }
     if let Some(v) = &s.viewer {
         root = root.child(attachments::viewer(v));
@@ -565,7 +588,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .gap(10.0)
                 .backdrop_blur(frost(16.))
                 .fill(Color::BLACK.alpha(0.55))
-                .border(1., Color::srgba(0xffacaf58))
                 .child(label(err, 14.0, 500.0).grow(1.0).shrink().wrap())
                 .child(
                     icon_button(&ic::CLOSE, "关闭提示").on_press(|s: &mut State| s.error = None),

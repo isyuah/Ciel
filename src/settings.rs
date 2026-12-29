@@ -4,7 +4,7 @@ use crate::{
     preferences::{Generative, Shortcut},
     sidebar,
     ui::*,
-    wallpaper::{self, Appearance},
+    wallpaper::{self, Appearance, Glass},
 };
 use rune::{
     Align, Color, El, FileDialogOptions, ScrollSpec, Side, SpanStyle, TextEdit, TextStyle, Tx, col,
@@ -106,7 +106,7 @@ pub fn tabs(s: &State) -> El {
     sidebar::frame(s).child(tab_list(
         s,
         col()
-            .w(268.)
+            .w(SIDEBAR_WIDTH)
             .h_full()
             .padding(12.)
             .gap(5.)
@@ -142,7 +142,7 @@ fn slider(
     value: f32,
     limit: f32,
     unit: &str,
-    update: fn(&mut Appearance, f32),
+    update: impl Fn(&mut Appearance, f32) + 'static,
 ) -> El {
     col()
         .w_full()
@@ -244,7 +244,7 @@ fn shared(s: &State, i: usize) -> El {
                 };
                 s.write_setting(i, new);
             })
-            .build(kit(true));
+            .build(&segment_theme());
         row().center_y().gap(3.).child(group).child(
             icon_button(&ic::RESET, "恢复默认")
                 .size(24., 26.)
@@ -297,9 +297,81 @@ fn keyboard(s: &State, ctrl: bool) -> El {
         }
         s.save_prefs();
     })
-    .build(kit(true));
+    .build(&segment_theme());
     field(if ctrl { "Ctrl + Enter" } else { "Enter" }, buttons)
 }
+fn surface_controls(a: &Appearance, sidebar: bool) -> El {
+    let area = if sidebar { &a.sidebar } else { &a.content };
+    let key = if sidebar { "sidebar" } else { "content" };
+    let select: fn(&mut Appearance) -> &mut wallpaper::Surface = if sidebar {
+        |a| &mut a.sidebar
+    } else {
+        |a| &mut a.content
+    };
+    let modes = [Glass::Plain, Glass::Soft, Glass::Frosted, Glass::Liquid];
+    let control = segments(
+        &format!("{key}-glass"),
+        &["平面", "柔和", "磨砂", "液态"],
+        modes.iter().position(|m| *m == area.glass).unwrap(),
+        255.,
+    )
+    .segment_key(0, format!("{key}-plain"))
+    .segment_key(1, format!("{key}-soft"))
+    .segment_key(2, format!("{key}-frosted"))
+    .segment_key(3, format!("{key}-liquid"))
+    .on_pick(move |s: &mut State, i, _| select(&mut s.wallpaper.appearance).glass = modes[i])
+    .build(&segment_theme());
+    let mut panel = col()
+        .w_full()
+        .gap(13.)
+        .child(rune::el().w_full().h(1.).fill(Color::WHITE.alpha(0.10)))
+        .child(field(
+            if sidebar {
+                "侧栏材质"
+            } else {
+                "主内容区材质"
+            },
+            control,
+        ))
+        .child(slider(
+            if sidebar {
+                "侧栏暗度"
+            } else {
+                "主内容区暗度"
+            },
+            area.shade,
+            95.,
+            "%",
+            move |a, v| select(a).shade = v,
+        ));
+    if area.glass != Glass::Plain {
+        panel = panel
+            .child(slider(
+                if sidebar {
+                    "侧栏模糊强度"
+                } else {
+                    "主内容区模糊强度"
+                },
+                area.frost,
+                48.,
+                "",
+                move |a, v| select(a).frost = v,
+            ))
+            .child(slider(
+                if sidebar {
+                    "侧栏饱和度"
+                } else {
+                    "主内容区饱和度"
+                },
+                area.saturation,
+                200.,
+                "%",
+                move |a, v| select(a).saturation = v,
+            ));
+    }
+    panel
+}
+
 fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
     let matches = |name: &str| tab.title().contains(query) || name.to_lowercase().contains(query);
     let mut rows = vec![];
@@ -340,10 +412,12 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
                     a.blur = v
                 }));
             }
-            if matches("侧栏磨砂 毛玻璃 模糊") {
-                rows.push(slider("侧栏磨砂", a.frost, 48., " px", |a, v| {
-                    a.frost = v
-                }));
+            for (sidebar, name) in [(true, "侧栏 侧边栏"), (false, "主内容区")] {
+                if matches(&format!(
+                    "{name}材质 平面 柔和玻璃 磨砂玻璃 液态玻璃 暗度 背景模糊强度 饱和度"
+                )) {
+                    rows.push(surface_controls(a, sidebar));
+                }
             }
             if matches("恢复默认外观") {
                 rows.push(
@@ -443,7 +517,7 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
                     s.prefs.generative = modes[i];
                     s.save_prefs();
                 })
-                .build(kit(true));
+                .build(&segment_theme());
                 let description = match s.prefs.generative {
                     Generative::Off => "使用 Markdown 与 Mermaid",
                     Generative::Codex => "使用 Codex 桌面端可视化格式",
@@ -512,8 +586,7 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
         .padding(20.)
         .gap(13.)
         .radius(18.)
-        .fill(Color::BLACK.alpha(0.31))
-        .border(1., Color::WHITE.alpha(0.12));
+        .fill(Color::BLACK.alpha(0.31));
     if !query.is_empty() {
         card = card.child(label(tab.title(), 17., 610.).color(accent()));
     }
@@ -569,7 +642,7 @@ pub fn view(s: &State) -> El {
             .child(label("Codex · config.toml", 13., 500.).color(muted()))
             .child(icon_button(&ic::REFRESH, "刷新配置").on_press(State::read_config));
     }
-    surface()
+    surface(s)
         .px(20.)
         .child(header.child(icon_button(&ic::CLOSE, "返回对话").on_press(State::toggle_settings)))
         .child(body)

@@ -389,8 +389,7 @@ pub fn view(s: &State) -> El {
         .w_full()
         .radius(20.)
         .continuous_corners()
-        .fill(Color::BLACK.alpha(0.47))
-        .border_gradient(1., Color::WHITE.alpha(0.2), Color::WHITE.alpha(0.09))
+        .fill(Color::BLACK.alpha(0.54))
         .child(body)
 }
 pub fn menu(s: &State, m: Menu) -> El {

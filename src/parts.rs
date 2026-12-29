@@ -62,7 +62,6 @@ pub fn render(source: &str, width: f32, fallback: El) -> El {
         .padding(12.)
         .radius(15.)
         .fill(Color::BLACK.alpha(0.29))
-        .border(1., theme.ring)
         .child(outline(&parse_outline(source), width - 24., &theme, &Plain))
 }
 #[test]

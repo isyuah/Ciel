@@ -83,7 +83,7 @@ impl Tip {
                 (format!("mark-{id}-{i}"), panel)
             }
         };
-        Some(body.anchored_fit(&anchor, Side::Right, Align::Center, 9.))
+        Some(reveal(body, Side::Right).anchored_fit(&anchor, Side::Right, Align::Center, 9.))
     }
 }
 fn card() -> El {
@@ -226,7 +226,7 @@ impl Context {
             (Some(n), Some(max)) => format!("{:.1}%", n as f64 * 100. / max as f64),
             _ => String::new(),
         };
-        let mut panel = card()
+        let mut panel = reveal(card(), Side::Top)
             .anchored_fit("context", Side::Top, Align::Center, 12.)
             .child(heading(
                 &ic::STATUS,

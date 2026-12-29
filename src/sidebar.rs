@@ -327,17 +327,20 @@ fn entry(s: &State, entry: &Entry) -> El {
     }
 }
 pub fn frame(s: &State) -> El {
-    col()
-        .key("sidebar")
-        .w(if s.sidebar { 268. } else { 0. })
-        .h_full()
-        .clip_x()
-        .frame_motion(motion::SNAPPY)
-        .radius(18.)
-        .continuous_corners()
-        .backdrop_blur(frost(s.wallpaper.appearance.frost))
-        .fill(Color::BLACK.alpha(0.26))
-        .border_gradient(1., Color::WHITE.alpha(0.21), Color::WHITE.alpha(0.09))
+    s.wallpaper.appearance.sidebar.paint(
+        col()
+            .key("sidebar")
+            .w(if s.sidebar || s.settings {
+                SIDEBAR_WIDTH
+            } else {
+                0.
+            })
+            .h_full()
+            .clip_x()
+            .frame_motion(motion::SNAPPY)
+            .radius(18.)
+            .continuous_corners(),
+    )
 }
 fn draft_tag() -> El {
     el().h(19.)
@@ -357,7 +360,7 @@ pub fn view(s: &State) -> El {
     }
     let nav = &s.nav;
     let mut content = col()
-        .w(268.)
+        .w(SIDEBAR_WIDTH)
         .h_full()
         .padding(9.)
         .gap(3.)

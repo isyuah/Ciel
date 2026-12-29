@@ -4,16 +4,66 @@ use std::{
 };
 
 use rune::{Color, El, Image, ImageCache, Player, PlayerState, SurfaceFit, Waker, el};
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
 
 const DEFAULT: &[u8] = include_bytes!("../assets/twilight.png");
 pub const PICTURES: &[&str] = &["png", "jpg", "jpeg", "webp"];
 pub const VIDEOS: &[&str] = &["mp4", "m4v", "mov"];
 
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub enum Glass {
+    Plain,
+    #[default]
+    Soft,
+    Frosted,
+    Liquid,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct Surface {
+    pub glass: Glass,
+    pub frost: f32,
+    pub shade: f32,
+    pub saturation: f32,
+}
+
+impl Default for Surface {
+    fn default() -> Self {
+        Self {
+            glass: Glass::Soft,
+            frost: 23.,
+            shade: 12.,
+            saturation: 115.,
+        }
+    }
+}
+
+impl Surface {
+    pub fn paint(&self, panel: El) -> El {
+        let panel = panel.fill(Color::BLACK.alpha(self.shade / 100.));
+        let strength = self.frost;
+        let blur = match self.glass {
+            Glass::Plain => return panel,
+            Glass::Soft => rune::BackdropBlur::new(strength),
+            Glass::Frosted => rune::BackdropBlur::new(strength * 1.3)
+                .contrast(0.72)
+                .saturate(0.50),
+            Glass::Liquid => rune::BackdropBlur::new(strength * 0.18).contrast(1.06),
+        };
+        panel.backdrop_blur(blur.saturate(self.saturation / 100.))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
 pub struct Appearance {
     pub dim: f32,
     pub blur: f32,
-    pub frost: f32,
+    #[serde(flatten)]
+    pub sidebar: Surface,
+    pub content: Surface,
+    #[serde(rename = "wallpaper")]
     path: Option<PathBuf>,
 }
 
@@ -22,7 +72,13 @@ impl Default for Appearance {
         Self {
             dim: 43.0,
             blur: 0.0,
-            frost: 23.0,
+            sidebar: Surface::default(),
+            content: Surface {
+                glass: Glass::Plain,
+                frost: 10.,
+                shade: 14.,
+                saturation: 100.,
+            },
             path: None,
         }
     }
@@ -43,33 +99,22 @@ impl Appearance {
         if !path.try_exists()? {
             return Ok(Self::default());
         }
-        let data: Value = serde_json::from_slice(&fs::read(path)?)?;
-        let number = |name: &str, limit: f32| {
-            data[name]
-                .as_f64()
-                .map(|v| (v as f32).clamp(0.0, limit))
-                .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::InvalidData, format!("无效的外观设置 {name}"))
-                })
-        };
-        Ok(Self {
-            dim: number("dim", 95.0)?,
-            blur: number("blur", 32.0)?,
-            frost: number("frost", 48.0)?,
-            path: data["wallpaper"].as_str().map(PathBuf::from),
-        })
+        let mut a: Self = serde_json::from_slice(&fs::read(path)?)?;
+        a.dim = a.dim.clamp(0., 95.);
+        a.blur = a.blur.clamp(0., 32.);
+        for surface in [&mut a.sidebar, &mut a.content] {
+            surface.frost = surface.frost.clamp(0., 48.);
+            surface.shade = surface.shade.clamp(0., 95.);
+            surface.saturation = surface.saturation.clamp(0., 200.);
+        }
+        Ok(a)
     }
 
     pub fn save(&self) -> io::Result<()> {
         let path = Self::file()?;
         fs::create_dir_all(path.parent().unwrap())?;
         let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-        fs::write(
-            &temp,
-            serde_json::to_vec(&json!({
-                "dim": self.dim, "blur": self.blur, "frost": self.frost, "wallpaper": self.path,
-            }))?,
-        )?;
+        fs::write(&temp, serde_json::to_vec(self)?)?;
         fs::rename(temp, path)
     }
 
@@ -202,7 +247,7 @@ impl Wallpaper {
         }
     }
 
-    pub fn view(&self) -> El {
+    pub fn view(&self, sidebar: bool) -> El {
         let layer = || el().absolute(0.0, 0.0).w_full().h_full();
         // A separate DirectComposition video plane would bypass backdrop sampling on Windows.
         let video_layer =
@@ -222,6 +267,24 @@ impl Wallpaper {
         if let Some((_, Media::Video(video))) = &self.pending {
             background = background.child(video_layer(video));
         }
-        background.child(shade)
+        let background = background.child(shade);
+        let left = sidebar && self.appearance.sidebar.glass == Glass::Liquid;
+        let right = self.appearance.content.glass == Glass::Liquid;
+        if !left && !right {
+            return background;
+        }
+        // Refract the shared wallpaper once, before painting either pane or its text.
+        background.shader(
+            rune::ElementShader::new(include_str!("glass.wgsl")).uniform_vec4([
+                if sidebar {
+                    crate::ui::SIDEBAR_WIDTH
+                } else {
+                    0.
+                },
+                crate::ui::TITLEBAR_HEIGHT,
+                u8::from(left) as f32,
+                u8::from(right) as f32,
+            ]),
+        )
     }
 }

@@ -5,7 +5,7 @@ use rune::{
     Align, Color, El, Key, KeyEvent, ScrollSpec, Side, TextEdit, Tx, col, el, icon, row,
     tok::motion,
 };
-use rune_theme_opencode::{icons as ic, kit};
+use rune_theme_opencode::icons as ic;
 use serde_json::{Value, json};
 
 #[derive(Default)]
@@ -310,7 +310,7 @@ pub fn view(s: &State, reduce: bool) -> El {
         }
         let control = control
             .on_pick(move |s: &mut State, i, _| s.model_options().speed = Some(ids[i].clone()))
-            .build(kit(true));
+            .build(&segment_theme());
         panel = panel.child(
             row()
                 .w_full()

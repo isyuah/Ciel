@@ -75,7 +75,6 @@ fn with_copy(card: El, language: &str, source: &str) -> El {
         .radius(13.)
         .continuous_corners()
         .fill(Color::BLACK.alpha(0.26))
-        .border_gradient(1., Color::WHITE.alpha(0.16), Color::WHITE.alpha(0.07))
         .child(header)
         .child(card)
 }
