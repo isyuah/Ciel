@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    pub tray: bool,
+    pub exit_on_close: bool,
     pub taskbar_progress: bool,
     pub sound: bool,
     pub notify_complete: bool,
@@ -18,6 +20,8 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            tray: true,
+            exit_on_close: false,
             taskbar_progress: true,
             sound: false,
             notify_complete: true,
@@ -56,6 +60,32 @@ pub fn settings(s: &State) -> El {
         .w_full()
         .gap(8.)
         .child(ui::label("桌面通知与任务栏", 15., 590.))
+        .child(toggle(p, "desktop-tray", "启用系统托盘图标", |p| {
+            &mut p.tray
+        }))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(12.)
+                .child(ui::label("关闭主窗口时", 14., 510.).grow(1.))
+                .child(
+                    ui::segments(
+                        "desktop-close",
+                        &["最小化到托盘", "直接退出应用"],
+                        usize::from(p.exit_on_close || !p.tray),
+                        238.,
+                    )
+                    .on_pick(|s: &mut State, choice, _| {
+                        s.prefs.desktop.exit_on_close = choice == 1;
+                        if choice == 0 {
+                            s.prefs.desktop.tray = true;
+                        }
+                        s.save_prefs();
+                    })
+                    .build(&ui::segment_theme()),
+                ),
+        )
         .child(toggle(p, "desktop-complete", "任务完成", |p| {
             &mut p.notify_complete
         }))

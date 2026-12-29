@@ -1,6 +1,7 @@
 mod feedback;
 mod placement;
 mod preferences;
+pub mod tray;
 
 use crate::State;
 use feedback::Feedback;
@@ -15,6 +16,7 @@ const SAVE_DELAY: f64 = 0.6;
 
 #[derive(Default)]
 pub struct Desktop {
+    pub tray: tray::Controller,
     window: Option<WindowHandle>,
     focused: Option<bool>,
     feedback: Feedback,
@@ -62,7 +64,9 @@ pub fn app(mut app: App<State>) -> App<State> {
     });
     app.on_ready(move |window| {
         let window = window.clone();
+        let app = handle.clone();
         handle.update(move |s, tx| {
+            s.desktop.tray.app = Some(app);
             s.desktop.window = Some(window);
             tx.request_poll();
         });
@@ -173,6 +177,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if cfg!(test) || rune::is_headless() {
         return false;
     }
+    tray::poll(s, tx);
     let mut changed = workspace(s, tx);
     if open_clicked(s) {
         tx.request_poll();

@@ -266,10 +266,7 @@ fn top_menu(s: &State, m: Menu) -> El {
                         },
                     ),
                 )
-                .child(
-                    action(&ic::CLOSE, "关闭窗口", false)
-                        .on_press(|_: &mut State, tx: &mut Tx| tx.close_window()),
-                );
+                .child(action(&ic::CLOSE, "关闭窗口", false).on_press(crate::desktop::tray::close));
         }
         Menu::Edit => {
             for (i, name) in [
@@ -661,6 +658,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 );
         }
         root = root.child(appear(panel));
+    }
+    if let Some(dialog) = crate::desktop::tray::dialog(s) {
+        return root.child(dialog);
     }
     if s.settings || s.viewer.is_some() {
         root

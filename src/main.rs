@@ -313,6 +313,9 @@ fn app() -> App<State> {
     };
     let app = App::new(spec)
         .on_key_capture(|s, key, tx| {
+            if desktop::tray::captures(s, &key.key) {
+                return true;
+            }
             if s.link_menu.is_some() && key.key == Key::Escape {
                 s.link_menu = None;
                 return true;
@@ -334,6 +337,10 @@ fn app() -> App<State> {
         .srgb_blend(true)
         .transparent(true)
         .on_visibility(|s, visible, _| s.wallpaper.visibility(visible))
+        .on_close_request(|s, tx| {
+            desktop::tray::close(s, tx);
+            rune::CloseResponse::Defer
+        })
         .on_close(|s, _| {
             s.close_drafts();
             desktop::close(s);
