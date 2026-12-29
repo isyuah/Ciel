@@ -59,6 +59,9 @@ pub enum EditAction {
 }
 impl Chat {
     pub fn saved_draft(&self) -> &Draft {
+        if let Some(edit) = &self.history_edit {
+            return &edit.original;
+        }
         self.editing
             .as_ref()
             .map_or(&self.draft, |edit| &edit.draft)

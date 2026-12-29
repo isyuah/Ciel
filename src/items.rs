@@ -174,6 +174,17 @@ pub enum Row {
     End(usize),
 }
 impl Row {
+    pub fn first_item(self) -> usize {
+        match self {
+            Self::Message(i)
+            | Self::Gallery(i, _)
+            | Self::Group(i, _)
+            | Self::Agents(i, _)
+            | Self::Detail(i)
+            | Self::Output(i)
+            | Self::End(i) => i,
+        }
+    }
     pub fn key(self, history: &History) -> String {
         let (kind, i) = match self {
             Self::Message(i) => ("message", i),
@@ -899,6 +910,9 @@ impl Item {
     }
 }
 impl History {
+    pub fn index_of(&self, key: &str) -> Option<usize> {
+        self.index.get(key).copied()
+    }
     pub fn prepend(&mut self, mut before: Vec<Item>) {
         before.retain(|item| !self.index.contains_key(&item.key));
         before.append(&mut self.items);

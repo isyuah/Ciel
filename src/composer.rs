@@ -207,6 +207,12 @@ impl State {
             Command::File | Command::Skill => unreachable!(),
         }
     }
+    pub fn reset_prompt_context(&mut self, tx: &mut Tx) {
+        self.menu = None;
+        self.suggest.recall = None;
+        self.suggest.pending = None;
+        focus_prompt(self, tx);
+    }
     fn submit_prompt(&mut self, steer: bool, tx: &mut Tx) {
         if self.suggest.pending.is_some() {
             self.toast("引用仍在加载，可先取消引用");
@@ -529,6 +535,32 @@ pub fn view(s: &State, height: f32) -> El {
             .gap(7.)
             .cursor(rune::Cursor::Text)
             .on_press(focus_prompt);
+        if c.history_edit.is_some() {
+            body = body.child(
+                row()
+                    .key("history-edit")
+                    .w_full()
+                    .center_y()
+                    .gap(7.)
+                    .px(8.)
+                    .radius(10.)
+                    .fill(Color::srgba(0xf8be551c))
+                    .child(icon(&ic::PENCIL_LINE, 16.).color(Color::srgba(0xffce85ff)))
+                    .child(
+                        label("正在编辑历史消息 · 发送后将从此轮重新生成", 12.5, 550.)
+                            .color(Color::srgba(0xffda9fff))
+                            .grow(1.)
+                            .shrink()
+                            .wrap_anywhere(),
+                    )
+                    .child(
+                        ghost("取消编辑")
+                            .key("cancel-history-edit")
+                            .child(keycap("Esc"))
+                            .on_press(State::cancel_history_edit),
+                    ),
+            );
+        }
         if c.options.plan {
             body = body.child(crate::plan::banner());
         }

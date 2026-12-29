@@ -16,15 +16,7 @@ impl Rail {
         let Some(row) = h.rows.get(range.start) else {
             return false;
         };
-        let item = match *row {
-            Row::Message(i)
-            | Row::Gallery(i, _)
-            | Row::Group(i, _)
-            | Row::Agents(i, _)
-            | Row::Detail(i)
-            | Row::Output(i)
-            | Row::End(i) => i,
-        };
+        let item = row.first_item();
         let mark = h.prompts.partition_point(|&i| i <= item).saturating_sub(1);
         if s.rail.active == Some((id, mark)) {
             return false;

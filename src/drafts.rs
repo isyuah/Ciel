@@ -20,6 +20,7 @@ impl Chat {
         if let Some(edit) = self.editing.take() {
             self.options = edit.options;
         }
+        self.history_edit = None;
         self.draft = Draft::default();
         self.queue.clear();
     }
@@ -454,7 +455,8 @@ impl State {
         if self.current().thread.is_none() {
             self.nav.invalidate();
         }
-        if self.current().editing.is_none()
+        if self.current().history_edit.is_none()
+            && self.current().editing.is_none()
             && let Some(store) = &mut self.drafts
         {
             store.due = Some(tx.clock() + 0.26);

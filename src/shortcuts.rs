@@ -70,6 +70,10 @@ fn escape(s: &mut State, tx: &mut Tx) -> bool {
         search::close(s, tx);
         return true;
     }
+    if s.current().history_edit.is_some() {
+        s.cancel_history_edit(tx);
+        return true;
+    }
     if s.current().editing.is_some() {
         s.finish_edit(EditAction::Cancel, tx);
         return true;

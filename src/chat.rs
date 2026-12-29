@@ -144,7 +144,8 @@ pub struct Chat {
     pub archived: bool,
     pub deleted: bool,
     pub diff: String,
-    pub history_edit: Option<(Draft, bool)>,
+    pub history_edit: Option<crate::history_actions::HistoryEdit>,
+    pub after_revert: Option<crate::history_actions::Resend>,
     pub plan: crate::plan::Plan,
     pub turn: Option<String>,
     pub turn_model: Option<String>,
@@ -296,7 +297,11 @@ impl State {
             self.error = Some("请先恢复会话再发送消息".into());
             return;
         }
-        if c.draft.empty() {
+        if c.draft.empty() || c.draft.text.is_composing() {
+            return;
+        }
+        if c.history_edit.is_some() {
+            self.submit_history_edit(tx);
             return;
         }
         if c.editing.is_some() {

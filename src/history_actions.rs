@@ -12,8 +12,36 @@ use rune::{Color, El, Tx, el, row};
 use rune_theme_opencode::icons as ic;
 use serde_json::json;
 
+pub struct HistoryEdit {
+    pub original: Draft,
+    pub key: String,
+    tail: String,
+    height: Option<f32>,
+}
+
+pub struct Resend {
+    pub message: crate::chat::Outgoing,
+    edited: Option<(String, String)>,
+}
 impl Chat {
-    pub fn can_change_history(&self) -> bool {
+    fn begin_edit(&mut self, key: String, tail: String, draft: Draft) {
+        self.history_edit = Some(HistoryEdit {
+            original: std::mem::replace(&mut self.draft, draft),
+            key,
+            tail,
+            height: self.prompt_height.take(),
+        });
+    }
+    pub fn abort_revert(&mut self) {
+        if let Some(Resend {
+            message,
+            edited: Some((key, tail)),
+        }) = self.after_revert.take()
+        {
+            self.begin_edit(key, tail, message.draft);
+        }
+    }
+    fn available(&self) -> bool {
         self.thread.is_some()
             && !self.deleted
             && !self.archived
@@ -23,48 +51,94 @@ impl Chat {
             && !self.waiting()
             && self.status != "active"
     }
+    pub fn can_change_history(&self) -> bool {
+        self.history_edit.is_none() && self.available()
+    }
 }
 impl State {
     pub fn confirm_revert(&mut self, i: usize) {
         if self.current().can_change_history() {
-            self.timeline.editing = None;
             self.menu = Some(Menu::Revert(i));
         } else {
             self.menu = None;
             self.error = Some("请先结束当前请求并处理完队列。".into());
         }
     }
-    fn edit_message(&mut self, i: usize) {
-        self.confirm_revert(i);
-        if self.menu == Some(Menu::Revert(i)) {
-            self.timeline.editing = Some(self.current().history.items[i].key.clone());
-        }
-    }
-    fn restore_message(&mut self, i: usize, resend: bool) {
-        self.menu = None;
-        self.timeline.editing = None;
-        if !self.current().can_change_history() {
-            self.toast("请先结束当前请求并处理完队列");
+    pub fn edit_message(&mut self, i: usize, tx: &mut Tx) {
+        if !self.current().can_change_history() || self.current().draft.text.is_composing() {
             return;
         }
         let item = &self.current().history.items[i];
-        if resend && self.current().history.items.last().unwrap().turn() != item.turn() {
-            self.toast("只能重新生成最后一轮回答");
-            return;
-        }
         let draft = match restore(item) {
             Ok(d) => d,
-            Err(error) => {
-                self.toast(error);
+            Err(reason) => {
+                self.toast(reason);
                 return;
             }
         };
-        self.chats[self.active].history_edit = Some((draft, resend));
+        let key = item.key.clone();
+        let tail = self.current().history.items.last().unwrap().key.clone();
+        self.flush_draft();
+        self.chats[self.active].begin_edit(key, tail, draft);
+        self.reset_prompt_context(tx);
+    }
+    pub fn cancel_history_edit(&mut self, tx: &mut Tx) {
+        let c = &mut self.chats[self.active];
+        let edit = c.history_edit.take().unwrap();
+        c.draft = edit.original;
+        c.prompt_height = edit.height;
+        self.reset_prompt_context(tx);
+    }
+    pub fn submit_history_edit(&mut self, tx: &mut Tx) {
+        let c = &mut self.chats[self.active];
+        if !c.available() {
+            self.toast("请等当前会话空闲后重试");
+            return;
+        }
+        let edit = c.history_edit.as_ref().unwrap();
+        let Some(i) = c
+            .history
+            .index_of(&edit.key)
+            .filter(|_| c.history.items.last().is_some_and(|m| m.key == edit.tail))
+        else {
+            self.toast("历史已更新，请重新选择要编辑的消息");
+            return;
+        };
+        let edit = c.history_edit.take().unwrap();
+        let draft = std::mem::replace(&mut c.draft, edit.original);
+        c.prompt_height = edit.height;
+        self.reset_prompt_context(tx);
+        self.resend_after_revert(i, draft, Some((edit.key, edit.tail)));
+    }
+    fn regenerate(&mut self, i: usize) {
+        let c = self.current();
+        if !c.can_change_history() {
+            return;
+        }
+        let item = &c.history.items[i];
+        if c.history.items.last().unwrap().turn() != item.turn() {
+            self.toast("只能重新生成最后一轮回答");
+            return;
+        }
+        match restore(item) {
+            Ok(draft) => self.resend_after_revert(i, draft, None),
+            Err(reason) => self.toast(reason),
+        }
+    }
+    fn resend_after_revert(&mut self, i: usize, draft: Draft, edited: Option<(String, String)>) {
+        let c = &mut self.chats[self.active];
+        c.next_message += 1;
+        let message = crate::chat::Outgoing {
+            id: c.next_message,
+            draft,
+            options: c.options.clone(),
+            steer: false,
+        };
+        c.after_revert = Some(Resend { message, edited });
         self.change_history(i, false);
     }
     pub fn change_history(&mut self, item: usize, fork: bool) {
         self.menu = None;
-        self.timeline.editing = None;
         let id = self.active;
         let chat = &mut self.chats[id];
         if !chat.can_change_history() {
@@ -171,7 +245,7 @@ pub fn message_actions(s: &State, i: usize, copies: &Copies) -> El {
                 icon_button(&ic::PENCIL_LINE, "编辑并重发")
                     .size(27., 27.)
                     .key(format!("edit-{i}"))
-                    .on_press(move |s: &mut State| s.edit_message(i)),
+                    .on_press(move |s: &mut State, tx: &mut Tx| s.edit_message(i, tx)),
             )
             .child(
                 icon_button(&ic::RESET, "回退到这一轮之前")
@@ -210,7 +284,7 @@ pub fn answer_actions(s: &State, i: usize, copies: &Copies) -> El {
             bar = bar.child(
                 icon_button(&ic::REFRESH, "重新生成")
                     .key(format!("regenerate-{i}"))
-                    .on_press(move |s: &mut State| s.restore_message(first, true)),
+                    .on_press(move |s: &mut State| s.regenerate(first)),
             );
         }
     }
@@ -237,20 +311,8 @@ pub fn confirm(s: &State, i: usize) -> El {
             .center()
             .child(button("消息已更新，关闭").on_press(|s: &mut State| s.menu = None));
     };
-    let edit = s.timeline.editing.as_ref() == Some(&item.key);
-    let title = if edit {
-        "回退并编辑这条消息？"
-    } else {
-        "回退到这一轮之前？"
-    };
-    let mut warning = "将移除这一轮和之后的全部对话记录，包括同轮插队的消息。".to_owned();
-    if edit {
-        warning.push_str(if c.draft.empty() {
-            "原文和附件将放回输入框。"
-        } else {
-            "已有草稿将保留，原消息会放入暂停的队列。"
-        });
-    }
+    let title = "回退到这一轮之前？";
+    let warning = "将移除这一轮和之后的全部对话记录，包括同轮插队的消息。";
     let mut panel = floating_panel()
         .w(390.)
         .shrink()
@@ -262,41 +324,28 @@ pub fn confirm(s: &State, i: usize) -> El {
         .child(label(title, 16., 620.))
         .child(label(&item.body, 13., 520.).truncate().color(accent()))
         .child(label(warning, 13., 460.).wrap_anywhere().color(muted()));
-    if !edit {
-        panel = panel.child(crate::git::checkpoint(s, i));
-    }
+    panel = panel.child(crate::git::checkpoint(s, i));
     let key = item.key.clone();
-    let confirm = button(if edit {
-        "回退并编辑"
-    } else {
-        "确认回退"
-    })
-    .focusable(true)
-    .key("confirm-revert")
-    .fill(Color::srgba(0xa24752bb))
-    .on_press(move |s: &mut State| {
-        if !s
-            .current()
-            .history
-            .items
-            .get(i)
-            .is_some_and(|m| m.key == key)
-        {
-            s.menu = None;
-            s.toast("消息已更新，请重新选择");
-            return;
-        }
-        if edit {
-            s.restore_message(i, false);
-        } else {
+    let confirm = danger("确认回退")
+        .key("confirm-revert")
+        .on_press(move |s: &mut State| {
+            if !s
+                .current()
+                .history
+                .items
+                .get(i)
+                .is_some_and(|m| m.key == key)
+            {
+                s.menu = None;
+                s.toast("消息已更新，请重新选择");
+                return;
+            }
             s.change_history(i, false);
-        }
-    });
+        });
     let cancel = button("取消")
         .focusable(true)
         .on_press(|s: &mut State, tx: &mut Tx| {
             s.menu = None;
-            s.timeline.editing = None;
             tx.focus("prompt", false);
         });
     panel = panel.child(

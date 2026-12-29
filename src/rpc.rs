@@ -216,7 +216,7 @@ impl State {
             c.loading = false;
             c.approvals.clear();
             c.plan = Default::default();
-            c.history_edit = None;
+            c.abort_revert();
             c.status.clear();
         }
         self.error = Some(format!("Codex 连接中断，{error}"));
@@ -253,7 +253,7 @@ impl State {
                     crate::git::reverted(self, id, false);
                 }
                 self.chats[id].loading = false;
-                self.chats[id].history_edit = None;
+                self.chats[id].abort_revert();
                 self.advance(id);
             }
             Request::Stop(id) => self.chats[id].stopping = false,
@@ -650,33 +650,13 @@ impl State {
                     self.menu = None;
                 }
                 crate::git::reverted(self, id, true);
-                self.load_turns(id);
-                if let Some((draft, resend)) = self.chats[id].history_edit.take() {
+                if let Some(resend) = self.chats[id].after_revert.take() {
                     let c = &mut self.chats[id];
-                    if resend {
-                        c.next_message += 1;
-                        c.queue.push_back(crate::chat::Outgoing {
-                            id: c.next_message,
-                            draft,
-                            options: c.options.clone(),
-                            steer: false,
-                        });
-                        c.paused = false;
-                    } else if c.draft.empty() {
-                        c.draft = draft;
-                        self.rpc.focus_prompt = id == self.active;
-                    } else {
-                        c.next_message += 1;
-                        c.queue.push_back(crate::chat::Outgoing {
-                            id: c.next_message,
-                            draft,
-                            options: c.options.clone(),
-                            steer: false,
-                        });
-                        c.paused = true;
-                    }
+                    c.queue.push_front(resend.message);
+                    c.paused = false;
                     self.save_draft(id);
                 }
+                self.load_turns(id);
             }
             Request::Turns(id) => {
                 let c = &mut self.chats[id];
@@ -1234,6 +1214,50 @@ mod tests {
             .receive(json!({"id":change["id"],"result":{}}))
             .unwrap();
         assert_eq!(requests.try_recv().unwrap()["method"], "turn/start");
+    }
+    #[test]
+    fn edit_is_local_until_send_and_can_be_cancelled_or_retried() {
+        let (mut s, requests) = connected();
+        let mut tx = Tx::default();
+        s.chats[0].history.snapshot(
+            Item::parse(
+                "a",
+                &json!({"id":"1","type":"userMessage","content":[{"type":"text","text":"old"}]}),
+                false,
+            )
+            .unwrap(),
+        );
+        s.chats[0].draft.text.insert("unsent");
+        s.chats[0].draft.quotes.push("quote".into());
+        s.edit_message(0, &mut tx);
+        assert_eq!(s.current().draft.text.text, "old");
+        assert_eq!(s.current().saved_draft().text.text, "unsent");
+        crate::shortcuts::handle(&mut s, &rune::Key::Escape.into(), &mut tx);
+        assert_eq!(s.current().draft.quotes, ["quote"]);
+        assert!(requests.try_recv().is_err());
+        s.edit_message(0, &mut tx);
+        send(&mut s, " edited", false);
+        let first = requests.try_recv().unwrap();
+        assert_eq!(first["method"], "thread/revert");
+        s.receive(json!({"id":first["id"],"error":{"message":"busy"}}))
+            .unwrap();
+        assert_eq!(s.current().draft.text.text, "old edited");
+        assert!(s.current().history_edit.is_some());
+        s.submit(false, &mut tx);
+        let revert = requests.try_recv().unwrap();
+        assert_eq!(revert["params"]["beforeTurnId"], "a");
+        assert!(requests.try_recv().is_err());
+        s.receive(json!({"id":revert["id"],"result":{"thread":{"id":"thread"}}}))
+            .unwrap();
+        let page = requests.try_recv().unwrap();
+        s.receive(json!({"id":page["id"],"result":{"data":[]}}))
+            .unwrap();
+        let mode = requests.try_recv().unwrap();
+        s.receive(json!({"id":mode["id"],"result":{}})).unwrap();
+        let start = requests.try_recv().unwrap();
+        assert_eq!(start["method"], "turn/start");
+        assert_eq!(start["params"]["input"][0]["text"], "old edited");
+        assert_eq!(s.current().draft.text.text, "unsent");
     }
     #[test]
     fn revert_restores_only_the_server_prefix_and_fork_includes_the_selected_turn() {

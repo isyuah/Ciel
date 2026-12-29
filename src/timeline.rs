@@ -137,7 +137,6 @@ pub struct Navigation {
     distance: f32,
     near_top: bool,
     requested: Option<(usize, String)>,
-    pub editing: Option<String>,
 }
 
 pub fn select(s: &mut State, id: usize, tx: &mut Tx) {
@@ -156,7 +155,6 @@ pub fn select(s: &mut State, id: usize, tx: &mut Tx) {
     }
     s.timeline.near_top = false;
     s.timeline.distance = 0.;
-    s.timeline.editing = None;
     if let Some((key, offset)) = s.timeline.anchors.get(&id) {
         tx.scroll_key_to(key.clone(), *offset);
     } else {
@@ -1140,7 +1138,19 @@ pub fn view(s: &State, width: f32) -> El {
                 },
                 move |s: &State, i| {
                     let row = s.chats[id].history.rows[i];
-                    let element = work(s, id, row, width);
+                    let mut element = work(s, id, row, width);
+                    let c = &s.chats[id];
+                    if let Some(i) = c
+                        .history_edit
+                        .as_ref()
+                        .and_then(|e| c.history.index_of(&e.key))
+                    {
+                        let first = row.first_item();
+                        if first >= i || c.history.items[first].turn() == c.history.items[i].turn()
+                        {
+                            element = element.opacity(0.46);
+                        }
+                    }
                     match row {
                         Row::Message(_) => element,
                         // Disclosures arrive complete. Streaming text alone needs a speed cap.
