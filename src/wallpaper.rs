@@ -195,6 +195,10 @@ impl Wallpaper {
         self.replace(path, waker)
     }
     fn replace(&mut self, path: Option<PathBuf>, waker: &Waker) -> Result<(), String> {
+        let images = || {
+            let limits = rune::ImageLimits::new().with_gpu_only(!rune::is_headless());
+            ImageCache::new(waker.clone()).with_default_limits(limits)
+        };
         let media = if let Some(file) = &path {
             if !file.is_file() {
                 return Err(format!("找不到壁纸 {}", file.display()));
@@ -205,21 +209,20 @@ impl Wallpaper {
                 .to_string_lossy()
                 .to_lowercase();
             if VIDEOS.contains(&ext.as_str()) {
-                let video = Player::video_only(file.clone());
+                let video = Player::wallpaper(file.clone());
                 video.set_waker(waker.clone());
-                video.set_looping(true);
                 if !self.hidden {
                     video.preload();
                     video.play();
                 }
                 Media::Video(video)
             } else if PICTURES.contains(&ext.as_str()) {
-                Media::Picture(ImageCache::new(waker.clone()).file_scaled(file, 4096.0, 1.0))
+                Media::Picture(images().file_scaled(file, 4096.0, 1.0))
             } else {
                 return Err("请选择 PNG、JPEG、WebP 或 MP4、M4V、MOV 文件".into());
             }
         } else {
-            Media::Picture(ImageCache::new(waker.clone()).load(DEFAULT))
+            Media::Picture(images().load(DEFAULT))
         };
         if rune::is_headless()
             && let Media::Picture(image) = &media
@@ -334,9 +337,12 @@ impl Wallpaper {
 
     pub fn view(&self, sidebar: bool) -> El {
         let layer = || el().absolute(0.0, 0.0).w_full().h_full();
-        // A separate DirectComposition video plane would bypass backdrop sampling on Windows.
-        let video_layer =
-            |video: &Player| layer().video(video, SurfaceFit::Fill).layer_isolated(true);
+        // DX12 samples the main pass directly when a later element needs the backdrop.
+        let video_layer = |video: &Player| {
+            layer()
+                .video(video, SurfaceFit::Fill)
+                .layer_isolated(!cfg!(windows))
+        };
         let mut background = layer();
         if let Some(current) = &self.current {
             background = background.child(match current {

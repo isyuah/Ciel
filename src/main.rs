@@ -13,6 +13,7 @@ mod config;
 mod controls;
 mod desktop;
 mod drafts;
+mod font_preview;
 mod git;
 mod history_actions;
 mod hub;
@@ -244,6 +245,7 @@ impl State {
                 tx.wake_at(due);
             }
         }
+        let previews = self.poll_font_previews(tx);
         let fonts = self.apply_fonts;
         if fonts {
             self.prefs.apply(tx);
@@ -298,6 +300,7 @@ impl State {
             || slider
             || changed
             || replay
+            || previews
             || fonts
             || images
             || audio
@@ -401,6 +404,12 @@ fn benchmarking() -> bool {
     std::env::var_os("CIEL_BENCH").is_some()
 }
 
+fn run<S: 'static>(app: App<S>) {
+    #[cfg(windows)]
+    let app = app.frame_latency(1);
+    app.run();
+}
+
 fn main() -> std::io::Result<()> {
     if let Ok(case @ ("blank" | "text")) = std::env::var("CIEL_BENCH").as_deref() {
         let spec = AppSpec::without_init("Ciel", (1340., 840.), |text: &bool, _| {
@@ -412,7 +421,7 @@ fn main() -> std::io::Result<()> {
             }
         });
         let window = spec.with_state(case == "text").transparent(true);
-        window.run();
+        run(window);
         return Ok(());
     }
     let _instance = if rune::is_headless() || benchmarking() {
@@ -424,7 +433,7 @@ fn main() -> std::io::Result<()> {
         Some(lock)
     };
     rune::set_app_icon(ui::LOGO).expect("无法设置 Ciel 图标");
-    app().run();
+    run(app());
     Ok(())
 }
 

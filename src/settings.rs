@@ -7,8 +7,7 @@ use crate::{
     wallpaper::{self, Appearance, Glass},
 };
 use rune::{
-    Align, Color, El, FileDialogOptions, ScrollSpec, Side, SpanStyle, TextEdit, TextStyle, Tx, col,
-    row,
+    Align, Color, El, FileDialogOptions, ScrollSpec, Side, TextEdit, TextStyle, Tx, col, row,
 };
 use rune_kit::Slider;
 use rune_theme_opencode::{icons as ic, kit};
@@ -19,6 +18,8 @@ pub struct Panel {
     pub tab: Tab,
     pub search: TextEdit,
     font_search: TextEdit,
+    previews: Option<crate::font_preview::Previews>,
+    catalog: Option<&'static [rune::text::InstalledFamily]>,
     fonts: Vec<&'static str>,
     editor: TextEdit,
 }
@@ -36,13 +37,39 @@ pub const TABS: [Tab; 10] = [
 ];
 const FONT_NAMES: [&str; 4] = ["界面字体", "界面中文回退", "代码字体", "代码中文回退"];
 impl State {
+    pub fn poll_font_previews(&mut self, tx: &mut Tx) -> bool {
+        if !matches!(self.menu, Some(Menu::Font(_))) {
+            if self.panel.previews.take().is_some() {
+                self.panel.catalog = None;
+                self.panel.fonts = Vec::new();
+                tx.request_cold_trim();
+            }
+            return false;
+        }
+        if let Some(catalog) = self.panel.previews.as_ref().and_then(|p| p.poll_catalog()) {
+            self.panel.catalog = Some(catalog);
+            self.filter_fonts(tx);
+            return true;
+        }
+        self.panel
+            .previews
+            .as_mut()
+            .is_some_and(|p| p.poll(self.cache.as_ref().unwrap()))
+    }
+
     fn filter_fonts(&mut self, tx: &mut Tx) {
+        let Some(catalog) = self.panel.catalog else {
+            return;
+        };
         let filter = self.panel.font_search.text.to_lowercase();
-        self.panel.fonts = rune::text::installed_families()
+        self.panel.fonts = catalog
             .iter()
             .map(|f| f.name())
             .filter(|name| filter.is_empty() || name.to_lowercase().contains(&filter))
             .collect();
+        if let Some(p) = &mut self.panel.previews {
+            p.show(&self.panel.fonts[..self.panel.fonts.len().min(7)]);
+        }
         tx.scroll_to_y("font-list", 0.);
     }
     fn set_font(&mut self, slot: usize, name: &str, tx: &mut Tx) {
@@ -585,9 +612,17 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
                         })
                         .key(format!("font-{i}"))
                         .on_press(move |s: &mut State, tx: &mut Tx| {
+                            match crate::font_preview::Previews::open(s.waker.clone().unwrap()) {
+                                Ok(previews) => s.panel.previews = Some(previews),
+                                Err(e) => {
+                                    s.error = Some(format!("字体预览启动失败，{e}"));
+                                    return;
+                                }
+                            }
                             s.menu = Some(Menu::Font(i));
                             s.panel.font_search = TextEdit::new("");
-                            s.filter_fonts(tx);
+                            s.panel.catalog = None;
+                            s.panel.fonts.clear();
                             tx.focus("font-search", false);
                         }),
                     ));
@@ -848,30 +883,37 @@ pub fn view(s: &State) -> El {
         .child(body)
 }
 fn font_picker(s: &State, slot: usize) -> El {
-    let preview = col().key("font-rows").w_full().virtual_rows(
-        s.panel.fonts.len(),
-        42.,
-        |s: &State, i| format!("face-{}", s.panel.fonts[i]).into(),
-        move |s: &State, i| {
-            let name = s.panel.fonts[i];
-            let sample = "Aa 0123 中文";
-            row()
-                .w_full()
-                .h(42.)
-                .px(8.)
-                .center_y()
-                .gap(9.)
-                .radius(8.)
-                .hover_fill(Color::WHITE.alpha(0.13))
-                .motion(rune::tok::motion::SNAPPY)
-                .child(label(name, 13., 500.).grow(1.).shrink().truncate())
-                .child(
-                    label(sample, 16., 450.)
-                        .span_style(SpanStyle::new(0, sample.len()).family(name.to_owned())),
-                )
-                .on_press(move |s: &mut State, tx: &mut Tx| s.set_font(slot, name, tx))
-        },
-    );
+    let preview = col()
+        .key("font-rows")
+        .w_full()
+        .virtual_rows(
+            s.panel.fonts.len(),
+            42.,
+            |s: &State, i| format!("face-{}", s.panel.fonts[i]).into(),
+            move |s: &State, i| {
+                let name = s.panel.fonts[i];
+                row()
+                    .w_full()
+                    .h(42.)
+                    .px(8.)
+                    .center_y()
+                    .gap(9.)
+                    .radius(8.)
+                    .hover_fill(Color::WHITE.alpha(0.13))
+                    .motion(rune::tok::motion::SNAPPY)
+                    .child(label(name, 13., 500.).grow(1.).shrink().truncate())
+                    .children(s.panel.previews.as_ref().map(|p| p.sample(name)))
+                    .on_press(move |s: &mut State, tx: &mut Tx| s.set_font(slot, name, tx))
+            },
+        )
+        .on_visible_rows(|s: &mut State, range| {
+            if let Some(p) = &mut s.panel.previews
+                && let Some(names) = s.panel.fonts.get(range)
+            {
+                p.show(names);
+            }
+            false
+        });
     popup(&format!("font-{slot}"), Side::Bottom, Align::End, 372.)
         .child(
             search(&s.panel.font_search, "font-search", "搜索字体")
@@ -887,7 +929,11 @@ fn font_picker(s: &State, slot: usize) -> El {
                 .h(224.)
                 .w_full()
                 .scroll(ScrollSpec::default())
-                .child(preview),
+                .child(if s.panel.catalog.is_some() {
+                    preview
+                } else {
+                    label("正在读取字体…", 13., 400.)
+                }),
         )
 }
 pub fn menu(s: &State, m: Menu) -> El {
