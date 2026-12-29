@@ -5,10 +5,11 @@ param(
     [string]$Video,
     [ValidateRange(1,100)][int]$Runs = 3,
     [ValidateRange(5,86400)][int]$Seconds = 15,
+    [ValidateRange(10,1000)][int]$SampleMs = 450,
     [switch]$Trace,
     [switch]$Native,
     [switch]$KeepVisible,
-    [ValidateSet('blank','text','default','solid','static','video','plain','stress','soak','fonts','images','chat','video-chat','video-stress','restore')]
+    [ValidateSet('blank','text','default','solid','static','video','plain','stress','soak','fonts','images','chat','video-chat','video-stress','video-fonts','restore')]
     [string[]]$Cases = @('default','solid','static','video','stress')
 )
 $ErrorActionPreference = 'Stop'
@@ -111,7 +112,7 @@ function Measure-Case($CaseName, $Dir) {
     $config = New-Item -ItemType Directory -Path (Join-Path $Dir Ciel)
     $style = $appearance.Clone()
     $style.wallpaper = $null
-    $isVideo = $CaseName -in 'video','plain','soak','video-chat','video-stress','restore'
+    $isVideo = $CaseName -in 'video','plain','soak','video-chat','video-stress','video-fonts','restore'
     $scenario = $CaseName -replace '^video-', ''
     if ($isVideo) {
         if (!$source -or $source -notmatch '\.(mp4|mov|m4v)$') { throw 'Pass -Video PATH' }
@@ -207,7 +208,7 @@ function Measure-Case($CaseName, $Dir) {
                 commit=[Math]::Round([uint64]$m.PrivateBytes / 1MB,2)
                 read_mib=[Math]::Round([CielBenchWindow]::ReadBytes($proc.Handle) / 1MB,2)
             })
-            Start-Sleep -Milliseconds 450
+            Start-Sleep -Milliseconds $SampleMs
         } while ($timer.Elapsed.TotalSeconds -lt $Seconds)
         $cpu = 100 * $proc.TotalProcessorTime.TotalSeconds / $timer.Elapsed.TotalSeconds
         if ($Native) {
@@ -279,7 +280,14 @@ function Measure-Case($CaseName, $Dir) {
     if ($log -match '(?m)^ciel-memory (.+)$') { $report.analysis = $Matches[1] | ConvertFrom-Json }
     if ($Trace) {
         $frames = Get-Content (Join-Path $Dir frames.jsonl) | ForEach-Object { $_ | ConvertFrom-Json -Depth 100 }
-        $report.frames = $frames.Count - 1
+        # The first record describes the trace. Only subsequent records are frames.
+        $frames = @($frames | Select-Object -Skip 1)
+        $report.frames = $frames.Count
+        $report.trace_ms = $frames[-1].t
+        $report.commits = @($frames | Where-Object commit).Count
+        $report.bySecond = @($frames | Group-Object { [Math]::Floor($_.t / 1000) } | ForEach-Object {
+            [ordered]@{second=[int]$_.Name; frames=$_.Count; commits=@($_.Group | Where-Object commit).Count}
+        })
         $report.cpu_ms = @(foreach ($q in 0.5,0.95,0.99) { Percentile $frames.quality.cpu_ms $q })
     }
     if ($isVideo) {
