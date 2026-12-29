@@ -85,18 +85,21 @@ pub(super) fn received(s: &mut State, op: Op, r: &Value) -> Result<(), String> {
 pub fn diagnostics(s: &State, query: &str) -> Option<El> {
     let c = &s.config;
     if !query.is_empty()
-        && !"诊断维护日志日志导出清理草稿版本server stderr feedback".contains(query)
+        && !"诊断维护重启服务日志日志导出清理草稿版本server stderr feedback".contains(query)
         && c.diagnostics.result.is_none()
     {
         return None;
     }
     let state = &c.diagnostics;
     let mut panel = column().child(
-        bar().child(title("诊断与维护").grow(1.)).child(
-            button("运行诊断")
-                .disabled(!s.rpc.ready || c.requests.busy(Op::Diagnostics))
-                .on_press(diagnostics_button),
-        ),
+        bar()
+            .child(title("诊断与维护").grow(1.))
+            .child(button("重启 Codex 服务").on_press(State::reconnect))
+            .child(
+                button("运行诊断")
+                    .disabled(!s.rpc.ready || c.requests.busy(Op::Diagnostics))
+                    .on_press(diagnostics_button),
+            ),
     );
     panel = panel.child(note(format!(
         "Ciel {} · Codex {}",

@@ -2,6 +2,7 @@ use crate::turn_error::Problem;
 use crate::{State, chat::Chat, codex::Server, items::Item};
 use rune::Tx;
 use serde_json::{Value, json};
+use std::time::{Duration, SystemTime};
 use std::{collections::HashMap, io, path::PathBuf, sync::mpsc::TryRecvError};
 
 #[derive(Clone, Copy)]
@@ -9,6 +10,7 @@ pub enum Request {
     Account(crate::account::Request),
     Settings(crate::config::Request),
     Project(usize),
+    Probe,
     Models,
     Threads,
     Turns(usize),
@@ -40,6 +42,7 @@ impl Request {
             Self::Account(r) => r.method(),
             Self::Settings(r) => r.method(),
             Self::Project(_) => "config/read",
+            Self::Probe => "thread/loaded/list",
             Self::Models => "model/list",
             Self::Threads => "thread/list",
             Self::Turns(_) => "thread/turns/list",
@@ -75,6 +78,9 @@ pub struct Connection {
     pub version: String,
     pub focus_prompt: bool,
     restore_done: bool,
+    next_check: Option<SystemTime>,
+    probe: Option<SystemTime>,
+    handshake: Option<SystemTime>,
     pub open: Option<(usize, String)>,
     reading: HashMap<String, usize>,
     pending: HashMap<u64, Request>,
@@ -132,7 +138,10 @@ impl State {
             &self.prefs.codex,
             self.rpc.diagnostics.clone(),
         ) {
-            Ok(server) => self.rpc.server = Some(server),
+            Ok(server) => {
+                self.rpc.server = Some(server);
+                self.rpc.handshake = Some(SystemTime::now() + Duration::from_secs(25));
+            }
             Err(e) => self.error = Some(format!("无法启动 Codex，{e}")),
         }
     }
@@ -169,6 +178,9 @@ impl State {
     }
     pub fn disconnect(&mut self, error: io::Error) {
         self.rpc.ready = false;
+        self.rpc.probe = None;
+        self.rpc.next_check = None;
+        self.rpc.handshake = None;
         self.rpc.server = None;
         self.rpc.pending.clear();
         self.rpc.reading.clear();
@@ -209,6 +221,10 @@ impl State {
     }
     fn failed_request(&mut self, req: Request, error: &Value) {
         match req {
+            Request::Probe => {
+                self.rpc.probe = None;
+                return;
+            }
             Request::Project(id)
             | Request::Start(id)
             | Request::Resume(id)
@@ -269,6 +285,43 @@ impl State {
         let message = error["message"].as_str().unwrap_or("请求失败");
         self.error = Some(format!("{} • {message}", req.method()));
     }
+    fn health(&mut self, now: SystemTime, tx: &mut Tx) -> bool {
+        if self.rpc.server.is_none() {
+            return false;
+        }
+        if let Some(due) = self.rpc.handshake {
+            if now >= due {
+                self.disconnect(io::Error::other("Codex 初始化超时"));
+                return true;
+            }
+            tx.wake_after(due.duration_since(now).unwrap_or_default());
+            return false;
+        }
+        if !self.rpc.ready {
+            return false;
+        }
+        let interval = Duration::from_secs(30);
+        let due = self.rpc.next_check.get_or_insert(now + interval);
+        if now >= *due || due.duration_since(now).is_ok_and(|d| d > interval) {
+            *due = now + interval;
+            if self.rpc.probe.is_some() {
+                // A pending deadline may have elapsed entirely during sleep.
+                self.rpc.probe = Some(now + Duration::from_secs(12));
+            } else {
+                self.rpc.probe = Some(now + Duration::from_secs(12));
+                self.request(Request::Probe, json!({"limit":1}));
+            }
+        }
+        if let Some(deadline) = self.rpc.probe.or(self.rpc.next_check) {
+            if now >= deadline {
+                self.reconnect();
+                tx.request_poll();
+                return true;
+            }
+            tx.wake_after(deadline.duration_since(now).unwrap_or_default());
+        }
+        false
+    }
     pub fn poll_server(&mut self, tx: &mut Tx) -> bool {
         let mut selected = false;
         if let Some((source, thread)) = &self.rpc.open
@@ -291,7 +344,9 @@ impl State {
             };
             let event = match server.events.try_recv() {
                 Ok(v) => v,
-                Err(TryRecvError::Empty) => return selected || n > 0,
+                Err(TryRecvError::Empty) => {
+                    return self.health(SystemTime::now(), tx) || selected || n > 0;
+                }
                 Err(TryRecvError::Disconnected) => Err(io::Error::other("本地进程已退出")),
             };
             if let Err(e) = event.and_then(|v| self.receive(v)) {
@@ -363,6 +418,7 @@ impl State {
             self.config.models.clear();
             self.rpc.cursor = None;
             self.rpc.ready = true;
+            self.rpc.handshake = None;
             self.rpc.version = string(&event["result"]["userAgent"]).unwrap_or_default();
             self.toast("Codex 已连接");
             self.request(Request::Models, json!({}));
@@ -373,7 +429,17 @@ impl State {
             crate::hub::ready(self);
             crate::sidebar::ready(self);
             crate::composer::ready(self);
-            if !self.rpc.restore_done {
+            if self.rpc.restore_done {
+                if let Some(thread) = self.current().thread.clone() {
+                    self.request(
+                        Request::Read(0),
+                        json!({"threadId":thread,"includeTurns":false}),
+                    );
+                    if !self.current().read && !self.current().loading {
+                        self.earlier();
+                    }
+                }
+            } else {
                 self.rpc.restore_done = true;
                 if let Some(t) = self.prefs.last_thread.clone() {
                     self.open_thread(&t);
@@ -406,6 +472,14 @@ impl State {
             return;
         }
         let fresh = c.thread.is_none();
+        if !fresh
+            && t["updatedAt"]
+                .as_i64()
+                .is_some_and(|time| time < c.metadata_updated)
+        {
+            return;
+        }
+        c.metadata_updated = t["updatedAt"].as_i64().unwrap_or(c.metadata_updated);
         c.project = PathBuf::from(t["cwd"].as_str().unwrap_or_default());
         c.project_id = string(&t["projectId"]);
         c.loose = c.project_id.is_none();
@@ -431,6 +505,7 @@ impl State {
             .or_else(|| t["updatedAt"].as_i64())
             .unwrap_or_default();
         c.update_status(&t["status"]);
+        c.resolved_model = string(&t["model"]);
         if fresh {
             c.options.model = string(&t["model"]);
             c.options.effort = string(&t["reasoningEffort"]);
@@ -439,6 +514,7 @@ impl State {
     }
     fn response(&mut self, req: Request, r: &Value) -> io::Result<()> {
         match req {
+            Request::Probe => self.rpc.probe = None,
             Request::Account(rpc) => crate::account::response(self, rpc, r),
             Request::Settings(rpc) => crate::config::response(self, rpc, r),
             Request::Project(id) => {
@@ -780,6 +856,44 @@ mod tests {
     }
     fn complete(state: &mut State, turn: &str) {
         state.receive(json!({"method":"turn/completed","params":{"threadId":"thread","turn":{"id":turn,"status":"completed"}}})).unwrap();
+    }
+    #[test]
+    fn metadata_refresh_keeps_local_draft_and_rejects_stale_pages() {
+        let (mut s, _) = connected();
+        s.chats[0].draft.text.insert("editing");
+        s.register(&json!({"id":"thread","updatedAt":9,"recencyAt":12,"projectId":"p","section":{"id":"x"},"name":"new","preview":"body","status":{"type":"active"},"gitInfo":{"branch":"main"},"parentThreadId":"parent"}));
+        s.register(&json!({"id":"thread","updatedAt":8,"name":"old"}));
+        let c = s.current();
+        assert_eq!(
+            (&*c.name, &*c.preview, &*c.branch, &*c.status, c.updated),
+            ("new", "body", "main", "active", 12)
+        );
+        assert_eq!(
+            (
+                &c.section["id"],
+                c.project_id.as_deref(),
+                c.parent.as_deref()
+            ),
+            (&json!("x"), Some("p"), Some("parent"))
+        );
+        assert_eq!(c.draft.text.text, "editing");
+    }
+    #[test]
+    fn wake_probes_once_and_a_reply_cancels_restart() {
+        let (mut s, requests) = connected();
+        let now = SystemTime::now();
+        let mut tx = Tx::default();
+        s.health(now, &mut tx);
+        let wake = now + Duration::from_secs(3600);
+        s.health(wake, &mut tx);
+        s.health(wake, &mut tx);
+        let call = requests.try_recv().unwrap();
+        assert_eq!(call["method"], "thread/loaded/list");
+        assert!(requests.try_recv().is_err());
+        s.receive(json!({"id":call["id"],"result":{"data":[]}}))
+            .unwrap();
+        assert!(!s.health(wake + Duration::from_secs(14), &mut tx));
+        assert!(s.rpc.probe.is_none());
     }
     #[test]
     fn live_summary_advances_across_sections_and_interrupted_tools_stop() {

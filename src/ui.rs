@@ -12,6 +12,7 @@ pub enum Menu {
     Edit,
     View,
     Help,
+    Connection,
     User,
     Title,
     Revert(usize),
@@ -231,6 +232,16 @@ fn titlebar(s: &State, cx: &mut Cx<State>) -> El {
         ("编辑", Menu::Edit),
         ("视图", Menu::View),
         ("帮助", Menu::Help),
+        (
+            if s.rpc.ready {
+                "Codex · 已连接"
+            } else if s.rpc.server.is_some() {
+                "Codex · 连接中"
+            } else {
+                "Codex · 已断开"
+            },
+            Menu::Connection,
+        ),
     ] {
         bar = bar.child(
             button(name)
@@ -249,13 +260,26 @@ fn titlebar(s: &State, cx: &mut Cx<State>) -> El {
 fn top_menu(s: &State, m: Menu) -> El {
     let mut panel = popup(&format!("top-{m:?}"), Side::Bottom, Align::Start, 205.);
     match m {
+        Menu::Connection => {
+            panel = panel
+                .child(action(&ic::RESET, "重启 Codex 服务", false).on_press(State::reconnect))
+                .child(
+                    action(&ic::REFRESH, "刷新会话列表", false)
+                        .disabled(!s.rpc.ready || s.rpc.loading)
+                        .on_press(|s: &mut State| {
+                            s.menu = None;
+                            s.rpc.cursor = None;
+                            s.threads();
+                        }),
+                );
+        }
         Menu::File => {
             panel = panel
                 .child(
                     action(&ic::NEW_SESSION, "新聊天     Ctrl+N", false).on_press(State::new_here),
                 )
                 .child(action(&ic::FOLDER, "打开项目…     Ctrl+O", false).on_press(open_folder))
-                .child(action(&ic::RESET, "重新连接 Codex", false).on_press(State::reconnect))
+                .child(action(&ic::RESET, "重启 Codex 服务", false).on_press(State::reconnect))
                 .child(
                     action(&ic::SETTINGS_GEAR, "设置     Ctrl+,", false).on_press(
                         |s: &mut State| {
@@ -405,7 +429,7 @@ fn rename(s: &mut State) {
 }
 fn overlay(s: &State, m: Menu, reduce: bool) -> El {
     match m {
-        Menu::File | Menu::Edit | Menu::View | Menu::Help => top_menu(s, m),
+        Menu::File | Menu::Edit | Menu::View | Menu::Help | Menu::Connection => top_menu(s, m),
         Menu::Title => title_menu(s),
         Menu::Revert(i) => crate::history_actions::confirm(s, i),
         Menu::Rename => popup("chat-title", Side::Bottom, Align::Start, 290.)
@@ -630,7 +654,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .gap(4.)
             .child(label(message, 13., 510.).grow(1.).shrink().truncate());
         if offline {
-            bar = bar.child(button("重新连接").on_press(State::reconnect));
+            bar = bar.child(button("重启 Codex 服务").on_press(State::reconnect));
         }
         if s.error.is_some() {
             bar = bar.child(button("详情").on_press(|s: &mut State| s.details = !s.details));

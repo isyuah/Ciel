@@ -117,6 +117,7 @@ pub struct Chat {
     pub name: String,
     pub preview: String,
     pub updated: i64,
+    pub metadata_updated: i64,
     pub status: String,
     pub history: History,
     pub loading: bool,

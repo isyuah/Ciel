@@ -84,9 +84,7 @@ fn collect(s: &mut State, r: &Value) {
         let Some(thread) = t["id"].as_str() else {
             continue;
         };
-        if !s.rpc.threads.contains_key(thread) {
-            s.register(t);
-        }
+        s.register(t);
         let id = s.rpc.threads[thread];
         if s.chats[id].deleted || !s.search.seen.insert(id) {
             continue;

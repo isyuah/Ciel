@@ -186,9 +186,7 @@ fn read_response(s: &mut State, id: usize, unread: Option<bool>, r: &Value) {
         s.toast("读取的会话 ID 不匹配");
         return;
     }
-    if unread.is_none() {
-        s.register(thread);
-    }
+    s.register(thread);
     receipt(s, &thread["id"], &r["readState"]);
     if let Some(unread) = unread
         && s.chats[id].unread != unread
