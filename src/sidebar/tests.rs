@@ -180,3 +180,23 @@ fn streaming_reuses_sidebar_until_metadata_changes() {
     s.register(&json!({"id":"1","name":"new","updatedAt":42}));
     assert!(matches!(rows::entries(&s)[1], rows::Entry::Chat(2, ..)));
 }
+
+#[test]
+fn typing_and_selection_only_change_rows_when_draft_presence_changes() {
+    let mut s = State::new();
+    let mut tx = Tx::default();
+    s.new_chat(&mut tx);
+    let id = s.active;
+    assert!(!rows::listing(&s).loose_draft);
+    s.chats[id].draft.text.insert("写");
+    s.draft_edited(&mut tx);
+    assert!(rows::listing(&s).loose_draft);
+    let entries = rows::entries(&s).clone();
+    s.chats[id].draft.text.insert("下一条消息");
+    s.draft_edited(&mut tx);
+    selected(&mut s, id);
+    assert!(std::rc::Rc::ptr_eq(&entries, rows::entries(&s)));
+    s.chats[id].draft = Default::default();
+    s.draft_edited(&mut tx);
+    assert!(!rows::listing(&s).loose_draft);
+}

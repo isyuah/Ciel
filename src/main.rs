@@ -303,6 +303,25 @@ impl State {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn idle_poll_has_no_frame_requests_or_fast_timers() {
+    let mut s = State::new();
+    s.new_chat(&mut Tx::default());
+    s.poll(0., &mut Tx::default());
+    let mut tx = Tx::default();
+    assert!(!s.poll(1., &mut tx));
+    assert!(!tx.request_poll);
+    assert!(tx.wakes.is_empty());
+
+    s.register(&serde_json::json!({"id":"idle", "updatedAt":1}));
+    s.poll(2., &mut Tx::default());
+    let mut tx = Tx::default();
+    s.poll(3., &mut tx);
+    assert!(!tx.request_poll);
+    assert!(tx.wakes.iter().min().unwrap().as_secs_f64() >= 1.);
+}
+
 fn app() -> App<State> {
     let spec = AppSpec {
         min_size: Some((840.0, 590.0)),

@@ -137,20 +137,24 @@ fn apply_receipt(s: &mut State, thread: &str, state: &Value) {
     }
 }
 pub fn selected(s: &mut State, id: usize) {
-    s.nav.invalidate();
     let c = &s.chats[id];
     if c.archived && !s.nav.archived {
         s.nav.archived = true;
         archives(s, true);
-    } else if !c.archived {
+    } else if !c.archived && s.nav.archived {
+        s.nav.invalidate();
         s.nav.archived = false;
     }
     let c = &s.chats[id];
-    if let Some(project) = &c.project_id {
-        s.nav.closed.remove(&Group::Project(project.clone()));
+    if let Some(project) = &c.project_id
+        && s.nav.closed.remove(&Group::Project(project.clone()))
+    {
+        s.nav.invalidate();
     }
-    if let Some(section) = c.section["id"].as_str() {
-        s.nav.closed.remove(&Group::Section(section.to_owned()));
+    if let Some(section) = c.section["id"].as_str()
+        && s.nav.closed.remove(&Group::Section(section.to_owned()))
+    {
+        s.nav.invalidate();
     }
     if c.unread && !c.deleted && c.thread.is_some() {
         mark(s, id, false);
@@ -488,7 +492,12 @@ pub fn notify(s: &mut State, method: &str, p: &Value) {
 }
 
 pub fn response(s: &mut State, req: Request, r: &Value) {
-    s.nav.invalidate();
+    if !matches!(
+        req,
+        Request::Export(_) | Request::Mark(_) | Request::Read(..)
+    ) {
+        s.nav.invalidate();
+    }
     let result = match req {
         Request::Archives(epoch) => archived_page(s, epoch, r),
         Request::Export(id) => export::page(s, id, r),

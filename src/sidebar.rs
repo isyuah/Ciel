@@ -27,7 +27,8 @@ use std::{
 #[derive(Default)]
 pub struct Navigation {
     pub query: TextEdit,
-    rows: std::cell::OnceCell<std::rc::Rc<Vec<rows::Entry>>>,
+    rows: std::cell::OnceCell<rows::Listing>,
+    rows_version: u64,
     activity: bool,
     archived: bool,
     sort: Sort,
@@ -75,7 +76,7 @@ fn now() -> i64 {
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let clock = tx.clock();
     let mut changed = s.nav.tick(clock, tx);
-    if s.sidebar && !s.settings {
+    if s.sidebar && !s.settings && !s.rpc.threads.is_empty() {
         let seconds = now();
         let minute = seconds / 60;
         changed |= minute != s.nav.minute;
@@ -107,7 +108,9 @@ struct Fold {
 }
 impl Navigation {
     pub fn invalidate(&mut self) {
-        self.rows.take();
+        if self.rows.take().is_some() {
+            self.rows_version += 1;
+        }
     }
     pub fn activity_changed(&mut self) {
         if self.activity {
@@ -268,15 +271,21 @@ fn filter(nav: &Navigation) -> El {
     )
 }
 
+pub fn draft_edited(s: &mut State) {
+    if s.current().thread.is_none()
+        && let Some(list) = s.nav.rows.get()
+        && list.drafts.contains(&s.active) != s.has_draft(s.current())
+    {
+        s.nav.invalidate();
+    }
+}
+
 pub fn view(s: &State) -> El {
     if !s.sidebar {
         return frame(s);
     }
     let mut new_chat = action(&ic::NEW_SESSION, "新聊天", false);
-    if s.chats
-        .iter()
-        .any(|c| c.thread.is_none() && c.loose && s.has_draft(c))
-    {
+    if rows::listing(s).loose_draft {
         new_chat = new_chat.child(el().grow(1.)).child(draft_tag());
     }
     let nav = &s.nav;

@@ -2,7 +2,11 @@ use super::{Group, ROW, Sort, catalog, draft_tag, menu, now, scroll, sync};
 use crate::{State, chat::Chat, tooltip::Tip, ui::*};
 use rune::{Color, El, Key, ScrollSpec, TextEdit, Tx, col, el, icon, row, tok::motion};
 use rune_theme_opencode::icons as ic;
-use std::{cmp::Reverse, collections::HashMap, rc::Rc};
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 #[derive(Debug)]
 pub(super) enum Entry {
@@ -135,10 +139,18 @@ fn add_bucket(
     }
 }
 
-pub(super) fn entries(s: &State) -> &Rc<Vec<Entry>> {
-    s.nav.rows.get_or_init(|| Rc::new(build(s)))
+pub(super) struct Listing {
+    entries: Rc<Vec<Entry>>,
+    pub drafts: HashSet<usize>,
+    pub loose_draft: bool,
 }
-fn build(s: &State) -> Vec<Entry> {
+pub(super) fn listing(s: &State) -> &Listing {
+    s.nav.rows.get_or_init(|| build(s))
+}
+pub(super) fn entries(s: &State) -> &Rc<Vec<Entry>> {
+    &listing(s).entries
+}
+fn build(s: &State) -> Listing {
     let nav = &s.nav;
     let catalog = &nav.catalog;
     let query = nav.query.text.trim().to_lowercase();
@@ -217,7 +229,13 @@ fn build(s: &State) -> Vec<Entry> {
     let mut loose = vec![];
     let mut pinned = vec![];
     let local_pins = !catalog::server_pins(s);
+    let mut drafts = HashSet::new();
+    let mut loose_draft = false;
     for (id, c) in s.chats.iter().enumerate() {
+        if c.thread.is_none() && s.has_draft(c) {
+            drafts.insert(id);
+            loose_draft |= c.loose;
+        }
         if c.deleted || nav.archived != c.archived || filtered && !visible[id] {
             continue;
         }
@@ -231,7 +249,7 @@ fn build(s: &State) -> Vec<Entry> {
             .and_then(|p| by_section.get(p))
             .copied();
         if c.thread.is_none() && !c.busy() {
-            if !s.has_draft(c) || c.loose {
+            if !drafts.contains(&id) || c.loose {
                 continue;
             }
             if let Some(index) = project
@@ -331,7 +349,11 @@ fn build(s: &State) -> Vec<Entry> {
             "暂无对话"
         }));
     }
-    rows
+    Listing {
+        entries: Rc::new(rows),
+        drafts,
+        loose_draft,
+    }
 }
 pub(super) fn neighbor(s: &State, id: usize) -> Option<usize> {
     let mut previous = None;
@@ -780,7 +802,9 @@ pub(super) fn view(s: &State) -> El {
                         move |_: &State, i| keys[i].key().into(),
                         move |s: &State, i| entry(s, &rows[i]),
                     )
-                    .virtual_row_heights(move |_: &State, i| heights[i].height()),
+                    .virtual_rows_version(s.nav.rows_version)
+                    .virtual_row_heights(move |_: &State, i| heights[i].height())
+                    .virtual_row_heights_version(s.nav.rows_version),
             ),
     )
 }

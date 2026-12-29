@@ -452,9 +452,7 @@ impl State {
             })
     }
     pub fn draft_edited(&mut self, tx: &mut Tx) {
-        if self.current().thread.is_none() {
-            self.nav.invalidate();
-        }
+        crate::sidebar::draft_edited(self);
         if self.current().history_edit.is_none()
             && self.current().editing.is_none()
             && let Some(store) = &mut self.drafts
