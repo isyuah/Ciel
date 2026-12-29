@@ -170,19 +170,16 @@ impl Palette {
             .collect::<Vec<_>>();
         recent.sort_by_key(|(_, c)| std::cmp::Reverse(c.updated));
         for (id, chat) in recent {
-            let project = if chat.loose {
-                "无项目".into()
-            } else {
-                chat.project
-                    .file_name()
-                    .unwrap_or(chat.project.as_os_str())
-                    .to_string_lossy()
-            };
+            let project = crate::sidebar::project_name(s, id);
             add(
                 Action::Chat(id),
                 &ic::SPEECH_BUBBLE,
                 &chat.title(),
-                &project,
+                if project.is_empty() {
+                    "无项目"
+                } else {
+                    &project
+                },
                 chat.preview.lines().next().unwrap_or_default(),
             );
         }

@@ -482,8 +482,6 @@ impl State {
         }
         c.metadata_updated = t["updatedAt"].as_i64().unwrap_or(c.metadata_updated);
         c.project = PathBuf::from(t["cwd"].as_str().unwrap_or_default());
-        c.project_id = string(&t["projectId"]);
-        c.loose = c.project_id.is_none();
         c.section = t["section"].clone();
         c.thread = Some(thread.clone());
         c.preview = string(&t["preview"]).unwrap_or_default();
@@ -512,6 +510,7 @@ impl State {
             c.options.effort = string(&t["reasoningEffort"]);
             c.options.plan = self.prefs.plan_threads.contains(&thread);
         }
+        crate::sidebar::resolve_project(self, id, string(&t["projectId"]));
     }
     fn response(&mut self, req: Request, r: &Value) -> io::Result<()> {
         match req {
@@ -703,8 +702,7 @@ impl State {
                     c.preview = c.sending.as_ref().unwrap().draft.summary();
                 }
                 self.rpc.threads.insert(thread.clone(), id);
-                c.project_id = string(&r["thread"]["projectId"]);
-                c.loose = c.project_id.is_none();
+                crate::sidebar::resolve_project(self, id, string(&r["thread"]["projectId"]));
                 self.dispatch(id);
             }
             Request::Send(id) => {

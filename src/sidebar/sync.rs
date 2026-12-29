@@ -217,13 +217,20 @@ pub(super) fn assign(s: &mut State, id: usize, project: &str) {
     );
 }
 fn assigned(s: &mut State, id: usize, project: &Value) {
-    let c = &mut s.chats[id];
-    c.project_id = project
+    let project = project
         .as_str()
         .filter(|id| !id.is_empty())
         .map(str::to_owned);
-    c.loose = c.project_id.is_none();
-    if c.project_id
+    if project.is_none()
+        && s.prefs
+            .detached_threads
+            .insert(s.chats[id].thread.clone().unwrap())
+    {
+        s.save_prefs();
+    }
+    catalog::resolve_project(s, id, project);
+    if s.chats[id]
+        .server_project
         .as_ref()
         .is_some_and(|key| s.nav.catalog.project(key).is_none())
     {
@@ -330,7 +337,7 @@ fn deleted(s: &mut State, id: usize) {
     let thread = c.thread.as_ref().unwrap();
     let pinned = s.prefs.pinned.remove(thread);
     let plan = s.prefs.plan_threads.remove(thread);
-    if pinned || plan {
+    if s.prefs.detached_threads.remove(thread) || pinned || plan {
         s.save_prefs();
     }
     s.recent.retain(|&i| i != id);

@@ -96,3 +96,37 @@ fn disclosures_toggle_nested_agents_without_selecting_a_conversation() {
     rt.click("chat-1");
     assert_eq!(rt.state.active, 1);
 }
+
+#[test]
+fn historical_project_resolves_after_catalog_load_and_respects_explicit_moves() {
+    use serde_json::json;
+    let mut s = State::new();
+    let thread = json!({"id":"legacy","cwd":"D:/app/nested/src","projectId":null});
+    s.register(&thread);
+    catalog::response(
+        &mut s,
+        Request::Projects(0),
+        &json!({"data":[
+            {"id":"p","name":"App","roots":[{"path":"D:/app"}]},
+            {"id":"n","name":"Inner","roots":[{"path":"D:/app/nested"}]}
+        ]}),
+    )
+    .unwrap();
+    assert_eq!(project_name(&s, 1), "Inner");
+    assert!(
+        rows::entries(&s)
+            .iter()
+            .any(|e| matches!(e, rows::Entry::Chat(1, 1, ..)))
+    );
+    s.register(&json!({"id":"sibling","cwd":"D:/app2"}));
+    assert!(s.chats[2].loose);
+    notify(
+        &mut s,
+        "thread/project/updated",
+        &json!({"threadId":"legacy","projectId":null}),
+    );
+    s.register(&thread);
+    assert!(s.chats[1].loose);
+    s.register(&json!({"id":"legacy","cwd":"D:/app/nested","projectId":"p"}));
+    assert_eq!(project_name(&s, 1), "App");
+}

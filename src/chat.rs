@@ -132,6 +132,7 @@ pub struct Chat {
     pub options: Options,
     pub usage: Value,
     pub approvals: VecDeque<crate::requests::Pending>,
+    pub server_project: Option<String>,
     pub project_id: Option<String>,
     pub section: Value,
     pub unread: bool,

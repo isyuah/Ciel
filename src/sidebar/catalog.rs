@@ -33,6 +33,8 @@ pub(super) struct Catalog {
     pub projects: Vec<Project>,
     pub sections: Vec<Section>,
     pub positions: HashMap<String, usize>,
+    roots: HashMap<PathBuf, usize>,
+    project_indices: HashMap<String, usize>,
     pub qualifiers: HashMap<String, String>,
     projects_pending: Vec<Project>,
     sections_pending: Vec<Section>,
@@ -47,6 +49,16 @@ pub(super) struct Catalog {
 
 impl Catalog {
     fn disambiguate(&mut self) {
+        self.roots.clear();
+        self.project_indices.clear();
+        for (i, p) in self.projects.iter().enumerate() {
+            self.project_indices.insert(p.id.clone(), i);
+            for root in &p.roots {
+                if !root.path.as_os_str().is_empty() {
+                    self.roots.insert(path_key(&root.path), i);
+                }
+            }
+        }
         self.qualifiers.clear();
         let mut groups: HashMap<String, Vec<(&str, &Path)>> = HashMap::new();
         for project in &self.projects {
@@ -74,7 +86,7 @@ impl Catalog {
         }
     }
     pub fn project(&self, id: &str) -> Option<&Project> {
-        self.projects.iter().find(|p| p.id == id)
+        self.project_indices.get(id).map(|&i| &self.projects[i])
     }
     pub fn section(&self, id: &str) -> Option<&Section> {
         self.sections.iter().find(|p| p.id == id)
@@ -104,24 +116,49 @@ fn path_key(path: &Path) -> PathBuf {
     #[cfg(not(windows))]
     path.to_owned()
 }
-fn matching<'a>(projects: &'a [Project], dir: &Path, exact: bool) -> Option<&'a Project> {
-    let dir = path_key(dir);
-    projects
-        .iter()
-        .flat_map(|p| p.roots.iter().map(move |r| (p, path_key(&r.path))))
-        .filter(|(_, root)| {
-            !root.as_os_str().is_empty()
-                && if exact {
-                    dir == *root
+impl Catalog {
+    fn matching(&self, dir: &Path, exact: bool) -> Option<&Project> {
+        let path = path_key(dir);
+        let mut ancestors = path.ancestors().take(if exact { 1 } else { usize::MAX });
+        ancestors.find_map(|dir| self.roots.get(dir).map(|&i| &self.projects[i]))
+    }
+
+    fn resolve(&self, c: &mut crate::chat::Chat, detached: &HashSet<String>) {
+        if c.thread.is_none() && c.loose {
+            return;
+        }
+        let removed = c.thread.as_ref().is_some_and(|id| detached.contains(id));
+        c.project_id = c
+            .server_project
+            .clone()
+            .filter(|id| !self.loaded || self.project(id).is_some())
+            .or_else(|| {
+                if removed {
+                    None
                 } else {
-                    dir.starts_with(root)
+                    self.matching(&c.project, false).map(|p| p.id.clone())
                 }
-        })
-        .max_by_key(|(_, root)| root.components().count())
-        .map(|(p, _)| p)
+            });
+        if c.thread.is_some() {
+            c.loose = c.project_id.is_none();
+        }
+    }
+}
+
+pub fn resolve_project(s: &mut State, id: usize, project: Option<String>) {
+    let c = &mut s.chats[id];
+    c.server_project = project.filter(|key| !key.is_empty());
+    let attached = c.server_project.is_some()
+        && c.thread
+            .as_ref()
+            .is_some_and(|thread| s.prefs.detached_threads.remove(thread));
+    s.nav.catalog.resolve(c, &s.prefs.detached_threads);
+    if attached {
+        s.save_prefs();
+    }
 }
 pub fn project_id(s: &State, dir: &Path) -> Option<String> {
-    matching(&s.nav.catalog.projects, dir, false).map(|p| p.id.clone())
+    s.nav.catalog.matching(dir, false).map(|p| p.id.clone())
 }
 pub fn project_name(s: &State, id: usize) -> String {
     let chat = &s.chats[id];
@@ -167,12 +204,7 @@ fn projects_loaded(s: &mut State, epoch: u64, r: &Value) -> Result<(), String> {
     catalog.disambiguate();
     catalog.loaded = true;
     for c in &mut s.chats {
-        if c.thread.is_none() && !c.loose {
-            c.project_id = matching(&catalog.projects, &c.project, false).map(|p| p.id.clone());
-        } else if c.project_id.as_ref().is_some_and(|id| !ids.contains(id)) {
-            c.project_id = None;
-            c.loose = true;
-        }
+        catalog.resolve(c, &s.prefs.detached_threads);
     }
     if let Some(dir) = catalog.pending_open.take() {
         create(s, dir);
@@ -204,9 +236,9 @@ fn migrate(s: &mut State) {
     }
     let original = s.prefs.folders.len();
     let mut seen = HashSet::new();
-    s.prefs.folders.retain(|dir| {
-        seen.insert(path_key(dir)) && matching(&catalog.projects, dir, true).is_none()
-    });
+    s.prefs
+        .folders
+        .retain(|dir| seen.insert(path_key(dir)) && catalog.matching(dir, true).is_none());
     if s.prefs.folders.len() != original {
         s.save_prefs();
     }
@@ -233,7 +265,7 @@ pub fn open(s: &mut State, dir: PathBuf, tx: &mut Tx) {
     if !s.nav.catalog.loaded {
         s.nav.catalog.pending_open = Some(dir);
         projects(s);
-    } else if matching(&s.nav.catalog.projects, &dir, true).is_some() {
+    } else if s.nav.catalog.matching(&dir, true).is_some() {
         new_chat(s, dir, tx);
     } else {
         create(s, dir);
@@ -241,7 +273,7 @@ pub fn open(s: &mut State, dir: PathBuf, tx: &mut Tx) {
 }
 fn create(s: &mut State, dir: PathBuf) {
     let catalog = &mut s.nav.catalog;
-    if matching(&catalog.projects, &dir, true).is_some() {
+    if catalog.matching(&dir, true).is_some() {
         s.nav.open_dir = Some(dir);
         return;
     }
@@ -363,12 +395,10 @@ pub(super) fn project_changed(s: &mut State, p: &Value) {
         s.nav.catalog.projects.retain(|project| project.id != key);
         s.nav.catalog.disambiguate();
         for chat in &mut s.chats {
-            if chat.project_id.as_deref() == Some(key) {
-                chat.project_id = None;
-                if chat.thread.is_some() {
-                    chat.loose = true;
-                }
+            if chat.server_project.as_deref() == Some(key) {
+                chat.server_project = None;
             }
+            s.nav.catalog.resolve(chat, &s.prefs.detached_threads);
         }
     }
     projects(s);
@@ -389,6 +419,9 @@ pub(super) fn response(s: &mut State, req: Request, r: &Value) -> Result<(), Str
                 catalog.projects.push(project);
             }
             catalog.disambiguate();
+            for chat in &mut s.chats {
+                catalog.resolve(chat, &s.prefs.detached_threads);
+            }
             if matches!(req, Request::Create) {
                 s.nav.open_dir = catalog.creating.take();
             }
