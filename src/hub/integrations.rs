@@ -116,6 +116,7 @@ impl Catalog {
 struct Icons {
     worker: Option<Worker>,
     images: HashMap<String, Option<rune::Image>>,
+    decoding: Vec<rune::Image>,
 }
 struct Worker {
     requests: mpsc::Sender<String>,
@@ -157,32 +158,59 @@ impl Worker {
     }
 }
 impl Icons {
-    fn get(&mut self, src: &str, wake: &rune::Waker) -> Option<rune::Image> {
+    fn remember(&mut self, src: String, image: rune::Image) {
+        // ImageCache uses weak handles. Keep local icons alive through decode and reuse.
+        self.decoding.push(image.clone());
+        self.images.insert(src, Some(image));
+    }
+    fn get(
+        &mut self,
+        src: &str,
+        cache: &rune::ImageCache,
+        wake: &rune::Waker,
+    ) -> Option<rune::Image> {
         if let Some(img) = self.images.get(src) {
             return img.clone();
         }
-        let worker = self
-            .worker
-            .get_or_insert_with(|| Worker::start(wake.clone()));
-        if worker.requests.send(src.into()).is_ok() {
-            self.images.insert(src.into(), None);
+        if src.starts_with("http://") || src.starts_with("https://") {
+            let worker = self
+                .worker
+                .get_or_insert_with(|| Worker::start(wake.clone()));
+            if worker.requests.send(src.into()).is_ok() {
+                self.images.insert(src.into(), None);
+            }
+            return None;
         }
-        None
+        let image = if src.starts_with("file:") {
+            cache.url(src, 32., 1.)
+        } else if Path::new(src).is_absolute() {
+            cache.file_scaled(src, 32., 1.)
+        } else if src.len() <= 3 * 1024 * 1024
+            && src.starts_with("data:image/")
+            && let Some(crate::items::UserPart::ImageData(bytes)) = crate::items::image_part(src)
+        {
+            cache.load_scaled(bytes, 32., 1.)
+        } else {
+            return None;
+        };
+        self.remember(src.into(), image.clone());
+        Some(image)
+    }
+    fn poll(&mut self, cache: &rune::ImageCache) -> bool {
+        while let Some((url, bytes)) = self.worker.as_ref().and_then(|w| w.results.try_recv().ok())
+        {
+            self.remember(url, cache.load_scaled(bytes, 32., 1.));
+        }
+        let pending = self.decoding.len();
+        self.decoding
+            .retain(|image| !image.is_ready() && image.error().is_none());
+        self.decoding.len() != pending
     }
 }
 pub(super) fn poll(s: &mut State) -> bool {
-    let icons = s.hub.integrations.icons.get_mut();
-    let (Some(worker), Some(cache)) = (&icons.worker, &s.cache) else {
-        return false;
-    };
-    let mut changed = false;
-    for (url, bytes) in worker.results.try_iter() {
-        icons
-            .images
-            .insert(url, Some(cache.load_scaled(bytes, 32., 1.)));
-        changed = true;
-    }
-    changed
+    s.cache
+        .as_ref()
+        .is_some_and(|cache| s.hub.integrations.icons.get_mut().poll(cache))
 }
 pub(super) fn load(s: &mut State) {
     send(s, Op::Apps, json!({"limit":100}));
@@ -212,20 +240,11 @@ pub fn badges(s: &State, items: &[Item], labels: &mut Vec<String>, mut line: El)
             continue;
         }
         let image = src.and_then(|src| {
-            let cache = s.cache.as_ref()?;
-            if src.starts_with("https://") || src.starts_with("http://") {
-                s.hub
-                    .integrations
-                    .icons
-                    .borrow_mut()
-                    .get(src, s.waker.as_ref()?)
-            } else if src.starts_with("file:") {
-                Some(cache.url(src, 32., 1.))
-            } else if Path::new(src).is_absolute() {
-                Some(cache.file_scaled(Path::new(src), 32., 1.))
-            } else {
-                None
-            }
+            s.hub
+                .integrations
+                .icons
+                .borrow_mut()
+                .get(src, s.cache.as_ref()?, s.waker.as_ref()?)
         });
         let mark = if let Some(img) = image
             && img.size().is_some()
@@ -273,4 +292,19 @@ fn app_metadata_supersedes_runtime_names_and_keeps_server_fallback() {
         &json!({"apps":[{"id":"lib","runtimeName":"old"}]}),
     );
     assert_eq!(c.brand(&call), ("Library", Some("dark.png")));
+}
+
+#[test]
+fn local_icon_refreshes_the_fallback_on_decode_and_stays_cached() {
+    let wake: rune::Waker = std::sync::Arc::new(|| {});
+    let cache = rune::ImageCache::new(wake.clone());
+    let file = std::env::current_dir().unwrap().join("assets/twilight.png");
+    let src = file.to_str().unwrap();
+    let mut icons = Icons::default();
+    let image = icons.get(src, &cache, &wake).unwrap();
+    image.wait().unwrap();
+    assert!(icons.poll(&cache));
+    drop(image);
+    assert!(icons.get(src, &cache, &wake).unwrap().size().is_some());
+    assert!(!icons.poll(&cache));
 }
