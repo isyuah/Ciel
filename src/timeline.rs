@@ -131,6 +131,7 @@ impl Replay {
 pub struct Navigation {
     math: math::Client,
     wake_attached: bool,
+    pub timers: crate::agents::Timers,
     anchors: HashMap<usize, (String, f32)>,
     distance: f32,
     near_top: bool,
@@ -222,7 +223,8 @@ pub fn notify(s: &mut State, method: &str, p: &Value) {
     }
 }
 
-pub fn poll(s: &mut State, _tx: &mut Tx) -> bool {
+pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    s.timeline.timers.poll(tx);
     if !s.timeline.wake_attached
         && let Some(wake) = &s.waker
     {

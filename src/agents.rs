@@ -3,8 +3,63 @@ use crate::{
     items::{Detail, Item, Kind},
     ui,
 };
-use rune::{Color, El, col, el, row};
-use std::collections::HashSet;
+use rune::{Color, El, LiveText, Tx, col, el, row};
+use std::collections::{HashMap, HashSet};
+
+// Only mounted, running cards publish ticks. LiveText keeps Markdown and row heights cached.
+#[derive(Default)]
+pub struct Timers {
+    mounted: HashMap<String, (u64, LiveText)>,
+    second: i64,
+}
+impl Timers {
+    fn label(&self, key: String, start: u64) -> El {
+        let text = self
+            .mounted
+            .get(&key)
+            .map(|(_, text)| text.clone())
+            .unwrap_or_else(|| LiveText::new("0 秒"));
+        let remove = key.clone();
+        ui::label("", 12., 450.)
+            .key(key.clone())
+            .size(90., 18.)
+            .color(ui::muted())
+            .live_text(&text)
+            .on_mount(move |s: &mut State, tx| {
+                s.timeline
+                    .timers
+                    .mounted
+                    .insert(key.clone(), (start, text.clone()));
+                s.timeline.timers.second = -1;
+                tx.request_poll();
+                tx.live_only();
+            })
+            .on_unmount(move |s: &mut State, tx| {
+                s.timeline.timers.mounted.remove(&remove);
+                tx.live_only();
+            })
+    }
+    pub fn poll(&mut self, tx: &mut Tx) {
+        if self.mounted.is_empty() || !tx.window_visible() {
+            return;
+        }
+        let now = tx.unix_ms().max(0);
+        let second = now / 1000;
+        tx.wake_at_unix((second + 1) * 1000);
+        if self.second == second {
+            return;
+        }
+        self.second = second;
+        for (start, label) in self.mounted.values() {
+            let elapsed = (now as u64).saturating_sub(*start) / 1000;
+            label.set(if elapsed < 60 {
+                format!("{elapsed} 秒")
+            } else {
+                crate::output::duration(elapsed * 1000)
+            });
+        }
+    }
+}
 
 #[derive(Default)]
 struct Member<'a> {
@@ -94,10 +149,13 @@ fn members<'a>(s: &'a State, steps: &'a [Item]) -> Vec<Member<'a>> {
                     m.update = &event.message;
                 }
                 m.start = m.start.or(item.started_ms);
-                if !m.running() && !m.status.is_empty() && m.end.is_none() {
-                    m.end = item
-                        .started_ms
-                        .map(|t| t.saturating_add(item.duration_ms.unwrap_or_default()));
+                if m.running() {
+                    m.end = None;
+                } else if !m.status.is_empty() && m.end.is_none() {
+                    m.end = item.completed_ms.or_else(|| {
+                        item.started_ms
+                            .map(|t| t.saturating_add(item.duration_ms.unwrap_or_default()))
+                    });
                 }
             }
             if let Some(&idx) = s.rpc.threads.get(id) {
@@ -133,6 +191,12 @@ fn members<'a>(s: &'a State, steps: &'a [Item]) -> Vec<Member<'a>> {
                     m.status = "running";
                 } else if c.status == "idle" && (m.running() || m.status.is_empty()) {
                     m.status = "idle";
+                }
+                if let Some(first) = c.history.items.first() {
+                    m.start = m.start.or(first.started_ms);
+                }
+                if !m.running() && !c.waiting() {
+                    m.end = m.end.or_else(|| c.history.items.last()?.completed_ms);
                 }
                 if let Some(issue) = &c.issue {
                     m.update = &issue.detail;
@@ -209,7 +273,12 @@ pub fn panel(s: &State, steps: &[Item]) -> El {
                     .px(6.)
                     .radius(6.),
             );
-        if let Some(ms) = a
+        if let Some(start) = a.start
+            && (a.running() || matches!(a.status, "waitingOnApproval" | "waitingOnUserInput"))
+        {
+            let timer = format!("timer-{}-{id}-{start}", steps[0].key);
+            line = line.child(s.timeline.timers.label(timer, start));
+        } else if let Some(ms) = a
             .end
             .zip(a.start)
             .and_then(|(end, start)| end.checked_sub(start))
@@ -296,4 +365,30 @@ fn collaboration_has_its_own_disclosure_and_tracks_later_results() {
     );
     rt.click("agent-t/a-kid");
     assert_eq!(rt.state.rpc.open.as_ref().unwrap().1, "kid");
+}
+
+#[test]
+fn elapsed_time_follows_visible_agents_then_freezes_at_completion() {
+    use serde_json::json;
+    use std::time::{Duration, UNIX_EPOCH};
+    let mut rt = crate::app().headless_runtime((1020., 780.), rune::Env::new(true, 1.));
+    let h = &mut rt.state.chats[0].history;
+    let event = json!({"id":"start","type":"subAgentActivity","agentThreadId":"kid","kind":"started","startedAtMs":1000});
+    h.snapshot(Item::parse("t", &event, false).unwrap());
+    h.expand(0);
+    rt.set_wall_time(UNIX_EPOCH + Duration::from_secs(6));
+    rt.frame(0.);
+    rt.frame(0.01);
+    let text = &rt.state.timeline.timers.mounted.values().next().unwrap().1;
+    assert_eq!(&*text.get(), "5 秒");
+    let event = json!({"id":"done","type":"subAgentActivity","agentThreadId":"kid","kind":"completed","completedAtMs":8000});
+    rt.update(move |s, _| {
+        s.chats[0]
+            .history
+            .snapshot(Item::parse("t", &event, false).unwrap())
+    });
+    rt.frame(0.02);
+    assert!(rt.state.timeline.timers.mounted.is_empty());
+    let member = &members(&rt.state, &rt.state.current().history.items)[0];
+    assert_eq!(member.end.unwrap() - member.start.unwrap(), 7000);
 }
