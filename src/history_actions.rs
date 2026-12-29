@@ -147,6 +147,15 @@ pub fn message_actions(s: &State, i: usize, copies: &Copies) -> El {
         .px(2.)
         .group_opacity(0., 1.)
         .motion(rune::tok::motion::SNAPPY);
+    let history = &s.current().history;
+    let item = &history.items[i];
+    if let Some(time) = item
+        .started_ms
+        .or_else(|| history.turns.get(item.turn())?.start)
+        .and_then(crate::timing::local_time)
+    {
+        bar = bar.child(label(time, 12., 470.).px(6.).color(muted()));
+    }
     if !s.current().history.items[i].body.is_empty() {
         bar = bar.child(
             copies
@@ -205,8 +214,12 @@ pub fn answer_actions(s: &State, i: usize, copies: &Copies) -> El {
             );
         }
     }
-    if let Some(ms) = item.duration_ms {
-        bar = bar.child(label(crate::output::duration(ms), 12., 450.).color(muted()));
+    if let Some(duration) = h.turns.get(item.turn()).and_then(|time| time.elapsed(item)) {
+        bar = bar.child(
+            label(duration, 12., 450.)
+                .color(muted())
+                .group_opacity(0., 1.),
+        );
     }
     bar
 }

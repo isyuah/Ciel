@@ -648,7 +648,13 @@ impl State {
                 let mut items = vec![];
                 for turn in list(&r["data"]).rev() {
                     let key = turn["id"].as_str().unwrap_or_default();
-                    items.extend(list(&turn["items"]).filter_map(|i| Item::parse(key, i, false)));
+                    let timing = c.history.turns.entry(key.to_owned()).or_default();
+                    timing.update(turn);
+                    items.extend(
+                        list(&turn["items"])
+                            .filter_map(|i| Item::parse(key, i, false))
+                            .inspect(|item| timing.observe(item)),
+                    );
                 }
                 if !c.read && r["data"][0]["status"] == "failed" {
                     c.issue = Some(Problem::new(&r["data"][0]["error"], false));
@@ -751,6 +757,15 @@ impl State {
     fn notification(&mut self, id: usize, method: &str, p: &Value) {
         let c = &mut self.chats[id];
         let turn = p["turnId"].as_str().unwrap_or_default();
+        if matches!(method, "turn/started" | "turn/completed")
+            && let Some(key) = p["turn"]["id"].as_str()
+        {
+            c.history
+                .turns
+                .entry(key.into())
+                .or_default()
+                .update(&p["turn"]);
+        }
         match method {
             "thread/status/changed" => c.update_status(&p["status"]),
             "thread/name/updated" => c.name = string(&p["threadName"]).unwrap_or_default(),

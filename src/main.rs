@@ -34,6 +34,7 @@ mod settings;
 mod shortcuts;
 mod sidebar;
 mod timeline;
+mod timing;
 mod tooltip;
 mod turn_error;
 mod ui;

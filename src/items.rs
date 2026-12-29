@@ -65,6 +65,7 @@ impl Activity {
 #[derive(Default)]
 pub struct History {
     pub items: Vec<Item>,
+    pub turns: HashMap<String, crate::timing::TurnTime>,
     index: HashMap<String, usize>,
     pub rows: Vec<Row>,
     pub headers: Vec<(usize, u8)>,
@@ -142,6 +143,7 @@ pub struct Item {
     pub status: String,
     pub duration_ms: Option<u64>,
     pub started_ms: Option<u64>,
+    pub completed_ms: Option<u64>,
     pub references: Vec<(std::ops::Range<usize>, crate::references::Reference)>,
     pub remote_inputs: Vec<(usize, Value)>,
     pub skills: Vec<crate::references::Reference>,
@@ -576,6 +578,7 @@ impl Item {
     }
     pub fn timing(&mut self, v: &Value) {
         self.started_ms = self.started_ms.or(v["startedAtMs"].as_u64());
+        self.completed_ms = self.completed_ms.or(v["completedAtMs"].as_u64());
         self.duration_ms = self
             .duration_ms
             .or_else(|| v["durationMs"].as_u64())
@@ -593,6 +596,7 @@ impl Item {
             status: String::new(),
             duration_ms: None,
             started_ms: None,
+            completed_ms: None,
             references: vec![],
             skills: vec![],
             remote_inputs: vec![],
@@ -915,6 +919,7 @@ impl History {
             }
             item.phase = item.phase.or(old.phase);
             item.started_ms = item.started_ms.or(old.started_ms);
+            item.completed_ms = item.completed_ms.or(old.completed_ms);
             item.duration_ms = item.duration_ms.or(old.duration_ms);
             if item.questions.is_empty() {
                 item.questions = std::mem::take(&mut old.questions);
@@ -1081,6 +1086,10 @@ impl History {
                     return;
                 };
                 self.items[i].timing(p);
+                self.turns
+                    .entry(turn.to_owned())
+                    .or_default()
+                    .observe(&self.items[i]);
                 if auto_expand
                     && method == "item/started"
                     && matches!(self.items[i].kind, Kind::Work(_))

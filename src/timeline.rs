@@ -785,7 +785,11 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
                     s.prefs.generative,
                     s.prefs.font_size.to_bits(),
                     s.prefs.code_size.to_bits(),
-                    (s.prefs.compact, s.prefs.accent),
+                    (
+                        s.prefs.compact,
+                        s.prefs.accent,
+                        (item.kind == Kind::User).then(|| chrono::Local::now().date_naive()),
+                    ),
                     c.can_change_history(),
                     math::version(&key),
                     &copies,
@@ -803,6 +807,7 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
             if item.kind == Kind::Reply {
                 message = if h.is_final(i, c.turn.as_deref()) {
                     message
+                        .hover_group_focus()
                         .py(if s.prefs.compact { 4. } else { 9. })
                         .gap(5.)
                         .child(crate::history_actions::answer_actions(s, i, &copies))
