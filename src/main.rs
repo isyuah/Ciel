@@ -164,6 +164,7 @@ impl State {
         }
         self.logo = Some(logo);
         self.cache = Some(std::rc::Rc::new(cache));
+        self.config.opening.set_waker(waker.clone());
         self.waker = Some(waker);
         if !cfg!(test) && !rune::is_headless() {
             match preferences::Preferences::read() {
@@ -184,8 +185,16 @@ impl State {
     }
 
     fn load(&mut self, path: Option<PathBuf>) {
-        if let Err(e) = self.wallpaper.load(path, self.waker.as_ref().unwrap()) {
+        if let Err(e) = self
+            .wallpaper
+            .load(path.clone(), self.waker.as_ref().unwrap())
+        {
+            if let Some(file) = path {
+                self.wallpaper.forget(&file);
+            }
             self.error = Some(e);
+        } else if self.settings {
+            self.save_after_load = true;
         }
     }
 
@@ -237,7 +246,8 @@ impl State {
             self.prefs.apply(tx);
             self.apply_fonts = false;
         }
-        let changed = match self.wallpaper.poll(tx.window_visible()) {
+        let visible = tx.window_visible() && self.desktop.tray.visible();
+        let changed = match self.wallpaper.poll(visible) {
             Ok(changed) => changed,
             Err(e) => {
                 self.error = Some(format!("壁纸加载失败，{e}"));
@@ -258,6 +268,7 @@ impl State {
         let replay = self.stress && self.stream.tick(now, tx);
         let slider = self.menu == Some(Menu::Model) && self.picker.motion.tick(tx);
         let draft_error = self.poll_drafts(now, tx);
+        let config_file = config::poll_file(self, tx);
         let audio = self.audio.poll(tx);
         let images = self.inline_images.poll(&mut self.chats);
         let updates = self.poll_server(tx);
@@ -287,6 +298,7 @@ impl State {
             || fonts
             || images
             || audio
+            || config_file
     }
 }
 

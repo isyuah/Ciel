@@ -292,6 +292,8 @@ fn choices(s: &State) -> El {
     );
     col()
         .key("model-list")
+        .shrink()
+        .min_h(0.)
         .h(n.min(5) as f32 * 36.)
         .w_full()
         .scroll(ScrollSpec::default())

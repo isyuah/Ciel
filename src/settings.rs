@@ -130,6 +130,53 @@ pub fn tabs(s: &State) -> El {
             ),
     ))
 }
+fn recent_wallpapers(s: &State) -> El {
+    let mut list = row().w_full().gap(9.).scroll_x().scroll_x_wheel(true);
+    for (i, file) in s.wallpaper.appearance.recent.iter().enumerate() {
+        let select = file.clone();
+        let remove = file.clone();
+        let preview = s.wallpaper.preview(file, s.cache.as_ref().unwrap());
+        list = list.child(
+            col()
+                .w(98.)
+                .gap(4.)
+                .child(
+                    col()
+                        .key(format!("wallpaper-{i}"))
+                        .gap(4.)
+                        .child(preview)
+                        .child(
+                            label(
+                                file.file_name().unwrap_or_default().to_string_lossy(),
+                                11.,
+                                490.,
+                            )
+                            .w(98.)
+                            .truncate(),
+                        )
+                        .help(file.display().to_string())
+                        .on_press(move |s: &mut State| s.load(Some(select.clone()))),
+                )
+                .child(
+                    icon_button(&ic::CLOSE_SMALL, "移除记录")
+                        .key(format!("remove-wallpaper-{i}"))
+                        .size(22., 22.)
+                        .pin(None, Some(2.), Some(2.), None)
+                        .fill(Color::BLACK.alpha(0.7))
+                        .on_press(move |s: &mut State| {
+                            s.wallpaper.forget(&remove);
+                            s.save();
+                        }),
+                ),
+        );
+    }
+    col()
+        .key("recent-wallpapers")
+        .w_full()
+        .gap(7.)
+        .child(label("最近使用的壁纸", 13., 550.).color(muted()))
+        .child(list)
+}
 fn choose_wallpaper(_: &mut State, tx: &mut Tx) {
     let options = FileDialogOptions::new()
         .filter(
@@ -394,13 +441,16 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
     let a = &s.wallpaper.appearance;
     match tab {
         Tab::Appearance => {
-            if matches("背景 壁纸 图片 视频 动态") {
+            if matches("背景 壁纸 图片 视频 动态 最近使用的壁纸") {
                 rows.push(field(
                     &a.name(),
                     action(&ic::OPEN_FILE, "选择图片或视频", false)
                         .key("choose")
                         .on_press(choose_wallpaper),
                 ));
+                if !a.recent.is_empty() {
+                    rows.push(recent_wallpapers(s));
+                }
                 if s.wallpaper.is_video() {
                     rows.push(
                         action(
@@ -414,8 +464,7 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
                         )
                         .key("pause")
                         .on_press(|s: &mut State| {
-                            s.wallpaper.paused = !s.wallpaper.paused;
-                            s.wallpaper.visibility(true);
+                            s.wallpaper.toggle();
                         }),
                     );
                 }
@@ -440,7 +489,9 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
                     action(&ic::RESET, "恢复默认外观", false)
                         .key("reset")
                         .on_press(|s: &mut State| {
+                            let recent = std::mem::take(&mut s.wallpaper.appearance.recent);
                             s.wallpaper.appearance = Appearance::default();
+                            s.wallpaper.appearance.recent = recent;
                             s.load(None);
                         }),
                 );
@@ -678,6 +729,8 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
     }
     Some(card)
 }
+pub const HEADER_HEIGHT: f32 = 62.;
+
 pub fn view(s: &State) -> El {
     let query = s.panel.search.text.trim().to_lowercase();
     let title = if query.is_empty() {
@@ -710,7 +763,7 @@ pub fn view(s: &State) -> El {
     let mut header = row()
         .w_full()
         .center_y()
-        .h(62.)
+        .h(HEADER_HEIGHT)
         .gap(8.)
         .child(
             button(format!("{title}  ▾"))
@@ -722,7 +775,17 @@ pub fn view(s: &State) -> El {
         header = header.child(label("正在保存…", 13., 500.));
     } else if matches!(s.panel.tab, Tab::Models | Tab::Agent | Tab::Permissions) {
         header = header
-            .child(label("Codex · config.toml", 13., 500.).color(muted()))
+            .child(
+                button("Codex · config.toml")
+                    .key("open-config")
+                    .disabled(s.config.file().is_none())
+                    .on_press(crate::config::open_file)
+                    .on_secondary_press(|s: &mut State, p, _| {
+                        if let Some(path) = s.config.file() {
+                            crate::links::LinkMenu::file(s, path, p);
+                        }
+                    }),
+            )
             .child(icon_button(&ic::REFRESH, "刷新配置").on_press(crate::config::refresh_settings));
     }
     surface(s)

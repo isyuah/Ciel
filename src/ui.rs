@@ -184,6 +184,7 @@ pub fn reveal(panel: El, side: Side) -> El {
 pub fn popup(key: &str, side: Side, align: Align, width: f32) -> El {
     reveal(floating_panel(), side)
         .anchored_fit(key, side, align, 6.)
+        .scroll(rune::ScrollSpec::default())
         .w(width)
         .padding(6.)
         .gap(2.)
@@ -604,44 +605,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         }))
         .child(titlebar(s, cx))
         .child(workspace);
-    if let Some(menu) = s.menu {
-        if !matches!(menu, Menu::Commands | Menu::Files | Menu::Skills) {
-            root = root.child(
-                el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
-                    .hit()
-                    .fill(Color::BLACK.alpha(if menu == Menu::Palette { 0.24 } else { 0. }))
-                    .on_press(|s: &mut State, tx: &mut Tx| {
-                        if s.menu == Some(Menu::Palette) {
-                            s.close_palette(tx);
-                        } else {
-                            s.menu = None;
-                        }
-                    }),
-            );
-        }
-        root = root.child(overlay(s, menu, cx.is_reduced_motion()).key(format!("menu-{menu:?}")));
-    }
-    if let Some(v) = &s.viewer {
-        root = root.child(attachments::viewer(v, cx.window_size()));
-    }
-    if let Some(menu) = &s.link_menu {
-        root = root
-            .child(
-                el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
-                    .hit()
-                    .on_secondary_press(|s: &mut State, _, _| s.link_menu = None)
-                    .on_press(|s: &mut State| s.link_menu = None),
-            )
-            .child(reveal(menu.view(s), Side::Bottom));
-    }
-    if !s.settings
-        && s.link_menu.is_none()
-        && s.menu.is_none()
-        && s.viewer.is_none()
-        && let Some(card) = s.tip.as_ref().and_then(|tip| tip.card(s))
-    {
-        root = root.child(card);
-    }
     let offline = !s.rpc.ready && s.rpc.server.is_none() && !rune::is_headless();
     if s.error.is_some() || s.toast.is_some() || offline || !s.removed.is_empty() {
         let message = s
@@ -653,9 +616,19 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             } else {
                 "已移出队列"
             });
+        let top = TITLEBAR_HEIGHT
+            + 9.
+            + if s.settings {
+                settings::HEADER_HEIGHT
+            } else {
+                0.
+            };
         let mut panel = floating_panel()
-            .pin(None, Some(TITLEBAR_HEIGHT + 9.), Some(16.), None)
+            .pin(None, Some(top), Some(16.), None)
             .w(360.)
+            .max_w((cx.window_size().0 - 32.).max(1.))
+            .max_h((cx.window_size().1 - top - 11.).max(1.))
+            .scroll(rune::ScrollSpec::default())
             .padding(10.)
             .gap(5.)
             .hit();
@@ -710,6 +683,44 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 );
         }
         root = root.child(appear(panel));
+    }
+    if let Some(menu) = s.menu {
+        if !matches!(menu, Menu::Commands | Menu::Files | Menu::Skills) {
+            root = root.child(
+                el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
+                    .hit()
+                    .fill(Color::BLACK.alpha(if menu == Menu::Palette { 0.24 } else { 0. }))
+                    .on_press(|s: &mut State, tx: &mut Tx| {
+                        if s.menu == Some(Menu::Palette) {
+                            s.close_palette(tx);
+                        } else {
+                            s.menu = None;
+                        }
+                    }),
+            );
+        }
+        root = root.child(overlay(s, menu, cx.is_reduced_motion()).key(format!("menu-{menu:?}")));
+    }
+    if let Some(v) = &s.viewer {
+        root = root.child(attachments::viewer(v, cx.window_size()));
+    }
+    if let Some(menu) = &s.link_menu {
+        root = root
+            .child(
+                el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
+                    .hit()
+                    .on_secondary_press(|s: &mut State, _, _| s.link_menu = None)
+                    .on_press(|s: &mut State| s.link_menu = None),
+            )
+            .child(reveal(menu.view(s), Side::Bottom));
+    }
+    if !s.settings
+        && s.link_menu.is_none()
+        && s.menu.is_none()
+        && s.viewer.is_none()
+        && let Some(card) = s.tip.as_ref().and_then(|tip| tip.card(s))
+    {
+        root = root.child(card);
     }
     if let Some(dialog) = crate::desktop::tray::dialog(s) {
         return root.child(dialog);

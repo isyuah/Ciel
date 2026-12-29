@@ -420,6 +420,7 @@ impl State {
             self.rpc.ready = true;
             self.rpc.handshake = None;
             self.rpc.version = string(&event["result"]["userAgent"]).unwrap_or_default();
+            self.config.home = event["result"]["codexHome"].as_str().map(PathBuf::from);
             self.toast("Codex 已连接");
             self.request(Request::Models, json!({}));
             self.threads();

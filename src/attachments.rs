@@ -364,22 +364,28 @@ pub fn strip(s: &State) -> El {
                 true,
             );
         } else if let Some(image) = file.preview(s.cache.as_ref().unwrap(), 180.) {
-            tile = tile.child(
-                el().key(format!("preview-{index}"))
-                    .w_full()
-                    .h_full()
-                    .pixels_fit(image.pixels(), SurfaceFit::Fill)
-                    .on_secondary_press(move |s: &mut State, p, tx| {
-                        let file = &s.current().draft.files[index];
-                        let full = file.preview(s.cache.as_ref().unwrap(), 4096.).unwrap();
-                        let address = match file {
-                            Attachment::Image(path) => path.to_string_lossy().into_owned(),
-                            _ => file.name(),
-                        };
-                        crate::links::LinkMenu::image(s, address, full, p, tx);
-                    })
-                    .on_press(move |s: &mut State| s.open_image(index)),
-            );
+            if let Attachment::Image(path) = file
+                && image.error().is_some()
+            {
+                tile = crate::media::broken(path, image).size(154., 72.);
+            } else {
+                tile = tile.child(
+                    el().key(format!("preview-{index}"))
+                        .w_full()
+                        .h_full()
+                        .pixels_fit(image.pixels(), SurfaceFit::Fill)
+                        .on_secondary_press(move |s: &mut State, p, tx| {
+                            let file = &s.current().draft.files[index];
+                            let full = file.preview(s.cache.as_ref().unwrap(), 4096.).unwrap();
+                            let address = match file {
+                                Attachment::Image(path) => path.to_string_lossy().into_owned(),
+                                _ => file.name(),
+                            };
+                            crate::links::LinkMenu::image(s, address, full, p, tx);
+                        })
+                        .on_press(move |s: &mut State| s.open_image(index)),
+                );
+            }
         } else {
             let symbol = &ic::FILE_DOCUMENT;
             tile = tile.child(

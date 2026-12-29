@@ -65,6 +65,7 @@ pub struct Appearance {
     pub content: Surface,
     #[serde(rename = "wallpaper")]
     path: Option<PathBuf>,
+    pub recent: Vec<PathBuf>,
 }
 
 impl Default for Appearance {
@@ -80,6 +81,7 @@ impl Default for Appearance {
                 saturation: 100.,
             },
             path: None,
+            recent: Vec::new(),
         }
     }
 }
@@ -100,6 +102,7 @@ impl Appearance {
             return Ok(Self::default());
         }
         let mut a: Self = serde_json::from_slice(&fs::read(path)?)?;
+        a.prune();
         a.dim = a.dim.clamp(0., 95.);
         a.blur = a.blur.clamp(0., 32.);
         for surface in [&mut a.sidebar, &mut a.content] {
@@ -110,6 +113,25 @@ impl Appearance {
         Ok(a)
     }
 
+    fn prune(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        self.recent.retain(|p| {
+            seen.insert(p.clone())
+                && p.is_file()
+                && p.extension().and_then(|v| v.to_str()).is_some_and(|v| {
+                    PICTURES
+                        .iter()
+                        .chain(VIDEOS)
+                        .any(|ext| ext.eq_ignore_ascii_case(v))
+                })
+        });
+        self.recent.truncate(8);
+    }
+    fn remember(&mut self, path: PathBuf) {
+        self.recent.retain(|p| p != &path);
+        self.recent.insert(0, path);
+        self.prune();
+    }
     pub fn save(&self) -> io::Result<()> {
         let path = Self::file()?;
         fs::create_dir_all(path.parent().unwrap())?;
@@ -153,6 +175,9 @@ pub struct Wallpaper {
     pub paused: bool,
     current: Option<Media>,
     pending: Option<(Option<PathBuf>, Media)>,
+    hidden: bool,
+    restoring: bool,
+    thumbnails: std::cell::RefCell<std::collections::HashMap<PathBuf, rune::Thumbnails>>,
 }
 
 impl Wallpaper {
@@ -161,10 +186,15 @@ impl Wallpaper {
             .first()
             .map(PathBuf::from)
             .or(self.appearance.path.take());
-        self.load(source, waker)
+        self.restoring = true;
+        self.replace(source, waker)
     }
 
     pub fn load(&mut self, path: Option<PathBuf>, waker: &Waker) -> Result<(), String> {
+        self.restoring = false;
+        self.replace(path, waker)
+    }
+    fn replace(&mut self, path: Option<PathBuf>, waker: &Waker) -> Result<(), String> {
         let media = if let Some(file) = &path {
             if !file.is_file() {
                 return Err(format!("找不到壁纸 {}", file.display()));
@@ -178,8 +208,10 @@ impl Wallpaper {
                 let video = Player::video_only(file.clone());
                 video.set_waker(waker.clone());
                 video.set_looping(true);
-                video.preload();
-                video.play();
+                if !self.hidden {
+                    video.preload();
+                    video.play();
+                }
                 Media::Video(video)
             } else if PICTURES.contains(&ext.as_str()) {
                 Media::Picture(ImageCache::new(waker.clone()).file_scaled(file, 4096.0, 1.0))
@@ -200,18 +232,31 @@ impl Wallpaper {
     }
 
     pub fn poll(&mut self, visible: bool) -> Result<bool, String> {
+        if self.hidden == visible {
+            self.visibility(visible);
+        }
         if let Some((_, media)) = &self.pending {
             match media.ready() {
                 Ok(true) => {
                     let (path, media) = self.pending.take().unwrap();
                     self.current = Some(media);
+                    if !self.restoring
+                        && let Some(file) = &path
+                    {
+                        self.appearance.remember(file.clone());
+                        self.thumbnails
+                            .get_mut()
+                            .retain(|p, _| self.appearance.recent.contains(p));
+                    }
                     self.appearance.path = path;
                     self.paused = false;
                     self.visibility(visible);
                     return Ok(true);
                 }
                 Err(e) => {
-                    self.pending = None;
+                    if let Some((Some(path), _)) = self.pending.take() {
+                        self.forget(&path);
+                    }
                     return Err(e);
                 }
                 Ok(false) => return Ok(false),
@@ -237,13 +282,53 @@ impl Wallpaper {
         self.pending.is_some()
     }
 
-    pub fn visibility(&self, visible: bool) {
+    pub fn visibility(&mut self, visible: bool) {
+        // Rune includes Win32 session lock and system occlusion in window visibility.
+        self.hidden = !visible;
         if let Some(Media::Video(video)) = &self.current {
             if visible && !self.paused {
                 video.play();
             } else {
                 video.pause();
             }
+        }
+        if let Some((_, Media::Video(video))) = &self.pending {
+            if visible {
+                video.play();
+            } else {
+                video.pause();
+            }
+        }
+    }
+    pub fn toggle(&mut self) {
+        self.paused = !self.paused;
+        self.visibility(!self.hidden);
+    }
+    pub fn forget(&mut self, path: &Path) {
+        self.appearance.recent.retain(|p| p != path);
+        self.thumbnails.get_mut().remove(path);
+    }
+    pub fn preview(&self, path: &Path, cache: &ImageCache) -> El {
+        let tile = el()
+            .size(98., 57.)
+            .radius(8.)
+            .clip_rounded(8.)
+            .fill(Color::BLACK.alpha(0.22));
+        if path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| VIDEOS.iter().any(|v| v.eq_ignore_ascii_case(ext)))
+        {
+            if self.hidden {
+                return tile;
+            }
+            let mut previews = self.thumbnails.borrow_mut();
+            let frames = previews
+                .entry(path.into())
+                .or_insert_with(|| rune::Thumbnails::request(path).at(0.).max_size(204).start());
+            tile.pixels_fit(frames.frame(0).unwrap().pixels(), SurfaceFit::Fill)
+        } else {
+            tile.pixels_fit(cache.file_scaled(path, 204., 1.).pixels(), SurfaceFit::Fill)
         }
     }
 
@@ -256,7 +341,8 @@ impl Wallpaper {
         if let Some(current) = &self.current {
             background = background.child(match current {
                 Media::Picture(image) => layer().pixels_fit(image.pixels(), SurfaceFit::Fill),
-                Media::Video(player) => video_layer(player),
+                Media::Video(player) if !self.hidden => video_layer(player),
+                Media::Video(_) => layer(),
             });
         }
         let mut shade = layer().fill(Color::BLACK.alpha(self.appearance.dim / 100.0));
@@ -264,7 +350,9 @@ impl Wallpaper {
             shade = shade.backdrop_blur(self.appearance.blur);
         }
         // Rune decodes video on demand. Mount the pending player so it can produce a first frame.
-        if let Some((_, Media::Video(video))) = &self.pending {
+        if !self.hidden
+            && let Some((_, Media::Video(video))) = &self.pending
+        {
             background = background.child(video_layer(video));
         }
         let background = background.child(shade);
@@ -287,4 +375,42 @@ impl Wallpaper {
             ]),
         )
     }
+}
+
+#[test]
+fn recent_wallpapers_prune_invalid_entries_and_preserve_manual_pause() {
+    let mut wall = Wallpaper::default();
+    let file = PathBuf::from("assets/twilight.png");
+    wall.appearance.remember(file.clone());
+    wall.appearance.remember(PathBuf::from("missing.jpg"));
+    wall.appearance.remember(file.clone());
+    let restored: Appearance =
+        serde_json::from_slice(&serde_json::to_vec(&wall.appearance).unwrap()).unwrap();
+    assert_eq!(restored.recent, [file.clone()]);
+    wall.forget(&file);
+    assert!(wall.appearance.recent.is_empty());
+    wall.toggle();
+    wall.visibility(false);
+    wall.visibility(true);
+    assert!(wall.paused && !wall.hidden);
+}
+
+#[test]
+fn recent_wallpaper_switch_and_removal_leave_selected_background_visible() {
+    let mut rt = crate::app().headless_runtime((1080., 800.), rune::Env::new(true, 1.));
+    let file = PathBuf::from("assets/twilight.png");
+    rt.state.settings = true;
+    rt.state.wallpaper.appearance.remember(file.clone());
+    rt.frame(0.);
+    rt.settle_all();
+    rt.click("wallpaper-0");
+    let (_, Media::Picture(image)) = rt.state.wallpaper.pending.as_ref().unwrap() else {
+        panic!()
+    };
+    image.wait().unwrap();
+    rt.frame(0.1);
+    assert_eq!(rt.state.wallpaper.appearance.path.as_ref(), Some(&file));
+    rt.click("remove-wallpaper-0");
+    assert!(rt.state.wallpaper.appearance.recent.is_empty());
+    assert_eq!(rt.state.wallpaper.appearance.path, Some(file));
 }

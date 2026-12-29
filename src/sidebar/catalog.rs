@@ -33,6 +33,7 @@ pub(super) struct Catalog {
     pub projects: Vec<Project>,
     pub sections: Vec<Section>,
     pub positions: HashMap<String, usize>,
+    pub qualifiers: HashMap<String, String>,
     projects_pending: Vec<Project>,
     sections_pending: Vec<Section>,
     project_epoch: u64,
@@ -45,6 +46,33 @@ pub(super) struct Catalog {
 }
 
 impl Catalog {
+    fn disambiguate(&mut self) {
+        self.qualifiers.clear();
+        let mut groups: HashMap<String, Vec<(&str, &Path)>> = HashMap::new();
+        for project in &self.projects {
+            if let Some(parent) = project.roots.first().and_then(|r| r.path.parent()) {
+                groups
+                    .entry(project.name.to_lowercase())
+                    .or_default()
+                    .push((&project.id, parent));
+            }
+        }
+        for paths in groups.values().filter(|group| group.len() > 1) {
+            let mut counts = HashMap::new();
+            for &(_, parent) in paths {
+                *counts.entry(parent.file_name()).or_insert(0) += 1;
+            }
+            for &(id, parent) in paths {
+                let label = match parent.file_name() {
+                    Some(name) if counts[&Some(name)] == 1 => {
+                        format!("{}/", name.to_string_lossy())
+                    }
+                    _ => parent.display().to_string(),
+                };
+                self.qualifiers.insert(id.to_owned(), label);
+            }
+        }
+    }
     pub fn project(&self, id: &str) -> Option<&Project> {
         self.projects.iter().find(|p| p.id == id)
     }
@@ -136,6 +164,7 @@ fn projects_loaded(s: &mut State, epoch: u64, r: &Value) -> Result<(), String> {
         .projects_pending
         .retain(|p| ids.insert(p.id.clone()));
     catalog.projects = std::mem::take(&mut catalog.projects_pending);
+    catalog.disambiguate();
     catalog.loaded = true;
     for c in &mut s.chats {
         if c.thread.is_none() && !c.loose {
@@ -332,6 +361,7 @@ pub(super) fn project_changed(s: &mut State, p: &Value) {
         && let Some(key) = p["projectId"].as_str()
     {
         s.nav.catalog.projects.retain(|project| project.id != key);
+        s.nav.catalog.disambiguate();
         for chat in &mut s.chats {
             if chat.project_id.as_deref() == Some(key) {
                 chat.project_id = None;
@@ -358,6 +388,7 @@ pub(super) fn response(s: &mut State, req: Request, r: &Value) -> Result<(), Str
             } else {
                 catalog.projects.push(project);
             }
+            catalog.disambiguate();
             if matches!(req, Request::Create) {
                 s.nav.open_dir = catalog.creating.take();
             }
@@ -407,4 +438,22 @@ pub(super) fn failed(s: &mut State, req: Request) {
         }
         _ => (),
     }
+}
+
+#[test]
+fn matching_project_names_only_use_shortest_unique_parent() {
+    let mut c = Catalog::default();
+    c.projects = serde_json::from_value(json!([
+        {"id":"a","name":"web","roots":[{"path":"D:/demo/web"}]},
+        {"id":"b","name":"web","roots":[{"path":"E:/work/web"}]},
+        {"id":"c","name":"api","roots":[{"path":"E:/work/api"}]}
+    ]))
+    .unwrap();
+    c.disambiguate();
+    assert_eq!(c.qualifiers["a"], "demo/");
+    assert_eq!(c.qualifiers["b"], "work/");
+    assert!(!c.qualifiers.contains_key("c"));
+    c.projects.remove(0);
+    c.disambiguate();
+    assert!(c.qualifiers.is_empty());
 }

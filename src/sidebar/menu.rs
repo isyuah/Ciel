@@ -121,7 +121,11 @@ pub fn menu(s: &State, m: Menu) -> El {
         Side::Right
     };
     popup(&panel.anchor, side, Align::Start, 254.).child(scroll(
-        body.w_full().max_h(444.).scroll(ScrollSpec::default()),
+        body.w_full()
+            .shrink()
+            .min_h(0.)
+            .max_h(444.)
+            .scroll(ScrollSpec::default()),
     ))
 }
 

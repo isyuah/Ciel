@@ -7,6 +7,7 @@ use std::{collections::HashMap, fs, io, path::Path};
 #[derive(Default)]
 pub(super) struct Layer {
     pub values: Value,
+    file: Option<std::path::PathBuf>,
     origins: HashMap<String, String>,
     version: Option<String>,
     disabled: Option<String>,
@@ -77,6 +78,9 @@ impl Layer {
         }
         Self {
             values,
+            file: target
+                .and_then(|l| l["name"]["file"].as_str())
+                .map(Into::into),
             origins,
             version: target
                 .and_then(|l| l["version"].as_str())
@@ -89,6 +93,25 @@ impl Layer {
     }
 }
 impl Config {
+    pub fn file(&self) -> Option<std::path::PathBuf> {
+        match self.scope {
+            Scope::Project => self
+                .project_root
+                .as_ref()
+                .map(|p| p.join(".codex").join("config.toml")),
+            Scope::User => self
+                .user
+                .file
+                .clone()
+                .or_else(|| self.home.as_ref().map(|p| p.join("config.toml")))
+                .or_else(|| {
+                    std::env::var_os("CODEX_HOME")
+                        .map(std::path::PathBuf::from)
+                        .or_else(|| std::env::home_dir().map(|p| p.join(".codex")))
+                        .map(|p| p.join("config.toml"))
+                }),
+        }
+    }
     fn layer(&self) -> &Layer {
         match self.scope {
             Scope::User => &self.user,
@@ -293,11 +316,38 @@ fn agents(s: &mut State, tx: &mut Tx) {
         s.error = Some(e.to_string());
     }
 }
+fn ensure_config(file: &Path) -> io::Result<()> {
+    if file.is_file() {
+        return Ok(());
+    }
+    fs::create_dir_all(file.parent().unwrap())?;
+    create_empty(file)
+}
+pub fn open_file(s: &mut State) {
+    if let Some(file) = s.config.file() {
+        s.config.opening.request(file, |path| {
+            ensure_config(&path)?;
+            Ok(path)
+        });
+    }
+}
+pub fn poll_file(s: &mut State, tx: &mut Tx) -> bool {
+    let Some(result) = s.config.opening.take() else {
+        return false;
+    };
+    match result {
+        Ok(path) => {
+            if let Err(e) = tx.open_path(path) {
+                s.error = Some(format!("无法打开配置文件，{e}"));
+            }
+        }
+        Err(e) => s.error = Some(format!("无法访问配置文件，{e}")),
+    }
+    true
+}
 fn create_config(s: &mut State) {
-    let folder = s.current().project.join(".codex");
-    if let Err(e) =
-        fs::create_dir_all(&folder).and_then(|_| create_empty(&folder.join("config.toml")))
-    {
+    let file = s.current().project.join(".codex").join("config.toml");
+    if let Err(e) = ensure_config(&file) {
         s.error = Some(e.to_string());
         return;
     }

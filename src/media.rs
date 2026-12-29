@@ -48,12 +48,44 @@ fn name(part: &UserPart) -> String {
     }
 }
 
+pub fn broken(path: &Path, image: Image) -> El {
+    let title = if image.is_not_found() {
+        "图片文件已不存在"
+    } else {
+        "图片无法读取"
+    };
+    let file = path.to_owned();
+    col()
+        .center()
+        .gap(6.)
+        .radius(12.)
+        .fill(rune::Color::BLACK.alpha(0.23))
+        .child(icon(&ic::OUTLINE_PHOTO, 20.).color(muted()))
+        .child(label(title, 12., 520.).color(muted()))
+        .child(
+            label(
+                path.file_name().unwrap_or_default().to_string_lossy(),
+                11.,
+                460.,
+            )
+            .truncate()
+            .max_w(146.)
+            .color(muted().alpha(0.8)),
+        )
+        .help(path.to_string_lossy().into_owned())
+        .on_secondary_press(move |s: &mut State, p, _| {
+            // Rune's cache is weak. Keep the failed decode alive while this tile is mounted.
+            let _keep_alive = &image;
+            crate::links::LinkMenu::file(s, file.clone(), p)
+        })
+}
 fn tile(
     parts: std::rc::Rc<Vec<UserPart>>,
     index: usize,
     key: String,
     size: (f32, f32),
-    cache: &ImageCache,
+    s: &State,
+    inline: Option<usize>,
 ) -> El {
     let mut picture = el()
         .size(size.0, size.1)
@@ -61,17 +93,26 @@ fn tile(
         .clip_rounded(12.)
         .fill(rune::Color::BLACK.alpha(0.28))
         .center();
+    let cache = s.cache.as_ref().unwrap();
     if let Some(image) = preview(&parts[index], cache, size.0.max(size.1) * 2.) {
-        if let Some(error) = image.error() {
+        if image.error().is_some() {
+            if let UserPart::Image(path) = &parts[index] {
+                return broken(path, image).key(key).size(size.0, size.1);
+            }
             picture = picture.child(
                 col()
                     .center()
                     .gap(5.)
                     .child(icon(&ic::OUTLINE_PHOTO, 20.).color(muted()))
-                    .child(label("图片无法读取", 11., 470.).color(muted()))
-                    .help(error.to_string()),
+                    .child(label("图片无法读取", 11., 470.).color(muted())),
             );
         } else {
+            if let Some(i) = inline
+                && !image.is_ready()
+            {
+                s.inline_images
+                    .watch(s.active, s.current().history.generation, i, &image);
+            }
             picture = picture.child(
                 el().w_full()
                     .h_full()
@@ -105,7 +146,7 @@ fn tile(
     tile
 }
 
-pub fn gallery(s: &State, parts: &[UserPart], key: &str) -> El {
+pub fn gallery(s: &State, parts: &[UserPart], key: &str, inline: Option<usize>) -> El {
     let parts = parts
         .iter()
         .filter(|part| {
@@ -119,10 +160,9 @@ pub fn gallery(s: &State, parts: &[UserPart], key: &str) -> El {
     if parts.is_empty() {
         return el();
     }
-    let cache = s.cache.as_ref().unwrap();
     let parts = std::rc::Rc::new(parts);
     let multiple = parts.len() > 1;
-    let size = if multiple { (176., 132.) } else { (560., 300.) };
+    let size = if multiple { (176., 132.) } else { (550., 300.) };
     let mut strip = row()
         .key(format!("media-{key}"))
         .w_full()
@@ -135,7 +175,8 @@ pub fn gallery(s: &State, parts: &[UserPart], key: &str) -> El {
             index,
             format!("media-{key}-{index}"),
             size,
-            cache,
+            s,
+            inline,
         ));
     }
     strip

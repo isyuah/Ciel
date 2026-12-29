@@ -370,7 +370,10 @@ pub fn view(s: &State) -> El {
                 .on_press(State::close_palette),
         );
     let mut panel = floating_panel()
-        .w(560.)
+        .w_full()
+        .max_w(560.)
+        .shrink()
+        .min_h(0.)
         .radius(20.)
         .padding(8.)
         .gap(5.)
@@ -395,6 +398,8 @@ pub fn view(s: &State) -> El {
         panel = panel.child(
             col()
                 .key("palette-list")
+                .shrink()
+                .min_h(0.)
                 .w_full()
                 .h(count.min(9) as f32 * 40.)
                 .scroll(ScrollSpec::default())
@@ -402,7 +407,7 @@ pub fn view(s: &State) -> El {
         );
     }
     col()
-        .pin(Some(0.), Some(78.), Some(0.), None)
+        .pin(Some(12.), Some(78.), Some(12.), Some(12.))
         .items_center()
         .child(reveal(panel, Side::Bottom))
 }

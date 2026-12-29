@@ -398,6 +398,15 @@ fn group(s: &State, key: &Group, name: &str, count: usize, draft: Option<usize>)
             .color(muted()),
         )
         .child(label(name, 13.5, 580.).shrink().truncate())
+        .children(match key {
+            Group::Project(id) => s.nav.catalog.qualifiers.get(id).map(|suffix| {
+                label(suffix, 11., 460.)
+                    .shrink()
+                    .truncate()
+                    .color(muted().alpha(0.72))
+            }),
+            Group::Section(_) => None,
+        })
         .child(label(count.to_string(), 11., 500.).color(muted().alpha(0.72)))
         .on_press(move |s: &mut State, tx: &mut Tx| {
             s.tip = None;

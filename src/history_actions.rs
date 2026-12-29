@@ -253,6 +253,9 @@ pub fn confirm(s: &State, i: usize) -> El {
     }
     let mut panel = floating_panel()
         .w(390.)
+        .shrink()
+        .min_h(0.)
+        .scroll(rune::ScrollSpec::default())
         .padding(17.)
         .gap(12.)
         .hit()

@@ -12,6 +12,13 @@ pub struct Controller {
     counts: Option<(usize, usize)>,
     exit: Exit,
 }
+impl Controller {
+    pub fn visible(&self) -> bool {
+        self.app
+            .as_ref()
+            .is_none_or(|app| app.is_visible() && app.is_minimized() != Some(true))
+    }
+}
 #[derive(Default)]
 enum Exit {
     #[default]
@@ -103,6 +110,7 @@ pub fn close(s: &mut State, tx: &mut Tx) {
         if matches!(tray.exit, Exit::Confirm) {
             tray.exit = Exit::Idle;
         }
+        s.wallpaper.visibility(false);
         app.hide();
     } else {
         request_exit(s, tx);

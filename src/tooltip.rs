@@ -125,6 +125,7 @@ impl Tip {
 fn card() -> El {
     floating_panel()
         .key("info-card")
+        .scroll(rune::ScrollSpec::default())
         .w(314.)
         .padding(15.)
         .gap(9.)

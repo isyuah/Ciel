@@ -181,6 +181,18 @@ fn quote(s: &mut State, tx: &mut Tx) {
     tx.focus("prompt", false);
 }
 impl LinkMenu {
+    pub fn file(s: &mut State, path: PathBuf, press: PointerPress) {
+        s.tip = None;
+        s.menu = None;
+        s.link_menu = Some(Self {
+            point: [press.x, press.y],
+            address: String::new(),
+            path: Some(path),
+            image: None,
+            selection: None,
+            audio: false,
+        });
+    }
     pub fn selection(s: &mut State, press: PointerPress, tx: &mut Tx) {
         let Some(text) = tx
             .text_selection()
@@ -256,13 +268,23 @@ impl LinkMenu {
         };
         let mut panel = ui::floating_panel()
             .key("link-menu")
-            .w(184.)
+            .w(if self.audio { 218. } else { 190. })
+            .scroll(rune::ScrollSpec::default())
             .padding(6.)
             .gap(2.)
             .hit()
             .anchored_rect_fit([x, y, 0., 0.], Side::Bottom, Align::Start, 3.);
         if self.audio {
             panel = crate::audio::menu(s, panel, &self.address);
+        } else if self.address.is_empty() && self.path.is_some() {
+            panel = panel.child(
+                ui::action(&ic::COPY, "复制路径", false)
+                    .key("copy-path")
+                    .on_press(|s: &mut State, tx: &mut Tx| {
+                        let path = s.link_menu.take().unwrap().path.unwrap();
+                        tx.copy(path.to_string_lossy().into_owned());
+                    }),
+            );
         } else if !self.address.is_empty() {
             panel = panel
                 .child(
@@ -369,7 +391,7 @@ struct ImageRequest {
     chat: usize,
     generation: u64,
     index: usize,
-    path: PathBuf,
+    id: rune::ImageId,
 }
 
 #[derive(Default, Clone)]
@@ -378,6 +400,15 @@ pub struct InlineImages {
 }
 
 impl InlineImages {
+    pub fn watch(&self, chat: usize, generation: u64, index: usize, image: &rune::Image) {
+        let request = ImageRequest {
+            chat,
+            generation,
+            index,
+            id: image.id(),
+        };
+        self.pending.borrow_mut().insert(request, image.clone());
+    }
     pub fn poll(&self, chats: &mut [crate::chat::Chat]) -> bool {
         let mut changed = false;
         self.pending.borrow_mut().retain(|request, image| {
@@ -451,22 +482,14 @@ pub fn wire(markdown: Markdown, s: &State, index: usize) -> Markdown {
                             .aspect_ratio(w as f32 / h as f32)
                             .radius(10.)
                             .cursor(Cursor::ZoomIn)
-                    } else if let Some(error) = image.error() {
-                        ui::action(&ic::OUTLINE_PHOTO, title, false).help(error.to_string())
+                    } else if image.error().is_some() {
+                        return Some(crate::media::broken(&path, image).w_full().h(98.));
                     } else {
                         let placeholder = el()
                             .w_full()
                             .h(40.)
                             .pixels_fit(image.pixels(), rune::SurfaceFit::Fit);
-                        images.pending.borrow_mut().insert(
-                            ImageRequest {
-                                chat,
-                                generation,
-                                index,
-                                path,
-                            },
-                            image,
-                        );
+                        images.watch(chat, generation, index, &image);
                         placeholder
                     }
                 }
@@ -540,6 +563,75 @@ mod tests {
             "a\n> selected text\n\nb"
         );
         assert_eq!(rt.presented_focus_key(), Some("prompt"));
+    }
+    #[test]
+    fn missing_image_at_window_corner_copies_path_without_clipping() {
+        let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+        let missing = cache.file_scaled("missing.png", 320., 1.);
+        assert!(missing.wait().is_err() && missing.is_not_found());
+        let mut state = State::new();
+        state.cache = Some(Rc::new(cache));
+        let mut rt = rune::Runtime::new(
+            state,
+            |s, _| {
+                let image = s
+                    .cache
+                    .as_ref()
+                    .unwrap()
+                    .file_scaled("missing.png", 320., 1.);
+                let mut root = rune::col().w_full().h_full().child(
+                    crate::media::broken(Path::new("missing.png"), image)
+                        .w_full()
+                        .h_full(),
+                );
+                if let Some(menu) = &s.link_menu {
+                    root = root.child(menu.view(s));
+                }
+                root
+            },
+            (320., 200.),
+            rune::Env::new(true, 1.),
+        );
+        let clip = rune::clipboard::memory();
+        rt.use_clipboard(&clip);
+        rt.frame(0.);
+        rt.secondary_down(317., 198.);
+        rt.secondary_up(317., 198.);
+        rt.frame(0.1);
+        let (x, y) = rt.find("link-menu").unwrap();
+        assert!(x + 95. <= 320. && y < 180.);
+        rt.click("copy-path");
+        assert_eq!(
+            clip.text().as_deref().map(String::as_str),
+            Some("missing.png")
+        );
+    }
+    #[test]
+    fn missing_gallery_image_in_memoized_markdown_keeps_its_project_path() {
+        let mut rt = crate::app().headless_runtime((1020., 900.), rune::Env::new(true, 1.));
+        crate::timeline::demo(&mut rt.state);
+        let project = std::env::temp_dir();
+        let path = project.join("ciel-missing-gallery-1.png");
+        rt.state.chats[0].project = project;
+        rt.state.chats[0].history.items[3].body =
+            "![a](ciel-missing-gallery-1.png)\n\n![b](ciel-missing-gallery-2.png)".into();
+        rt.frame(0.);
+        let missing = rt
+            .state
+            .cache
+            .as_ref()
+            .unwrap()
+            .file_scaled(&path, 352., 1.);
+        assert!(missing.wait().is_err());
+        rt.frame(0.1);
+        rt.settle_all();
+        let (x, y) = rt.find("media-inline-0-demo/4-0-0").unwrap();
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(0.2);
+        let menu = rt.state.link_menu.as_ref().unwrap();
+        assert_eq!(menu.path.as_ref(), Some(&path));
+        assert!(menu.image.is_none());
     }
     #[test]
     fn local_targets_resolve_from_the_project_and_decode_once() {

@@ -16,7 +16,7 @@ use std::{collections::VecDeque, path::PathBuf};
 pub use appearance::preference_rows;
 pub use diagnostics::diagnostics;
 pub use experiments::experiments;
-pub use layers::scope_bar;
+pub use layers::{open_file, poll_file, scope_bar};
 pub use migration::import_view;
 pub use request::load_profiles;
 use request::{Op, Requests, send};
@@ -157,6 +157,8 @@ pub enum Scope {
 pub struct Config {
     // Chat and the model picker use global defaults. Project editing has its own snapshot.
     pub values: Value,
+    pub home: Option<PathBuf>,
+    pub opening: rune::Latest<std::io::Result<PathBuf>>,
     pub models: Vec<Value>,
     pub collaboration: bool,
     pub requirements: Value,

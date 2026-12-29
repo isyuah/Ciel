@@ -230,7 +230,12 @@ pub fn global(s: &State) -> El {
             }),
         );
     let ids = filtered(s);
-    let mut body = col().w_full().max_h(340.).scroll(ScrollSpec::default());
+    let mut body = col()
+        .w_full()
+        .min_h(0.)
+        .shrink()
+        .max_h(340.)
+        .scroll(ScrollSpec::default());
     if ids.is_empty() {
         body = body.child(
             label(
@@ -272,11 +277,14 @@ pub fn global(s: &State) -> El {
         body = body.child(button("更多结果").on_press(|s: &mut State| run(s, true)));
     }
     col()
-        .pin(Some(0.), Some(69.), Some(0.), None)
+        .pin(Some(12.), Some(69.), Some(12.), Some(12.))
         .items_center()
         .child(
             floating_panel()
-                .w(590.)
+                .w_full()
+                .max_w(590.)
+                .shrink()
+                .min_h(0.)
                 .padding(12.)
                 .gap(7.)
                 .hit()

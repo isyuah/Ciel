@@ -313,7 +313,7 @@ pub fn parts(s: &State, parts: &[UserPart], key: &str, right: bool) -> El {
         list = list.child(link(tile, address));
     }
     if !images.is_empty() {
-        let gallery = crate::media::gallery(s, &images, key);
+        let gallery = crate::media::gallery(s, &images, key, None);
         body = body.child(if right {
             gallery.justify_end()
         } else {
@@ -364,13 +364,18 @@ fn galleries(s: &State, i: usize, markdown: Markdown, body: &str) -> Markdown {
     }
     // Keep one Markdown document so fence IDs, references and text selection stay intact.
     let mut cards = Vec::new();
-    for (n, group) in groups.iter().enumerate() {
+    for (n, group) in groups.iter_mut().enumerate() {
+        for part in group.iter_mut() {
+            if let UserPart::Image(path) = part {
+                *path = s.current().project.join(&*path);
+            }
+        }
         let key = format!(
             "inline-{}-{}-{n}",
             s.active,
             s.current().history.items[i].key
         );
-        cards.push(crate::media::gallery(s, group, &key).py(5.));
+        cards.push(crate::media::gallery(s, group, &key, Some(i)).py(5.));
         cards.extend((1..group.len()).map(|_| el().h(0.)));
     }
     let index = std::cell::Cell::new(0usize);
@@ -629,7 +634,7 @@ fn gallery(s: &State, start: usize, end: usize) -> El {
         );
     }
     if (open || items.len() == 1) && !parts.is_empty() {
-        panel = panel.child(crate::media::gallery(s, &parts, &items[0].key));
+        panel = panel.child(crate::media::gallery(s, &parts, &items[0].key, None));
     }
     for (offset, item) in items.iter().enumerate() {
         if item.live()
