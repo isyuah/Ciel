@@ -91,6 +91,7 @@ pub fn receive(s: &mut State, id: usize, call: &Value, method: &str, p: &Value) 
         "item/permissions/requestApproval" => Kind::Permissions(Default::default()),
         _ => return false,
     };
+    s.nav.activity_changed();
     let queue = &mut s.chats[id].approvals;
     if queue.iter().any(|entry| entry.id == *call) {
         return true;
@@ -142,6 +143,7 @@ fn focus(s: &mut State, tx: &mut Tx) {
 
 // Only remove the exact callback whose result was accepted by the writer.
 fn send(s: &mut State, id: usize, token: u64, result: Value) -> Option<Pending> {
+    s.nav.activity_changed();
     let queue = &mut s.chats[id].approvals;
     let i = queue.iter().position(|entry| entry.token == token)?;
     let server = s.rpc.server.as_mut()?;

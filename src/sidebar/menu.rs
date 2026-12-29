@@ -142,6 +142,7 @@ fn sorting(s: &State) -> El {
         list = list.child(action(&ic::SELECTOR, name, s.nav.sort == sort).on_press(
             move |s: &mut State, tx: &mut Tx| {
                 s.menu = None;
+                s.nav.invalidate();
                 s.nav.sort = sort;
                 tx.scroll_to_y("history", 0.);
             },

@@ -167,6 +167,7 @@ impl State {
         if self.rpc.loading {
             return;
         }
+        self.nav.invalidate();
         self.rpc.loading = true;
         self.request(
             Request::Threads,
@@ -177,6 +178,7 @@ impl State {
         );
     }
     pub fn disconnect(&mut self, error: io::Error) {
+        self.nav.invalidate();
         self.rpc.ready = false;
         self.rpc.probe = None;
         self.rpc.next_check = None;
@@ -220,6 +222,7 @@ impl State {
         self.error = Some(format!("Codex 连接中断，{error}"));
     }
     fn failed_request(&mut self, req: Request, error: &Value) {
+        self.nav.activity_changed();
         match req {
             Request::Probe => {
                 self.rpc.probe = None;
@@ -338,18 +341,22 @@ impl State {
             tx.focus("prompt", false);
             selected = true;
         }
+        let start = std::time::Instant::now();
         for n in 0..128 {
+            if n != 0 && start.elapsed() >= Duration::from_millis(3) {
+                break;
+            }
             let Some(server) = self.rpc.server.as_ref() else {
-                return selected || n > 0;
+                return selected;
             };
             let event = match server.events.try_recv() {
                 Ok(v) => v,
                 Err(TryRecvError::Empty) => {
-                    return self.health(SystemTime::now(), tx) || selected || n > 0;
+                    return self.health(SystemTime::now(), tx) || selected;
                 }
                 Err(TryRecvError::Disconnected) => Err(io::Error::other("本地进程已退出")),
             };
-            if let Err(e) = event.and_then(|v| self.receive(v)) {
+            if let Err(e) = event.and_then(|v| self.receive(v).map(|changed| selected |= changed)) {
                 self.disconnect(e);
                 return true;
             }
@@ -362,12 +369,13 @@ impl State {
                 && self.viewer.is_none()
             {
                 self.select(branch, tx);
+                selected = true;
             }
         }
         tx.request_poll();
-        true
+        selected
     }
-    fn receive(&mut self, event: Value) -> io::Result<()> {
+    fn receive(&mut self, event: Value) -> io::Result<bool> {
         if let Some(method) = event["method"].as_str() {
             let p = &event["params"];
             let thread = p["threadId"]
@@ -394,6 +402,22 @@ impl State {
                     self.rpc.server.as_mut().unwrap().send(json!({"id":call,"error":{"code":-32601,"message":"Unsupported client request"}}))?;
                 }
             } else {
+                if method.starts_with("item/")
+                    && (method.ends_with("/delta") || method.ends_with("Delta"))
+                {
+                    let Some(id) = id else {
+                        return Ok(false);
+                    };
+                    self.notification(id, method, p);
+                    if method == "item/reasoning/textDelta" {
+                        crate::timeline::notify(self, method, p);
+                    }
+                    return Ok(!self.settings
+                        && (id == self.active
+                            || thread.is_some_and(|t| {
+                                self.current().history.agent_events.contains_key(t)
+                            })));
+                }
                 if method == "thread/started" {
                     self.register(&p["thread"]);
                 }
@@ -411,7 +435,7 @@ impl State {
                 crate::account::notify(self, method, p);
                 crate::config::notify(self, method, p);
             }
-            return Ok(());
+            return Ok(true);
         }
         if event["id"] == "initialize" {
             if event["error"].is_object() {
@@ -453,7 +477,7 @@ impl State {
                     self.open_thread(&t);
                 }
             }
-            return Ok(());
+            return Ok(true);
         }
         if let Some(request) = event["id"]
             .as_u64()
@@ -461,11 +485,13 @@ impl State {
         {
             if let Some(error) = event.get("error").filter(|v| v.is_object()) {
                 self.failed_request(request, error);
+                return Ok(true);
             } else {
                 self.response(request, &event["result"])?;
+                return Ok(!matches!(request, Request::Probe));
             }
         }
-        Ok(())
+        Ok(false)
     }
     pub fn register(&mut self, t: &Value) {
         let Some(thread) = string(&t["id"]) else {
@@ -564,6 +590,7 @@ impl State {
                 }
             }
             Request::Threads => {
+                self.nav.invalidate();
                 self.rpc.loading = false;
                 self.rpc.cursor = string(&r["nextCursor"]);
                 for t in list(&r["data"]) {
@@ -888,6 +915,21 @@ mod tests {
     }
     fn complete(state: &mut State, turn: &str) {
         state.receive(json!({"method":"turn/completed","params":{"threadId":"thread","turn":{"id":turn,"status":"completed"}}})).unwrap();
+    }
+    #[test]
+    fn background_deltas_and_health_checks_do_not_redraw_an_idle_chat() {
+        let (mut s, _requests) = connected();
+        s.register(&json!({"id":"background"}));
+        let item = json!({"threadId":"background","turnId":"t","item":{"type":"agentMessage","id":"i","text":""}});
+        s.receive(json!({"method":"item/started","params":item}))
+            .unwrap();
+        let delta = json!({"method":"item/agentMessage/delta","params":{"threadId":"background","turnId":"t","itemId":"i","delta":"hello"}});
+        assert!(!s.receive(delta.clone()).unwrap());
+        assert_eq!(s.chats[1].history.items[0].body, "hello");
+        s.active = 1;
+        assert!(s.receive(delta).unwrap());
+        s.rpc.pending.insert(1, Request::Probe);
+        assert!(!s.receive(json!({"id":1,"result":{}})).unwrap());
     }
     #[test]
     fn retry_clears_on_current_progress_only() {

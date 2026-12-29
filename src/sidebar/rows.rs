@@ -128,7 +128,10 @@ fn add_bucket(
     }
 }
 
-pub(super) fn entries(s: &State) -> Vec<Entry> {
+pub(super) fn entries(s: &State) -> &Rc<Vec<Entry>> {
+    s.nav.rows.get_or_init(|| Rc::new(build(s)))
+}
+fn build(s: &State) -> Vec<Entry> {
     let nav = &s.nav;
     let catalog = &nav.catalog;
     let query = nav.query.text.trim().to_lowercase();
@@ -326,8 +329,8 @@ pub(super) fn entries(s: &State) -> Vec<Entry> {
 pub(super) fn neighbor(s: &State, id: usize) -> Option<usize> {
     let mut previous = None;
     let mut found = false;
-    for entry in entries(s) {
-        if let Entry::Chat(other, ..) = entry {
+    for entry in entries(s).iter() {
+        if let Entry::Chat(other, ..) = *entry {
             if found {
                 return Some(other);
             }
@@ -501,6 +504,7 @@ pub(super) fn begin_rename(s: &mut State, id: usize, tx: &mut Tx) {
         current = parent;
     }
     s.nav.folds.clear();
+    s.nav.invalidate();
     let y = entries(s)
         .iter()
         .take_while(|e| !matches!(e,Entry::Chat(i,..) if *i==id))
@@ -618,6 +622,7 @@ fn chat(s: &State, id: usize, depth: usize, has_children: bool, height: f32) -> 
             .key(format!("subagents-{id}"))
             .size(18., 24.)
             .on_press(move |s: &mut State| {
+                s.nav.invalidate();
                 let set = if s.nav.activity || !s.nav.query.text.trim().is_empty() {
                     &mut s.nav.filter_collapsed
                 } else {
@@ -732,7 +737,7 @@ fn entry(s: &State, item: &Entry) -> El {
     }
 }
 pub(super) fn view(s: &State) -> El {
-    let rows = Rc::new(entries(s));
+    let rows = entries(s).clone();
     let keys = rows.clone();
     let heights = rows.clone();
     scroll(

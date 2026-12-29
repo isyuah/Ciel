@@ -353,6 +353,7 @@ impl State {
             c.issue = None;
             c.retry = None;
         }
+        self.nav.activity_changed();
         c.sending = Some(msg);
         c.failed = false;
         let config = c.sending.as_ref().unwrap().options.controls.config();

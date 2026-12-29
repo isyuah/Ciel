@@ -137,6 +137,7 @@ fn apply_receipt(s: &mut State, thread: &str, state: &Value) {
     }
 }
 pub fn selected(s: &mut State, id: usize) {
+    s.nav.invalidate();
     let c = &s.chats[id];
     if c.archived && !s.nav.archived {
         s.nav.archived = true;
@@ -239,6 +240,7 @@ fn assigned(s: &mut State, id: usize, project: &Value) {
 }
 
 pub(super) fn toggle_archives(s: &mut State, tx: &mut Tx) {
+    s.nav.invalidate();
     s.nav.archived = !s.nav.archived;
     s.nav.activity = false;
     tx.scroll_to_y("history", 0.);
@@ -247,6 +249,7 @@ pub(super) fn toggle_archives(s: &mut State, tx: &mut Tx) {
     }
 }
 pub(super) fn archives(s: &mut State, refresh: bool) {
+    s.nav.invalidate();
     let state = &mut s.nav.sessions;
     if refresh {
         state.archive_epoch += 1;
@@ -291,6 +294,7 @@ pub(super) fn lifecycle(s: &mut State, id: usize, req: Request) {
     send(s, req, json!({"threadId":s.chats[id].thread}));
 }
 fn archived(s: &mut State, id: usize, archived: bool) {
+    s.nav.invalidate();
     if s.chats[id].deleted || s.chats[id].archived == archived {
         return;
     }
@@ -309,6 +313,7 @@ fn archived(s: &mut State, id: usize, archived: bool) {
     }
 }
 fn closed(s: &mut State, id: usize) {
+    s.nav.invalidate();
     let c = &mut s.chats[id];
     c.resumed = false;
     c.status = "notLoaded".into();
@@ -323,6 +328,7 @@ fn closed(s: &mut State, id: usize) {
     }
 }
 fn deleted(s: &mut State, id: usize) {
+    s.nav.invalidate();
     if s.chats[id].deleted {
         return;
     }
@@ -411,6 +417,19 @@ fn active_turn(s: &mut State, id: usize, r: &Value) {
 }
 
 pub fn notify(s: &mut State, method: &str, p: &Value) {
+    if matches!(
+        method,
+        "project/changed"
+            | "thread/section/changed"
+            | "thread/name/updated"
+            | "turn/started"
+            | "turn/completed"
+    ) {
+        s.nav.invalidate();
+    }
+    if matches!(method, "thread/status/changed" | "serverRequest/resolved") {
+        s.nav.activity_changed();
+    }
     if method == "project/changed" {
         catalog::project_changed(s, p);
         return;
@@ -469,6 +488,7 @@ pub fn notify(s: &mut State, method: &str, p: &Value) {
 }
 
 pub fn response(s: &mut State, req: Request, r: &Value) {
+    s.nav.invalidate();
     let result = match req {
         Request::Archives(epoch) => archived_page(s, epoch, r),
         Request::Export(id) => export::page(s, id, r),
@@ -513,6 +533,7 @@ pub fn response(s: &mut State, req: Request, r: &Value) {
     }
 }
 pub fn failed(s: &mut State, req: Request, error: &Value) {
+    s.nav.invalidate();
     match req {
         Request::Archives(epoch) => {
             if epoch != s.nav.sessions.archive_epoch {

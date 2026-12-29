@@ -18,7 +18,6 @@ use std::{
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver},
     thread,
-    time::Duration,
 };
 
 pub use checkpoint::{checkpoint, reverted, turns};
@@ -106,7 +105,6 @@ pub struct Panel {
     scan_error: Option<String>,
     linked: HashSet<PathBuf>,
     refresh: bool,
-    next_scan: f64,
     epoch: u64,
     remote: Option<u64>,
     job: Option<Job>,
@@ -255,6 +253,7 @@ fn finish(s: &mut State, kind: Kind, result: Result<Outcome>, tx: &mut Tx) {
                     chat.branch = branch;
                     if project_id.is_some() {
                         chat.project_id = project_id;
+                        s.nav.invalidate();
                     }
                 }
             }
@@ -318,21 +317,16 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     {
         return changed;
     }
-    let now = tx.clock();
     let project = target(s);
     if !project.as_os_str().is_empty()
-        && (s.git.refresh || s.git.scanned.as_deref() != Some(project) || now >= s.git.next_scan)
+        && (s.git.refresh || s.git.scanned.as_deref() != Some(project))
     {
         let project = project.to_owned();
         s.git.refresh = false;
-        s.git.next_scan = now + 15.;
         run(s, Kind::Scan(project.clone()), move || {
             Repo::read(&project).map(Box::new).map(Outcome::Scan)
         });
-        changed = true;
-    }
-    if s.git.next_scan > now {
-        tx.wake_after(Duration::from_secs_f64(s.git.next_scan - now));
+        changed |= open;
     }
     changed
 }
@@ -467,11 +461,12 @@ pub fn notify(s: &mut State, method: &str, p: &Value) {
         return;
     };
     checkpoint::notify(s, id, method, p);
-    if matches!(
-        method,
-        "turn/completed" | "turn/diff/updated" | "thread/reverted"
-    ) && (s.chats[id].project == target(s)
-        || repository(s).is_some_and(|r| s.chats[id].project.starts_with(&r.location.current.path)))
+    let file_change = method == "item/fileChange/patchUpdated"
+        || (method == "item/completed" && p["item"]["type"] == "fileChange");
+    if (file_change || matches!(method, "turn/completed" | "thread/reverted"))
+        && (s.chats[id].project == target(s)
+            || repository(s)
+                .is_some_and(|r| s.chats[id].project.starts_with(&r.location.current.path)))
     {
         s.git.refresh = true;
     }

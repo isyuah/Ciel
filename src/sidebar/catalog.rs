@@ -28,6 +28,7 @@ pub fn pinned(s: &State, id: usize) -> bool {
 }
 
 pub fn toggle_pin(s: &mut State, id: usize) {
+    s.nav.invalidate();
     if server_pins(s) {
         let section = (!pinned(s, id)).then(|| PINNED.to_owned());
         move_thread(s, id, section, None);
@@ -177,6 +178,7 @@ impl Catalog {
 }
 
 pub fn resolve_project(s: &mut State, id: usize, project: Option<String>) {
+    s.nav.invalidate();
     let c = &mut s.chats[id];
     c.server_project = project.filter(|key| !key.is_empty());
     let attached = c.server_project.is_some()
@@ -279,6 +281,7 @@ fn migrate(s: &mut State) {
     }
 }
 pub(super) fn new_chat(s: &mut State, dir: PathBuf, tx: &mut Tx) {
+    s.nav.invalidate();
     if let Some(project) = project_id(s, &dir) {
         let group = Group::Project(project);
         s.nav.closed.remove(&group);
@@ -436,6 +439,7 @@ pub(super) fn project_changed(s: &mut State, p: &Value) {
 }
 
 pub(super) fn response(s: &mut State, req: Request, r: &Value) -> Result<(), String> {
+    s.nav.invalidate();
     match req {
         Request::Projects(epoch) => projects_loaded(s, epoch, r)?,
         Request::Sections(epoch) => sections_loaded(s, epoch, r)?,

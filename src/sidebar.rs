@@ -27,6 +27,7 @@ use std::{
 #[derive(Default)]
 pub struct Navigation {
     pub query: TextEdit,
+    rows: std::cell::OnceCell<std::rc::Rc<Vec<rows::Entry>>>,
     activity: bool,
     archived: bool,
     sort: Sort,
@@ -105,7 +106,16 @@ struct Fold {
     progress: f32,
 }
 impl Navigation {
+    pub fn invalidate(&mut self) {
+        self.rows.take();
+    }
+    pub fn activity_changed(&mut self) {
+        if self.activity {
+            self.invalidate();
+        }
+    }
     fn toggle(&mut self, path: &Group, tx: &mut Tx) {
+        self.invalidate();
         let opening = self.closed.remove(path);
         if !opening {
             self.closed.insert(path.clone());
@@ -127,6 +137,7 @@ impl Navigation {
         if self.folds.is_empty() {
             return false;
         }
+        self.invalidate();
         self.folds.retain(|_, fold| {
             let t = ((now - fold.start) as f32 / 0.24).clamp(0., 1.);
             fold.progress = fold.from + (fold.to - fold.from) * t * t * (3. - 2. * t);
@@ -208,6 +219,7 @@ fn global(s: &mut State) {
 }
 
 fn clear_filter(s: &mut State, tx: &mut Tx) {
+    s.nav.invalidate();
     s.nav.filter_collapsed.clear();
     s.nav.query = TextEdit::new("");
     tx.scroll_to_y("history", 0.);
@@ -225,6 +237,7 @@ fn filter(nav: &Navigation) -> El {
             })
             .on_edit(|s: &mut State| &mut s.nav.query)
             .on_input_change(|s: &mut State, tx| {
+                s.nav.invalidate();
                 s.nav.filter_collapsed.clear();
                 tx.scroll_to_y("history", 0.);
             })
@@ -256,6 +269,9 @@ fn filter(nav: &Navigation) -> El {
 }
 
 pub fn view(s: &State) -> El {
+    if !s.sidebar {
+        return frame(s);
+    }
     let mut new_chat = action(&ic::NEW_SESSION, "新聊天", false);
     if s.chats
         .iter()
@@ -268,6 +284,7 @@ pub fn view(s: &State) -> El {
     let mut activity = icon_button(&ic::SLIDERS, "仅显示活动、待处理及出错的对话")
         .key("activity")
         .on_press(|s: &mut State, tx: &mut Tx| {
+            s.nav.invalidate();
             s.nav.activity = !s.nav.activity;
             s.nav.archived = false;
             tx.scroll_to_y("history", 0.);
@@ -324,10 +341,12 @@ pub fn view(s: &State) -> El {
                 ),
         );
     if nav.activity {
-        content = content.child(
-            action(&ic::SLIDERS, "活动 · 查看全部对话", true)
-                .on_press(|s: &mut State| s.nav.activity = false),
-        );
+        content = content.child(action(&ic::SLIDERS, "活动 · 查看全部对话", true).on_press(
+            |s: &mut State| {
+                s.nav.invalidate();
+                s.nav.activity = false;
+            },
+        ));
     }
     let list = rows::view(s);
     let mut avatar = el()

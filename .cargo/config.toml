@@ -1,6 +1,10 @@
 [unstable]
 codegen-backend = true
 
+# Optimize rendering and layout dependencies while the app stays incremental.
+[profile.dev.package."*"]
+codegen-backend = "llvm"
+
 # Cranelift cannot lower the SSE2 pmulhu.w used by zmij's JSON float formatter.
 [profile.dev.package.zmij]
 codegen-backend = "llvm"

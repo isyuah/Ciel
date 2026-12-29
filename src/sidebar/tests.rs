@@ -59,8 +59,10 @@ fn filtered_descendants_remain_nested_when_their_parents_arrive_late() {
     assert!(tree(&s).is_empty());
     s.register(&serde_json::json!({"id":"root"}));
     assert_eq!(tree(&s), vec![(4, 0)]);
+    s.nav.invalidate();
     s.nav.query = TextEdit::new("Euler");
     assert_eq!(tree(&s), vec![(4, 0), (2, 1), (1, 2)]);
+    s.nav.invalidate();
     s.nav.query = TextEdit::default();
     assert_eq!(tree(&s), vec![(4, 0)]);
 }
@@ -162,4 +164,19 @@ fn built_in_pins_use_server_membership_and_cannot_be_edited() {
             .any(|req| req["method"] == "thread/section/move"
                 && req["params"]["sectionId"].is_null())
     );
+}
+#[test]
+fn streaming_reuses_sidebar_until_metadata_changes() {
+    use serde_json::json;
+    let mut s = State::new();
+    for i in 0..1000 {
+        s.register(&json!({"id":i.to_string(),"name":"old"}));
+    }
+    let original = rows::entries(&s).clone();
+    for _ in 0..256 {
+        notify(&mut s, "item/agentMessage/delta", &json!({"threadId":"1"}));
+        assert!(std::rc::Rc::ptr_eq(&original, rows::entries(&s)));
+    }
+    s.register(&json!({"id":"1","name":"new","updatedAt":42}));
+    assert!(matches!(rows::entries(&s)[1], rows::Entry::Chat(2, ..)));
 }

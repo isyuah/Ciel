@@ -417,6 +417,9 @@ impl State {
             })
     }
     pub fn draft_edited(&mut self, tx: &mut Tx) {
+        if self.current().thread.is_none() {
+            self.nav.invalidate();
+        }
         if self.current().editing.is_none()
             && let Some(store) = &mut self.drafts
         {
@@ -451,6 +454,9 @@ impl State {
         }
     }
     pub fn save_draft(&mut self, id: usize) {
+        if self.chats[id].thread.is_none() {
+            self.nav.invalidate();
+        }
         self.write_draft(id, true, None);
     }
     fn write_draft(&mut self, id: usize, full: bool, previous: Option<String>) {
@@ -484,6 +490,7 @@ impl State {
         }
     }
     pub fn remove_drafts(&mut self, id: usize) {
+        self.nav.invalidate();
         let c = &mut self.chats[id];
         c.clear_pending();
         if let Some(store) = &mut self.drafts {
@@ -498,6 +505,7 @@ impl State {
         }
     }
     pub fn clear_drafts(&mut self) {
+        self.nav.invalidate();
         for c in &mut self.chats {
             c.clear_pending();
         }
@@ -510,6 +518,7 @@ impl State {
         }
     }
     pub fn assign_thread(&mut self, id: usize, thread: String) {
+        self.nav.invalidate();
         let previous = self.chats[id].scope();
         self.chats[id].thread = Some(thread);
         self.write_draft(id, true, Some(previous));
