@@ -165,6 +165,7 @@ impl State {
         self.logo = Some(logo);
         self.cache = Some(std::rc::Rc::new(cache));
         self.config.opening.set_waker(waker.clone());
+        self.desktop.setup_sound(waker.clone());
         self.waker = Some(waker);
         if !cfg!(test) && !rune::is_headless() {
             match preferences::Preferences::read() {

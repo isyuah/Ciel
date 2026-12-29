@@ -1,3 +1,4 @@
+mod chime;
 mod feedback;
 mod placement;
 mod preferences;
@@ -215,6 +216,15 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     }
     tray::poll(s, tx);
     let mut changed = workspace(s, tx);
+    if let Err(reason) = s
+        .desktop
+        .feedback
+        .chime
+        .poll(s.prefs.desktop.sound, s.waker.as_ref().unwrap())
+    {
+        s.toast(reason);
+        changed = true;
+    }
     if open_clicked(s) {
         tx.request_poll();
         changed = true;

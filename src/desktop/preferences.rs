@@ -54,6 +54,11 @@ fn toggle(
         .child(control)
 }
 
+impl super::Desktop {
+    pub fn setup_sound(&self, wake: rune::Waker) {
+        self.feedback.chime.setup(wake);
+    }
+}
 pub fn settings(s: &State) -> El {
     let p = s.prefs.desktop;
     col()
@@ -98,9 +103,16 @@ pub fn settings(s: &State) -> El {
         .child(toggle(p, "desktop-error", "运行出错", |p| {
             &mut p.notify_error
         }))
-        .child(toggle(p, "desktop-sound", "通知提示音", |p| {
-            &mut p.sound
-        }))
+        .child(
+            toggle(p, "desktop-sound", "通知提示音", |p| &mut p.sound).child(
+                ui::secondary("试听").key("preview-notification").on_press(
+                    |s: &mut State, tx: &mut rune::Tx| {
+                        s.desktop.feedback.chime.play(tx.clock(), true);
+                        tx.request_poll();
+                    },
+                ),
+            ),
+        )
         .child(toggle(
             p,
             "desktop-progress",

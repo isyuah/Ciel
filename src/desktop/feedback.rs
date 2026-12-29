@@ -9,6 +9,7 @@ const ERROR_SECONDS: f64 = 18.;
 
 #[derive(Default)]
 pub(super) struct Feedback {
+    pub(super) chime: super::chime::Chime,
     threads: HashMap<String, Activity>,
     taskbar: Taskbar,
     wake_at: Option<f64>,
@@ -377,7 +378,8 @@ impl Feedback {
             }
             activity.deliver(visible == Some(id), prefs, |kind, notice| {
                 if let Some(notice) = notice {
-                    rune_notify::post(&notice.notification(chat, thread, prefs.sound))
+                    let sound = self.chime.system_sound(prefs.sound, now);
+                    rune_notify::post(&notice.notification(chat, thread, sound))
                 } else {
                     rune_notify::remove(&[&kind.id(thread)]);
                     true
