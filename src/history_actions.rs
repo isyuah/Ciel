@@ -257,6 +257,31 @@ pub fn message_actions(s: &State, i: usize, copies: &Copies) -> El {
     bar.pin(None, None, Some(5.), Some(0.))
 }
 
+#[test]
+fn editing_from_the_timeline_restores_the_draft_on_click_or_escape() {
+    let mut rt = crate::app().headless_runtime((1040., 760.), rune::Env::new(true, 1.));
+    let c = &mut rt.state.chats[0];
+    c.thread = Some("thread".into());
+    c.draft.text.insert("待发草稿");
+    c.history.snapshot(Item::parse("turn", &json!({"type":"userMessage", "id":"question", "content":[{"type":"text","text":"历史消息"}]}), false).unwrap());
+    rt.frame(0.);
+    for escape in [false, true] {
+        rt.click("edit-0");
+        assert_eq!(rt.presented_focus_key(), Some("prompt"));
+        assert_eq!(rt.state.current().draft.text.text, "历史消息");
+        assert!(rt.find("history-edit").is_some());
+        if escape {
+            rt.key(rune::Key::Escape.into());
+            rt.frame(0.);
+        } else {
+            rt.click("cancel-history-edit");
+        }
+        assert_eq!(rt.state.current().draft.text.text, "待发草稿");
+        assert_eq!(rt.state.current().history.items.len(), 1);
+        assert!(rt.state.current().history_edit.is_none());
+    }
+}
+
 pub fn answer_actions(s: &State, i: usize, copies: &Copies) -> El {
     let c = s.current();
     let h = &c.history;
