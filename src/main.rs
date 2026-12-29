@@ -41,6 +41,8 @@ struct State {
     settings: bool,
     save_after_load: bool,
     error: Option<String>,
+    toast: Option<(String, Option<f64>)>,
+    details: bool,
     stress: bool,
     stream: Replay,
     copies: blocks::Feedback,
@@ -76,6 +78,8 @@ impl State {
             settings: false,
             save_after_load: false,
             error: None,
+            toast: None,
+            details: false,
             stress: false,
             stream: Replay::default(),
             copies: Default::default(),
@@ -176,7 +180,20 @@ impl State {
         }
     }
 
+    fn toast(&mut self, message: impl Into<String>) {
+        self.toast = Some((message.into(), None));
+    }
     fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
+        let mut expired = false;
+        if let Some((_, deadline)) = &mut self.toast {
+            let due = *deadline.get_or_insert(now + 3.);
+            if now >= due {
+                self.toast = None;
+                expired = true;
+            } else {
+                tx.wake_at(due);
+            }
+        }
         let fonts = self.apply_fonts;
         if fonts {
             self.prefs.apply(tx);
@@ -204,6 +221,7 @@ impl State {
         let draft_error = self.poll_drafts(now, tx);
         let images = self.inline_images.poll(&mut self.chats);
         self.poll_server(tx)
+            || expired
             || copied
             || folding
             || draft_error

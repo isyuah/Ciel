@@ -31,6 +31,7 @@ pub enum Generative {
 pub struct Preferences {
     pub generative: Generative,
     pub nickname: String,
+    pub codex: String,
     pub avatar: String,
     pub fonts: [String; 4],
     pub pinned: HashSet<String>,
@@ -46,6 +47,7 @@ impl Default for Preferences {
         Self {
             generative: Generative::Ciel,
             nickname: String::new(),
+            codex: "codex".into(),
             avatar: String::new(),
             fonts: Default::default(),
             pinned: HashSet::new(),

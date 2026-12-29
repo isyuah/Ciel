@@ -2,6 +2,48 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+};
+
+#[derive(Clone, Default)]
+pub struct Logs(Arc<Mutex<VecDeque<String>>>);
+impl Logs {
+    fn push(&self, line: String) {
+        let mut logs = self.0.lock().unwrap();
+        if logs.len() == 200 {
+            logs.pop_front();
+        }
+        let lower = line.to_ascii_lowercase();
+        let secret = [
+            "api_key",
+            "apikey",
+            "sk-",
+            "authorization:",
+            "bearer ",
+            "token=",
+            "password",
+            "secret",
+            "requestuserinput",
+            "answers",
+        ];
+        logs.push_back(if secret.iter().any(|s| lower.contains(s)) {
+            "[已隐藏敏感日志]".into()
+        } else {
+            line.chars().take(4096).collect()
+        });
+    }
+    pub fn text(&self) -> String {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
 
 use rune::Waker;
 use serde_json::{Value, json};
@@ -27,8 +69,8 @@ impl Server {
         )
     }
 
-    pub fn start(wake: Waker) -> io::Result<Self> {
-        let mut command = Command::new("codex");
+    pub fn start(wake: Waker, executable: &str, logs: Logs) -> io::Result<Self> {
+        let mut command = Command::new(executable);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -38,8 +80,9 @@ impl Server {
             .args(["app-server", "--stdio"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()?;
+        let stderr = child.stderr.take().unwrap();
         let output = child.stdout.take().unwrap();
         let mut stdin = child.stdin.take().unwrap();
         let (sender, events) = mpsc::sync_channel(512);
@@ -49,6 +92,19 @@ impl Server {
             input,
             events,
         };
+        thread::Builder::new()
+            .name("codex-stderr".into())
+            .spawn(move || {
+                for line in BufReader::new(stderr).split(b'\n') {
+                    match line {
+                        Ok(bytes) => logs.push(String::from_utf8_lossy(&bytes).trim_end().into()),
+                        Err(e) => {
+                            logs.push(e.to_string());
+                            break;
+                        }
+                    }
+                }
+            })?;
         let errors = sender.clone();
         let notify = wake.clone();
         thread::Builder::new()
@@ -79,7 +135,7 @@ impl Server {
                 )));
                 wake();
             })?;
-        server.request("initialize", json!({"clientInfo": {"name": "ciel", "title": "Ciel", "version": env!("CARGO_PKG_VERSION")}}))?;
+        server.request("initialize", json!({"capabilities":{"experimentalApi":true,"requiredHumanApproval":true,"requestAttestation":false,"extensions":{"openai/form":{}}},"clientInfo": {"name": "ciel", "title": "Ciel", "version": env!("CARGO_PKG_VERSION")}}))?;
         Ok(server)
     }
 
@@ -109,9 +165,21 @@ mod tests {
     use std::{sync::Arc, time::Duration};
 
     #[test]
+    fn ring_retains_recent_redacted_lines() {
+        let logs = Logs::default();
+        for i in 0..210 {
+            logs.push(i.to_string())
+        }
+        logs.push("password field should be hidden".into());
+        let text = logs.text();
+        assert_eq!(text.lines().count(), 200);
+        assert!(text.starts_with("11\n"));
+        assert!(!text.contains("field should be hidden"));
+    }
+    #[test]
     #[ignore = "Requires the installed Codex CLI"]
     fn local_server_handshake() {
-        let mut server = Server::start(Arc::new(|| {})).unwrap();
+        let mut server = Server::start(Arc::new(|| {}), "codex", Logs::default()).unwrap();
         let mut initialized = false;
         loop {
             let message = server

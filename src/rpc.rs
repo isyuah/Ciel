@@ -55,6 +55,7 @@ impl Request {
 pub struct Connection {
     pub server: Option<Server>,
     pub ready: bool,
+    pub diagnostics: crate::codex::Logs,
     serial: u64,
     pending: HashMap<u64, Request>,
     pub threads: HashMap<String, usize>,
@@ -63,6 +64,11 @@ pub struct Connection {
     select_branch: Option<(usize, usize)>,
     pub plugins: Vec<(String, bool)>,
 }
+impl Connection {
+    pub fn logs(&self) -> String {
+        self.diagnostics.text()
+    }
+}
 fn string(v: &Value) -> Option<String> {
     v.as_str().map(str::to_owned)
 }
@@ -70,21 +76,31 @@ fn list(v: &Value) -> impl DoubleEndedIterator<Item = &Value> {
     v.as_array().into_iter().flatten()
 }
 impl State {
+    pub fn reconnect(&mut self) {
+        self.menu = None;
+        if self.rpc.server.is_some() {
+            self.disconnect(io::Error::other("正在重新连接"));
+        }
+        self.error = None;
+        self.details = false;
+        self.connect();
+    }
     pub fn connect(&mut self) {
         if self.rpc.server.is_some() {
             return;
         }
-        match Server::start(self.waker.as_ref().unwrap().clone()) {
+        match Server::start(
+            self.waker.as_ref().unwrap().clone(),
+            &self.prefs.codex,
+            self.rpc.diagnostics.clone(),
+        ) {
             Ok(server) => self.rpc.server = Some(server),
             Err(e) => self.error = Some(format!("无法启动 Codex，{e}")),
         }
     }
     pub fn request(&mut self, req: Request, params: Value) {
         if !self.rpc.ready {
-            self.failed_request(
-                req,
-                &json!({"message":"Codex 尚未连接，请从文件菜单重新连接。"}),
-            );
+            self.failed_request(req, &json!({"message":"Codex 尚未连接，请重新连接。"}));
             return;
         }
         self.rpc.serial += 1;
@@ -256,6 +272,7 @@ impl State {
             self.config.models.clear();
             self.rpc.cursor = None;
             self.rpc.ready = true;
+            self.toast("Codex 已连接");
             self.read_config();
             self.request(Request::Models, json!({}));
             self.threads();

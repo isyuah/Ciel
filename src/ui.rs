@@ -248,18 +248,7 @@ fn top_menu(s: &State, m: Menu) -> El {
             panel = panel
                 .child(action(&ic::NEW_SESSION, "新聊天", false).on_press(State::new_chat))
                 .child(action(&ic::FOLDER, "打开项目…", false).on_press(open_folder))
-                .child(
-                    action(&ic::RESET, "重新连接 Codex", false).on_press(|s: &mut State| {
-                        s.menu = None;
-                        if !s.rpc.ready {
-                            s.connect();
-                        } else {
-                            s.read_config();
-                            s.rpc.cursor = None;
-                            s.threads();
-                        }
-                    }),
-                )
+                .child(action(&ic::RESET, "重新连接 Codex", false).on_press(State::reconnect))
                 .child(
                     action(&ic::SETTINGS_GEAR, "设置", false).on_press(|s: &mut State| {
                         s.menu = None;
@@ -588,21 +577,53 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(v) = &s.viewer {
         root = root.child(attachments::viewer(v));
     }
-    if let Some(err) = &s.error {
-        root = root.child(
-            row()
-                .pin(Some(32.0), None, Some(32.0), Some(30.0))
-                .padding(14.0)
-                .radius(14.0)
-                .center_y()
-                .gap(10.0)
-                .backdrop_blur(frost(16.))
-                .fill(Color::BLACK.alpha(0.55))
-                .child(label(err, 14.0, 500.0).grow(1.0).shrink().wrap())
+    let offline = !s.rpc.ready && s.rpc.server.is_none() && !rune::is_headless();
+    if s.error.is_some() || s.toast.is_some() || offline {
+        let message = s
+            .error
+            .as_deref()
+            .or_else(|| s.toast.as_ref().map(|v| v.0.as_str()))
+            .unwrap_or("Codex 已断开连接");
+        let mut panel = floating_panel()
+            .pin(None, Some(TITLEBAR_HEIGHT + 9.), Some(16.), None)
+            .w(360.)
+            .padding(10.)
+            .gap(5.)
+            .hit();
+        let mut bar = row()
+            .w_full()
+            .center_y()
+            .gap(4.)
+            .child(label(message, 13., 510.).grow(1.).shrink().truncate());
+        if offline {
+            bar = bar.child(button("重新连接").on_press(State::reconnect));
+        }
+        if s.error.is_some() {
+            bar = bar.child(button("详情").on_press(|s: &mut State| s.details = !s.details));
+        }
+        panel = panel.child(bar.child(icon_button(&ic::CLOSE, "关闭提示").on_press(
+            |s: &mut State| {
+                s.error = None;
+                s.details = false;
+                s.toast = None;
+            },
+        )));
+        if s.details && s.error.is_some() {
+            let detail = format!("{}\n{}", message, s.rpc.logs());
+            panel = panel
                 .child(
-                    icon_button(&ic::CLOSE, "关闭提示").on_press(|s: &mut State| s.error = None),
-                ),
-        );
+                    col()
+                        .w_full()
+                        .max_h(245.)
+                        .scroll(rune::ScrollSpec::default())
+                        .child(label(&detail, 12., 450.).wrap_anywhere().selectable(true)),
+                )
+                .child(
+                    button("复制详情")
+                        .on_press(move |_: &mut State, tx: &mut Tx| tx.copy(detail.clone())),
+                );
+        }
+        root = root.child(appear(panel));
     }
     root
 }

@@ -6,7 +6,7 @@ edition = "2024"
 [dependencies]
 base64 = "0.23.1"
 rune = { git = "https://github.com/anomalyco/rune", rev = "05f5d0096ca6b058b94b164b87069bf0aa81d864", version = "0.0.1", features = ["native-file-dialog", "tooling"] }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "05f5d0096ca6b058b94b164b87069bf0aa81d864", version = "0.0.1", default-features = false, features = ["markdown", "mermaid", "syntax"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "05f5d0096ca6b058b94b164b87069bf0aa81d864", version = "0.0.1", default-features = false, features = ["markdown", "mermaid", "syntax", "math", "ansi-log", "zoom-pan"] }
 rune-parts = { version = "0.0.0", path = "vendor/rune-parts", features = ["view"] }
 rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "05f5d0096ca6b058b94b164b87069bf0aa81d864", version = "0.0.1" }
 rune-url = { git = "https://github.com/anomalyco/rune", rev = "05f5d0096ca6b058b94b164b87069bf0aa81d864", version = "0.1.0" }
