@@ -92,7 +92,11 @@ pub fn preference_rows(s: &State, query: &str) -> Option<El> {
                 "十六进制颜色，例如 #8b7dff",
             )
             .on_edit(|s: &mut State| &mut s.config.accent_input)
-            .on_submit(save),
+            .on_submit(|s: &mut State, tx: &mut rune::Tx| {
+                if !s.config.accent_input.is_composing() {
+                    save(s, tx)
+                }
+            }),
         ))
         .child(
             button("应用强调色")

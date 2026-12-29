@@ -10,9 +10,7 @@ mod preview;
 mod tests;
 
 use crate::{State, ui};
-use rune::{
-    Color, El, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text_input,
-};
+use rune::{Color, El, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -114,6 +112,9 @@ pub fn receive(s: &mut State, id: usize, call: &Value, method: &str, p: &Value) 
 
 fn index(queue: &VecDeque<Pending>) -> usize {
     queue.iter().position(|r| r.selected).unwrap_or(0)
+}
+pub fn composing(s: &State) -> bool {
+    current(s).is_some_and(|e| matches!(&e.kind, Kind::Ask(ask) if ask.composing()))
 }
 fn current(s: &State) -> Option<&Pending> {
     let queue = &s.current().approvals;

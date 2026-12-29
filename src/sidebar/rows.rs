@@ -486,7 +486,7 @@ pub(super) fn begin_rename(s: &mut State, id: usize, tx: &mut Tx) {
     tx.focus("nav-rename", false);
 }
 fn finish_rename(s: &mut State, id: usize) {
-    if s.nav.rename != Some(id) {
+    if s.nav.rename != Some(id) || s.nav.name.is_composing() {
         return;
     }
     s.nav.rename = None;

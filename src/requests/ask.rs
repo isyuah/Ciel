@@ -58,6 +58,11 @@ impl Question {
 }
 
 impl Ask {
+    pub(super) fn composing(&self) -> bool {
+        self.questions
+            .get(self.page)
+            .is_some_and(|q| q.edit.is_composing())
+    }
     pub fn new(p: &Value) -> Self {
         let blocking = p["isBlocking"] != false;
         // 0.180's CLI uses 60s of grace and 60s of visible countdown without an explicit timeout.
@@ -323,9 +328,6 @@ pub fn key(s: &mut State, token: u64, event: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(q) = a.questions.get(a.page) else {
         return false;
     };
-    if q.edit.is_composing() {
-        return false;
-    }
     match &event.key {
         Key::Tab => a.step(!event.mods.shift, tx),
         Key::Enter

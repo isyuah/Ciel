@@ -8,7 +8,7 @@ use crate::{
 };
 use rune::{
     Align, Color, El, FileDialogOptions, ScrollSpec, Side, SpanStyle, TextEdit, TextStyle, Tx, col,
-    row, text_input,
+    row,
 };
 use rune_kit::Slider;
 use rune_theme_opencode::{icons as ic, kit};
@@ -58,6 +58,9 @@ impl State {
         tx.scroll_to_y("settings-body", 0.);
     }
     fn save_edit(&mut self) {
+        if self.panel.editor.is_composing() {
+            return;
+        }
         let value = self.panel.editor.text.trim();
         match self.menu {
             Some(Menu::Nickname) => {
@@ -815,7 +818,7 @@ pub fn menu(s: &State, m: Menu) -> El {
             } else {
                 "nickname".into()
             };
-            let edit = text_input(&s.panel.editor, TextStyle::new(14., 480.))
+            let edit = crate::ui::editor(&s.panel.editor, TextStyle::new(14., 480.))
                 .key("edit-setting")
                 .w_full()
                 .color(Color::WHITE)

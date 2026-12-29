@@ -9,8 +9,7 @@ pub use suggestions::{Request, disconnect, failed, notify, ready, response};
 use crate::references::{self, Reference};
 use crate::{State, attachments, preferences::Shortcut, rpc::Request as Rpc, ui::*};
 use rune::{
-    Align, Color, El, Key, KeyEvent, ScrollSpec, Side, TextStyle, Tx, auto_grow, col, el, icon,
-    row, text_input,
+    Align, Color, El, Key, KeyEvent, ScrollSpec, Side, TextStyle, Tx, auto_grow, col, el, icon, row,
 };
 use rune_theme_opencode::icons as ic;
 use serde_json::json;
@@ -472,7 +471,7 @@ pub fn view(s: &State) -> El {
         if !c.draft.files.is_empty() {
             body = body.child(attachments::strip(s));
         }
-        let input = text_input(&c.draft.text, TextStyle::new(15., 470.).lh(24.))
+        let input = crate::ui::editor(&c.draft.text, TextStyle::new(15., 470.).lh(24.))
             .key("prompt")
             .pill_style(references::style)
             .pill_copy_text(references::copy)

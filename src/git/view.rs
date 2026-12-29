@@ -430,7 +430,7 @@ fn review(s: &State) -> El {
                 .on_edit(|s: &mut State| &mut s.git.drawer.review.commit),
         ),
         Target::Custom => form.child(
-            rune::text_input(&draft.instructions, TextStyle::new(14., 480.).lh(20.))
+            crate::ui::editor(&draft.instructions, TextStyle::new(14., 480.).lh(20.))
                 .key("review-instructions")
                 .placeholder("说明需要审查的内容和规则", muted())
                 .padding(9.)

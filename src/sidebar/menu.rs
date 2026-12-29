@@ -438,6 +438,9 @@ fn close(s: &mut State) {
 }
 
 fn save(s: &mut State) {
+    if s.nav.menu.name.is_composing() {
+        return;
+    }
     let name = s.nav.menu.name.text.trim();
     if name.is_empty() {
         s.toast("请输入名称");

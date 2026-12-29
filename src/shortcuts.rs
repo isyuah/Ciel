@@ -74,10 +74,7 @@ fn escape(s: &mut State, tx: &mut Tx) -> bool {
         s.finish_edit(EditAction::Cancel, tx);
         return true;
     }
-    if !s.current().busy()
-        || tx.focused().is_some_and(|f| f != "prompt")
-        || s.current().draft.text.is_composing()
-    {
+    if !s.current().busy() || tx.focused().is_some_and(|f| f != "prompt") {
         return false;
     }
     if tx.key_repeat() {
@@ -98,6 +95,14 @@ fn escape(s: &mut State, tx: &mut Tx) -> bool {
     true
 }
 pub fn handle(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
+    // Rune suppresses capture for the focused editor. Also guard direct
+    // dispatch while an interaction is taking focus from the prompt.
+    if s.current().draft.text.is_composing()
+        || crate::requests::composing(s)
+        || (s.menu == Some(Menu::Rename) && s.rename.is_composing())
+    {
+        return false;
+    }
     if crate::requests::key(s, key, tx) {
         return true;
     }

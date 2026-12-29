@@ -165,3 +165,68 @@ fn guardian_confirmation_targets_the_denial_even_with_concurrent_reviews() {
     disconnect(&mut s);
     assert!(!visible(&s));
 }
+
+#[test]
+fn ime_preedit_precedes_ask_and_global_shortcuts() {
+    let mut rt = crate::app().headless_runtime((1040., 800.), rune::Env::new(true, 1.));
+    rt.frame(0.);
+    let mut p = ask_params();
+    p["questions"][0]["options"] = Value::Null;
+    receive(
+        &mut rt.state,
+        0,
+        &json!(42),
+        "item/tool/requestUserInput",
+        &p,
+    );
+    rt.frame(0.02);
+    rt.click("ask-input");
+    rt.ime(rune::Ime::Preedit("ni".into(), None, vec![]));
+    rt.frame(0.04);
+    assert!(composing(&rt.state));
+    for k in [
+        Key::Command('k'),
+        Key::Command('f'),
+        Key::Text("1".into()),
+        Key::Tab,
+        Key::Enter,
+        Key::Escape,
+    ] {
+        rt.key(k.into());
+    }
+    rt.frame(0.06);
+    assert!(rt.state.menu.is_none() && !rt.state.search.finding);
+    assert!(!current(&rt.state).unwrap().collapsed);
+    assert_eq!(rt.presented_focus_key(), Some("ask-input"));
+}
+#[test]
+fn composing_prompt_cannot_approve_or_interrupt() {
+    let (mut s, rx) = connected();
+    receive(
+        &mut s,
+        0,
+        &json!(1),
+        "item/commandExecution/requestApproval",
+        &json!({"availableDecisions":["accept","decline"]}),
+    );
+    s.chats[0].turn = Some("turn".into());
+    s.chats[0]
+        .draft
+        .text
+        .ime(&rune::Ime::Preedit("yi".into(), None, vec![]));
+    for k in [
+        Key::Text("Y".into()),
+        Key::Text("n".into()),
+        Key::Escape,
+        Key::Command('k'),
+        Key::Command('f'),
+    ] {
+        assert!(!crate::shortcuts::handle(
+            &mut s,
+            &k.into(),
+            &mut Tx::default()
+        ));
+    }
+    assert!(!current(&s).unwrap().collapsed && !s.current().stopping);
+    assert!(rx.try_recv().is_err());
+}

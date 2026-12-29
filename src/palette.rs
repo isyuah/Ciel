@@ -1,7 +1,7 @@
 use crate::{State, config::Tab, settings::TABS, ui::*};
 use rune::{
     Color, El, Icon, Key, KeyEvent, ScrollSpec, Side, TextEdit, TextStyle, Tx, col, el, icon, row,
-    text_input, tok::motion,
+    tok::motion,
 };
 use rune_theme_opencode::icons as ic;
 
@@ -340,7 +340,7 @@ fn entry(s: &State, index: usize) -> El {
 }
 pub fn view(s: &State) -> El {
     let p = &s.palette;
-    let input = text_input(&p.query, TextStyle::new(16., 500.).lh(24.))
+    let input = crate::ui::editor(&p.query, TextStyle::new(16., 500.).lh(24.))
         .key("palette-query")
         .label("搜索命令或对话")
         .single_line()

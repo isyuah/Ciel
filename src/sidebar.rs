@@ -216,7 +216,11 @@ fn filter(nav: &Navigation) -> El {
     let mut filter = row().w_full().center_y().mt(5.).child(
         search(&nav.query, "search-threads", "搜索对话 · Enter 全文检索")
             .pr(if nav.query.text.is_empty() { 32. } else { 58. })
-            .on_submit(|s: &mut State, _: &mut Tx| global(s))
+            .on_submit(|s: &mut State, _: &mut Tx| {
+                if !s.nav.query.is_composing() {
+                    global(s)
+                }
+            })
             .on_edit(|s: &mut State| &mut s.nav.query)
             .on_input_change(|s: &mut State, tx| {
                 s.nav.filter_collapsed.clear();

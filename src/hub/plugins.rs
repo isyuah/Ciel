@@ -135,6 +135,9 @@ fn filter(s: &mut State, filter: Filter, tx: &mut Tx) {
     }
 }
 fn submit(s: &mut State, tx: &mut Tx) {
+    if s.hub.plugins.query.is_composing() {
+        return;
+    }
     let q = s.hub.plugins.query.text.trim();
     filter(
         s,

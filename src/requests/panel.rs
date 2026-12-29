@@ -84,7 +84,7 @@ pub(super) fn detail(value: impl Into<String>) -> El {
         .selectable(true)
 }
 pub(super) fn input(edit: &TextEdit, key: String, label: &str) -> El {
-    text_input(edit, TextStyle::new(14., 470.))
+    crate::ui::editor(edit, TextStyle::new(14., 470.))
         .single_line()
         .key(key)
         .label(label.to_owned())

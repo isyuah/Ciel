@@ -3,7 +3,7 @@ use super::{
     login::{self, Login, Session},
 };
 use crate::ui::*;
-use rune::{Color, El, TextStyle, Tx, col, el, row, text_input};
+use rune::{Color, El, TextStyle, Tx, col, el, row};
 use rune_theme_opencode::icons as ic;
 use serde_json::{Value, json};
 
@@ -129,7 +129,7 @@ fn provider(s: &State) -> Option<El> {
 fn start_controls(s: &State) -> El {
     match &s.account.login {
         Login::Key(input) => {
-            let entry = text_input(input, TextStyle::new(14., 470.))
+            let entry = crate::ui::editor(input, TextStyle::new(14., 470.))
                 .single_line()
                 .key("account-key")
                 .label("OpenAI API Key")
@@ -139,6 +139,9 @@ fn start_controls(s: &State) -> El {
                     _ => None,
                 })
                 .on_input_key(|s: &mut State, event: &rune::KeyEvent, _| {
+                    if matches!(&s.account.login,Login::Key(edit) if edit.is_composing()) {
+                        return false;
+                    }
                     if event.key == rune::Key::Enter {
                         login::submit_key(s);
                         true

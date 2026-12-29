@@ -189,8 +189,14 @@ pub fn popup(key: &str, side: Side, align: Align, width: f32) -> El {
         .gap(2.)
         .hit()
 }
+// Rune suppresses window shortcuts and Enter/Esc during preedit, but
+// Tab can still move focus and printable keys can replace the preedit.
+pub fn editor(edit: &TextEdit, style: TextStyle) -> El {
+    let composing = edit.is_composing();
+    text_input(edit, style).on_key_preview(move |_: &mut State, _, _| composing)
+}
 pub fn search(input: &TextEdit, key: &str, placeholder: &str) -> El {
-    text_input(input, TextStyle::new(14., 480.).lh(20.))
+    editor(input, TextStyle::new(14., 480.).lh(20.))
         .key(key.to_owned())
         .label(placeholder.to_owned())
         .placeholder(placeholder.to_owned(), muted())
@@ -419,7 +425,7 @@ fn title_menu(s: &State) -> El {
         ))
 }
 fn rename(s: &mut State) {
-    if !s.rename.text.trim().is_empty() {
+    if !s.rename.is_composing() && !s.rename.text.trim().is_empty() {
         s.menu = None;
         s.request(
             Request::Name,
