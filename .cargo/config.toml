@@ -1,0 +1,7 @@
+[unstable]
+codegen-backend = true
+
+# Cranelift cannot lower the SSE2 pmulhu.w used by zmij's JSON float formatter.
+[profile.dev.package.zmij]
+codegen-backend = "llvm"
+opt-level = 3
