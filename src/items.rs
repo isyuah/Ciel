@@ -261,6 +261,8 @@ impl History {
                     self.headers.push((self.rows.len(), 1));
                     self.rows.push(Row::Detail(j));
                     if self.items[j].expanded {
+                        // A leaf participates in both ancestor clips without pinning any text.
+                        self.headers.push((self.rows.len(), 2));
                         self.rows.push(Row::Output(j));
                     }
                 }
@@ -288,7 +290,7 @@ fn nested_headers_stop_before_the_answer() {
     h.items[1].group_open = true;
     h.items[1].expanded = true;
     h.layout();
-    assert_eq!(h.headers, [(1, 0), (2, 1), (4, 1), (5, 0)]);
+    assert_eq!(h.headers, [(1, 0), (2, 1), (3, 2), (4, 1), (5, 0)]);
     assert_eq!(h.rows[6], Row::Message(3));
     h.delta("turn", "3", "hello");
     h.snapshot(

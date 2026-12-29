@@ -183,11 +183,7 @@ fn render_message(page: Page, i: usize, s: &State, width: f32) -> El {
         })
         .render_str(&style, &body);
     if user {
-        let mut bubble = row().w_full().py(12.).gap(6.).center_y().justify_end();
-        if let Page::Chat(_) = page {
-            bubble = bubble.child(crate::history_actions::message_actions(i));
-        }
-        return bubble.child(
+        let bubble = row().w_full().justify_end().child(
             col()
                 .max_w(550.0)
                 .shrink()
@@ -198,6 +194,16 @@ fn render_message(page: Page, i: usize, s: &State, width: f32) -> El {
                 .py(10.0)
                 .child(item),
         );
+        let mut message = col().w_full().py(12.).gap(4.).child(bubble);
+        if let Page::Chat(_) = page {
+            message = message.child(
+                row()
+                    .w_full()
+                    .justify_end()
+                    .child(crate::history_actions::message_actions(i)),
+            );
+        }
+        return message;
     }
     let copy =
         ui::icon_button(&ic::COPY, "复制回答").on_press(move |s: &mut State, tx: &mut Tx| {
@@ -303,16 +309,16 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
                     // Sticky positions include the parent's header. Read the last drawn frame
                     // before the virtual list drops its rows and clamps the old scroll offset.
                     tx.read_elements(move |_: &mut State, els, tx| {
-                        let y = |key: &str| {
-                            els.iter()
-                                .find(|e| e.key.as_deref() == Some(key))
-                                .map(|e| e.rect[1])
-                        };
-                        if let (Some(top), Some(header)) = (y("timeline"), y(&anchor)) {
-                            tx.scroll_key_to(
-                                anchor,
-                                (header - top).max(if group { 0. } else { 33. }),
-                            );
+                        let find = |key: &str| els.iter().find(|e| e.key.as_deref() == Some(key));
+                        if let (Some(view), Some(header)) = (find("timeline"), find(&anchor)) {
+                            let inset = if group { 0. } else { 33. };
+                            let offset = header.rect[1] - view.rect[1];
+                            // A pinned collapse rebases the viewport. An exiting output would
+                            // otherwise fade over the next row at the new scroll position.
+                            if open && header.stuck > 0. {
+                                tx.instant();
+                            }
+                            tx.scroll_key_to(anchor, offset.max(inset));
                         }
                     });
                     if group {
@@ -323,18 +329,7 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
                     h.layout();
                 });
             if !group || open {
-                bar = bar.sticky_top(0.).child(
-                    rune::el()
-                        .absolute(0., 1.)
-                        .w_full()
-                        .h(31.)
-                        .radius(11.)
-                        .continuous_corners()
-                        .backdrop_blur(ui::frost(12.))
-                        .fill(Color::BLACK.alpha(0.46))
-                        .border_gradient(1., Color::WHITE.alpha(0.17), Color::WHITE.alpha(0.065))
-                        .stuck_reveal(4.),
-                );
+                bar = bar.sticky_top(0.);
             }
             bar.child(caption)
         }
@@ -353,6 +348,7 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
                 col()
                     .w_full()
                     .key(format!("detail-{i}"))
+                    .sticky_top_showing(0.)
                     .pl(46.)
                     .pr(8.)
                     .py(6.)
@@ -417,6 +413,7 @@ pub fn view(s: &State, width: f32) -> El {
         col()
             .key(format!("rows-{id}"))
             .w_full()
+            .whole_rows()
             .growth(GrowthSpec::default())
             .virtual_rows(
                 h.rows.len(),
