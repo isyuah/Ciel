@@ -127,8 +127,8 @@ fn request_line_start(text: &str) -> Option<usize> {
 }
 
 fn clean_user_text(text: &str) -> String {
-    let text = text.replace("\r\n", "\n");
-    let text = text.trim_start();
+    let normalized = text.replace("\r\n", "\n");
+    let text = normalized.trim_start();
     let manifest = text.lines().next().is_some_and(|line| {
         matches!(
             line.trim(),
@@ -139,9 +139,22 @@ fn clean_user_text(text: &str) -> String {
         let request = text[start..]
             .split_once('\n')
             .map_or("", |(_, request)| request);
-        return request.trim_start().to_owned();
+        return request.trim_start_matches('\n').to_owned();
     }
-    text.to_owned()
+    normalized
+}
+
+fn absolute_path_start(value: &str) -> Option<usize> {
+    let bytes = value.as_bytes();
+    for start in 0..bytes.len().saturating_sub(2) {
+        if bytes[start].is_ascii_alphabetic()
+            && bytes[start + 1] == b':'
+            && matches!(bytes[start + 2], b'/' | b'\\')
+        {
+            return Some(start);
+        }
+    }
+    value.find("//").or_else(|| value.find("\\\\"))
 }
 
 fn is_image_path(path: &str) -> bool {
@@ -169,7 +182,7 @@ fn manifest_parts(text: &str) -> Vec<UserPart> {
     for line in manifest.lines().map(str::trim) {
         if let Some(entry) = line.strip_prefix("## ") {
             let entry = entry.trim_end_matches(':').trim();
-            let path_start = entry.find("C:/").or_else(|| entry.find("C:\\"));
+            let path_start = absolute_path_start(entry);
             let name =
                 path_start.map_or(entry, |start| entry[..start].trim_end_matches(':').trim());
             if let Some(start) = path_start {
@@ -188,7 +201,7 @@ fn manifest_parts(text: &str) -> Vec<UserPart> {
         let Some(name) = pending_name.take() else {
             continue;
         };
-        if line.starts_with("C:/") || line.starts_with("C:\\") {
+        if absolute_path_start(line) == Some(0) {
             if is_image_path(line) || is_image_path(&name) {
                 parts.push(UserPart::Image(line.into()));
             } else {
@@ -571,18 +584,18 @@ fn user_message_keeps_markdown_and_separates_manifest_attachments() {
         &json!({
             "id": "user",
             "type": "userMessage",
-            "content": [{"type": "text", "text": "\r\n# Files mentioned by the user:\r\n\r\n## first.png: C:/Temp/first.png\r\nImage attachment: true\r\n\r\n## second.png:\r\nC:/Temp/second.png\r\nImage attachment: true\r\n\r\n## My request:\r\n### 保留这个标题\r\n正文"}]
+            "content": [{"type": "text", "text": "\r\n# Files mentioned by the user:\r\n\r\n## first.png: E:\\Temp\\first.png\r\nImage attachment: true\r\n\r\n## second.png:\r\nE:\\Temp\\second.png\r\nImage attachment: true\r\n\r\n## My request:\r\n\r\n    保留这个缩进\r\n正文"}]
         }),
         false,
     )
     .unwrap();
 
-    assert_eq!(item.body, "### 保留这个标题\n正文");
+    assert_eq!(item.body, "    保留这个缩进\n正文");
     assert_eq!(
         item.user_parts,
         vec![
-            UserPart::Image("C:/Temp/first.png".into()),
-            UserPart::Image("C:/Temp/second.png".into()),
+            UserPart::Image("E:\\Temp\\first.png".into()),
+            UserPart::Image("E:\\Temp\\second.png".into()),
         ]
     );
 }
