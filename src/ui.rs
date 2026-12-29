@@ -558,7 +558,7 @@ pub fn surface(s: &State) -> El {
             .continuous_corners(),
     )
 }
-fn conversation(s: &State, width: f32, height: f32) -> El {
+fn conversation(s: &State, width: f32, height: f32, scale: f32) -> El {
     let c = s.current();
     let title = if s.stress {
         "渲染测试 · 10,000 条消息".into()
@@ -639,8 +639,8 @@ fn conversation(s: &State, width: f32, height: f32) -> El {
         .min_h(0.)
         .gap(8.)
         .pb(11.)
-        .child(timeline::view(s, width))
-        .child(composer::view(s, height));
+        .child(timeline::view(s, width, scale))
+        .child(composer::view(s, height, scale));
     let mut main = surface(s).items_center().child(header).child(center);
     if s.search.finding {
         main = main.child(crate::search::bar(s));
@@ -684,6 +684,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 },
             ),
             cx.window_size().1,
+            cx.env().scale,
         ));
     }
     let mut root = col()
@@ -810,7 +811,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(overlay(s, menu, cx.is_reduced_motion()).key(format!("menu-{menu:?}")));
     }
     if let Some(v) = &s.viewer {
-        root = root.child(attachments::viewer(v, cx.window_size()));
+        root = root.child(attachments::viewer(
+            v,
+            s.cache.as_ref().unwrap(),
+            cx.window_size(),
+            cx.env().scale,
+        ));
     }
     if let Some(menu) = &s.link_menu {
         root = root

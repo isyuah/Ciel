@@ -97,7 +97,7 @@ impl Target {
                     return Err(format!("找不到文件 {}", path.display()));
                 }
                 if let image @ Attachment::Image(_) = Attachment::from(path.clone()) {
-                    state.viewer = Some(Viewer::new(&image, None, state.cache.as_ref().unwrap()));
+                    state.viewer = Some(Viewer::new(&image, None));
                     return Ok(());
                 }
                 // Hand media and documents to the OS. Reveal scripts and executables as files.
@@ -233,7 +233,14 @@ impl LinkMenu {
             image: path
                 .as_ref()
                 .filter(|p| matches!(Attachment::from((*p).clone()), Attachment::Image(_)))
-                .map(|p| s.cache.as_ref().unwrap().file_scaled(p, 4096., 1.)),
+                .map(|p| {
+                    s.cache.as_ref().unwrap().file_scaled_with_limits(
+                        p,
+                        4096.,
+                        1.,
+                        rune::ImageLimits::new(),
+                    )
+                }),
             path,
             selection: tx
                 .text_selection()
@@ -374,42 +381,115 @@ impl LinkMenu {
 // A decode can finish after the virtual list has already cached the row's measured height.
 // Invalidate just that message, and discard requests for superseded history generations.
 #[derive(PartialEq, Eq, Hash)]
-struct ImageRequest {
+struct ImageRow {
     chat: usize,
     generation: u64,
     index: usize,
-    id: rune::ImageId,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct ImageRequest {
+    row: ImageRow,
+    source: InlineSource,
+    side: u32,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+pub enum InlineSource {
+    Local(PathBuf),
+    Gallery(String),
+}
+
+const IMAGE_BUDGET: usize = 16 * 1024 * 1024;
+
+impl ImageRequest {
+    fn reservation(&self) -> usize {
+        // RGBA and mip levels, rounded up.
+        6 * (self.side as usize).pow(2)
+    }
 }
 
 #[derive(Default, Clone)]
 pub struct InlineImages {
     pending: Rc<RefCell<HashMap<ImageRequest, rune::Image>>>,
+    waiting: Rc<RefCell<std::collections::HashSet<ImageRow>>>,
+    side: std::cell::Cell<u32>,
 }
 
 impl InlineImages {
-    pub fn watch(&self, chat: usize, generation: u64, index: usize, image: &rune::Image) {
-        let request = ImageRequest {
-            chat,
-            generation,
-            index,
-            id: image.id(),
-        };
-        self.pending.borrow_mut().insert(request, image.clone());
+    pub fn set_width(&self, width_px: f32) {
+        self.side
+            .set(((width_px / 128.).ceil() * 128.).clamp(128., 1664.) as u32);
     }
-    pub fn poll(&self, chats: &mut [crate::chat::Chat]) -> bool {
+    pub fn side(&self) -> u32 {
+        self.side.get()
+    }
+    pub fn request(
+        &self,
+        chat: usize,
+        generation: u64,
+        index: usize,
+        source: InlineSource,
+        side: u32,
+        load: impl FnOnce() -> rune::Image,
+    ) -> Option<rune::Image> {
+        let request = ImageRequest {
+            row: ImageRow {
+                chat,
+                generation,
+                index,
+            },
+            source,
+            side,
+        };
+        let mut pending = self.pending.borrow_mut();
+        if let Some(image) = pending.get(&request) {
+            return Some(image.clone());
+        }
+        let reserved: usize = pending.keys().map(ImageRequest::reservation).sum();
+        if pending.len() >= 2 || reserved + request.reservation() > IMAGE_BUDGET {
+            self.waiting.borrow_mut().insert(request.row);
+            return None;
+        }
+        let image = load();
+        if !image.is_ready() && image.error().is_none() {
+            pending.insert(request, image.clone());
+        }
+        Some(image)
+    }
+
+    pub fn poll(&self, chats: &mut [crate::chat::Chat], active: usize) -> bool {
+        let mut pending = self.pending.borrow_mut();
+        let before = pending.len();
         let mut changed = false;
-        self.pending.borrow_mut().retain(|request, image| {
-            let h = &mut chats[request.chat].history;
-            if h.generation != request.generation {
+        pending.retain(|request, image| {
+            let row = &request.row;
+            let h = &mut chats[row.chat].history;
+            if h.generation != row.generation {
                 return false;
             }
-            if !image.is_ready() && image.error().is_none() {
+            if row.chat == active && !image.is_ready() && image.error().is_none() {
                 return true;
             }
-            h.items[request.index].revision += 1;
+            h.items[row.index].revision += 1;
             changed = true;
             false
         });
+        // Only mounted rows retry. Offscreen messages retain no queued image handles.
+        if pending.len() < before {
+            for ImageRow {
+                chat,
+                generation,
+                index,
+            } in self.waiting.borrow_mut().drain()
+            {
+                let h = &mut chats[chat].history;
+                if h.generation == generation {
+                    h.items[index].revision += 1;
+                    changed = true;
+                }
+            }
+        }
         changed
     }
 }
@@ -444,6 +524,7 @@ pub fn wire(markdown: Markdown, s: &State, index: usize) -> Markdown {
     let chat = s.active;
     let generation = s.current().history.generation;
     let images = s.inline_images.clone();
+    let side = images.side();
     markdown
         .link_mark(file_icon)
         .link_mark_key(())
@@ -461,23 +542,30 @@ pub fn wire(markdown: Markdown, s: &State, index: usize) -> Markdown {
             let title = if alt.is_empty() { src } else { alt };
             let element = match Target::resolve(src, &project) {
                 Ok(Target::Local(path)) => {
-                    let image = cache.file_scaled(&path, 1600., 1.);
-                    if let Some([w, h]) = image.size() {
+                    let image = images.request(
+                        chat,
+                        generation,
+                        index,
+                        InlineSource::Local(path.clone()),
+                        side,
+                        || cache.file_resized(&path, [side as f32; 2], 1., rune::SurfaceFit::Fit),
+                    );
+                    let Some(image) = image else {
+                        return Some(el().w_full().h(40.));
+                    };
+                    if let Some([w, h]) = image.intrinsic_size() {
                         el().pixels(image.pixels())
                             .w_full()
-                            .max_w(w as f32)
-                            .aspect_ratio(w as f32 / h as f32)
+                            .max_w(w)
+                            .aspect_ratio(w / h)
                             .radius(10.)
                             .cursor(Cursor::ZoomIn)
                     } else if image.error().is_some() {
                         return Some(crate::media::broken(&path, image).w_full().h(98.));
                     } else {
-                        let placeholder = el()
-                            .w_full()
+                        el().w_full()
                             .h(40.)
-                            .pixels_fit(image.pixels(), rune::SurfaceFit::Fit);
-                        images.watch(chat, generation, index, &image);
-                        placeholder
+                            .pixels_fit(image.pixels(), rune::SurfaceFit::Fit)
                     }
                 }
                 _ => ui::action(&ic::OPEN_FILE, title, false),
@@ -657,18 +745,19 @@ mod tests {
         rt.state.chats[0].history.items[3].body = "![壁纸](assets/twilight.png)".into();
         rt.frame(0.);
         let path = rt.state.current().project.join("assets/twilight.png");
-        let image = rt
-            .state
-            .cache
-            .as_ref()
-            .unwrap()
-            .file_scaled(path, 1600., 1.);
-        let [w, h] = image.wait().unwrap();
+        let image = rt.state.cache.as_ref().unwrap().file_resized(
+            path,
+            [rt.state.inline_images.side() as f32; 2],
+            1.,
+            rune::SurfaceFit::Fit,
+        );
+        image.wait().unwrap();
+        let [w, h] = image.intrinsic_size().unwrap();
         rt.frame(1. / 60.);
         rt.settle_all();
         rt.frame(1. / 60.);
         let rect = rt.find_by_role("button", "壁纸").unwrap().rect;
-        assert!((rect[3] - rect[2] * h as f32 / w as f32).abs() < 1.);
+        assert!((rect[3] - rect[2] * h / w).abs() < 1.);
         rt.click_by_role("button", "壁纸");
         assert!(rt.state.viewer.is_some());
     }

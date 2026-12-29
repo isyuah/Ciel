@@ -1,4 +1,4 @@
-use crate::{State, ui::*, wallpaper::PICTURES};
+use crate::{State, items::UserPart, ui::*, wallpaper::PICTURES};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rune::{
     ClipboardContent, Color, El, FileDialogOptions, Image, ImageCache, SurfaceFit, Tx, col, el,
@@ -6,7 +6,7 @@ use rune::{
 };
 use rune_theme_opencode::icons as ic;
 use serde_json::{Value, json};
-use std::{path::PathBuf, sync::Arc};
+use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::Arc};
 
 #[derive(Clone)]
 pub enum Attachment {
@@ -66,6 +66,13 @@ impl Attachment {
                 .to_string_lossy()
                 .into_owned(),
             Self::Clipboard { name, .. } => name.clone(),
+        }
+    }
+    fn image_part(&self) -> UserPart {
+        match self {
+            Self::Image(path) => UserPart::Image(path.clone()),
+            Self::Clipboard { bytes, .. } => UserPart::ImageData(bytes.clone()),
+            _ => unreachable!("viewer requires an image"),
         }
     }
     pub fn preview(&self, cache: &ImageCache, size: f32) -> Option<Image> {
@@ -128,25 +135,19 @@ impl State {
         );
     }
     fn open_image(&mut self, index: usize) {
-        self.viewer = Some(Viewer::new(
-            &self.current().draft.files[index],
-            Some(index),
-            self.cache.as_ref().unwrap(),
-        ));
+        self.viewer = Some(Viewer::new(&self.current().draft.files[index], Some(index)));
+    }
+    pub fn close_viewer(&mut self, tx: &mut Tx) {
+        self.viewer = None;
+        tx.request_cold_trim();
     }
     pub fn next_image(&mut self, forward: bool) {
-        if self
-            .viewer
-            .as_ref()
-            .is_some_and(|viewer| viewer.gallery.is_some())
-        {
-            self.viewer.as_mut().unwrap().step(forward);
-            return;
-        }
-        let files = &self.current().draft.files;
-        let Some(index) = self.viewer.as_ref().unwrap().draft_index else {
+        let viewer = self.viewer.as_mut().unwrap();
+        let Some(index) = viewer.draft_index else {
+            viewer.step(forward);
             return;
         };
+        let files = &self.current().draft.files;
         for offset in 1..files.len() {
             let next = (index
                 + if forward {
@@ -166,116 +167,161 @@ impl State {
     }
 }
 
+enum Pictures {
+    Gallery(Rc<Vec<UserPart>>),
+    Rendered(Image),
+}
+
+// Retain the previous image only while the next zoom level is decoding.
+struct Raster {
+    target: [u32; 2],
+    requested: Image,
+    previous: Option<Image>,
+}
+
 pub struct Viewer {
     draft_index: Option<usize>,
     name: String,
     zoom: rune_kit::ZoomPan,
-    image: Image,
-    gallery: Option<Vec<(String, Image)>>,
+    pictures: Pictures,
     index: usize,
+    raster: RefCell<Option<Raster>>,
 }
 
 impl Viewer {
     pub fn image(name: String, image: Image) -> Self {
-        Self {
-            draft_index: None,
-            name,
-            zoom: rune_kit::ZoomPan::new(),
-            image,
-            gallery: None,
-            index: 0,
-        }
+        Self::open(name, Pictures::Rendered(image), 0)
     }
-    pub fn new(file: &Attachment, draft_index: Option<usize>, cache: &ImageCache) -> Self {
-        Self {
-            draft_index,
-            name: file.name(),
-            zoom: rune_kit::ZoomPan::new(),
-            image: file.preview(cache, 4096.).unwrap(),
-            gallery: None,
-            index: 0,
-        }
+    pub fn new(file: &Attachment, draft_index: Option<usize>) -> Self {
+        let part = file.image_part();
+        let mut viewer = Self::open(file.name(), Pictures::Gallery(Rc::new(vec![part])), 0);
+        viewer.draft_index = draft_index;
+        viewer
     }
-
-    pub fn from_parts(
-        parts: &[crate::items::UserPart],
-        index: usize,
-        cache: &ImageCache,
-    ) -> Option<Self> {
-        let gallery = parts
-            .iter()
-            .filter_map(|part| {
-                let (name, image) = match part {
-                    crate::items::UserPart::Image(path) => (
-                        path.file_name()
-                            .unwrap_or(path.as_os_str())
-                            .to_string_lossy()
-                            .into_owned(),
-                        cache.file_scaled(path, 4096., 1.),
-                    ),
-                    crate::items::UserPart::ImageData(bytes) => (
-                        "内嵌图片".to_owned(),
-                        cache.load_scaled(bytes.clone(), 4096., 1.),
-                    ),
-                    crate::items::UserPart::ImageUrl(url) => {
-                        (url.clone(), cache.url(url, 4096., 1.))
-                    }
-                    _ => return None,
-                };
-                Some((name, image))
-            })
-            .collect::<Vec<_>>();
-        if gallery.is_empty() {
-            return None;
-        }
-        let index = index.min(gallery.len() - 1);
-        let (name, image) = gallery[index].clone();
-        Some(Self {
-            draft_index: None,
-            name,
-            zoom: rune_kit::ZoomPan::new(),
-            image,
-            gallery: Some(gallery),
+    pub fn from_parts(parts: Rc<Vec<UserPart>>, index: usize) -> Self {
+        Self::open(
+            crate::media::name(&parts[index]),
+            Pictures::Gallery(parts),
             index,
-        })
+        )
     }
-
+    fn open(name: String, pictures: Pictures, index: usize) -> Self {
+        Self {
+            draft_index: None,
+            name,
+            zoom: rune_kit::ZoomPan::new(),
+            pictures,
+            index,
+            raster: RefCell::default(),
+        }
+    }
     fn step(&mut self, forward: bool) {
-        let gallery = self.gallery.as_ref().unwrap();
-        self.index = if forward {
-            (self.index + 1) % gallery.len()
-        } else {
-            (self.index + gallery.len() - 1) % gallery.len()
+        let Pictures::Gallery(parts) = &self.pictures else {
+            return;
         };
-        (self.name, self.image) = gallery[self.index].clone();
-        self.zoom = rune_kit::ZoomPan::new();
+        let count = parts.len();
+        if count > 1 {
+            let index = (self.index + if forward { 1 } else { count - 1 }) % count;
+            *self = Self::from_parts(parts.clone(), index);
+        }
+    }
+    fn display(&self, cache: &ImageCache, viewport: [f32; 2], scale: f32) -> Image {
+        let parts = match &self.pictures {
+            Pictures::Rendered(image) => return image.clone(),
+            Pictures::Gallery(parts) => parts,
+        };
+        let mut raster = self.raster.borrow_mut();
+        let mut size = viewport;
+        if !self.zoom.fitted()
+            && let Some(current) = raster.as_ref()
+            && let Some(original) = current
+                .requested
+                .intrinsic_size()
+                .or_else(|| current.previous.as_ref()?.intrinsic_size())
+        {
+            size = original.map(|side| side * self.zoom.scale());
+        }
+        let target =
+            size.map(|side| ((side * scale / 128.).ceil() * 128.).clamp(128., 4096.) as u32);
+        if raster.as_ref().is_none_or(|r| r.target != target) {
+            let pixels = target.map(|v| v as f32);
+            let limits = cache.default_limits().with_first_frame_only(false);
+            let requested = match &parts[self.index] {
+                UserPart::Image(path) => {
+                    cache.file_resized_with_limits(path, pixels, 1., SurfaceFit::Fit, limits)
+                }
+                UserPart::ImageData(bytes) => cache.load_resized_with_limits(
+                    bytes.clone(),
+                    pixels,
+                    1.,
+                    SurfaceFit::Fit,
+                    limits,
+                ),
+                UserPart::ImageUrl(url) => cache.url(url, pixels[0].max(pixels[1]), 1.),
+                _ => unreachable!("viewer requires an image"),
+            };
+            let previous = raster.take().and_then(|r| {
+                if r.requested.is_ready() {
+                    Some(r.requested)
+                } else {
+                    r.previous
+                }
+            });
+            *raster = Some(Raster {
+                target,
+                requested,
+                previous,
+            });
+        }
+        let current = raster.as_mut().unwrap();
+        if current.requested.is_ready() || current.requested.error().is_some() {
+            current.previous = None;
+        }
+        current
+            .previous
+            .as_ref()
+            .unwrap_or(&current.requested)
+            .clone()
+    }
+    fn export(&self, cache: &ImageCache) -> Image {
+        match &self.pictures {
+            Pictures::Gallery(parts) => crate::media::export(&parts[self.index], cache),
+            Pictures::Rendered(image) => image.clone(),
+        }
     }
 }
 
-pub fn viewer(v: &Viewer, window: (f32, f32)) -> El {
+pub fn viewer(v: &Viewer, cache: &ImageCache, window: (f32, f32), scale: f32) -> El {
     let size = [
         (window.0 - 40.).max(1.),
         (window.1 - TITLEBAR_HEIGHT - 82.).max(1.),
     ];
-    let picture = if let Some([w, h]) = v.image.size() {
-        let content = el().hit().pixels_fit(v.image.pixels(), SurfaceFit::Fit);
+    let image = v.display(cache, size, scale);
+    let picture = if let Some(original) = image.intrinsic_size() {
+        let content = el().hit().pixels_fit(image.pixels(), SurfaceFit::Fit);
         rune_kit::Canvas::new(
             |s: &mut State| &mut s.viewer.as_mut().unwrap().zoom,
-            [w as f32, h as f32],
+            original,
             content,
         )
         .key("image-canvas")
         .label(v.name.clone())
         .max_scale(16.)
         .build(&v.zoom, size)
-        .on_background_press(|s: &mut State| s.viewer = None)
+        .on_background_press(State::close_viewer)
         .on_secondary_press(|s: &mut State, p, tx| {
             let v = s.viewer.as_ref().unwrap();
-            crate::links::LinkMenu::image(s, v.name.clone(), v.image.clone(), p, tx);
+            crate::links::LinkMenu::image(
+                s,
+                v.name.clone(),
+                v.export(s.cache.as_ref().unwrap()),
+                p,
+                tx,
+            );
         })
     } else {
         el().w_full().grow(1.).center().child(label(
-            if v.image.error().is_some() {
+            if image.error().is_some() {
                 "图片无法读取"
             } else {
                 "正在加载图片…"
@@ -285,20 +331,18 @@ pub fn viewer(v: &Viewer, window: (f32, f32)) -> El {
         ))
     };
     let zoom = v.zoom.scale();
-    let multiple = v.draft_index.is_some() || v.gallery.as_ref().is_some_and(|g| g.len() > 1);
+    let count = match &v.pictures {
+        Pictures::Gallery(parts) => parts.len(),
+        Pictures::Rendered(_) => 1,
+    };
+    let multiple = v.draft_index.is_some() || count > 1;
     let bar = row()
         .center_y()
         .gap(8.)
         .child(label(&v.name, 14., 550.).truncate().max_w(360.))
-        .children(
-            v.gallery
-                .as_ref()
-                .filter(|images| images.len() > 1)
-                .map(|images| {
-                    label(format!("{} / {}", v.index + 1, images.len()), 13., 500.)
-                        .color(crate::ui::muted())
-                }),
-        )
+        .children((count > 1).then(|| {
+            label(format!("{} / {count}", v.index + 1), 13., 500.).color(crate::ui::muted())
+        }))
         .children(multiple.then(|| {
             icon_button(&ic::CHEVRON_LEFT, "上一张").on_press(|s: &mut State| s.next_image(false))
         }))
@@ -326,7 +370,7 @@ pub fn viewer(v: &Viewer, window: (f32, f32)) -> El {
         .child(
             icon_button(&ic::CLOSE, "关闭预览")
                 .key("close-image")
-                .on_press(|s: &mut State| s.viewer = None),
+                .on_press(State::close_viewer),
         );
     appear(
         col()
@@ -342,7 +386,8 @@ pub fn viewer(v: &Viewer, window: (f32, f32)) -> El {
     )
 }
 
-pub fn strip(s: &State) -> El {
+pub fn strip(s: &State, scale: f32) -> El {
+    let side = (104. * scale).ceil().clamp(128., 256.);
     let mut list = row()
         .w_full()
         .gap(6.)
@@ -365,7 +410,7 @@ pub fn strip(s: &State) -> El {
                 &format!("draft-audio-{index}"),
                 true,
             );
-        } else if let Some(image) = file.preview(s.cache.as_ref().unwrap(), 180.) {
+        } else if let Some(image) = file.preview(s.cache.as_ref().unwrap(), side) {
             if let Attachment::Image(path) = file
                 && image.error().is_some()
             {
@@ -378,7 +423,8 @@ pub fn strip(s: &State) -> El {
                         .pixels_fit(image.pixels(), SurfaceFit::Fill)
                         .on_secondary_press(move |s: &mut State, p, tx| {
                             let file = &s.current().draft.files[index];
-                            let full = file.preview(s.cache.as_ref().unwrap(), 4096.).unwrap();
+                            let full =
+                                crate::media::export(&file.image_part(), s.cache.as_ref().unwrap());
                             let address = match file {
                                 Attachment::Image(path) => path.to_string_lossy().into_owned(),
                                 _ => file.name(),
@@ -429,6 +475,32 @@ pub fn strip(s: &State) -> El {
         ));
     }
     list
+}
+
+#[test]
+fn gallery_displays_a_window_sized_preview_but_exports_the_selected_original() {
+    let cache = ImageCache::new(Arc::new(|| {})).with_default_limits(
+        rune::ImageLimits::new()
+            .with_first_frame_only(true)
+            .with_gpu_only(true),
+    );
+    let parts = Rc::new(vec![
+        UserPart::ImageData(include_bytes!("../assets/twilight.png").as_slice().into()),
+        UserPart::Image(PathBuf::from("assets/ciel.png")),
+    ]);
+    let mut viewer = Viewer::from_parts(parts, 0);
+    let preview = viewer.display(&cache, [320., 200.], 1.);
+    let [w, _] = preview.wait().unwrap();
+    let original = viewer.export(&cache);
+    assert!(original.wait().unwrap()[0] > w);
+    assert_eq!(preview.intrinsic_size(), original.intrinsic_size());
+    assert!(original.pixels().to_png().is_ok());
+    viewer.step(true);
+    let icon = viewer.display(&cache, [320., 200.], 1.);
+    icon.wait().unwrap();
+    assert_ne!(icon.intrinsic_size(), preview.intrinsic_size());
+    viewer.step(false);
+    assert_eq!(viewer.export(&cache).wait(), original.wait());
 }
 
 #[test]

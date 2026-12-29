@@ -31,7 +31,20 @@ fn preview(part: &UserPart, cache: &ImageCache, size: f32) -> Option<Image> {
     }
 }
 
-fn name(part: &UserPart) -> String {
+// Copy and save need CPU pixels even after the display texture was uploaded.
+pub fn export(part: &UserPart, cache: &ImageCache) -> Image {
+    let limits = rune::ImageLimits::new();
+    match part {
+        UserPart::Image(path) => cache.file_scaled_with_limits(path, 4096., 1., limits),
+        UserPart::ImageData(bytes) => {
+            cache.load_scaled_with_limits(bytes.clone(), 4096., 1., limits)
+        }
+        UserPart::ImageUrl(url) => cache.url(url, 4096., 1.),
+        _ => unreachable!("export requires an image"),
+    }
+}
+
+pub fn name(part: &UserPart) -> String {
     match part {
         UserPart::Image(path) => path
             .file_name()
@@ -94,7 +107,21 @@ fn tile(
         .fill(rune::Color::BLACK.alpha(0.28))
         .center();
     let cache = s.cache.as_ref().unwrap();
-    if let Some(image) = preview(&parts[index], cache, size.0.max(size.1) * 2.) {
+    let side = size.0.max(size.1) * 2.;
+    let load = || preview(&parts[index], cache, side).unwrap();
+    let image = if let Some(i) = inline {
+        s.inline_images.request(
+            s.active,
+            s.current().history.generation,
+            i,
+            crate::links::InlineSource::Gallery(key.clone()),
+            side as u32,
+            load,
+        )
+    } else {
+        Some(load())
+    };
+    if let Some(image) = image {
         if image.error().is_some() {
             if let UserPart::Image(path) = &parts[index] {
                 return broken(path, image).key(key).size(size.0, size.1);
@@ -107,12 +134,6 @@ fn tile(
                     .child(label("图片无法读取", 11., 470.).color(muted())),
             );
         } else {
-            if let Some(i) = inline
-                && !image.is_ready()
-            {
-                s.inline_images
-                    .watch(s.active, s.current().history.generation, i, &image);
-            }
             picture = picture.child(
                 el().w_full()
                     .h_full()
@@ -132,16 +153,14 @@ fn tile(
     let tile = picture
         .key(key)
         .on_secondary_press(move |s: &mut State, p, tx| {
-            let image = preview(&source[index], s.cache.as_ref().unwrap(), 4096.).unwrap();
+            let image = export(&source[index], s.cache.as_ref().unwrap());
             crate::links::LinkMenu::image(s, address.clone(), image, p, tx);
         })
         .cursor(Cursor::ZoomIn)
         .role("button")
         .label(alt)
         .on_press(move |s: &mut State| {
-            if let Some(viewer) = Viewer::from_parts(&parts, index, s.cache.as_ref().unwrap()) {
-                s.viewer = Some(viewer);
-            }
+            s.viewer = Some(Viewer::from_parts(parts.clone(), index));
         });
     tile
 }

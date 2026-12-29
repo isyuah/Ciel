@@ -209,7 +209,7 @@ fn thumbnail(s: &State, file: &Attachment) -> El {
         let source = file.clone();
         tile.pixels_fit(image.pixels(), SurfaceFit::Fill)
             .on_press(move |s: &mut State| {
-                s.viewer = Some(Viewer::new(&source, None, s.cache.as_ref().unwrap()));
+                s.viewer = Some(Viewer::new(&source, None));
             })
     } else {
         let symbol = if matches!(file, Attachment::Audio(_)) {

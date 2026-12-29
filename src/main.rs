@@ -158,7 +158,10 @@ impl State {
         if let Err(e) = self.wallpaper.setup(&waker) {
             self.error = Some(e);
         }
-        let cache = rune::ImageCache::new(waker.clone());
+        let limits = rune::ImageLimits::new()
+            .with_first_frame_only(true)
+            .with_gpu_only(!cfg!(test) && !rune::is_headless());
+        let cache = rune::ImageCache::new(waker.clone()).with_default_limits(limits);
         let logo = cache.load_scaled(ui::LOGO, 192., 1.);
         if cfg!(test) || rune::is_headless() {
             logo.wait().expect("内置图标解码失败");
@@ -275,7 +278,7 @@ impl State {
         let draft_error = self.poll_drafts(now, tx);
         let config_file = config::poll_file(self, tx);
         let audio = self.audio.poll(tx);
-        let images = self.inline_images.poll(&mut self.chats);
+        let images = self.inline_images.poll(&mut self.chats, self.active);
         let updates = self.poll_server(tx);
         let timelines = timeline::poll(self, tx);
         let search = search::poll(self, tx);
@@ -369,7 +372,7 @@ fn app() -> App<State> {
                 match key.key {
                     Key::Left => s.next_image(false),
                     Key::Right => s.next_image(true),
-                    Key::Escape => s.viewer = None,
+                    Key::Escape => s.close_viewer(tx),
                     _ => (),
                 }
                 return true;

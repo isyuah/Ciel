@@ -485,7 +485,7 @@ fn quotes(s: &State) -> El {
     }
     list
 }
-pub fn view(s: &State, height: f32) -> El {
+pub fn view(s: &State, height: f32, scale: f32) -> El {
     let limit = (height * 0.48).max(43.);
     let id = s.active;
     let playing = s.stream.playing();
@@ -589,7 +589,7 @@ pub fn view(s: &State, height: f32) -> El {
             body = body.child(quotes(s));
         }
         if !c.draft.files.is_empty() {
-            body = body.child(attachments::strip(s));
+            body = body.child(attachments::strip(s, scale));
         }
         let input = crate::ui::editor(&c.draft.text, TextStyle::new(15., 470.).lh(24.))
             .key("prompt")

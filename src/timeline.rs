@@ -923,7 +923,7 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
                 key.clone(),
                 (
                     revision,
-                    width.to_bits(),
+                    (width.to_bits(), s.inline_images.side()),
                     s.prefs.generative,
                     s.prefs.font_size.to_bits(),
                     s.prefs.code_size.to_bits(),
@@ -1117,7 +1117,8 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
             .child(crate::output::view(s, id, i)),
     }
 }
-pub fn view(s: &State, width: f32) -> El {
+pub fn view(s: &State, width: f32, scale: f32) -> El {
+    s.inline_images.set_width(width * scale);
     let h = &s.current().history;
     let id = s.active;
     let rows = if s.stress {
