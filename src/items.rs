@@ -155,6 +155,7 @@ pub struct Item {
     pub revision: u64,
     pub expanded: bool,
     pub group_open: bool,
+    pub long_prompt: bool,
 }
 enum Progress {
     Started,
@@ -607,6 +608,7 @@ impl Item {
             revision: 0,
             expanded: false,
             group_open: false,
+            long_prompt: false,
         }
     }
     pub fn parse(turn: &str, v: &Value, live: bool) -> Option<Self> {
@@ -908,6 +910,7 @@ impl History {
             item.revision = old.revision + 1;
             item.expanded = old.expanded;
             item.group_open = old.group_open;
+            item.long_prompt = old.long_prompt;
             if item.body.is_empty() {
                 item.body = std::mem::take(&mut old.body);
             }

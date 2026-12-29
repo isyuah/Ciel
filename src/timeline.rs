@@ -185,6 +185,10 @@ pub fn jump(s: &mut State, i: usize, tx: &mut Tx) {
             }
             (group, 8.)
         }
+        Kind::User => {
+            h.items[i].expanded = true;
+            (Row::Message(i), 8.)
+        }
         Kind::Plan => {
             h.items[i].expanded = false;
             (Row::Message(i), 8.)
@@ -395,6 +399,51 @@ fn formulas(body: &str) -> Vec<String> {
     }
     out
 }
+fn prompt_body(s: &State, id: usize, i: usize, body: El) -> El {
+    let history = &s.chats[id].history;
+    let generation = history.generation;
+    let item = &history.items[i];
+    let limit = s.prefs.font_size * 1.64 * 13.;
+    let content = col()
+        .child(body)
+        .on_layout_tx(move |s: &mut State, [_, _, _, height], tx| {
+            let history = &mut s.chats[id].history;
+            if history.generation == generation
+                && let Some(item) = history.items.get_mut(i)
+                && item.long_prompt != (height > limit + 0.5)
+            {
+                item.long_prompt = height > limit + 0.5;
+                item.revision += 1;
+            } else {
+                tx.live_only();
+            }
+        });
+    let mut area = col().child(content);
+    if !item.expanded {
+        area = area.max_h(limit).clip_rounded(0.);
+        if item.long_prompt {
+            area = area.clip_fade(0., 0., 0., 42.);
+        }
+    }
+    if !item.long_prompt {
+        return area;
+    }
+    col().gap(3.).child(area).child(
+        row().child(
+            ui::button(if item.expanded {
+                "收起"
+            } else {
+                "展开全部"
+            })
+            .key(format!("prompt-fold-{i}"))
+            .on_press(move |s: &mut State| {
+                let item = &mut s.chats[id].history.items[i];
+                item.expanded = !item.expanded;
+                item.revision += 1;
+            }),
+        ),
+    )
+}
 fn render_message(
     page: Page,
     i: usize,
@@ -527,7 +576,10 @@ fn render_message(
                         .fill(Color::BLACK.alpha(0.41))
                         .px(17.)
                         .py(if s.prefs.compact { 6. } else { 10. })
-                        .child(content()),
+                        .child(match page {
+                            Page::Chat(id) => prompt_body(s, id, i, content()),
+                            Page::Stress => content(),
+                        }),
                 ),
             );
         }
@@ -1325,4 +1377,26 @@ fn mcp_summary_names_distinct_integrations_without_counting_them_as_tools() {
         summary(&s, &steps).0,
         "已使用 Context7 集成，已使用 Docs 集成"
     );
+}
+
+#[test]
+fn visually_long_prompt_folds_without_truncating_history() {
+    let mut rt = crate::app().headless_runtime((1080., 850.), rune::Env::new(true, 1.));
+    let text = "详细的日志内容 1234567890 ".repeat(100);
+    let item = Item::parse(
+        "t",
+        &serde_json::json!({"type":"userMessage","id":"u","content":[{"type":"text","text":text}]}),
+        false,
+    )
+    .unwrap();
+    rt.state.chats[0].history.snapshot(item);
+    rt.frame(0.);
+    rt.frame(0.1);
+    assert!(rt.state.current().history.items[0].long_prompt);
+    rt.click("prompt-fold-0");
+    rt.frame(0.2);
+    assert!(rt.state.current().history.items[0].expanded);
+    assert_eq!(rt.state.current().history.items[0].body, text);
+    rt.click("prompt-fold-0");
+    assert!(!rt.state.current().history.items[0].expanded);
 }
