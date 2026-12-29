@@ -169,7 +169,9 @@ fn recent_wallpapers(s: &State) -> El {
     for (i, file) in s.wallpaper.appearance.recent.iter().enumerate() {
         let select = file.clone();
         let remove = file.clone();
-        let preview = s.wallpaper.preview(file, s.cache.as_ref().unwrap());
+        let preview =
+            s.wallpaper
+                .preview(file, s.cache.as_ref().unwrap(), s.waker.as_ref().unwrap());
         list = list.child(
             col()
                 .w(98.)

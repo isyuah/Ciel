@@ -1,3 +1,6 @@
+#[cfg(windows)]
+mod posters;
+
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
@@ -177,6 +180,9 @@ pub struct Wallpaper {
     pending: Option<(Option<PathBuf>, Media)>,
     hidden: bool,
     restoring: bool,
+    #[cfg(windows)]
+    thumbnails: std::cell::RefCell<posters::Posters>,
+    #[cfg(not(windows))]
     thumbnails: std::cell::RefCell<std::collections::HashMap<PathBuf, rune::Thumbnails>>,
 }
 
@@ -247,6 +253,9 @@ impl Wallpaper {
                         && let Some(file) = &path
                     {
                         self.appearance.remember(file.clone());
+                        #[cfg(windows)]
+                        self.thumbnails.get_mut().retain(&self.appearance.recent);
+                        #[cfg(not(windows))]
                         self.thumbnails
                             .get_mut()
                             .retain(|p, _| self.appearance.recent.contains(p));
@@ -271,6 +280,10 @@ impl Wallpaper {
             self.current = None;
             self.appearance.path = None;
             return Err(e);
+        }
+        #[cfg(windows)]
+        if self.thumbnails.get_mut().poll(&self.appearance.recent) {
+            return Ok(true);
         }
         Ok(false)
     }
@@ -311,7 +324,7 @@ impl Wallpaper {
         self.appearance.recent.retain(|p| p != path);
         self.thumbnails.get_mut().remove(path);
     }
-    pub fn preview(&self, path: &Path, cache: &ImageCache) -> El {
+    pub fn preview(&self, path: &Path, cache: &ImageCache, wake: &Waker) -> El {
         let tile = el()
             .size(98., 57.)
             .radius(8.)
@@ -326,10 +339,24 @@ impl Wallpaper {
                 return tile;
             }
             let mut previews = self.thumbnails.borrow_mut();
-            let frames = previews
-                .entry(path.into())
-                .or_insert_with(|| rune::Thumbnails::request(path).at(0.).max_size(204).start());
-            tile.pixels_fit(frames.frame(0).unwrap().pixels(), SurfaceFit::Fill)
+            #[cfg(windows)]
+            {
+                if let Some(pixels) = previews.get(path, wake) {
+                    return tile.pixels_fit(pixels, SurfaceFit::Fill);
+                }
+                tile
+            }
+            #[cfg(not(windows))]
+            {
+                let frames = previews.entry(path.into()).or_insert_with(|| {
+                    rune::Thumbnails::request(path)
+                        .at(0.)
+                        .max_size(204)
+                        .waker(wake.clone())
+                        .start()
+                });
+                tile.pixels_fit(frames.frame(0).unwrap().pixels(), SurfaceFit::Fill)
+            }
         } else {
             tile.pixels_fit(cache.file_scaled(path, 204., 1.).pixels(), SurfaceFit::Fill)
         }

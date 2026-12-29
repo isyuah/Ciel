@@ -30,3 +30,6 @@ rune-kit = { path = "../Rune/crates/rune-kit" }
 rune-notify = { path = "../Rune/crates/rune-notify" }
 rune-theme-opencode = { path = "../Rune/themes/opencode" }
 rune-url = { path = "../Rune/crates/rune-url" }
+
+[target."cfg(windows)".dependencies]
+windows = { version = "0.62.2", features = ["Storage_FileProperties", "Storage_Streams"] }
