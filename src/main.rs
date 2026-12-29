@@ -11,10 +11,12 @@ mod items;
 mod parts;
 mod picker;
 mod preferences;
+mod rail;
 mod rpc;
 mod settings;
 mod sidebar;
 mod timeline;
+mod tooltip;
 mod ui;
 mod wallpaper;
 
@@ -46,6 +48,8 @@ struct State {
     viewer: Option<attachments::Viewer>,
     rename: TextEdit,
     nav: sidebar::Navigation,
+    tip: Option<tooltip::Tip>,
+    rail: rail::Rail,
     panel: settings::Panel,
     suggest: composer::Suggest,
     picker: picker::Picker,
@@ -78,6 +82,8 @@ impl State {
             viewer: None,
             rename: TextEdit::new(""),
             nav: Default::default(),
+            tip: None,
+            rail: Default::default(),
             panel: Default::default(),
             suggest: Default::default(),
             picker: Default::default(),
@@ -174,10 +180,12 @@ impl State {
             self.save_after_load = false;
             self.save();
         }
+        self.rail.follow(tx);
+        let folding = self.nav.tick(now, tx);
         let replay = self.stress && self.stream.tick(now, tx);
         let slider = self.menu == Some(Menu::Model) && self.picker.motion.tick(tx);
         let draft_error = self.poll_drafts(now, tx);
-        self.poll_server(tx) || draft_error || slider || changed || replay || fonts
+        self.poll_server(tx) || folding || draft_error || slider || changed || replay || fonts
     }
 }
 
@@ -192,6 +200,7 @@ fn app() -> App<State> {
             ("conversation", timeline::demo),
             ("parts", timeline::parts_demo),
             ("sticky", timeline::sticky_demo),
+            ("navigation", timeline::navigation_demo),
             ("models", picker::demo),
             ("attachments", |s| {
                 timeline::demo(s);

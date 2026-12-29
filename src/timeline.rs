@@ -6,7 +6,7 @@ use rune_theme_opencode::{icons as ic, kit};
 
 use crate::{
     State,
-    items::{Item, Kind, Row},
+    items::{Activity, Item, Kind, Row},
     ui,
 };
 
@@ -202,6 +202,42 @@ fn render_message(page: Page, i: usize, s: &State, width: f32) -> El {
     col().w_full().py(10.0).gap(12.0).child(item).child(copy)
 }
 
+fn summary(items: &[Item]) -> (String, El) {
+    let mut counts = std::collections::BTreeMap::new();
+    for item in items {
+        if let Kind::Work(kind) = item.kind {
+            *counts.entry(kind).or_insert(0usize) += 1;
+        }
+    }
+    let mut labels = Vec::with_capacity(counts.len());
+    let mut line = row().center_y().gap(15.);
+    for (kind, count) in counts {
+        let (symbol, name) = match kind {
+            Activity::Edit => (&ic::PENCIL_LINE, "编辑"),
+            Activity::Read => (&ic::FILE_DOCUMENT, "读取"),
+            Activity::Command => (&ic::TERMINAL, "命令"),
+            Activity::Image => (&ic::OUTLINE_PHOTO, "图像"),
+            Activity::Search => (&ic::MAGNIFYING_GLASS, "搜索"),
+            Activity::Think => (&ic::OUTLINE_BRAIN, "思考"),
+            Activity::Agent => (&ic::BRANCH, "协作"),
+            Activity::Tool => (&ic::EXTENSIONS, "工具"),
+            Activity::Compact => (&ic::COLLAPSE, "压缩上下文"),
+        };
+        let label = format!("{name} {count} 次");
+        line = line.child(
+            row()
+                .h(27.)
+                .center_y()
+                .gap(5.)
+                .help(label.clone())
+                .help_delay(0.22)
+                .child(rune::icon(symbol, 16.).color(ui::muted()))
+                .child(ui::label(count.to_string(), 13., 540.).color(ui::muted())),
+        );
+        labels.push(label);
+    }
+    (labels.join("，"), line)
+}
 fn work(s: &State, id: usize, r: Row, width: f32) -> El {
     let h = &s.chats[id].history;
     match r {
@@ -214,22 +250,67 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
         Row::Group(i, _) | Row::Detail(i) => {
             let item = &h.items[i];
             let group = matches!(r, Row::Group(..));
-            let (name, open) = if let Row::Group(_, end) = r {
-                (format!("{} 步思考与工具调用", end - i), item.group_open)
+            let open = if group {
+                item.group_open
             } else {
-                (item.title.clone(), item.expanded)
+                item.expanded
+            };
+            let (name, content) = if let Row::Group(_, end) = r {
+                summary(&h.items[i..end])
+            } else {
+                (
+                    item.title.clone(),
+                    ui::label(&item.title, 13., 470.)
+                        .color(Color::srgba(0xb7cadfff))
+                        .shrink()
+                        .truncate(),
+                )
             };
             let symbol = if open {
                 &ic::CHEVRON_DOWN
             } else {
                 &ic::CHEVRON_RIGHT
             };
-            let mut bar = ui::action(symbol, &name, false)
+            let color = if group {
+                ui::muted()
+            } else {
+                Color::srgba(0xb7cadfff)
+            };
+            let caption = row()
                 .w_full()
                 .h(33.)
-                .pl(if group { 9. } else { 28. })
-                .on_press(move |s: &mut State| {
+                .center_y()
+                .gap(7.)
+                .pl(if group { 6. } else { 25. })
+                .child(rune::icon(symbol, 14.).color(color))
+                .child(content);
+            let mut bar = rune::el()
+                .w_full()
+                .h(33.)
+                .role("button")
+                .label(name)
+                .focusable(true)
+                .hover_brightness(1.32)
+                .motion(rune::tok::motion::SNAPPY)
+                .on_press(move |s: &mut State, tx: &mut Tx| {
                     let h = &mut s.chats[id].history;
+                    tx.stop_scroll("timeline");
+                    let anchor = r.key(h);
+                    // Sticky positions include the parent's header. Read the last drawn frame
+                    // before the virtual list drops its rows and clamps the old scroll offset.
+                    tx.read_elements(move |_: &mut State, els, tx| {
+                        let y = |key: &str| {
+                            els.iter()
+                                .find(|e| e.key.as_deref() == Some(key))
+                                .map(|e| e.rect[1])
+                        };
+                        if let (Some(top), Some(header)) = (y("timeline"), y(&anchor)) {
+                            tx.scroll_key_to(
+                                anchor,
+                                (header - top).max(if group { 0. } else { 33. }),
+                            );
+                        }
+                    });
                     if group {
                         h.items[i].group_open = !open;
                     } else {
@@ -238,13 +319,16 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
                     h.layout();
                 });
             if !group || open {
-                bar = bar.sticky_top(0.).fill(if group {
-                    ui::navy(1.)
-                } else {
-                    Color::srgba(0x12243bff)
-                });
+                bar = bar.sticky_top(0.).child(
+                    rune::el()
+                        .absolute(0., 0.)
+                        .w_full()
+                        .h(33.)
+                        .fill(ui::navy(1.))
+                        .stuck_reveal(1.),
+                );
             }
-            bar
+            bar.child(caption)
         }
         Row::Output(i) => {
             let item = &h.items[i];
@@ -261,10 +345,9 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
                 col()
                     .w_full()
                     .key(format!("detail-{i}"))
-                    .px(22.)
-                    .py(14.)
-                    .radius(10.)
-                    .fill(ui::navy(0.46))
+                    .pl(46.)
+                    .pr(8.)
+                    .py(6.)
                     .child(
                         text(body.to_owned())
                             .font(TextStyle::new(13., 450.).lh(21.).mono())
@@ -336,6 +419,7 @@ pub fn view(s: &State, width: f32) -> El {
                 },
                 move |s: &State, i| work(s, id, s.chats[id].history.rows[i], width),
             )
+            .on_visible_rows(move |s: &mut State, range| crate::rail::Rail::observe(s, id, range))
             .virtual_rows_version(h.layout_version)
             .virtual_sticky_header_levels(h.headers.iter().copied())
     };
@@ -349,49 +433,6 @@ pub fn view(s: &State, width: f32) -> El {
         .clip_fade(0., 3., 0., 12.)
         .child(rows)
 }
-pub fn rail(s: &State) -> El {
-    let id = s.active;
-    let count = s.current().history.prompts.len();
-    col()
-        .pin(Some(4.), Some(56.), None, Some(136.))
-        .w(24.)
-        .center()
-        .child(
-            col()
-                .w(22.)
-                .max_h(320.)
-                .shrink()
-                .scroll(ScrollSpec::default())
-                .child(col().key(format!("rail-{id}")).w_full().virtual_rows(
-                    count,
-                    13.,
-                    move |_: &State, i| format!("mark-{id}-{i}").into(),
-                    move |s: &State, i| {
-                        let h = &s.chats[id].history;
-                        let index = h.prompts[i];
-                        let key = Row::Message(index).key(h);
-                        rune::el()
-                            .size(22., 13.)
-                            .center()
-                            .radius(5.)
-                            .hover_fill(Color::WHITE.alpha(0.23))
-                            .motion(rune::tok::motion::SNAPPY)
-                            .help(h.items[index].body.chars().take(320).collect::<String>())
-                            .help_side(rune::Side::Right)
-                            .child(
-                                rune::el()
-                                    .size(9., 2.5)
-                                    .radius(1.)
-                                    .fill(Color::WHITE.alpha(0.6)),
-                            )
-                            .on_press(move |_: &mut State, tx: &mut Tx| {
-                                tx.scroll_key_to(key.clone(), 0.)
-                            })
-                    },
-                )),
-        )
-}
-
 pub fn demo(s: &mut State) {
     use serde_json::json;
     let c = &mut s.chats[0];
@@ -448,5 +489,53 @@ pub fn sticky_demo(s: &mut State) {
         .map(|i| format!("test timeline::virtual_rows_{i} ... ok"))
         .collect::<Vec<_>>()
         .join("\n");
-    history.layout();
+    let answer = history.items.pop().unwrap();
+    for data in [
+        serde_json::json!({"id":"5","type":"fileChange","changes":[{"path":"src/main.rs","diff":"+mod timeline;"}]}),
+        serde_json::json!({"id":"6","type":"commandExecution","command":"cat Cargo.toml","commandActions":[{"type":"read"}]}),
+        serde_json::json!({"id":"7","type":"imageView","path":"assets/ciel.png"}),
+    ] {
+        history
+            .items
+            .push(Item::parse("demo", &data, false).unwrap());
+    }
+    history.items.push(answer);
+    history.prepend(Vec::new());
+}
+
+pub fn navigation_demo(s: &mut State) {
+    use serde_json::json;
+    demo(s);
+    let project = s.current().project.clone();
+    let h = &mut s.chats[0].history;
+    let mut earlier = Vec::new();
+    for i in 1..=80 {
+        let turn = format!("nav-{i}");
+        for v in [
+            json!({"id":"user","type":"userMessage","content":[{"type":"text","text":format!("第 {i} 次调整，如何减少 Markdown 重排？")}]}),
+            json!({"id":"reply","type":"agentMessage","text":"增量构建可见范围内的内容，并复用已经测量的行高。"}),
+        ] {
+            earlier.push(Item::parse(&turn, &v, false).unwrap());
+        }
+    }
+    h.prepend(earlier);
+    for (i, title) in [
+        "整理工作区的字体回退",
+        "检查视频解码性能",
+        "添加快捷键",
+        "调试 Mermaid 渲染",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut chat = crate::chat::Chat::new(project.clone(), false);
+        chat.name = title.to_string();
+        chat.thread = Some(format!("example-{i}"));
+        chat.read = true;
+        chat.preview = "我想在 Windows 上测试不同的缩放比例，并检查界面里的中文是否对齐。".into();
+        if i == 1 {
+            chat.draft.text.insert("把测试结果整理成表格");
+        }
+        s.chats.push(chat);
+    }
 }

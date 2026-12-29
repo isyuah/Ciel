@@ -207,6 +207,8 @@ impl State {
             self.error = Some(format!("无法打开草稿，{e}"));
             return;
         }
+        self.tip = None;
+        self.rail = Default::default();
         self.active = id;
         self.stress = false;
         self.menu = None;

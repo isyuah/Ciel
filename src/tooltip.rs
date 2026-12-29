@@ -1,0 +1,282 @@
+use crate::{State, ui::*};
+use rune::{Align, Color, El, Icon, Side, col, el, icon, row, tok::motion};
+use rune_theme_opencode::icons as ic;
+use std::{path::PathBuf, time::Duration};
+
+#[derive(Clone, PartialEq)]
+pub enum Tip {
+    Project(PathBuf),
+    Thread(usize),
+    Prompt(usize, usize),
+    Context,
+}
+impl Tip {
+    pub fn bind(self, element: El) -> El {
+        let delay = match self {
+            Self::Prompt(..) => 45,
+            Self::Context => 160,
+            _ => 320,
+        };
+        element
+            .hover_delays(Duration::from_millis(delay), Duration::ZERO)
+            .on_hover_change(move |s: &mut State, inside, _| {
+                if inside && s.menu.is_none() {
+                    s.tip = Some(self.clone());
+                } else if s.tip.as_ref() == Some(&self) {
+                    s.tip = None;
+                }
+            })
+    }
+    pub fn card(&self, s: &State) -> Option<El> {
+        let (anchor, body) = match self {
+            Self::Context => return Some(context(s).panel()),
+            Self::Project(path) => {
+                let name = path
+                    .file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy();
+                let count = s
+                    .chats
+                    .iter()
+                    .filter(|c| c.thread.is_some() && !c.loose && c.project == *path)
+                    .count();
+                let panel = card()
+                    .child(heading(&ic::FOLDER, &name, &format!("{count} 个对话")))
+                    .child(description(&path.to_string_lossy(), 190));
+                (format!("nav-{}", path.display()), panel)
+            }
+            Self::Thread(id) => {
+                let c = &s.chats[*id];
+                let status = if c.waiting() {
+                    "等待审批"
+                } else if c.failed || c.status == "systemError" {
+                    "出错"
+                } else if c.busy() || c.status == "active" {
+                    "进行中"
+                } else if s.has_draft(c) {
+                    "草稿"
+                } else {
+                    ""
+                };
+                let mut panel = card().child(heading(&ic::NEW_SESSION, &c.title(), status));
+                if !c.preview.is_empty() && c.preview != c.title() {
+                    panel = panel.child(description(&c.preview, 170));
+                }
+                panel = panel
+                    .child(rule())
+                    .child(detail(&ic::FOLDER, &c.project.to_string_lossy()));
+                if !c.branch.is_empty() {
+                    panel = panel.child(detail(&ic::BRANCH, &c.branch));
+                }
+                (format!("nav-{id}"), panel)
+            }
+            Self::Prompt(id, i) => {
+                let h = &s.chats[*id].history;
+                let msg = &h.items[*h.prompts.get(*i)?];
+                let panel = card()
+                    .child(heading(
+                        &ic::NEW_SESSION,
+                        "我的提问",
+                        &format!("{} / {}", i + 1, h.prompts.len()),
+                    ))
+                    .child(description(&msg.body, 280));
+                (format!("mark-{id}-{i}"), panel)
+            }
+        };
+        Some(body.anchored_fit(&anchor, Side::Right, Align::Center, 9.))
+    }
+}
+fn card() -> El {
+    col()
+        .key("info-card")
+        .w(314.)
+        .padding(15.)
+        .gap(9.)
+        .radius(15.)
+        .continuous_corners()
+        .fill(Color::srgba(0x111c2df9))
+        .border_gradient(1., Color::WHITE.alpha(0.23), Color::WHITE.alpha(0.09))
+}
+fn heading(symbol: &'static Icon, title: &str, suffix: &str) -> El {
+    row()
+        .w_full()
+        .center_y()
+        .gap(8.)
+        .child(icon(symbol, 15.).color(accent()))
+        .child(label(title, 14., 620.).grow(1.).shrink().truncate())
+        .child(label(suffix, 12., 520.).color(accent()))
+}
+fn description(value: &str, limit: usize) -> El {
+    let mut chars = value
+        .split_whitespace()
+        .take(limit)
+        .collect::<Vec<_>>()
+        .join(" ");
+    if let Some((end, _)) = chars.char_indices().nth(limit) {
+        chars.truncate(end);
+        chars.push('…');
+    }
+    label(chars, 13., 460.)
+        .color(muted())
+        .w_full()
+        .wrap_anywhere()
+}
+fn detail(symbol: &'static Icon, caption: &str) -> El {
+    row()
+        .center_y()
+        .gap(7.)
+        .child(icon(symbol, 13.).color(muted()))
+        .child(label(caption, 12., 500.).color(muted()).shrink().truncate())
+}
+fn rule() -> El {
+    el().w_full().h(1.).fill(Color::WHITE.alpha(0.11))
+}
+
+pub struct Context {
+    full: Option<u64>,
+    limit: Option<u64>,
+    compact: bool,
+    used: Option<u64>,
+    cached: u64,
+    input: u64,
+    output: u64,
+}
+pub fn context(s: &State) -> Context {
+    let usage = &s.current().usage;
+    let last = &usage["last"];
+    let full = usage["modelContextWindow"]
+        .as_u64()
+        .or(s.config.values["model_context_window"].as_u64())
+        .filter(|&n| n > 0);
+    let limit = s.config.values["model_auto_compact_token_limit"]
+        .as_u64()
+        .filter(|&n| n > 0);
+    Context {
+        full,
+        limit,
+        compact: s.prefs.compact_meter && limit.is_some(),
+        used: last["totalTokens"].as_u64(),
+        cached: last["cachedInputTokens"].as_u64().unwrap_or_default(),
+        input: last["inputTokens"].as_u64().unwrap_or_default(),
+        output: last["outputTokens"].as_u64().unwrap_or_default(),
+    }
+}
+fn number(n: u64) -> String {
+    let text = n.to_string();
+    let mut value = String::new();
+    for (i, c) in text.chars().enumerate() {
+        if i > 0 && (text.len() - i).is_multiple_of(3) {
+            value.push(',');
+        }
+        value.push(c);
+    }
+    value
+}
+impl Context {
+    fn maximum(&self) -> Option<u64> {
+        if self.compact { self.limit } else { self.full }
+    }
+    fn colors(&self) -> [(Color, &'static str, u64); 3] {
+        [
+            (Color::srgba(0x72dbceff), "缓存输入", self.cached),
+            (accent(), "新增输入", self.input.saturating_sub(self.cached)),
+            (Color::srgba(0xccafffff), "输出", self.output),
+        ]
+    }
+    fn bar(&self, count: u64) -> El {
+        let mut bar = row().center_y().gap(2.);
+        let colors = self.colors();
+        let max = self.maximum().unwrap_or_default();
+        for i in 0..count {
+            let at = (u128::from(max) * u128::from(i) / u128::from(count)) as u64;
+            let color = if max == 0 || at >= self.used.unwrap_or_default() {
+                Color::WHITE.alpha(0.21)
+            } else if at < self.cached {
+                colors[0].0
+            } else if at < self.input {
+                colors[1].0
+            } else {
+                colors[2].0
+            };
+            bar = bar.child(
+                el().size(3., if count > 16 { 14. } else { 10. })
+                    .radius(1.5)
+                    .fill(color)
+                    .motion(motion::SNAPPY),
+            );
+        }
+        bar
+    }
+    pub fn trigger(&self) -> El {
+        Tip::Context.bind(
+            self.bar(16)
+                .h(28.)
+                .key("context")
+                .role("button")
+                .label("上下文用量")
+                .focusable(true)
+                .on_press(|s: &mut State| {
+                    s.tip = None;
+                    s.menu = Some(Menu::Context);
+                }),
+        )
+    }
+    pub fn panel(&self) -> El {
+        let percent = match (self.used, self.maximum()) {
+            (Some(n), Some(max)) => format!("{:.1}%", n as f64 * 100. / max as f64),
+            _ => String::new(),
+        };
+        let mut panel = card()
+            .anchored_fit("context", Side::Top, Align::Center, 12.)
+            .child(heading(
+                &ic::STATUS,
+                if self.compact {
+                    "上下文 · 压缩阈值"
+                } else {
+                    "上下文 · 模型窗口"
+                },
+                &percent,
+            ));
+        if let Some(used) = self.used {
+            panel = panel
+                .child(
+                    row()
+                        .center_y()
+                        .gap(6.)
+                        .child(label(number(used), 21., 610.))
+                        .child(label("tokens", 12., 500.).color(muted())),
+                )
+                .child(self.bar(57));
+            for (color, name, value) in self.colors() {
+                panel = panel.child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .gap(8.)
+                        .child(el().size(7., 7.).radius(3.5).fill(color))
+                        .child(label(name, 13., 490.).color(muted()).grow(1.))
+                        .child(label(number(value), 13., 540.)),
+                );
+            }
+        } else {
+            panel = panel.child(description("等待模型返回用量", 32));
+        }
+        panel = panel.child(rule());
+        for (name, value, missing) in [
+            ("模型窗口", self.full, "未知"),
+            ("自动压缩阈值", self.limit, "未设置"),
+        ] {
+            panel = panel.child(
+                row()
+                    .w_full()
+                    .child(label(name, 12., 480.).color(muted()).grow(1.))
+                    .child(label(
+                        value.map(number).unwrap_or_else(|| missing.into()),
+                        12.,
+                        530.,
+                    )),
+            );
+        }
+        panel
+    }
+}

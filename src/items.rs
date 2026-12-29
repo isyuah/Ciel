@@ -5,7 +5,48 @@ use std::collections::HashMap;
 pub enum Kind {
     User,
     Reply,
-    Work,
+    Work(Activity),
+}
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Activity {
+    Edit,
+    Read,
+    Command,
+    Image,
+    Search,
+    Think,
+    Agent,
+    Tool,
+    Compact,
+}
+impl Activity {
+    fn command(v: &Value) -> Self {
+        let mut actions = v["commandActions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|a| match a["type"].as_str() {
+                Some("read" | "listFiles") => Self::Read,
+                Some("search") => Self::Search,
+                _ => Self::Command,
+            });
+        let first = actions.next().unwrap_or(Self::Command);
+        if actions.all(|a| a == first) {
+            first
+        } else {
+            Self::Command
+        }
+    }
+    fn tool(name: &str) -> Self {
+        match name.rsplit("__").next().unwrap() {
+            "read_file" | "read_text_file" | "read_multiple_files" | "list_directory" => Self::Read,
+            "apply_patch" | "edit_file" | "write_file" => Self::Edit,
+            "view_image" | "imagegen" | "generate_image" => Self::Image,
+            "exec_command" | "shell_command" => Self::Command,
+            "web_search" | "search_files" => Self::Search,
+            _ => Self::Tool,
+        }
+    }
 }
 #[derive(Default)]
 pub struct History {
@@ -77,14 +118,18 @@ impl Item {
         let (kind, title, body) = match get("type") {
             "userMessage" => (Kind::User, String::new(), user_text(v)),
             "agentMessage" | "plan" => (Kind::Reply, String::new(), get("text").into()),
-            "reasoning" => (Kind::Work, "思考摘要".into(), strings(&v["summary"])),
+            "reasoning" => (
+                Kind::Work(Activity::Think),
+                "思考摘要".into(),
+                strings(&v["summary"]),
+            ),
             "commandExecution" => (
-                Kind::Work,
+                Kind::Work(Activity::command(v)),
                 format!("运行  {}", get("command")),
                 get("aggregatedOutput").into(),
             ),
             "fileChange" => (
-                Kind::Work,
+                Kind::Work(Activity::Edit),
                 "文件更改".into(),
                 v["changes"]
                     .as_array()
@@ -101,7 +146,7 @@ impl Item {
                     .join("\n"),
             ),
             "mcpToolCall" | "dynamicToolCall" => (
-                Kind::Work,
+                Kind::Work(Activity::tool(get("tool"))),
                 format!("调用  {} {}", get("server"), get("tool")),
                 format!(
                     "{:#}\n{:#}",
@@ -113,14 +158,26 @@ impl Item {
                     }
                 ),
             ),
-            "webSearch" => (Kind::Work, "搜索网页".into(), get("query").into()),
+            "webSearch" => (
+                Kind::Work(Activity::Search),
+                "搜索网页".into(),
+                get("query").into(),
+            ),
             "collabAgentToolCall" => (
-                Kind::Work,
+                Kind::Work(Activity::Agent),
                 format!("协作  {}", get("tool")),
                 get("prompt").into(),
             ),
-            "contextCompaction" => (Kind::Work, "压缩上下文".into(), get("status").into()),
-            "imageView" | "imageGeneration" => (Kind::Work, "图片".into(), get("path").into()),
+            "contextCompaction" => (
+                Kind::Work(Activity::Compact),
+                "压缩上下文".into(),
+                get("status").into(),
+            ),
+            "imageView" | "imageGeneration" => (
+                Kind::Work(Activity::Image),
+                "图片".into(),
+                get("path").into(),
+            ),
             _ => return None,
         };
         Some(Self {
@@ -180,7 +237,7 @@ impl History {
         let mut i = 0;
         while i < self.items.len() {
             let item = &self.items[i];
-            if item.kind != Kind::Work {
+            if !matches!(item.kind, Kind::Work(_)) {
                 if item.kind == Kind::User {
                     self.prompts.push(i);
                 }
@@ -189,7 +246,7 @@ impl History {
                 continue;
             }
             let start = i;
-            while i < self.items.len() && self.items[i].kind == Kind::Work {
+            while i < self.items.len() && matches!(self.items[i].kind, Kind::Work(_)) {
                 i += 1;
             }
             if item.group_open {

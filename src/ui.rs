@@ -17,6 +17,7 @@ pub enum Menu {
     Rename,
     Plugins,
     Permission,
+    Context,
     Model,
     Commands,
     Files,
@@ -397,6 +398,7 @@ fn overlay(s: &State, m: Menu, reduce: bool) -> El {
             )
             .child(button("保存").on_press(rename)),
         Menu::User | Menu::Plugins => sidebar::menu(s, m),
+        Menu::Context => crate::tooltip::context(s).panel().hit(),
         Menu::Model => crate::picker::view(s, reduce),
         Menu::Permission | Menu::Commands | Menu::Files => composer::menu(s, m),
         _ => settings::menu(s, m),
@@ -458,7 +460,7 @@ fn conversation(s: &State, width: f32) -> El {
         .child(composer::view(s));
     let mut main = surface().items_center().child(header).child(center);
     if !s.stress && !c.history.prompts.is_empty() {
-        main = main.child(timeline::rail(s));
+        main = main.child(crate::rail::view(s));
     }
     main
 }
@@ -500,6 +502,13 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(appear(
             overlay(s, menu, cx.is_reduced_motion()).key(format!("menu-{menu:?}")),
         ));
+    }
+    if !s.settings
+        && s.menu.is_none()
+        && s.viewer.is_none()
+        && let Some(card) = s.tip.as_ref().and_then(|tip| tip.card(s))
+    {
+        root = root.child(appear(card));
     }
     if let Some(v) = &s.viewer {
         root = root.child(attachments::viewer(s, v));

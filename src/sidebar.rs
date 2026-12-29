@@ -1,4 +1,4 @@
-use crate::{State, rpc::Request, ui::*};
+use crate::{State, rpc::Request, tooltip::Tip, ui::*};
 use rune::{
     Align, Color, El, ScrollSpec, Side, SurfaceFit, TextEdit, Tx, col, el, icon, row, tok::motion,
 };
@@ -16,11 +16,53 @@ pub struct Navigation {
     activity: bool,
     closed: HashSet<PathBuf>,
     expanded: HashSet<usize>,
+    folds: HashMap<PathBuf, Fold>,
+}
+const ROW: f32 = 36.;
+struct Fold {
+    start: f64,
+    from: f32,
+    to: f32,
+    progress: f32,
+}
+impl Navigation {
+    fn toggle(&mut self, path: &PathBuf, tx: &mut Tx) {
+        let opening = self.closed.remove(path);
+        if !opening {
+            self.closed.insert(path.clone());
+        }
+        let to = if opening { 1. } else { 0. };
+        let from = self.folds.get(path).map_or(1. - to, |f| f.progress);
+        self.folds.insert(
+            path.clone(),
+            Fold {
+                start: tx.clock(),
+                from,
+                to,
+                progress: from,
+            },
+        );
+        tx.request_poll();
+    }
+    pub fn tick(&mut self, now: f64, tx: &mut Tx) -> bool {
+        if self.folds.is_empty() {
+            return false;
+        }
+        self.folds.retain(|_, fold| {
+            let t = ((now - fold.start) as f32 / 0.24).clamp(0., 1.);
+            fold.progress = fold.from + (fold.to - fold.from) * t * t * (3. - 2. * t);
+            t < 1.
+        });
+        if !self.folds.is_empty() {
+            tx.request_poll();
+        }
+        true
+    }
 }
 enum Entry {
     Heading(&'static str),
     Folder(PathBuf, Option<usize>),
-    Chat(usize, usize, bool),
+    Chat(usize, usize, bool, f32),
     More,
 }
 fn entries(s: &State) -> Vec<Entry> {
@@ -98,7 +140,7 @@ fn entries(s: &State) -> Vec<Entry> {
     let push = |rows: &mut Vec<Entry>, ids: &[usize], level| {
         let mut stack = ids.iter().rev().map(|i| (*i, level)).collect::<Vec<_>>();
         while let Some((id, depth)) = stack.pop() {
-            rows.push(Entry::Chat(id, depth, children.contains_key(&id)));
+            rows.push(Entry::Chat(id, depth, children.contains_key(&id), ROW));
             if s.nav.expanded.contains(&id)
                 && let Some(sub) = children.get(&id)
             {
@@ -115,7 +157,17 @@ fn entries(s: &State) -> Vec<Entry> {
     }
     for f in folders {
         rows.push(Entry::Folder(f.clone(), drafts.get(f).copied()));
-        if filtered || !s.nav.closed.contains(f) {
+        if let Some(fold) = s.nav.folds.get(f).filter(|_| !filtered) {
+            let start = rows.len();
+            push(&mut rows, &groups[f], 1);
+            let visible = (rows.len() - start) as f32 * fold.progress;
+            rows.truncate(start + visible.ceil() as usize);
+            if visible.fract() > 0.
+                && let Some(Entry::Chat(_, _, _, height)) = rows.last_mut()
+            {
+                *height = visible.fract() * ROW;
+            }
+        } else if filtered || !s.nav.closed.contains(f) {
             push(&mut rows, &groups[f], 1);
         }
     }
@@ -157,23 +209,16 @@ fn entry(s: &State, entry: &Entry) -> El {
             let dir = path.clone();
             let create = path.clone();
             let mut folder = row().w_full().center_y().child(
-                action(
-                    if s.nav.closed.contains(path) {
-                        &ic::CHEVRON_RIGHT
-                    } else {
-                        &ic::FOLDER
-                    },
-                    &name,
-                    false,
-                )
-                .help(path.display().to_string())
-                .grow(1.)
-                .shrink()
-                .on_press(move |s: &mut State| {
-                    if !s.nav.closed.remove(&dir) {
-                        s.nav.closed.insert(dir.clone());
-                    }
-                }),
+                Tip::Project(dir.clone()).bind(
+                    action(&ic::FOLDER, &name, false)
+                        .key(format!("folder-{}", path.display()))
+                        .grow(1.)
+                        .shrink()
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            s.tip = None;
+                            s.nav.toggle(&dir, tx);
+                        }),
+                ),
             );
             if let Some(id) = *draft {
                 folder = folder.child(
@@ -186,7 +231,7 @@ fn entry(s: &State, entry: &Entry) -> El {
                 ),
             )
         }
-        Entry::Chat(id, depth, has_children) => {
+        Entry::Chat(id, depth, has_children, height) => {
             let id = *id;
             let c = &s.chats[id];
             let title = if c.thread.is_none() {
@@ -242,11 +287,6 @@ fn entry(s: &State, entry: &Entry) -> El {
             } else {
                 ("", None, muted())
             };
-            let tip = format!(
-                "{title}\n{}\n{}   {status}",
-                c.preview.chars().take(180).collect::<String>(),
-                c.project.display()
-            );
             line = line.child(
                 row()
                     .h_full()
@@ -260,9 +300,6 @@ fn entry(s: &State, entry: &Entry) -> El {
                             .shrink(),
                     )
                     .key(format!("chat-{id}"))
-                    .help(tip)
-                    .help_side(Side::Right)
-                    .help_delay(0.36)
                     .on_press(move |s: &mut State, tx: &mut Tx| s.select(id, tx)),
             );
             if c.thread.is_some() && s.has_draft(c) {
@@ -278,7 +315,12 @@ fn entry(s: &State, entry: &Entry) -> El {
                     indicator
                 });
             }
-            line
+            Tip::Thread(id).bind(
+                el().w_full()
+                    .h(*height)
+                    .clip_rounded(0.)
+                    .child(line.absolute(0., 1.)),
+            )
         }
     }
 }
@@ -366,6 +408,7 @@ pub fn view(s: &State) -> El {
     }
     let rows = Rc::new(entries(s));
     let keys = rows.clone();
+    let heights = rows.clone();
     let list = col()
         .key("history")
         .grow(1.)
@@ -373,22 +416,33 @@ pub fn view(s: &State) -> El {
         .min_h(0.)
         .scroll(ScrollSpec::default())
         .clip_fade(0., 8., 0., 8.)
-        .child(col().w_full().key("nav-rows").virtual_rows(
-            rows.len(),
-            34.,
-            move |_: &State, i| {
-                format!(
-                    "nav-{}",
-                    match &keys[i] {
-                        Entry::Chat(id, ..) => id.to_string(),
-                        Entry::Folder(f, _) => f.display().to_string(),
-                        _ => format!("section-{i}"),
-                    }
+        .child(
+            col()
+                .w_full()
+                .key("nav-rows")
+                .virtual_rows(
+                    rows.len(),
+                    34.,
+                    move |_: &State, i| {
+                        format!(
+                            "nav-{}",
+                            match &keys[i] {
+                                Entry::Chat(id, ..) => id.to_string(),
+                                Entry::Folder(f, _) => f.display().to_string(),
+                                _ => format!("section-{i}"),
+                            }
+                        )
+                        .into()
+                    },
+                    move |s: &State, i| entry(s, &rows[i]),
                 )
-                .into()
-            },
-            move |s: &State, i| entry(s, &rows[i]),
-        ));
+                .virtual_row_heights(move |_: &State, i| match heights[i] {
+                    Entry::Chat(_, _, _, height) => height,
+                    Entry::More => 31.,
+                    Entry::Heading(_) => 38.,
+                    Entry::Folder(..) => 34.,
+                }),
+        );
     let mut avatar = el()
         .size(27., 27.)
         .radius(14.)

@@ -157,61 +157,6 @@ impl State {
         true
     }
 }
-fn meter(s: &State) -> El {
-    let usage = &s.current().usage;
-    let full = usage["modelContextWindow"]
-        .as_u64()
-        .or(s.config.values["model_context_window"].as_u64());
-    let limit = s.config.values["model_auto_compact_token_limit"].as_u64();
-    let compact = s.prefs.compact_meter && limit.is_some();
-    let max = if compact { limit } else { full }.unwrap_or(0);
-    let last = &usage["last"];
-    let used = last["totalTokens"].as_u64().unwrap_or_default();
-    let cached = last["cachedInputTokens"].as_u64().unwrap_or_default();
-    let input = last["inputTokens"].as_u64().unwrap_or_default();
-    let output = last["outputTokens"].as_u64().unwrap_or_default();
-    let mode = if compact {
-        "压缩阈值"
-    } else if s.prefs.compact_meter {
-        "未设压缩阈值，按模型窗口"
-    } else {
-        "模型窗口"
-    };
-    let tip = if max == 0 {
-        "等待模型返回上下文用量".into()
-    } else {
-        format!(
-            "{mode}  {used} / {max} tokens  ·  {:.1}%\n缓存 {cached}   输入 {}   输出 {output}",
-            used as f64 * 100. / max as f64,
-            input.saturating_sub(cached)
-        )
-    };
-    let mut bar = row()
-        .h(28.)
-        .center_y()
-        .gap(2.)
-        .help(tip)
-        .help_side(Side::Top);
-    for i in 0..16 {
-        let at = (u128::from(max) * i / 16) as u64;
-        let fill = if at >= used || max == 0 {
-            Color::WHITE.alpha(0.21)
-        } else if at < cached {
-            Color::srgba(0x72dbceff)
-        } else if at < input {
-            accent()
-        } else {
-            Color::srgba(0xccafffff)
-        };
-        bar = bar.child(
-            el().size(3., 10.)
-                .radius(1.5)
-                .fill(fill)
-                .motion(rune::tok::motion::SNAPPY),
-        );
-    }
-    bar
-}
 fn controls(s: &State) -> El {
     let c = s.current();
     let permission = c
@@ -244,7 +189,7 @@ fn controls(s: &State) -> El {
                 .on_press(|s: &mut State| s.menu = Some(Menu::Permission)),
         )
         .child(el().grow(1.))
-        .child(meter(s))
+        .child(crate::tooltip::context(s).trigger())
         .child(
             button(name)
                 .key("model")
