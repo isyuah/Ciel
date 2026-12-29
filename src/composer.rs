@@ -389,7 +389,7 @@ pub fn view(s: &State) -> El {
         .w_full()
         .radius(20.)
         .continuous_corners()
-        .fill(Color::srgba(0x10131dc9))
+        .fill(Color::BLACK.alpha(0.47))
         .border_gradient(1., Color::WHITE.alpha(0.2), Color::WHITE.alpha(0.09))
         .child(body)
 }

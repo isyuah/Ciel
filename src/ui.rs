@@ -47,19 +47,29 @@ pub fn segments(
             .key(key)
             .width(Some(width));
     for i in 0..names.len() {
-        control = control.segment_active_tint(i, Color::srgba(0x495572ff), Color::WHITE);
+        control = control.segment_active_tint(i, Color::WHITE.alpha(0.18), Color::WHITE);
     }
     control
 }
 
-pub fn navy(alpha: f32) -> Color {
-    Color::srgba(0x071429ff).alpha(alpha)
+pub fn frost(sigma: f32) -> rune::BackdropBlur {
+    rune::BackdropBlur::new(sigma).saturate(0.18)
 }
+
+pub fn floating_panel() -> El {
+    col()
+        .radius(16.)
+        .continuous_corners()
+        .backdrop_blur(frost(19.))
+        .fill(Color::BLACK.alpha(0.45))
+        .border_gradient(1., Color::WHITE.alpha(0.22), Color::WHITE.alpha(0.09))
+}
+
 pub fn muted() -> Color {
-    Color::srgba(0xcfdef3ff)
+    Color::srgba(0xdadadaff)
 }
 pub fn accent() -> Color {
-    Color::srgba(0xa6e5ffff)
+    Color::WHITE
 }
 pub fn label(value: impl Into<String>, size: f32, weight: f32) -> El {
     text(value.into())
@@ -145,14 +155,11 @@ pub fn button(title: impl Into<String>) -> El {
         .child(label(value, 13., 540.).shrink().truncate())
 }
 pub fn popup(key: &str, side: Side, align: Align, width: f32) -> El {
-    col()
+    floating_panel()
         .anchored_fit(key, side, align, 6.)
         .w(width)
         .padding(6.)
         .gap(2.)
-        .radius(14.)
-        .fill(Color::srgba(0x161f30fa))
-        .border(1., Color::WHITE.alpha(0.18))
         .hit()
 }
 pub fn search(input: &TextEdit, key: &str, placeholder: &str) -> El {
@@ -480,6 +487,15 @@ fn conversation(s: &State, width: f32) -> El {
     main
 }
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    cx.help_look(
+        rune::HelpLook::system(true)
+            .fill(Color::BLACK.alpha(0.72))
+            .ink(Color::WHITE)
+            .ring(1., Color::WHITE.alpha(0.16))
+            .radius(9.)
+            .padding(10., 6.)
+            .fade(0.12, 0.08, 0.98),
+    );
     let radius = if cx.is_maximized() { 0. } else { 11. };
     let mut workspace = row()
         .w_full()
@@ -502,7 +518,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .h_full()
         .radius(radius)
         .clip_rounded(radius)
-        .fill(navy(1.))
+        .fill(Color::BLACK)
         .child(s.wallpaper.view())
         .child(titlebar(s, cx))
         .child(workspace);
@@ -536,7 +552,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .radius(14.0)
                 .center_y()
                 .gap(10.0)
-                .fill(Color::srgba(0x4c2236ff))
+                .backdrop_blur(frost(16.))
+                .fill(Color::BLACK.alpha(0.55))
+                .border(1., Color::srgba(0xffacaf58))
                 .child(label(err, 14.0, 500.0).grow(1.0).shrink().wrap())
                 .child(
                     icon_button(&ic::CLOSE, "关闭提示").on_press(|s: &mut State| s.error = None),

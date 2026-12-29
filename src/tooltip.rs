@@ -1,5 +1,5 @@
 use crate::{State, ui::*};
-use rune::{Align, Color, El, Icon, Side, col, el, icon, row, tok::motion};
+use rune::{Align, Color, El, Icon, Side, el, icon, row, tok::motion};
 use rune_theme_opencode::icons as ic;
 use std::{path::PathBuf, time::Duration};
 
@@ -87,15 +87,11 @@ impl Tip {
     }
 }
 fn card() -> El {
-    col()
+    floating_panel()
         .key("info-card")
         .w(314.)
         .padding(15.)
         .gap(9.)
-        .radius(15.)
-        .continuous_corners()
-        .fill(Color::srgba(0x111c2df9))
-        .border_gradient(1., Color::WHITE.alpha(0.23), Color::WHITE.alpha(0.09))
 }
 fn heading(symbol: &'static Icon, title: &str, suffix: &str) -> El {
     row()
@@ -179,7 +175,11 @@ impl Context {
     fn colors(&self) -> [(Color, &'static str, u64); 3] {
         [
             (Color::srgba(0x72dbceff), "缓存输入", self.cached),
-            (accent(), "新增输入", self.input.saturating_sub(self.cached)),
+            (
+                Color::srgba(0xa6e5ffff),
+                "新增输入",
+                self.input.saturating_sub(self.cached),
+            ),
             (Color::srgba(0xccafffff), "输出", self.output),
         ]
     }

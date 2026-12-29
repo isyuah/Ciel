@@ -214,7 +214,7 @@ impl Wallpaper {
                 Media::Video(player) => video_layer(player),
             });
         }
-        let mut shade = layer().fill(Color::srgba(0x050d20ff).alpha(self.appearance.dim / 100.0));
+        let mut shade = layer().fill(Color::BLACK.alpha(self.appearance.dim / 100.0));
         if self.appearance.blur > 0.0 {
             shade = shade.backdrop_blur(self.appearance.blur);
         }

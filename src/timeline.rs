@@ -149,15 +149,15 @@ fn render_message(page: Page, i: usize, s: &State, width: f32) -> El {
         .text(Color::WHITE)
         .muted(ui::muted())
         .inline_code_bg(Color::WHITE.alpha(0.14))
-        .code_block(ui::navy(0.66), Color::WHITE.alpha(0.15))
+        .code_block(Color::BLACK.alpha(0.41), Color::WHITE.alpha(0.15))
         .diagram_surface(
-            Color::srgba(0x122841ac),
+            Color::srgba(0x48484869),
             Color::WHITE.alpha(0.16),
-            Color::srgba(0x405f7d80),
+            Color::WHITE.alpha(0.14),
         )
         .diagram(
-            Color::srgba(0x274c69ff),
-            Color::srgba(0x80b0d0ff),
+            Color::srgba(0x404040e5),
+            Color::WHITE.alpha(0.52),
             ui::accent(),
         )
         .diagram_hover(ui::accent(), true)
@@ -192,7 +192,7 @@ fn render_message(page: Page, i: usize, s: &State, width: f32) -> El {
                 .max_w(550.0)
                 .shrink()
                 .radius(18.0)
-                .fill(Color::srgba(0x192944b8))
+                .fill(Color::BLACK.alpha(0.34))
                 .border_gradient(1.0, Color::WHITE.alpha(0.24), Color::WHITE.alpha(0.06))
                 .px(17.0)
                 .py(10.0)
@@ -265,7 +265,7 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
                 (
                     item.title.clone(),
                     ui::label(&item.title, 13., 470.)
-                        .color(Color::srgba(0xb7cadfff))
+                        .color(Color::srgba(0xcacacaff))
                         .shrink()
                         .truncate(),
                 )
@@ -278,7 +278,7 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
             let color = if group {
                 ui::muted()
             } else {
-                Color::srgba(0xb7cadfff)
+                Color::srgba(0xcacacaff)
             };
             let caption = row()
                 .w_full()
@@ -325,11 +325,15 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
             if !group || open {
                 bar = bar.sticky_top(0.).child(
                     rune::el()
-                        .absolute(0., 0.)
+                        .absolute(0., 1.)
                         .w_full()
-                        .h(33.)
-                        .fill(ui::navy(1.))
-                        .stuck_reveal(1.),
+                        .h(31.)
+                        .radius(11.)
+                        .continuous_corners()
+                        .backdrop_blur(ui::frost(12.))
+                        .fill(Color::BLACK.alpha(0.46))
+                        .border_gradient(1., Color::WHITE.alpha(0.17), Color::WHITE.alpha(0.065))
+                        .stuck_reveal(4.),
                 );
             }
             bar.child(caption)

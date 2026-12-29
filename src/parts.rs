@@ -49,8 +49,8 @@ pub fn render(source: &str, width: f32, fallback: El) -> El {
         muted: ui::muted(),
         faint: ui::muted().alpha(0.75),
         ring: Color::WHITE.alpha(0.18),
-        bg: ui::navy(0.65),
-        bubble: Color::srgba(0x40629899),
+        bg: Color::BLACK.alpha(0.33),
+        bubble: Color::WHITE.alpha(0.12),
         done: Color::srgba(0x81ead0ff),
         risk: Color::srgba(0xff9ca8ff),
         proposal: Color::srgba(0xffd996ff),
@@ -61,7 +61,7 @@ pub fn render(source: &str, width: f32, fallback: El) -> El {
         .w_full()
         .padding(12.)
         .radius(15.)
-        .fill(ui::navy(0.51))
+        .fill(Color::BLACK.alpha(0.29))
         .border(1., theme.ring)
         .child(outline(&parse_outline(source), width - 24., &theme, &Plain))
 }

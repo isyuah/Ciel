@@ -512,7 +512,7 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
         .padding(20.)
         .gap(13.)
         .radius(18.)
-        .fill(navy(0.52))
+        .fill(Color::BLACK.alpha(0.31))
         .border(1., Color::WHITE.alpha(0.12));
     if !query.is_empty() {
         card = card.child(label(tab.title(), 17., 610.).color(accent()));

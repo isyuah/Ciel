@@ -333,8 +333,8 @@ pub fn frame(s: &State) -> El {
         .frame_motion(motion::SNAPPY)
         .radius(18.)
         .continuous_corners()
-        .backdrop_blur(s.wallpaper.appearance.frost)
-        .fill(navy(0.32))
+        .backdrop_blur(frost(s.wallpaper.appearance.frost))
+        .fill(Color::BLACK.alpha(0.26))
         .border_gradient(1., Color::WHITE.alpha(0.21), Color::WHITE.alpha(0.09))
 }
 fn draft_tag() -> El {
