@@ -64,6 +64,7 @@ struct State {
     settings: bool,
     save_after_load: bool,
     error: Option<String>,
+    removed: Vec<queue::Removed>,
     toast: Option<(String, Option<f64>)>,
     details: bool,
     stress: bool,
@@ -112,6 +113,7 @@ impl State {
             settings: false,
             save_after_load: false,
             error: None,
+            removed: vec![],
             toast: None,
             details: false,
             stress: false,
@@ -220,7 +222,7 @@ impl State {
         self.toast = Some((message.into(), None));
     }
     fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
-        let mut expired = false;
+        let mut expired = queue::expire(self, now, tx);
         if let Some((_, deadline)) = &mut self.toast {
             let due = *deadline.get_or_insert(now + 3.);
             if now >= due {
@@ -306,7 +308,7 @@ fn app() -> App<State> {
             ("attachments", |s| {
                 timeline::demo(s);
                 s.chats[s.active].draft.files = vec![
-                    attachments::Attachment::Clipboard(
+                    attachments::Attachment::screenshot(
                         include_bytes!("../assets/twilight.png").as_slice().into(),
                     ),
                     PathBuf::from("meeting.wav").into(),

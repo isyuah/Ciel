@@ -127,6 +127,8 @@ pub struct Chat {
     pub thread_config: Value,
     pub generative: Option<crate::preferences::Generative>,
     pub draft: Draft,
+    pub prompt_height: Option<f32>,
+    pub measured_prompt: f32,
     pub options: Options,
     pub usage: Value,
     pub approvals: VecDeque<crate::requests::Pending>,
@@ -301,6 +303,7 @@ impl State {
             return;
         }
         let steer = steer && c.busy() && !c.stopping;
+        c.prompt_height = None;
         let draft = std::mem::take(&mut c.draft);
         c.draft.text.focused = draft.text.focused;
         tx.focus("prompt", false);

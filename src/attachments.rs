@@ -13,7 +13,7 @@ pub enum Attachment {
     File(PathBuf),
     Audio(PathBuf),
     Image(PathBuf),
-    Clipboard(Arc<[u8]>),
+    Clipboard { name: String, bytes: Arc<[u8]> },
 }
 impl From<PathBuf> for Attachment {
     fn from(path: PathBuf) -> Self {
@@ -37,6 +37,27 @@ impl From<PathBuf> for Attachment {
     }
 }
 impl Attachment {
+    pub fn screenshot(bytes: Arc<[u8]>) -> Self {
+        Self::Clipboard {
+            name: format!(
+                "剪贴板图片-{}.png",
+                chrono::Local::now().format("%Y%m%d-%H%M%S-%6f")
+            ),
+            bytes,
+        }
+    }
+    fn warning(&self, model: &Value) -> Option<&'static str> {
+        let modes = model["inputModalities"].as_array()?;
+        match self {
+            Self::Audio(_) if !modes.iter().any(|v| v == "audio") => {
+                Some("当前模型不支持音频，将以文件路径发送")
+            }
+            Self::Image(_) | Self::Clipboard { .. } if !modes.iter().any(|v| v == "image") => {
+                Some("当前模型不支持图片输入")
+            }
+            _ => None,
+        }
+    }
     pub fn name(&self) -> String {
         match self {
             Self::File(p) | Self::Audio(p) | Self::Image(p) => p
@@ -44,29 +65,25 @@ impl Attachment {
                 .unwrap_or(p.as_os_str())
                 .to_string_lossy()
                 .into_owned(),
-            Self::Clipboard(_) => "剪贴板图片.png".into(),
+            Self::Clipboard { name, .. } => name.clone(),
         }
     }
     pub fn preview(&self, cache: &ImageCache, size: f32) -> Option<Image> {
         match self {
             Self::Image(p) => Some(cache.file_scaled(p, size, 1.)),
-            Self::Clipboard(bytes) => Some(cache.load_scaled(bytes.clone(), size, 1.)),
+            Self::Clipboard { bytes, .. } => Some(cache.load_scaled(bytes.clone(), size, 1.)),
             _ => None,
         }
     }
     pub fn input(&self, model: &Value) -> Value {
         match self {
-            Self::Audio(path)
-                if model["inputModalities"]
-                    .as_array()
-                    .is_some_and(|modes| !modes.iter().any(|m| m == "audio")) =>
-            {
+            Self::Audio(path) if self.warning(model).is_some() => {
                 Self::File(path.clone()).input(model)
             }
             Self::File(path) => json!({"type":"mention","name":self.name(),"path":path}),
             Self::Audio(path) => json!({"type":"localAudio","path":path}),
             Self::Image(path) => json!({"type":"localImage","path":path}),
-            Self::Clipboard(bytes) => {
+            Self::Clipboard { bytes, .. } => {
                 json!({"type":"image","url":format!("data:image/png;base64,{}",STANDARD.encode(bytes))})
             }
         }
@@ -79,7 +96,7 @@ impl State {
         if !c.files().is_empty() {
             files.extend(c.files().iter().cloned().map(Attachment::from));
         } else if let Some(image) = c.image() {
-            files.push(Attachment::Clipboard(image.png().into()));
+            files.push(Attachment::screenshot(image.png().into()));
         } else {
             return false;
         }
@@ -136,7 +153,10 @@ impl State {
                     files.len() - offset
                 })
                 % files.len();
-            if matches!(files[next], Attachment::Image(_) | Attachment::Clipboard(_)) {
+            if matches!(
+                files[next],
+                Attachment::Image(_) | Attachment::Clipboard { .. }
+            ) {
                 self.open_image(next);
                 break;
             }
@@ -327,6 +347,7 @@ pub fn strip(s: &State) -> El {
         .h(80.)
         .scroll_x()
         .scroll_x_wheel(true);
+    let model = s.config.model(s.model_name());
     for (index, file) in s.current().draft.files.iter().enumerate() {
         let name = file.name();
         let mut tile = el()
@@ -372,6 +393,18 @@ pub fn strip(s: &State) -> El {
                     .child(label(name, 12., 510.).truncate().w_full()),
             );
         }
+        if let Some(hint) = file.warning(model) {
+            tile = tile.child(
+                el().pin(Some(3.), Some(3.), None, None)
+                    .center()
+                    .size(20., 20.)
+                    .radius(10.)
+                    .fill(Color::srgba(0x513617ef))
+                    .help(hint)
+                    .label(hint)
+                    .child(icon(&ic::WARNING, 14.).color(Color::srgba(0xffcb79ff))),
+            );
+        }
         let remove = icon_button(&ic::CLOSE_SMALL, "移除附件")
             .key(format!("remove-attachment-{index}"))
             .size(22., 22.)
@@ -402,4 +435,18 @@ fn audio_uses_local_audio_unless_explicitly_unsupported() {
         file.input(&json!({"inputModalities":["text","image"]})),
         json!({"type":"mention","name":"录音.WAV","path":"录音.WAV"})
     );
+}
+
+#[test]
+fn only_explicitly_missing_modalities_warn() {
+    let image = Attachment::screenshot(vec![0].into());
+    let audio = Attachment::Audio("recording.mp3".into());
+    for file in [&image, &audio] {
+        assert!(file.warning(&json!({})).is_none());
+        assert!(file.warning(&json!({"inputModalities":["text"]})).is_some());
+        assert!(
+            file.warning(&json!({"inputModalities":["image","audio"]}))
+                .is_none()
+        );
+    }
 }

@@ -14,6 +14,44 @@ pub struct Edit {
     pub(crate) options: Options,
 }
 
+pub struct Removed {
+    chat: usize,
+    before: Option<u64>,
+    position: usize,
+    message: crate::chat::Outgoing,
+    until: f64,
+}
+pub fn expire(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let n = s.removed.len();
+    s.removed
+        .retain(|v| v.until > now && !s.chats[v.chat].deleted);
+    if let Some(first) = s.removed.first() {
+        tx.wake_at(first.until);
+    }
+    n != s.removed.len()
+}
+pub fn undo(s: &mut State) {
+    let Some(removed) = s.removed.pop() else {
+        return;
+    };
+    let id = removed.chat;
+    let queue = &mut s.chats[id].queue;
+    let boundary = queue.partition_point(|m| m.steer);
+    let position = removed
+        .before
+        .and_then(|next| queue.iter().position(|m| m.id == next))
+        .unwrap_or(removed.position.min(queue.len()));
+    let at = if removed.message.steer {
+        position.min(boundary)
+    } else {
+        position.max(boundary)
+    };
+    queue.insert(at, removed.message);
+    s.save_draft(id);
+    if s.rpc.ready && !s.chats[id].archived {
+        s.advance(id);
+    }
+}
 pub enum EditAction {
     Cancel,
     Save,
@@ -56,6 +94,7 @@ impl State {
             tx.focus("prompt", false);
         }
         chat.queue.clear();
+        self.removed.retain(|v| v.chat != self.active);
         self.save_draft(self.active);
     }
     fn move_pending(&mut self, source: u64, target: u64, tx: &mut Tx) {
@@ -132,12 +171,25 @@ impl State {
             self.queue_changed();
         }
     }
-    fn remove_pending(&mut self, id: u64) {
+    fn remove_pending(&mut self, id: u64, tx: &mut Tx) {
         let chat = &mut self.chats[self.active];
         if chat.editing.as_ref().is_some_and(|edit| edit.id == id) {
             return;
         }
-        chat.queue.retain(|message| message.id != id);
+        let Some(position) = chat.queue.iter().position(|m| m.id == id) else {
+            return;
+        };
+        let message = chat.queue.remove(position).unwrap();
+        let until = tx.clock() + 5.;
+        let before = chat.queue.get(position).map(|m| m.id);
+        self.removed.push(Removed {
+            chat: self.active,
+            before,
+            position,
+            message,
+            until,
+        });
+        tx.wake_at(until);
         self.queue_changed();
     }
 }
@@ -298,10 +350,10 @@ fn pending(s: &State, index: usize) -> El {
         );
     }
     line.child(
-        icon_button(&ic::TRASH, "移出队列")
+        icon_button(&ic::CLOSE_SMALL, "移出队列")
             .key(format!("remove-{id}"))
             .size(27., 27.)
-            .on_press(move |s: &mut State| s.remove_pending(id)),
+            .on_press(move |s: &mut State, tx: &mut Tx| s.remove_pending(id, tx)),
     )
 }
 
@@ -359,4 +411,33 @@ pub fn view(s: &State) -> El {
             .child(header)
             .child(list),
     )
+}
+
+#[test]
+fn undo_restores_original_chat_order_options_and_attachments() {
+    let mut s = State::new();
+    let mut tx = Tx::default();
+    s.chats[0].turn = Some("busy".into());
+    for n in 1..=3 {
+        let c = &mut s.chats[0];
+        c.draft.text.insert(&n.to_string());
+        c.options.model = Some(format!("model-{n}"));
+        c.draft
+            .files
+            .push(Attachment::Audio(format!("{n}.wav").into()));
+        s.submit(false, &mut tx);
+    }
+    s.remove_pending(2, &mut tx);
+    s.chats.push(Chat::default());
+    s.active = 1;
+    undo(&mut s);
+    let q = &s.chats[0].queue;
+    assert_eq!(q.iter().map(|m| m.id).collect::<Vec<_>>(), [1, 2, 3]);
+    assert_eq!(q[1].options.model.as_deref(), Some("model-2"));
+    assert_eq!(q[1].draft.files[0].name(), "2.wav");
+    s.active = 0;
+    s.remove_pending(2, &mut tx);
+    assert!(expire(&mut s, 6., &mut tx));
+    undo(&mut s);
+    assert_eq!(s.chats[0].queue.len(), 2);
 }

@@ -467,7 +467,7 @@ pub fn surface(s: &State) -> El {
             .continuous_corners(),
     )
 }
-fn conversation(s: &State, width: f32) -> El {
+fn conversation(s: &State, width: f32, height: f32) -> El {
     let c = s.current();
     let title = if s.stress {
         "渲染测试 · 10,000 条消息".into()
@@ -545,7 +545,7 @@ fn conversation(s: &State, width: f32) -> El {
         .gap(8.)
         .pb(11.)
         .child(timeline::view(s, width))
-        .child(composer::view(s));
+        .child(composer::view(s, height));
     let mut main = surface(s).items_center().child(header).child(center);
     if s.search.finding {
         main = main.child(crate::search::bar(s));
@@ -588,6 +588,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     _ => f32::MAX,
                 },
             ),
+            cx.window_size().1,
         ));
     }
     let mut root = col()
@@ -642,12 +643,16 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(card);
     }
     let offline = !s.rpc.ready && s.rpc.server.is_none() && !rune::is_headless();
-    if s.error.is_some() || s.toast.is_some() || offline {
+    if s.error.is_some() || s.toast.is_some() || offline || !s.removed.is_empty() {
         let message = s
             .error
             .as_deref()
             .or_else(|| s.toast.as_ref().map(|v| v.0.as_str()))
-            .unwrap_or("Codex 已断开连接");
+            .unwrap_or(if offline {
+                "Codex 已断开连接"
+            } else {
+                "已移出队列"
+            });
         let mut panel = floating_panel()
             .pin(None, Some(TITLEBAR_HEIGHT + 9.), Some(16.), None)
             .w(360.)
@@ -659,6 +664,22 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .center_y()
             .gap(4.)
             .child(label(message, 13., 510.).grow(1.).shrink().truncate());
+        if !s.removed.is_empty() {
+            let undo = button("撤销")
+                .key("undo-queued")
+                .on_press(crate::queue::undo);
+            if offline || s.toast.is_some() || s.error.is_some() {
+                panel = panel.child(
+                    row()
+                        .center_y()
+                        .gap(8.)
+                        .child(label("已移出队列", 13., 510.))
+                        .child(undo),
+                );
+            } else {
+                bar = bar.child(undo);
+            }
+        }
         if offline {
             bar = bar.child(button("重启 Codex 服务").on_press(State::reconnect));
         }
@@ -670,6 +691,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 s.error = None;
                 s.details = false;
                 s.toast = None;
+                s.removed.clear();
             },
         )));
         if s.details && s.error.is_some() {

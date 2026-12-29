@@ -67,7 +67,13 @@ fn attachment(row: &rusqlite::Row<'_>) -> rusqlite::Result<Attachment> {
         "file" => Attachment::File(path()?),
         "image" => Attachment::Image(path()?),
         "audio" => Attachment::Audio(path()?),
-        "clipboard" => Attachment::Clipboard(row.get::<_, Vec<u8>>(2)?.into()),
+        "clipboard" => {
+            let bytes = row.get::<_, Vec<u8>>(2)?.into();
+            match row.get::<_, Option<String>>(1)? {
+                Some(name) => Attachment::Clipboard { name, bytes },
+                None => Attachment::screenshot(bytes),
+            }
+        }
         _ => return Err(rusqlite::Error::InvalidQuery),
     })
 }
@@ -88,10 +94,14 @@ fn write_files(
     let parameter_count = insert.parameter_count();
     for (position, file) in files.iter().enumerate() {
         let (kind, path, png) = match file {
-            Attachment::File(p) => ("file", Some(p), None),
-            Attachment::Image(p) => ("image", Some(p), None),
-            Attachment::Audio(p) => ("audio", Some(p), None),
-            Attachment::Clipboard(bytes) => ("clipboard", None, Some(bytes.as_ref())),
+            Attachment::File(p) => ("file", Some(p.as_path()), None),
+            Attachment::Image(p) => ("image", Some(p.as_path()), None),
+            Attachment::Audio(p) => ("audio", Some(p.as_path()), None),
+            Attachment::Clipboard { name, bytes } => (
+                "clipboard",
+                Some(std::path::Path::new(name)),
+                Some(bytes.as_ref()),
+            ),
         };
         let path = path.map(|p| p.to_string_lossy());
         let values = params![key, position as i64, kind, path, png, message];
@@ -529,7 +539,7 @@ fn independent_drafts_follow_new_threads_and_restore_attachments() {
     s.new_in("work".into(), false, &mut tx);
     let project = s.active;
     s.chats[project].draft.files = vec![
-        Attachment::Clipboard(vec![1, 2, 3].into()),
+        Attachment::screenshot(vec![1, 2, 3].into()),
         Attachment::Audio("a.wav".into()),
         Attachment::File("manual.md".into()),
     ];
@@ -557,7 +567,9 @@ fn independent_drafts_follow_new_threads_and_restore_attachments() {
     let (range, id) = restored.text.pills().next().unwrap();
     assert_eq!(&restored.text.text[range], "@中文 文件.rs");
     assert_eq!(crate::references::copy(id).unwrap(), "@src/中文 文件.rs");
-    assert!(matches!(&restored.files[0],Attachment::Clipboard(b) if **b==[1,2,3]));
+    assert!(
+        matches!(&restored.files[0],Attachment::Clipboard{bytes:b,name} if **b==[1,2,3] && name.starts_with("剪贴板图片-"))
+    );
     assert_eq!(restored.files[1].name(), "a.wav");
     assert_eq!(restored.files[2].name(), "manual.md");
     db.finish().unwrap();

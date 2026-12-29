@@ -102,6 +102,9 @@ impl State {
     }
     pub fn input_changed(&mut self, tx: &mut Tx) {
         self.suggest.recall = None;
+        if self.current().draft.text.text.is_empty() {
+            self.chats[self.active].prompt_height = None;
+        }
         self.draft_edited(tx);
         tx.follow_edge();
         let edit = &self.current().draft.text;
@@ -405,7 +408,26 @@ fn controls(s: &State) -> El {
     }
     bar
 }
-pub fn view(s: &State) -> El {
+fn resize_handle(id: usize, limit: f32) -> El {
+    el().key("prompt-resize")
+        .pin(Some(18.), Some(0.), Some(18.), None)
+        .h(9.)
+        .cursor(rune::Cursor::ResizeRow)
+        .on_double_press(move |s: &mut State| s.chats[id].prompt_height = None)
+        .on_drag(move |s: &mut State, d, _| {
+            let chat = &mut s.chats[id];
+            if d.phase == rune::Phase::Down {
+                d.data = chat.measured_prompt;
+            }
+            if !d.escaped && !d.cancelled && d.dy.abs() >= 1. {
+                let h = (d.data - d.dy).clamp(43., limit);
+                chat.prompt_height = (h > 43.).then_some(h);
+            }
+        })
+}
+pub fn view(s: &State, height: f32) -> El {
+    let limit = (height * 0.48).max(43.);
+    let id = s.active;
     let playing = s.stream.playing();
     let body = if s.stress {
         row()
@@ -503,8 +525,16 @@ pub fn view(s: &State) -> El {
             })
             .on_input_key(State::input_key)
             .on_input_paste(State::paste_prompt);
-        body.child(auto_grow(input, 1, 7).min_h(43.).px(5.))
-            .child(controls(s))
+        let mut area = auto_grow(input, 1, 7).min_h(43.).px(5.);
+        if let Some(h) = c.prompt_height {
+            let h = h.min(limit);
+            area = area.min_h(h).max_h(h);
+        }
+        body.child(area.on_layout_tx(move |s: &mut State, [_, _, _, h], tx| {
+            s.chats[id].measured_prompt = h;
+            tx.live_only();
+        }))
+        .child(controls(s))
     };
     let card = col()
         .key("composer")
@@ -528,7 +558,7 @@ pub fn view(s: &State) -> El {
             );
         }
     }
-    stack.child(card)
+    stack.child(card.children((!s.stress).then(|| resize_handle(id, limit))))
 }
 
 pub fn menu(s: &State, m: Menu) -> El {
@@ -661,4 +691,21 @@ fn completing_inline_tokens_respects_chinese_text_and_caret_moves() {
     rt.key(Key::Left.into());
     rt.frame(0.02);
     assert_eq!(rt.state.menu, None);
+}
+
+#[test]
+fn prompt_resize_tracks_top_edge_and_resets_after_send() {
+    let mut rt = crate::app().headless_runtime((1080., 800.), rune::Env::new(true, 1.));
+    rt.frame(0.);
+    let (x, y) = rt.find("prompt-resize").unwrap();
+    let old = rt.state.current().measured_prompt;
+    rt.pointer_down(x, y);
+    rt.pointer_move(x, y - 100.);
+    rt.pointer_up(x, y - 100.);
+    rt.frame(0.2);
+    assert!(rt.state.current().prompt_height.unwrap() > old + 80.);
+    rt.state.chats[0].turn = Some("running".into());
+    rt.state.chats[0].draft.text.insert("test");
+    rt.state.submit(false, &mut Tx::default());
+    assert!(rt.state.current().prompt_height.is_none());
 }

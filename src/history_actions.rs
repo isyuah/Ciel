@@ -122,7 +122,7 @@ pub fn restore(item: &Item) -> Result<Draft, &'static str> {
         }
         draft.files.push(match part {
             UserPart::Image(path) => Attachment::Image(path.clone()),
-            UserPart::ImageData(data) => Attachment::Clipboard(data.clone()),
+            UserPart::ImageData(data) => Attachment::screenshot(data.clone()),
             UserPart::Audio(path) => Attachment::Audio(path.into()),
             UserPart::File(path) => Attachment::File(path.into()),
             UserPart::Skill(_) => continue,
