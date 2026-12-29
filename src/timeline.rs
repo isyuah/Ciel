@@ -708,10 +708,12 @@ fn progress(kind: Activity, text: &str) -> El {
         .looping(rune::LoopSpec::opacity(1.85, 0., 0.64, 1.).fps(30.))
 }
 
-fn summary(items: &[Item]) -> (String, El) {
+fn summary(s: &State, items: &[Item]) -> (String, El) {
     let mut counts = std::collections::BTreeMap::new();
     for item in items {
-        if let Kind::Work(kind) = item.kind {
+        if crate::hub::integrations::call(item).is_none()
+            && let Kind::Work(kind) = item.kind
+        {
             *counts.entry(kind).or_insert(0usize) += 1;
         }
     }
@@ -725,6 +727,7 @@ fn summary(items: &[Item]) -> (String, El) {
     }
     let mut labels = Vec::with_capacity(counts.len());
     let mut line = row().center_y().shrink().min_w(0.).gap(10.).scroll_x();
+    line = crate::hub::integrations::badges(s, items, &mut labels, line);
     for (kind, count) in counts {
         let (symbol, name) = activity(kind);
         let value = if kind == Activity::Edit && !files.is_empty() {
@@ -836,7 +839,12 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
                     .iter()
                     .rev()
                     .find(|step| step.live() && s.chats[id].turn.as_deref() == Some(step.turn()));
-                if let Some(step) = current
+                if steps
+                    .iter()
+                    .any(|m| crate::hub::integrations::call(m).is_some())
+                {
+                    summary(s, steps)
+                } else if let Some(step) = current
                     && let Kind::Work(kind) = step.kind
                 {
                     let title = step.activity_text();
@@ -845,7 +853,7 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
                     let title = "正在思考…";
                     (title.into(), progress(Activity::Think, title))
                 } else {
-                    summary(steps)
+                    summary(s, steps)
                 }
             } else {
                 let title = item.activity_text();
@@ -1295,5 +1303,17 @@ fn disclosure_time_is_independent_of_output_length() {
     assert!(
         (5..=22).contains(&tall) && short.abs_diff(tall) <= 3,
         "{short} vs {tall}"
+    );
+}
+
+#[test]
+fn mcp_summary_names_distinct_integrations_without_counting_them_as_tools() {
+    let s = State::new();
+    let steps = ["Context7", "Context7", "Docs"].map(|name| {
+        Item::parse("t", &serde_json::json!({"id":name,"type":"mcpToolCall","server":"tools","appContext":{"appName":name,"connectorId":name}}),false).unwrap()
+    });
+    assert_eq!(
+        summary(&s, &steps).0,
+        "已使用 Context7 集成，已使用 Docs 集成"
     );
 }

@@ -694,6 +694,7 @@ fn result(s: &State, chat: usize, index: usize, copies: &Copies) -> El {
     if let Detail::Tool {
         arguments,
         show_input,
+        ..
     } = &item.detail
     {
         panel = panel.child(

@@ -1,5 +1,6 @@
 mod controls;
 mod hooks;
+pub mod integrations;
 mod mcp;
 mod memory;
 mod plugins;
@@ -26,6 +27,9 @@ enum Tab {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Op {
+    Apps,
+    Connectors,
+    Brands,
     Config,
     Servers,
     Login,
@@ -64,7 +68,9 @@ impl Request {
     pub fn method(self) -> &'static str {
         match self.op {
             Op::Config => "config/read",
-            Op::Servers => "mcpServerStatus/list",
+            Op::Apps => "app/list",
+            Op::Connectors => "app/installed",
+            Op::Brands | Op::Servers => "mcpServerStatus/list",
             Op::Login => "mcpServer/oauth/login",
             Op::Reload => "config/mcpServer/reload",
             Op::WriteServer | Op::TogglePlugin => "config/batchWrite",
@@ -123,6 +129,7 @@ pub struct Panel {
     confirm: Option<Confirm>,
     version: Option<String>,
     mcp: mcp::Servers,
+    integrations: integrations::Catalog,
     plugins: plugins::Catalog,
     skills: skills::Skills,
     hooks: hooks::Hooks,
@@ -227,9 +234,9 @@ fn write(s: &mut State, op: Op, edits: Vec<Value>) {
 fn refresh(s: &mut State) {
     s.hub.revision += 1;
     // Reads belong to a page. Writes and OAuth must settle even after closing it.
-    s.hub
-        .pending
-        .retain(|op, _| op.writes() || *op == Op::Login);
+    s.hub.pending.retain(|op, _| {
+        op.writes() || matches!(op, Op::Login | Op::Apps | Op::Brands | Op::Connectors)
+    });
     if !s.rpc.ready {
         return;
     }
@@ -299,7 +306,13 @@ pub fn response(s: &mut State, req: Request, r: &Value) {
                 }
             }
         }
-        Op::Servers | Op::Login | Op::Reload => mcp::response(s, req.op, r),
+        Op::Servers | Op::Login | Op::Reload => {
+            if req.op == Op::Servers {
+                s.hub.integrations.update(req.op, r);
+            }
+            mcp::response(s, req.op, r)
+        }
+        Op::Apps | Op::Connectors | Op::Brands => integrations::response(s, req.op, r),
         Op::Skills | Op::File | Op::ToggleSkill | Op::Roots => skills::response(s, req.op, r),
         Op::Hooks => hooks::response(s, r),
         Op::Memory | Op::Resume | Op::Summary | Op::Mode(_) | Op::Reset => {
@@ -324,6 +337,10 @@ pub fn failed(s: &mut State, req: Request, error: &Value) {
         return;
     }
     let message = error["message"].as_str().unwrap_or("请求失败");
+    if matches!(req.op, Op::Apps | Op::Connectors | Op::Brands) {
+        s.hub.warn(format!("{} · {message}", req.method()));
+        return;
+    }
     report(s, format!("{} · {message}", req.method()));
     match req.op {
         Op::Login => s.hub.mcp.login = None,
@@ -343,6 +360,10 @@ pub fn failed(s: &mut State, req: Request, error: &Value) {
 
 pub fn notify(s: &mut State, method: &str, p: &Value) {
     match method {
+        "app/list/updated" => {
+            s.hub.pending.remove(&Op::Apps);
+            s.hub.integrations.update(Op::Apps, p);
+        }
         "mcpServer/startupStatus/updated" => mcp::status(s, p),
         "mcpServer/oauthLogin/completed" => mcp::completed(s, p),
         "skills/changed" if visible(s, Tab::Skills) => skills::load(s),
@@ -359,6 +380,7 @@ pub fn notify(s: &mut State, method: &str, p: &Value) {
 }
 pub fn ready(s: &mut State) {
     skills::restore(s);
+    integrations::load(s);
     if s.menu == Some(Menu::Hub) {
         open(s, s.hub.tab);
     }
@@ -379,7 +401,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         open(s, s.hub.tab);
         return true;
     }
-    mcp::poll(s, tx)
+    integrations::poll(s) | mcp::poll(s, tx)
 }
 pub fn view(s: &State) -> El {
     controls::panel(s)

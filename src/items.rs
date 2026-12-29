@@ -112,6 +112,7 @@ pub enum Detail {
     Command(Command),
     Patch,
     Tool {
+        integration: Option<crate::hub::integrations::Call>,
         arguments: String,
         show_input: bool,
     },
@@ -667,6 +668,8 @@ impl Item {
                     format!("调用  {server} / {tool}")
                 };
                 item.detail = Detail::Tool {
+                    integration: (get("type") == "mcpToolCall")
+                        .then(|| crate::hub::integrations::Call::parse(v)),
                     arguments: format!("{:#}", v["arguments"]),
                     show_input: false,
                 };
