@@ -111,6 +111,30 @@ fn nonblocking_timeout_skips_only_its_own_background_callback() {
     assert_eq!(s.chats[0].approvals[0].id, 1);
     assert!(rx.try_recv().is_err());
 }
+#[test]
+fn long_commands_leave_the_denial_actions_reachable_in_a_small_window() {
+    let mut rt = crate::app().headless_runtime((840., 590.), rune::Env::new(true, 1.));
+    let (server, rx) = Server::in_memory();
+    rt.state.rpc.server = Some(server);
+    let cmd = "pwsh -Command Get-Content ".repeat(140);
+    let p = json!({"command":cmd,"commandActions":[{"type":"unknown","command":cmd}],"availableDecisions":["accept","acceptForSession",{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["pwsh",cmd]}},"decline","cancel"]});
+    receive(
+        &mut rt.state,
+        0,
+        &json!(35),
+        "item/commandExecution/requestApproval",
+        &p,
+    );
+    rt.frame(0.);
+    for i in 0..5 {
+        assert!(rt.find(&format!("decision-{i}")).is_some());
+    }
+    rt.click("decision-4");
+    assert!(
+        rx.try_iter()
+            .any(|r| r["id"] == 35 && r["result"]["decision"] == "cancel")
+    );
+}
 
 #[test]
 fn decision_whitelist_does_not_expand_and_stale_actions_cannot_approve_the_next_call() {

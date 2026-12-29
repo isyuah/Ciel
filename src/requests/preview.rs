@@ -77,6 +77,28 @@ impl Patch {
             .fill(Color::srgba(bg))
     }
 }
+fn stats(files: usize, added: usize, removed: usize) -> El {
+    row()
+        .center_y()
+        .gap(7.)
+        .child(detail(format!("{files} 个文件")))
+        .child(
+            ui::label(format!("+{added}"), 12., 560.)
+                .color(Color::srgba(0x98e3beff))
+                .radius(6.)
+                .px(6.)
+                .py(3.)
+                .fill(Color::srgba(0x36c67b1a)),
+        )
+        .child(
+            ui::label(format!("−{removed}"), 12., 560.)
+                .color(Color::srgba(0xffafb2ff))
+                .radius(6.)
+                .px(6.)
+                .py(3.)
+                .fill(Color::srgba(0xe5484d22)),
+        )
+}
 impl Preview {
     pub fn new(p: &Value) -> Self {
         let legacy = p["fileChanges"].as_object().map(|files| {
@@ -114,22 +136,17 @@ impl Preview {
                 .iter()
                 .map(|c| c.counts())
                 .fold((0, 0), |(a, b), (x, y)| (a + x, b + y));
-            return col()
+            return ui::inset(col())
+                .padding(7.)
                 .w_full()
                 .gap(5.)
-                .child(detail(format!(
-                    "{} 个文件    +{added}  /  −{removed}",
-                    changes.len()
-                )))
+                .child(stats(changes.len(), added, removed))
                 .child(crate::output::view(s, s.active, i));
         }
         let Some(patch) = self.legacy.clone().filter(|p| p.files > 0) else {
             return detail("尚未收到此操作的文件补丁");
         };
-        let stats = format!(
-            "{} 个文件    +{}  /  −{}",
-            patch.files, patch.added, patch.removed
-        );
+        let stats = stats(patch.files, patch.added, patch.removed);
         let token = entry.token;
         let height = (patch.rows.len() as f32 * 20.).clamp(45., 154.);
         let rows = col().w_full().virtual_rows(
@@ -138,7 +155,7 @@ impl Preview {
             move |_: &State, i| format!("patch-{token}-{i}").into(),
             move |_: &State, i| patch.line(i),
         );
-        col().w_full().gap(5.).child(detail(stats)).child(
+        ui::inset(col()).w_full().gap(5.).child(stats).child(
             col()
                 .w_full()
                 .key(format!("preview-{token}"))

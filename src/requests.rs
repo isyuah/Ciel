@@ -66,10 +66,10 @@ impl Pending {
             Kind::Command(_) => match self.params["kind"].as_str() {
                 Some("writeStdin") => "向终端输入",
                 Some("humanCommand") => "命令 · 需人工确认",
-                _ => "运行命令",
+                _ => "命令执行审批",
             },
-            Kind::Files(..) => "更改文件",
-            Kind::Permissions(_) => "申请额外权限",
+            Kind::Files(..) => "文件修改审批",
+            Kind::Permissions(_) => "权限扩展审批",
         }
     }
 }

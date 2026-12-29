@@ -22,10 +22,10 @@ fn argv(args: &Value) -> String {
 
 fn decision(d: &Value, legacy: bool) -> Option<Decision> {
     let (label, shortcut) = match d.as_str() {
-        Some("accept") => ("允许本次  Y".into(), Some('y')),
-        Some("acceptForSession") => ("本会话始终允许".into(), None),
-        Some("decline") => ("拒绝，让 Codex 调整方案  N".into(), Some('n')),
-        Some("cancel") => ("拒绝并中断本轮".into(), None),
+        Some("accept") => ("允许本次".into(), Some('y')),
+        Some("acceptForSession") => ("本会话允许".into(), None),
+        Some("decline") => ("拒绝并调整".into(), Some('n')),
+        Some("cancel") => ("拒绝并中断".into(), None),
         _ if let Some(rule) = d["acceptWithExecpolicyAmendment"].get("execpolicy_amendment")
             && rule
                 .as_array()
@@ -100,7 +100,6 @@ pub(super) fn decisions(method: &str, p: &Value) -> Vec<Decision> {
             .find(|d| d.result["decision"] == "cancel")
     {
         cancel.shortcut = Some('n');
-        cancel.label.push_str("  N");
     }
     decisions
 }
@@ -122,7 +121,7 @@ impl Grant {
         }
         json!({"permissions":granted,"scope":if allow && self.session {"session"}else{"turn"},"strictAutoReview":allow && self.strict})
     }
-    fn view(&self, entry: &Pending) -> El {
+    fn view(&self, entry: &Pending, body: El) -> El {
         let token = entry.token;
         let mut scope = row().w_full().center_y().gap(5.).child(detail("授权范围"));
         for (value, label) in [(false, "仅本轮"), (true, "本会话")] {
@@ -155,19 +154,23 @@ impl Grant {
                 tx.focus("prompt", false);
             });
         let mut actions = row().gap(6.);
-        for (allow, label) in [(true, "允许  Y"), (false, "拒绝  N")] {
+        for (allow, label) in [(true, "允许"), (false, "拒绝")] {
             actions = actions.child(
-                button(label)
-                    .on_press(move |s: &mut State, tx: &mut Tx| grant(s, token, allow, tx)),
+                (if allow {
+                    ui::primary(label)
+                } else {
+                    ui::danger(label)
+                })
+                .child(ui::keycap(if allow { "Y" } else { "N" }))
+                .on_press(move |s: &mut State, tx: &mut Tx| grant(s, token, allow, tx)),
             );
         }
-        col()
-            .w_full()
-            .gap(5.)
-            .child(permissions(&entry.params["permissions"]))
-            .child(scope)
-            .child(toggle)
-            .child(actions)
+        layout(
+            body.child(permissions(&entry.params["permissions"]))
+                .child(scope)
+                .child(toggle),
+            actions,
+        )
     }
 }
 fn grant(s: &mut State, token: u64, allow: bool, tx: &mut Tx) {
@@ -259,18 +262,21 @@ fn command(p: &Value) -> El {
                 .py(6.)
                 .gap(5.)
                 .child(code)
-                .child(button("复制").key("approval-copy").on_press(
-                    move |_: &mut State, tx: &mut Tx| {
-                        tx.copy_then(cmd.clone(), |s: &mut State, result, _| {
-                            s.toast(if result.is_ok() {
-                                "命令已复制"
-                            } else {
-                                "复制失败"
-                            })
-                        });
-                        tx.focus("prompt", false);
-                    },
-                )),
+                .child(
+                    ui::icon_button(&rune_theme_opencode::icons::COPY, "复制命令")
+                        .size(25., 25.)
+                        .key("approval-copy")
+                        .on_press(move |_: &mut State, tx: &mut Tx| {
+                            tx.copy_then(cmd.clone(), |s: &mut State, result, _| {
+                                s.toast(if result.is_ok() {
+                                    "命令已复制"
+                                } else {
+                                    "复制失败"
+                                })
+                            });
+                            tx.focus("prompt", false);
+                        }),
+                ),
         );
     }
     if let Some(host) = p["networkApprovalContext"]["host"].as_str() {
@@ -291,14 +297,9 @@ fn command(p: &Value) -> El {
             .filter_map(|&k| action[k].as_str())
             .collect::<Vec<_>>()
             .join(" · ");
-        let context = if context.is_empty() {
-            action["command"]
-                .as_str()
-                .or_else(|| action["cmd"].as_str())
-                .unwrap_or_default()
-        } else {
-            &context
-        };
+        if context.is_empty() {
+            continue;
+        }
         body = body.child(
             detail(format!("{kind}  {context}"))
                 .px(7.)
@@ -345,7 +346,6 @@ pub(super) fn view(s: &State, entry: &Pending) -> El {
     let mut body = col().w_full().gap(5.);
     for (field, name) in [
         ("reason", "原因"),
-        ("cwd", "工作目录"),
         ("environmentId", "执行环境"),
         ("grantRoot", "请求写入的根目录"),
     ] {
@@ -362,33 +362,55 @@ pub(super) fn view(s: &State, entry: &Pending) -> El {
             body = body.child(preview.view(s, entry));
             ds
         }
-        Kind::Permissions(g) => return body.child(g.view(entry)),
+        Kind::Permissions(g) => return g.view(entry, body),
         _ => unreachable!(),
     };
     if decisions.is_empty() {
         return body.child(detail("服务端未提供可用决策，可在输入区中断本轮。"));
     }
+    let mut actions = row().w_full().flex_wrap().gap(6.).center_y();
     for (i, decision) in decisions.iter().enumerate() {
         let result = decision.result.clone();
         let token = entry.token;
-        let action = row()
-            .key(format!("decision-{i}"))
-            .w_full()
-            .role("button")
-            .label(decision.label.clone())
-            .focusable(true)
-            .px(10.)
-            .py(6.)
-            .radius(8.)
-            .fill(Color::WHITE.alpha(0.065))
-            .hover_fill(Color::WHITE.alpha(0.16))
-            .child(
-                ui::label(&decision.label, 13.5, 540.)
-                    .wrap_anywhere()
-                    .shrink(),
-            )
-            .on_press(move |s: &mut State, tx: &mut Tx| finish(s, token, result.clone(), tx));
-        body = body.child(action);
+        let title = if decision.label.chars().count() > 22 {
+            format!("{}…", decision.label.chars().take(20).collect::<String>())
+        } else {
+            decision.label.clone()
+        };
+        let mut action = match result["decision"].as_str() {
+            Some("accept" | "approved") => ui::primary(&title),
+            Some("cancel" | "abort") => ui::danger(&title),
+            _ => ui::secondary(&title),
+        }
+        .px(10.)
+        .max_w(235.)
+        .help(decision.label.clone());
+        if let Some(letter) = decision.shortcut {
+            let cap = ui::keycap(if letter == 'y' { "Y" } else { "N" });
+            action = action.child(if letter == 'y' {
+                cap.fill(Color::BLACK.alpha(0.48))
+            } else {
+                cap
+            });
+        }
+        actions = actions.child(
+            action
+                .key(format!("decision-{i}"))
+                .on_press(move |s: &mut State, tx: &mut Tx| finish(s, token, result.clone(), tx)),
+        );
     }
-    body
+    layout(body, actions)
+}
+fn layout(body: El, actions: El) -> El {
+    col()
+        .w_full()
+        .gap(10.)
+        .child(ui::divider())
+        .child(
+            body.key("approval-detail")
+                .max_h(168.)
+                .scroll(ScrollSpec::default()),
+        )
+        .child(ui::divider())
+        .child(actions.key("approval-actions"))
 }

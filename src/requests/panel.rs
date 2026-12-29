@@ -1,4 +1,19 @@
 use super::*;
+use rune_theme_opencode::icons as ic;
+
+fn badge(entry: &Pending) -> El {
+    let (symbol, tint) = match entry.kind {
+        Kind::Command(_) => (&ic::TERMINAL, Color::srgba(0xffcb80ff)),
+        Kind::Files(..) => (&ic::OUTLINE_LIST_CHANGELOG, Color::srgba(0xa5baffff)),
+        Kind::Permissions(_) => (&ic::SHIELD, Color::srgba(0xf4ce94ff)),
+        _ => (&ic::HELP, ui::muted()),
+    };
+    el().size(28., 28.)
+        .center()
+        .radius(9.)
+        .fill(tint.alpha(0.13))
+        .child(rune::icon(symbol, 16.).color(tint))
+}
 
 fn switch(s: &mut State, next: bool, tx: &mut Tx) {
     let queue = &mut s.chats[s.active].approvals;
@@ -102,8 +117,28 @@ pub fn view(s: &State) -> El {
     let mut header = row()
         .w_full()
         .center_y()
-        .gap(5.)
-        .child(ui::label(entry.title(), 14., 610.));
+        .gap(7.)
+        .child(badge(entry))
+        .child(ui::label(entry.title(), 14., 610.).shrink().truncate());
+    if let Some(dir) = entry.params["cwd"].as_str().filter(|d| !d.is_empty()) {
+        let name = dir
+            .trim_end_matches(['/', '\\'])
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(dir);
+        header = header.child(
+            ui::label(name, 11.5, 510.)
+                .color(ui::muted())
+                .shrink()
+                .max_w(148.)
+                .truncate()
+                .px(7.)
+                .py(4.)
+                .radius(8.)
+                .fill(Color::WHITE.alpha(0.07))
+                .help(dir.to_owned()),
+        );
+    }
     if let Kind::Ask(a) = &entry.kind
         && a.deadline.is_some()
     {
@@ -111,39 +146,42 @@ pub fn view(s: &State) -> El {
     }
     header = header.child(el().grow(1.));
     if queue.len() > 1 {
-        header = header
-            .child(
-                button("‹")
-                    .help("上一个请求 · Page Up")
-                    .on_press(|s: &mut State, tx: &mut Tx| switch(s, false, tx)),
-            )
-            .child(detail(format!(
-                "待处理 {} / {}",
-                index(queue) + 1,
-                queue.len()
-            )))
-            .child(
-                button("›")
-                    .help("下一个请求 · Page Down")
-                    .on_press(|s: &mut State, tx: &mut Tx| switch(s, true, tx)),
-            );
+        header = header.child(
+            row()
+                .center_y()
+                .radius(14.)
+                .fill(Color::WHITE.alpha(0.065))
+                .child(
+                    ui::ghost("‹")
+                        .help("上一个请求 · Page Up")
+                        .on_press(|s: &mut State, tx: &mut Tx| switch(s, false, tx)),
+                )
+                .child(detail(format!("{} / {}", index(queue) + 1, queue.len())))
+                .child(
+                    ui::ghost("›")
+                        .help("下一个请求 · Page Down")
+                        .on_press(|s: &mut State, tx: &mut Tx| switch(s, true, tx)),
+                ),
+        );
     }
-    header = header.child(button(if entry.collapsed { "展开" } else { "收起" }).on_press(collapse));
-    let mut card = col().key("interaction").w_full().gap(5.).child(header);
+    header =
+        header.child(ui::ghost(if entry.collapsed { "展开" } else { "收起" }).on_press(collapse));
+    let mut card = col().key("interaction").w_full().gap(10.).child(header);
     if !entry.collapsed {
         let content = match &entry.kind {
             Kind::Ask(a) => a.view(entry.token),
             Kind::Mcp(m) => m.view(entry),
             _ => approval::view(s, entry),
         };
-        card = card.child(
-            col()
-                .key(format!("request-{}", entry.token))
+        let content = match entry.kind {
+            Kind::Mcp(_) | Kind::Ask(_) => col()
                 .w_full()
                 .max_h(248.)
                 .scroll(ScrollSpec::default())
                 .child(content),
-        );
+            _ => content,
+        };
+        card = card.child(content.key(format!("request-{}", entry.token)));
     }
     panel.child(card)
 }
