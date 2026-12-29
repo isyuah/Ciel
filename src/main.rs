@@ -16,6 +16,7 @@ mod drafts;
 mod font_preview;
 mod git;
 mod history_actions;
+mod history_cache;
 mod hub;
 mod items;
 mod links;
@@ -73,6 +74,7 @@ struct State {
     copies: blocks::Feedback,
     drafts: Option<drafts::Store>,
     chats: Vec<chat::Chat>,
+    history_cache: history_cache::HistoryCache,
     active: usize,
     rpc: rpc::Connection,
     config: config::Config,
@@ -125,6 +127,7 @@ impl State {
                 std::env::current_dir().expect("无法访问当前工作目录"),
                 false,
             )],
+            history_cache: Default::default(),
             active: 0,
             rpc: Default::default(),
             config: Default::default(),
@@ -384,6 +387,8 @@ fn app() -> App<State> {
         .font_smoothing(rune::FontSmoothing::System)
         .srgb_blend(true)
         .transparent(true)
+        .on_active_trim(State::trim_memory)
+        .on_rest(State::trim_memory)
         .on_visibility(|s, visible, _| s.wallpaper.visibility(visible))
         .on_close(|s, _| {
             s.close_drafts();

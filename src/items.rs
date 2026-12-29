@@ -1,3 +1,5 @@
+mod memory;
+
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
 use std::sync::Arc;
@@ -67,6 +69,8 @@ pub struct History {
     pub items: Vec<Item>,
     pub turns: HashMap<String, crate::timing::TurnTime>,
     index: HashMap<String, usize>,
+    older: Vec<memory::OlderPage>,
+    first_visible: Option<usize>,
     pub rows: Vec<Row>,
     pub headers: Vec<(usize, u8)>,
     pub prompts: Vec<usize>,
@@ -917,6 +921,9 @@ impl History {
         before.retain(|item| !self.index.contains_key(&item.key));
         before.append(&mut self.items);
         self.items = before;
+        self.reindex();
+    }
+    fn reindex(&mut self) {
         self.index = self
             .items
             .iter()
@@ -930,6 +937,7 @@ impl History {
         if matches!(item.detail, Detail::Compaction)
             && let Some(index) = self.index.remove(&format!("{}/compacted", item.turn()))
         {
+            self.rename_boundary(&format!("{}/compacted", item.turn()), &item.key);
             self.index.insert(item.key.clone(), index);
         }
         if let Some(&index) = self.index.get(&item.key) {
@@ -1085,6 +1093,9 @@ impl History {
             .filter(|item| item.live() && item.turn() == turn)
         {
             item.live = None;
+            if item.body.capacity() - item.body.len() > 64 * 1024 {
+                item.body.shrink_to_fit();
+            }
             if matches!(item.status.as_str(), "inProgress" | "running") {
                 item.status = "interrupted".into();
             }
@@ -1283,6 +1294,7 @@ impl History {
     }
     // Folding only changes presentation. Keep prompt and agent indexes intact.
     fn rebuild_from(&mut self, first: usize) {
+        self.first_visible = None;
         let row = self
             .rows
             .iter()
@@ -1297,6 +1309,7 @@ impl History {
         self.layout_version += 1;
     }
     pub fn layout(&mut self) {
+        self.first_visible = None;
         self.layout_version += 1;
         self.rows.clear();
         self.headers.clear();

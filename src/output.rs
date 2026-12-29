@@ -113,6 +113,15 @@ pub struct Change {
 }
 
 impl Change {
+    pub fn heap_bytes(&self) -> usize {
+        self.path.capacity()
+            + self.source.capacity()
+            + self.moved_to.as_ref().map_or(0, String::capacity)
+    }
+    pub fn release_view(&mut self) {
+        self.view.take();
+    }
+
     pub fn list(changes: &Value) -> Vec<Self> {
         changes
             .as_array()

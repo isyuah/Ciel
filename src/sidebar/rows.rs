@@ -583,11 +583,10 @@ fn status(c: &Chat) -> Option<El> {
         ("进行中", &ic::REFRESH, accent())
     } else if c.subagent && c.status == "idle" {
         ("已完成", &ic::CHECK, Color::srgba(0x86dfc2ff))
-    } else if !matches!(c.branch.as_str(), "" | "main" | "master" | "HEAD" | "trunk")
-        || !c.diff.is_empty()
+    } else if !matches!(c.branch.as_str(), "" | "main" | "master" | "HEAD" | "trunk") || c.has_diff
     {
         (
-            if c.diff.is_empty() {
+            if !c.has_diff {
                 c.branch.as_str()
             } else {
                 "存在工作区变更"

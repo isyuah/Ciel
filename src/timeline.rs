@@ -188,6 +188,28 @@ pub struct Navigation {
     requested: Option<(usize, String)>,
 }
 
+pub fn history_changed(s: &mut State, id: usize) {
+    if s.chats[id].history.items.is_empty() {
+        s.timeline.anchors.remove(&id);
+    }
+    if s.timeline
+        .requested
+        .as_ref()
+        .is_some_and(|(chat, _)| *chat == id)
+    {
+        s.timeline.requested = None;
+    }
+    reindexed(s, id);
+}
+
+pub fn reindexed(s: &mut State, id: usize) {
+    if s.active == id {
+        s.timeline.viewport = StreamViewport::default();
+        s.rail = Default::default();
+        s.tip = None;
+    }
+}
+
 pub fn select(s: &mut State, id: usize, tx: &mut Tx) {
     let old = s.active;
     if old == id && !s.stress {
@@ -195,7 +217,9 @@ pub fn select(s: &mut State, id: usize, tx: &mut Tx) {
     }
     if !s.stress && s.timeline.distance > 12. {
         tx.read_anchor(format!("rows-{old}"), move |s: &mut State, anchor, _| {
-            if let Some(anchor) = anchor {
+            if let Some(anchor) = anchor
+                && !s.chats[old].history.items.is_empty()
+            {
                 s.timeline.anchors.insert(old, anchor);
             }
         });

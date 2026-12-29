@@ -20,7 +20,7 @@ use std::{
     thread,
 };
 
-pub use checkpoint::{checkpoint, reverted, turns};
+pub use checkpoint::{checkpoint, history_bytes, move_history, reverted, trim_history, turns};
 pub use view::{header, view};
 
 #[derive(Clone, Copy, Debug)]

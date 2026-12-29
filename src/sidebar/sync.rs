@@ -339,11 +339,11 @@ fn deleted(s: &mut State, id: usize) {
     let next = (s.active == id).then(|| rows::neighbor(s, id)).flatten();
     closed(s, id);
     s.remove_drafts(id);
+    s.discard_history(id);
     let c = &mut s.chats[id];
     c.deleted = true;
     c.retry = None;
     c.sending = None;
-    c.history = Default::default();
     c.paused = true;
     let thread = c.thread.as_ref().unwrap();
     let pinned = s.prefs.pinned.remove(thread);
@@ -370,24 +370,19 @@ fn deleted(s: &mut State, id: usize) {
     }
 }
 fn reverted(s: &mut State, id: usize) {
-    let c = &mut s.chats[id];
-    if c.loading {
+    let c = &s.chats[id];
+    if c.loading && !s.fetching_history(id) {
         s.nav.sessions.reload.insert(id, c.history.generation);
         return;
     }
-    let generation = c.history.generation + 1;
-    c.history = Default::default();
-    c.history.generation = generation;
+    s.discard_history(id);
+    let c = &mut s.chats[id];
     c.completed_turn = None;
     c.generative = None;
-    c.cursor = None;
-    c.read = false;
     c.usage = Value::Null;
     c.issue = None;
     c.retry = None;
     if s.active == id {
-        s.rail = Default::default();
-        s.tip = None;
         s.menu = None;
         s.load_turns(id);
     }

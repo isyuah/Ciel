@@ -144,7 +144,7 @@ pub struct Chat {
     pub unread: bool,
     pub archived: bool,
     pub deleted: bool,
-    pub diff: String,
+    pub has_diff: bool,
     pub history_edit: Option<crate::history_actions::HistoryEdit>,
     pub after_revert: Option<crate::history_actions::Resend>,
     pub plan: crate::plan::Plan,
@@ -253,7 +253,7 @@ impl State {
         crate::search::switch(self, id);
         self.recent.retain(|&v| v != id);
         self.recent.insert(0, id);
-        self.active = id;
+        self.activate_history(id, tx);
         self.prefs.last_thread = self.current().thread.clone();
         self.link_menu = None;
         self.stress = false;
@@ -296,7 +296,8 @@ impl State {
         }
         c.loading = true;
         let params = json!({"threadId":c.thread,"limit":24,"sortDirection":"desc","itemsView":"full","cursor":c.cursor});
-        self.request(Request::Turns(id), params);
+        let generation = c.history.generation;
+        self.request(Request::Turns(id, generation), params);
     }
     pub fn submit(&mut self, steer: bool, tx: &mut Tx) {
         let id = self.active;

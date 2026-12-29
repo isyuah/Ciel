@@ -138,13 +138,7 @@ pub(super) fn response(s: &mut State, req: Request, r: &Value) {
                 if let Some(old) = s.rpc.threads.insert(thread.into(), source)
                     && old != source
                 {
-                    let old_chat = std::mem::take(&mut s.chats[old]);
-                    s.chats[old].deleted = true;
-                    s.chats[source].history = old_chat.history;
-                    s.chats[source].approvals.extend(old_chat.approvals);
-                    if s.active == old {
-                        s.active = source;
-                    }
+                    s.adopt_history(old, source);
                 }
                 s.assign_thread(source, thread.to_owned());
                 if source == s.active {

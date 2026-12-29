@@ -24,7 +24,7 @@ pub(super) struct History {
     // an empty diff. Keep that separate from reconstructed historical changes.
     aggregates: HashMap<(usize, String), Arc<str>>,
     order: HashMap<usize, Vec<String>>,
-    recorded: HashMap<(usize, String), Vec<Value>>,
+    recorded: HashMap<usize, HashMap<String, Vec<Value>>>,
     serial: u64,
     reading: Option<Reading>,
     pending: Option<(usize, Plan)>,
@@ -162,7 +162,7 @@ pub(super) fn rebuild(s: &mut State, id: usize) {
         let key = (id, turn.to_owned());
         if let Some(diff) = history.aggregates.get(&key) {
             patch.push_str(diff);
-        } else if let Some(items) = history.recorded.get(&key) {
+        } else if let Some(items) = history.recorded.get(&id).and_then(|turns| turns.get(turn)) {
             for item in items {
                 if let Ok(src) = change(root, project, item) {
                     patch.push_str(&src);
@@ -173,35 +173,105 @@ pub(super) fn rebuild(s: &mut State, id: usize) {
             patch.push('\n');
         }
     }
-    if c.turn.is_none() && c.completed_turn.is_none() && !patch.is_empty() {
+    if c.turn.is_none() && c.completed_turn.is_none() {
         history
             .live
             .insert(id, Changes::parse(patch[latest..].to_owned()));
-        s.chats[id].diff = patch[latest..].to_owned();
+        s.chats[id].has_diff = latest < patch.len();
+    } else if let Some(turn) = c.completed_turn.as_ref()
+        && c.turn.is_none()
+        && !history.live.contains_key(&id)
+        && let Some(diff) = history.aggregates.get(&(id, turn.clone()))
+    {
+        history.live.insert(id, Changes::parse(diff.to_string()));
     }
     history.sessions.insert(id, Changes::parse(patch));
 }
 pub fn turns(s: &mut State, id: usize, r: &Value) {
     for turn in r["data"].as_array().into_iter().flatten() {
         if let Some(t) = turn["id"].as_str() {
-            s.git.history.recorded.insert((id, t.into()), updates(turn));
+            let changes = updates(turn);
+            let recorded = s.git.history.recorded.entry(id).or_default();
+            if changes.is_empty() {
+                recorded.remove(t);
+            } else {
+                recorded.insert(t.into(), changes);
+            }
         }
     }
     rebuild(s, id);
 }
+pub fn history_bytes(s: &State, id: usize) -> usize {
+    let history = &s.git.history;
+    let recorded = history
+        .recorded
+        .get(&id)
+        .into_iter()
+        .flat_map(|turns| turns.values())
+        .flatten()
+        .filter_map(|change| change["diff"].as_str())
+        .map(str::len)
+        .sum::<usize>();
+    recorded
+        + history
+            .sessions
+            .get(&id)
+            .map_or(0, |session| session.patch.capacity())
+        + history
+            .live
+            .get(&id)
+            .map_or(0, |live| live.patch.capacity())
+}
+
+// Server pages recreate recorded changes. Keep live aggregates: checkpoint
+// rollback prefers them over a reconstruction from individual file edits.
+pub fn trim_history(s: &mut State, id: usize) {
+    let chat = &s.chats[id];
+    let history = &mut s.git.history;
+    if chat.read {
+        if let Some(recorded) = history.recorded.get_mut(&id) {
+            recorded.retain(|turn, _| chat.history.turns.contains_key(turn));
+        }
+        rebuild(s, id);
+    } else {
+        history.recorded.remove(&id);
+        history.sessions.remove(&id);
+        history.live.remove(&id);
+    }
+}
+
+pub fn move_history(s: &mut State, old: usize, id: usize) {
+    let h = &mut s.git.history;
+    if let Some(turns) = h.order.remove(&old) {
+        for turn in &turns {
+            let patch = h.aggregates.remove(&(old, turn.clone())).unwrap();
+            h.aggregates.insert((id, turn.clone()), patch);
+        }
+        h.order.insert(id, turns);
+    }
+    if let Some(recorded) = h.recorded.remove(&old) {
+        h.recorded.insert(id, recorded);
+    }
+    for cache in [&mut h.live, &mut h.sessions] {
+        if let Some(changes) = cache.remove(&old) {
+            cache.insert(id, changes);
+        }
+    }
+}
+
 fn clear(s: &mut State, id: usize) {
-    s.chats[id].diff.clear();
+    s.chats[id].has_diff = false;
     let history = &mut s.git.history;
     history.live.remove(&id);
     history.order.remove(&id);
     history.sessions.remove(&id);
     history.aggregates.retain(|(chat, _), _| *chat != id);
-    history.recorded.retain(|(chat, _), _| *chat != id);
+    history.recorded.remove(&id);
 }
 pub(super) fn notify(s: &mut State, id: usize, method: &str, p: &Value) {
     match method {
         "turn/started" => {
-            s.chats[id].diff.clear();
+            s.chats[id].has_diff = false;
             s.git.history.live.remove(&id);
         }
         "turn/diff/updated" => {
@@ -222,7 +292,7 @@ pub(super) fn notify(s: &mut State, id: usize, method: &str, p: &Value) {
                 .or(chat.completed_turn.as_deref())
                 .is_none_or(|t| t == turn)
             {
-                chat.diff = patch.into();
+                chat.has_diff = !patch.is_empty();
                 s.git.history.live.insert(id, Changes::parse(patch.into()));
             }
             rebuild(s, id);
@@ -234,7 +304,9 @@ pub(super) fn notify(s: &mut State, id: usize, method: &str, p: &Value) {
                 s.git
                     .history
                     .recorded
-                    .entry((id, t.into()))
+                    .entry(id)
+                    .or_default()
+                    .entry(t.into())
                     .or_default()
                     .extend(
                         p["item"]["changes"]
@@ -246,6 +318,7 @@ pub(super) fn notify(s: &mut State, id: usize, method: &str, p: &Value) {
                 rebuild(s, id);
             }
         }
+        "thread/deleted" => clear(s, id),
         "thread/reverted"
             if s.git
                 .history

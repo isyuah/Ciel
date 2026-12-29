@@ -41,15 +41,20 @@ impl Chat {
             self.begin_edit(key, tail, message.draft);
         }
     }
-    fn available(&self) -> bool {
+    fn idle_history(&self) -> bool {
         self.thread.is_some()
             && !self.deleted
-            && !self.archived
             && !self.busy()
             && !self.loading
             && self.queue.is_empty()
             && !self.waiting()
             && self.status != "active"
+    }
+    pub fn can_release_history(&self) -> bool {
+        self.history_edit.is_none() && self.idle_history()
+    }
+    fn available(&self) -> bool {
+        !self.archived && self.idle_history()
     }
     pub fn can_change_history(&self) -> bool {
         self.history_edit.is_none() && self.available()

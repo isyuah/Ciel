@@ -13,7 +13,7 @@ pub enum Request {
     Probe,
     Models,
     Threads,
-    Turns(usize),
+    Turns(usize, u64),
     Fork(usize),
     BeforeRevert(usize, usize),
     Revert(usize),
@@ -45,7 +45,7 @@ impl Request {
             Self::Probe => "thread/loaded/list",
             Self::Models => "model/list",
             Self::Threads => "thread/list",
-            Self::Turns(_) => "thread/turns/list",
+            Self::Turns(..) => "thread/turns/list",
             Self::Start(_) => "thread/start",
             Self::Mode(..) => "thread/inject_items",
             Self::Fork(_) => "thread/fork",
@@ -145,6 +145,12 @@ impl State {
             Err(e) => self.error = Some(format!("无法启动 Codex，{e}")),
         }
     }
+    pub fn fetching_history(&self, id: usize) -> bool {
+        self.rpc.pending.values().any(|req| {
+            matches!(req, Request::Turns(chat, generation)
+            if *chat == id && *generation == self.chats[id].history.generation)
+        })
+    }
     pub fn request(&mut self, req: Request, params: Value) {
         if !self.rpc.ready {
             self.failed_request(req, &json!({"message":"Codex 尚未连接，请重新连接。"}));
@@ -218,6 +224,7 @@ impl State {
             c.plan = Default::default();
             c.abort_revert();
             c.status.clear();
+            self.park_history(id);
         }
         self.error = Some(format!("Codex 连接中断，{error}"));
     }
@@ -238,15 +245,17 @@ impl State {
                 c.restore();
                 c.issue = Some(Problem::new(error, false));
                 self.save_draft(id);
+                self.park_history(id);
                 return;
             }
-            Request::Turns(id) => {
+            Request::Turns(id, _) => {
                 let c = &mut self.chats[id];
                 c.loading = false;
                 c.failed = true;
                 if !c.queue.is_empty() {
                     c.paused = true;
                 }
+                self.park_history(id);
             }
             Request::Fork(id) | Request::BeforeRevert(id, _) | Request::Revert(id) => {
                 if !matches!(req, Request::Fork(_)) {
@@ -443,6 +452,19 @@ impl State {
                 crate::desktop::notify(self, method, p);
                 crate::account::notify(self, method, p);
                 crate::config::notify(self, method, p);
+                if let Some(id) = id
+                    && matches!(
+                        method,
+                        "turn/completed"
+                            | "thread/status/changed"
+                            | "thread/closed"
+                            | "serverRequest/resolved"
+                            | "item/completed"
+                            | "hook/completed"
+                    )
+                {
+                    self.park_history(id);
+                }
             }
             return Ok(true);
         }
@@ -492,6 +514,11 @@ impl State {
             .as_u64()
             .and_then(|i| self.rpc.pending.remove(&i))
         {
+            if let Request::Turns(id, generation) = request
+                && self.chats[id].history.generation != generation
+            {
+                return Ok(false);
+            }
             if let Some(error) = event.get("error").filter(|v| v.is_object()) {
                 self.failed_request(request, error);
                 return Ok(true);
@@ -638,22 +665,16 @@ impl State {
                 self.revert(id, item);
             }
             Request::Revert(id) => {
+                self.discard_history(id);
                 let c = &mut self.chats[id];
-                let generation = c.history.generation + 1;
-                c.history = Default::default();
-                c.history.generation = generation;
                 c.generative = None;
                 c.usage = Value::Null;
                 c.preview = string(&r["thread"]["preview"]).unwrap_or_default();
                 c.cursor = string(&r["turnsBackwardsCursor"]);
-                c.loading = false;
-                c.read = false;
                 c.completed_turn = None;
                 c.issue = None;
                 c.retry = None;
                 if id == self.active {
-                    self.rail = Default::default();
-                    self.tip = None;
                     self.menu = None;
                 }
                 crate::git::reverted(self, id, true);
@@ -665,7 +686,7 @@ impl State {
                 }
                 self.load_turns(id);
             }
-            Request::Turns(id) => {
+            Request::Turns(id, _) => {
                 let c = &mut self.chats[id];
                 let mut items = vec![];
                 for turn in list(&r["data"]).rev() {
@@ -681,14 +702,17 @@ impl State {
                 if !c.read && r["data"][0]["status"] == "failed" {
                     c.issue = Some(Problem::new(&r["data"][0]["error"], false));
                 }
-                c.history.prepend(items);
+                let cursor = if c.read { c.cursor.take() } else { None };
+                c.history.prepend_page(items, cursor);
                 c.loading = false;
                 c.read = true;
                 c.failed = c.issue.as_ref().is_some_and(|issue| !issue.retrying);
                 c.cursor = string(&r["nextCursor"]);
                 crate::git::turns(self, id, r);
                 crate::requests::restore(self, id);
+                crate::timeline::reindexed(self, id);
                 self.advance(id);
+                self.park_history(id);
             }
             Request::Start(id) | Request::Resume(id) => {
                 let thread =
@@ -697,13 +721,7 @@ impl State {
                     if let Some(&other) = self.rpc.threads.get(&thread)
                         && other != id
                     {
-                        let mut previous = std::mem::take(&mut self.chats[other]);
-                        self.chats[other].deleted = true;
-                        self.chats[id].approvals.append(&mut previous.approvals);
-                        self.chats[id].history = previous.history;
-                        if self.active == other {
-                            self.active = id;
-                        }
+                        self.adopt_history(other, id);
                     }
                     self.assign_thread(id, thread.clone());
                     if self.active == id {
@@ -744,6 +762,7 @@ impl State {
                         c.retry = None;
                     }
                     self.advance(id);
+                    self.park_history(id);
                     return Ok(());
                 }
                 let interrupt = c.stopping && c.turn.is_none();
@@ -758,6 +777,7 @@ impl State {
                 self.chats[id].sending = None;
                 self.save_draft(id);
                 self.advance(id);
+                self.park_history(id);
             }
             Request::Modes => {
                 self.config.collaboration = list(&r["data"]).any(|m| m["mode"] == "plan")
@@ -895,6 +915,65 @@ mod tests {
         ];
         (state, requests)
     }
+    #[test]
+    fn late_page_cannot_replace_a_reloaded_history_or_end_its_request() {
+        let (mut state, requests) = connected();
+        state.earlier();
+        let old = requests.try_recv().unwrap();
+        state
+            .receive(json!({"method":"thread/reverted", "params":{"threadId":"thread"}}))
+            .unwrap();
+        let new = requests.try_recv().unwrap();
+        assert_eq!(new["method"], "thread/turns/list");
+        let result = json!({"data":[{"id":"turn","items":[{"id":"msg","type":"agentMessage","text":"current"}]}]});
+        state
+            .receive(json!({"id":old["id"],"result":result}))
+            .unwrap();
+        assert!(state.current().loading && state.current().history.items.is_empty());
+        state
+            .receive(json!({"id":new["id"],"result":result}))
+            .unwrap();
+        assert_eq!(state.current().history.items[0].body, "current");
+        assert!(!state.current().loading);
+    }
+
+    #[test]
+    fn scrolling_past_large_pages_releases_them_and_restores_the_server_cursor() {
+        let (mut state, requests) = connected();
+        let page = |s: &mut State, turn: &str, cursor: Option<&str>, next: Option<&str>| {
+            s.earlier();
+            let request = requests.try_recv().unwrap();
+            assert_eq!(request["params"]["cursor"], json!(cursor));
+            let msg = json!({"type":"agentMessage","id":"msg","text":turn});
+            let result = json!({"data":[{"id":turn,"items":[msg]}], "nextCursor":next});
+            s.receive(json!({"id":request["id"],"result":result}))
+                .unwrap();
+        };
+        page(&mut state, "tail", None, Some("middle"));
+        page(&mut state, "middle", Some("middle"), Some("old"));
+        page(&mut state, "old", Some("old"), None);
+        state.chats[0].history.items[0].body = "x".repeat(17 * 1024 * 1024);
+        let mut tx = Tx::default();
+        crate::rail::Rail::observe(&mut state, 0, 0..2);
+        assert!(!state.trim_memory(&mut tx));
+        crate::rail::Rail::observe(&mut state, 0, 1..3);
+        state.search.finding = true;
+        assert!(!state.trim_memory(&mut tx));
+        state.search.finding = false;
+        assert!(state.trim_memory(&mut tx));
+        assert!(!state.current().history.turns.contains_key("old"));
+        assert_eq!(state.current().history.items[0].body, "middle");
+        page(&mut state, "old", Some("old"), None);
+        let messages: Vec<_> = state
+            .current()
+            .history
+            .items
+            .iter()
+            .map(|i| i.body.as_str())
+            .collect();
+        assert_eq!(messages, ["old", "middle", "tail"]);
+    }
+
     fn send(state: &mut State, msg: &str, steer: bool) {
         state.chats[0].draft.text.insert(msg);
         state.submit(steer, &mut Tx::default());

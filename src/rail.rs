@@ -12,11 +12,12 @@ pub struct Rail {
 }
 impl Rail {
     pub fn observe(s: &mut State, id: usize, range: Range<usize>) -> bool {
-        let h = &s.chats[id].history;
+        let h = &mut s.chats[id].history;
         let Some(row) = h.rows.get(range.start) else {
             return false;
         };
         let item = row.first_item();
+        h.observe_first(item);
         let mark = h.prompts.partition_point(|&i| i <= item).saturating_sub(1);
         if s.rail.active == Some((id, mark)) {
             return false;

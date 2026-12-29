@@ -229,7 +229,8 @@ fn latest_turn_replaces_old_diff_and_preserves_prior_turns() {
             &json!({"threadId":"t","turnId":turn,"diff":patch}),
         );
     }
-    assert!(s.chats[0].diff.contains("new.txt"));
+    assert!(s.chats[0].has_diff);
+    assert!(s.git.history.live[&0].patch.contains("new.txt"));
     assert_eq!(s.git.history.sessions[&0].total(), (2, 0, 2));
     assert!(!s.git.history.sessions[&0].patch.contains("old.txt"));
     notify(
@@ -237,7 +238,8 @@ fn latest_turn_replaces_old_diff_and_preserves_prior_turns() {
         "turn/diff/updated",
         &json!({"threadId":"t","turnId":"two","diff":""}),
     );
-    assert!(s.chats[0].diff.is_empty());
+    assert!(!s.chats[0].has_diff);
+    assert!(s.git.history.live[&0].patch.is_empty());
     assert_eq!(s.git.history.sessions[&0].total(), (1, 0, 1));
 }
 #[test]

@@ -10,6 +10,13 @@ pub struct Call {
     plugin: String,
 }
 impl Call {
+    pub fn heap_bytes(&self) -> usize {
+        self.server.capacity()
+            + self.connector.capacity()
+            + self.name.capacity()
+            + self.plugin.capacity()
+    }
+
     pub fn parse(item: &Value) -> Self {
         let app = &item["appContext"];
         Self {
