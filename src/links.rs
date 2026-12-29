@@ -212,35 +212,44 @@ impl LinkMenu {
         press: PointerPress,
         tx: &mut Tx,
     ) {
-        Self::show(s, &address, press, tx);
-        let menu = s.link_menu.as_mut().unwrap();
-        if !Path::new(&address).is_absolute() {
-            menu.path = None;
-        }
-        menu.image = Some(image);
+        let path = Path::new(&address)
+            .is_absolute()
+            .then(|| PathBuf::from(&address));
+        Self::open_menu(s, address, path, Some(image), press, tx);
     }
     pub fn show(s: &mut State, address: &str, press: PointerPress, tx: &mut Tx) {
         let path = match Target::resolve(address, &s.current().project) {
             Ok(Target::Local(path)) => Some(path),
             _ => None,
         };
+        let image = path
+            .as_ref()
+            .filter(|p| matches!(Attachment::from((*p).clone()), Attachment::Image(_)))
+            .map(|p| {
+                s.cache.as_ref().unwrap().file_scaled_with_limits(
+                    p,
+                    4096.,
+                    1.,
+                    rune::ImageLimits::new(),
+                )
+            });
+        Self::open_menu(s, address.to_owned(), path, image, press, tx);
+    }
+    fn open_menu(
+        s: &mut State,
+        address: String,
+        path: Option<PathBuf>,
+        image: Option<rune::Image>,
+        press: PointerPress,
+        tx: &mut Tx,
+    ) {
         s.menu = None;
         s.tip = None;
         s.link_menu = Some(Self {
             point: [press.x, press.y],
-            address: address.into(),
+            address,
             audio: false,
-            image: path
-                .as_ref()
-                .filter(|p| matches!(Attachment::from((*p).clone()), Attachment::Image(_)))
-                .map(|p| {
-                    s.cache.as_ref().unwrap().file_scaled_with_limits(
-                        p,
-                        4096.,
-                        1.,
-                        rune::ImageLimits::new(),
-                    )
-                }),
+            image,
             path,
             selection: tx
                 .text_selection()

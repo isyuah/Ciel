@@ -228,7 +228,12 @@ pub fn wire(
                         lens(s).borrow_mut().zoom_by(1.25, tx)
                     }))
                     .child(ui::button("全屏").on_press(move |s: &mut State| {
-                        let image = s.cache.as_ref().unwrap().svg(preview.as_bytes(), 2400., 1.);
+                        // Fullscreen diagrams are also the source for Copy and Save As.
+                        let image = rune::ImageCache::new(s.waker.clone().unwrap()).svg(
+                            preview.as_bytes(),
+                            2400.,
+                            1.,
+                        );
                         s.viewer = Some(crate::attachments::Viewer::image("Mermaid".into(), image));
                     }))
                     .child(
