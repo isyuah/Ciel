@@ -199,6 +199,21 @@ fn toggle(s: &mut State, id: &str, tx: &mut Tx) {
     s.audio.toggle(id, s.waker.as_ref().unwrap());
     tx.request_poll();
 }
+static PLAY: rune::Icon = rune::Icon {
+    name: "audio-play",
+    view: 20.,
+    body: r#"<path fill="currentColor" d="M4 3.4Q4 2 5.3 2.75L17 9.3Q18.2 10 17 10.7L5.3 17.25Q4 18 4 16.6Z"/>"#,
+};
+static PAUSE: rune::Icon = rune::Icon {
+    name: "audio-pause",
+    view: 20.,
+    body: r#"<path fill="currentColor" d="M4 3h4v14H4zm8 0h4v14h-4z"/>"#,
+};
+static LOADING: rune::Icon = rune::Icon {
+    name: "audio-loading",
+    view: 20.,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M10 3a7 7 0 1 1-7 7"/>"#,
+};
 pub fn card(s: &State, id: &str, key: &str, draft: bool) -> El {
     if let Some(wake) = &s.waker {
         s.audio.watch(id, wake);
@@ -213,19 +228,31 @@ pub fn card(s: &State, id: &str, key: &str, draft: bool) -> El {
     let name = filename(id);
     let play = id.to_owned();
     let menu = id.to_owned();
-    let button = ui::button(if loading {
-        "…"
+    let symbol = if loading {
+        rune::icon(&LOADING, 18.).looping(rune::LoopSpec::rotation(1.))
     } else if playing {
-        "Ⅱ"
+        rune::icon(&PAUSE, 18.)
     } else {
-        "▶"
-    })
-    .key(format!("{key}-play"))
-    .label(if playing { "暂停" } else { "播放" })
-    .size(36., 36.)
-    .radius(18.)
-    .fill(Color::WHITE.alpha(0.17))
-    .on_press(move |s: &mut State, tx: &mut Tx| toggle(s, &play, tx));
+        rune::icon(&PLAY, 18.).ml(2.)
+    };
+    let button = rune::el()
+        .size(36., 36.)
+        .radius(18.)
+        .center()
+        .key(format!("{key}-play"))
+        .role("button")
+        .focusable(true)
+        .label(if playing { "暂停" } else { "播放" })
+        .fill(Color::WHITE.alpha(0.17))
+        .hover_fill(Color::WHITE.alpha(0.24))
+        .press_scale(0.96)
+        .child(symbol.color(Color::WHITE))
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            toggle(s, &play, tx);
+            if draft {
+                crate::composer::focus_prompt(s, tx);
+            }
+        });
     let mut info = col()
         .grow(1.)
         .min_w(0.)
