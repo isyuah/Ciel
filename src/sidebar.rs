@@ -76,24 +76,19 @@ fn entries(s: &State) -> Vec<Entry> {
     let query = s.nav.query.text.to_lowercase();
     let filtered = s.nav.searching || s.nav.activity;
     if !filtered {
-        for path in s
-            .prefs
-            .folders
-            .iter()
-            .chain((!s.current().loose).then_some(&s.current().project))
-        {
+        for path in &s.prefs.folders {
             if groups.insert(path, vec![]).is_none() {
                 folders.push(path);
             }
         }
     }
-    let mut order = (0..s.chats.len()).collect::<Vec<_>>();
-    order.sort_by_key(|&id| std::cmp::Reverse(s.chats[id].updated));
-    for id in order {
-        let c = &s.chats[id];
+    // Register projects in discovery order. Recency only orders chats within a section.
+    for (id, c) in s.chats.iter().enumerate() {
         if c.thread.is_none() && !c.busy() {
-            if !c.loose && s.has_draft(c) && !filtered {
-                drafts.insert(&c.project, id);
+            if !c.loose && !filtered {
+                if s.has_draft(c) {
+                    drafts.insert(&c.project, id);
+                }
                 groups.entry(&c.project).or_insert_with(|| {
                     folders.push(&c.project);
                     vec![]
@@ -136,6 +131,13 @@ fn entries(s: &State) -> Vec<Entry> {
                 })
                 .push(id);
         }
+    }
+    for chats in groups
+        .values_mut()
+        .chain(children.values_mut())
+        .chain([&mut pinned, &mut loose])
+    {
+        chats.sort_by_key(|&id| std::cmp::Reverse(s.chats[id].updated));
     }
     let push = |rows: &mut Vec<Entry>, ids: &[usize], level| {
         let mut stack = ids.iter().rev().map(|i| (*i, level)).collect::<Vec<_>>();
@@ -527,4 +529,23 @@ pub fn menu(s: &State, m: Menu) -> El {
         ));
     }
     list
+}
+
+#[test]
+fn selecting_a_thread_keeps_projects_in_place() {
+    let mut rt = crate::app().headless_runtime((1020., 740.), rune::Env::new(true, 1.));
+    for project in ["one", "two", "three"] {
+        let mut chat = crate::chat::Chat::new(project.into(), false);
+        chat.thread = Some(project.to_owned());
+        chat.read = true;
+        rt.state.chats.push(chat);
+    }
+    rt.frame(0.);
+    let position = rt.find("folder-three").unwrap();
+    let (x, y) = rt.find("chat-3").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.);
+    assert_eq!(rt.state.active, 3);
+    assert_eq!(rt.find("folder-three").unwrap(), position);
 }
