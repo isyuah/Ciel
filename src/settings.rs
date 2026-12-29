@@ -22,7 +22,7 @@ pub struct Panel {
     fonts: Vec<&'static str>,
     editor: TextEdit,
 }
-const TABS: [Tab; 7] = [
+pub const TABS: [Tab; 7] = [
     Tab::Appearance,
     Tab::Fonts,
     Tab::Input,
@@ -48,7 +48,7 @@ impl State {
         self.save_prefs();
         self.menu = None;
     }
-    fn tab(&mut self, tab: Tab, tx: &mut Tx) {
+    pub fn tab(&mut self, tab: Tab, tx: &mut Tx) {
         self.menu = None;
         self.panel.tab = tab;
         self.panel.search = TextEdit::new("");

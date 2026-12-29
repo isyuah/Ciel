@@ -12,7 +12,6 @@ use std::{
 #[derive(Default)]
 pub struct Navigation {
     pub query: TextEdit,
-    pub searching: bool,
     activity: bool,
     closed: HashSet<PathBuf>,
     expanded: HashSet<usize>,
@@ -73,8 +72,8 @@ fn entries(s: &State) -> Vec<Entry> {
     let mut children: HashMap<usize, Vec<usize>> = HashMap::new();
     let mut pinned = vec![];
     let mut loose = vec![];
-    let query = s.nav.query.text.to_lowercase();
-    let filtered = s.nav.searching || s.nav.activity;
+    let query = s.nav.query.text.trim().to_lowercase();
+    let filtered = !query.is_empty() || s.nav.activity;
     if !filtered {
         for path in &s.prefs.folders {
             if groups.insert(path, vec![]).is_none() {
@@ -104,7 +103,7 @@ fn entries(s: &State) -> Vec<Entry> {
         {
             continue;
         }
-        if s.nav.searching
+        if !query.is_empty()
             && !format!("{} {} {}", c.name, c.preview, c.project.display())
                 .to_lowercase()
                 .contains(&query)
@@ -374,19 +373,15 @@ pub fn view(s: &State) -> El {
                 .child(
                     icon_button(&ic::NOTIFICATIONS, "活动")
                         .key("activity")
-                        .on_press(|s: &mut State| {
+                        .on_press(|s: &mut State, tx: &mut Tx| {
                             s.nav.activity = !s.nav.activity;
-                            s.nav.searching = false;
+                            tx.scroll_to_y("history", 0.);
                         }),
                 )
                 .child(
-                    icon_button(&ic::MAGNIFYING_GLASS, "搜索对话")
+                    icon_button(&ic::MAGNIFYING_GLASS, "命令面板  Ctrl+K")
                         .key("search")
-                        .on_press(|s: &mut State, tx: &mut Tx| {
-                            s.nav.searching = !s.nav.searching;
-                            s.nav.activity = false;
-                            tx.focus("search-threads", false);
-                        }),
+                        .on_press(State::toggle_palette),
                 ),
         )
         .child(new_chat.key("new-chat").on_press(State::new_chat))
@@ -399,12 +394,29 @@ pub fn view(s: &State) -> El {
                 }),
         )
         .child(action(&ic::FOLDER_ADD_LEFT, "打开项目", false).on_press(open_folder));
-    if nav.searching {
-        content = content.child(appear(
-            search(&nav.query, "search-threads", "搜索标题、首句、项目")
-                .on_edit(|s: &mut State| &mut s.nav.query),
-        ));
+    let mut filter = row().w_full().center_y().mt(5.).child(
+        search(&nav.query, "search-threads", "搜索标题、首句、项目")
+            .pr(34.)
+            .on_edit(|s: &mut State| &mut s.nav.query)
+            .on_input_change(|_: &mut State, tx| tx.scroll_to_y("history", 0.))
+            .on_input_key(|s: &mut State, key, tx| {
+                if key.key == rune::Key::Escape && !s.nav.query.is_composing() {
+                    clear_filter(s, tx);
+                    return true;
+                }
+                false
+            }),
+    );
+    if !nav.query.text.is_empty() {
+        filter = filter.child(
+            icon_button(&ic::CLOSE_SMALL, "清空搜索")
+                .key("clear-threads")
+                .size(26., 26.)
+                .pin(None, Some(5.), Some(5.), None)
+                .on_press(clear_filter),
+        );
     }
+    content = content.child(filter);
     if nav.activity {
         content = content.child(
             action(&ic::NOTIFICATIONS, "活动 · 查看全部对话", true)
@@ -499,6 +511,12 @@ pub fn view(s: &State) -> El {
         ),
     )
 }
+fn clear_filter(s: &mut State, tx: &mut Tx) {
+    s.nav.query = TextEdit::new("");
+    tx.scroll_to_y("history", 0.);
+    tx.focus("search-threads", false);
+}
+
 pub fn menu(s: &State, m: Menu) -> El {
     if m == Menu::User {
         return popup("user", Side::Top, Align::Start, 245.)

@@ -21,6 +21,7 @@ pub enum Menu {
     Context,
     Model,
     Commands,
+    Palette,
     Files,
     Skills,
     Font(usize),
@@ -448,6 +449,7 @@ fn overlay(s: &State, m: Menu, reduce: bool) -> El {
         Menu::User | Menu::Plugins => sidebar::menu(s, m),
         Menu::Context => crate::tooltip::context(s).panel().hit(),
         Menu::Model => crate::picker::view(s, reduce),
+        Menu::Palette => crate::palette::view(s),
         Menu::Permission | Menu::Commands | Menu::Files | Menu::Skills => composer::menu(s, m),
         _ => settings::menu(s, m),
     }
@@ -553,7 +555,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             root = root.child(
                 el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
                     .hit()
-                    .on_press(|s: &mut State| s.menu = None),
+                    .fill(Color::BLACK.alpha(if menu == Menu::Palette { 0.24 } else { 0. }))
+                    .on_press(|s: &mut State, tx: &mut Tx| {
+                        if s.menu == Some(Menu::Palette) {
+                            s.close_palette(tx);
+                        } else {
+                            s.menu = None;
+                        }
+                    }),
             );
         }
         root = root.child(overlay(s, menu, cx.is_reduced_motion()).key(format!("menu-{menu:?}")));

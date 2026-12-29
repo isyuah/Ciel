@@ -1,0 +1,381 @@
+use crate::{State, config::Tab, settings::TABS, ui::*};
+use rune::{
+    Color, El, Icon, Key, KeyEvent, ScrollSpec, Side, TextEdit, TextStyle, Tx, col, el, icon, row,
+    text_input, tok::motion,
+};
+use rune_theme_opencode::icons as ic;
+
+#[derive(Clone, Copy)]
+enum Action {
+    New,
+    NewHere,
+    Open,
+    Models,
+    Sidebar,
+    Settings,
+    Tab(Tab),
+    Chat(usize),
+}
+struct Entry {
+    action: Action,
+    icon: &'static Icon,
+    title: String,
+    hint: String,
+    search: String,
+}
+#[derive(Default)]
+pub struct Palette {
+    query: TextEdit,
+    entries: Vec<Entry>,
+    results: Vec<usize>,
+    selected: usize,
+    from_filter: bool,
+}
+
+// Prefer exact phrases, then compact subsequences (e.g. “字体回退” → “字体中文回退”).
+fn rank(value: &str, term: &str) -> Option<(u8, usize)> {
+    if let Some(start) = value.find(term) {
+        return Some((u8::from(start != 0), start));
+    }
+    let mut chars = value.char_indices();
+    let mut first = None;
+    let mut end = 0;
+    for next in term.chars() {
+        end = chars.find(|(_, ch)| *ch == next)?.0;
+        first.get_or_insert(end);
+    }
+    Some((2, end - first.unwrap_or(0)))
+}
+impl Palette {
+    fn build(s: &State) -> Self {
+        let mut entries = Vec::new();
+        let mut add = |action, symbol, title: &str, hint: &str, keywords: &str| {
+            entries.push(Entry {
+                action,
+                icon: symbol,
+                title: title.into(),
+                hint: hint.into(),
+                search: format!("{title} {hint} {keywords}").to_lowercase(),
+            });
+        };
+        add(
+            Action::New,
+            &ic::NEW_SESSION,
+            "新聊天",
+            "",
+            "new chat 新对话",
+        );
+        if !s.current().loose {
+            let dir = &s.current().project;
+            let name = dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy();
+            add(
+                Action::NewHere,
+                &ic::FOLDER,
+                "在当前项目中新建聊天",
+                &name,
+                "new project chat",
+            );
+        }
+        add(
+            Action::Open,
+            &ic::FOLDER_ADD_LEFT,
+            "打开项目",
+            "",
+            "open folder 文件夹",
+        );
+        if !s.settings && !s.stress {
+            add(
+                Action::Models,
+                &ic::MODELS,
+                "切换模型与推理强度",
+                "",
+                "model effort",
+            );
+        }
+        add(
+            Action::Settings,
+            &ic::SETTINGS_GEAR,
+            "打开设置",
+            "",
+            "settings 偏好设置",
+        );
+        if !s.settings {
+            add(
+                Action::Sidebar,
+                &ic::SIDEBAR,
+                if s.sidebar {
+                    "收起侧边栏"
+                } else {
+                    "展开侧边栏"
+                },
+                "",
+                "sidebar 切换侧栏",
+            );
+        }
+        let mut recent = s
+            .chats
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.thread.is_some())
+            .collect::<Vec<_>>();
+        recent.sort_by_key(|(_, c)| std::cmp::Reverse(c.updated));
+        for (id, chat) in recent {
+            let project = if chat.loose {
+                "无项目".into()
+            } else {
+                chat.project
+                    .file_name()
+                    .unwrap_or(chat.project.as_os_str())
+                    .to_string_lossy()
+            };
+            add(
+                Action::Chat(id),
+                &ic::SPEECH_BUBBLE,
+                &chat.title(),
+                &project,
+                chat.preview.lines().next().unwrap_or_default(),
+            );
+        }
+        for tab in TABS {
+            add(
+                Action::Tab(tab),
+                &ic::SLIDERS,
+                tab.title(),
+                "设置",
+                match tab {
+                    Tab::Appearance => "壁纸 背景 玻璃 wallpaper appearance",
+                    Tab::Fonts => "font",
+                    Tab::Input => "快捷键 输入框 composer",
+                    Tab::Models => "默认模型 model",
+                    Tab::Permissions => "审批 sandbox",
+                    Tab::Agent => "agent",
+                    Tab::Profile => "头像 昵称 profile",
+                },
+            );
+        }
+        Self {
+            results: (0..entries.len()).collect(),
+            entries,
+            from_filter: s.nav.query.focused,
+            ..Self::default()
+        }
+    }
+    fn filter(&mut self) {
+        let query = self.query.text.trim().to_lowercase();
+        let mut matches = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| Some((rank(&entry.search, &query)?, index)))
+            .collect::<Vec<_>>();
+        matches.sort_unstable();
+        self.results = matches.into_iter().map(|(_, i)| i).collect();
+        self.selected = 0;
+    }
+}
+impl State {
+    pub fn toggle_palette(&mut self, tx: &mut Tx) {
+        if self.menu == Some(Menu::Palette) {
+            self.close_palette(tx);
+            return;
+        }
+        self.tip = None;
+        self.link_menu = None;
+        self.palette = Palette::build(self);
+        self.menu = Some(Menu::Palette);
+        tx.focus("palette-query", false);
+        tx.scroll_to_y("palette-list", 0.);
+    }
+    pub fn close_palette(&mut self, tx: &mut Tx) {
+        self.menu = None;
+        if self.settings {
+            tx.focus("settings-search", false);
+        } else if self.palette.from_filter && self.sidebar {
+            tx.focus("search-threads", false);
+        } else if !self.stress {
+            tx.focus("prompt", false);
+        }
+        self.palette = Palette::default();
+    }
+    fn run_action(&mut self, action: Action, tx: &mut Tx) {
+        self.close_palette(tx);
+        match action {
+            Action::New => self.new_chat(tx),
+            Action::NewHere => self.new_in(self.current().project.clone(), false, tx),
+            Action::Open => open_folder(self, tx),
+            Action::Models => self.show_models(tx),
+            Action::Sidebar => self.sidebar = !self.sidebar,
+            Action::Chat(id) => self.select(id, tx),
+            Action::Settings | Action::Tab(_) => {
+                if !self.settings {
+                    self.toggle_settings();
+                }
+                if let Action::Tab(tab) = action {
+                    self.tab(tab, tx);
+                }
+                tx.focus("settings-search", false);
+            }
+        }
+    }
+    fn palette_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        let p = &mut self.palette;
+        let count = p.results.len();
+        if p.query.is_composing() || count == 0 {
+            return false;
+        }
+        match event.key {
+            Key::Down => p.selected = (p.selected + 1) % count,
+            Key::Up => p.selected = (p.selected + count - 1) % count,
+            Key::Enter => {
+                let action = p.entries[p.results[p.selected]].action;
+                self.run_action(action, tx);
+                return true;
+            }
+            _ => return false,
+        }
+        tx.scroll_key_to(format!("palette-entry-{}", p.results[p.selected]), 0.5);
+        true
+    }
+}
+
+fn entry(s: &State, index: usize) -> El {
+    let p = &s.palette;
+    let item = &p.entries[p.results[index]];
+    let action = item.action;
+    let mut line = row()
+        .w_full()
+        .h(38.)
+        .center_y()
+        .gap(12.)
+        .px(13.)
+        .radius(10.)
+        .role("button")
+        .label(&item.title)
+        .motion(motion::SNAPPY)
+        .hover_fill(Color::WHITE.alpha(0.1))
+        .child(icon(item.icon, 17.).color(muted()))
+        .child(
+            label(&item.title, 14., 520.)
+                .grow(1.)
+                .shrink()
+                .min_w(0.)
+                .truncate(),
+        )
+        .on_press(move |s: &mut State, tx: &mut Tx| s.run_action(action, tx));
+    if !item.hint.is_empty() {
+        line = line.child(
+            label(&item.hint, 12., 470.)
+                .color(Color::WHITE.alpha(0.63))
+                .max_w(155.)
+                .truncate(),
+        );
+    }
+    if p.selected == index {
+        line = line
+            .fill(Color::WHITE.alpha(0.15))
+            .child(icon(&ic::ENTER, 14.).color(muted()));
+    }
+    col().w_full().h(40.).center_y().child(line)
+}
+pub fn view(s: &State) -> El {
+    let p = &s.palette;
+    let input = text_input(&p.query, TextStyle::new(16., 500.).lh(24.))
+        .key("palette-query")
+        .label("搜索命令或对话")
+        .single_line()
+        .h(46.)
+        .py(11.)
+        .grow(1.)
+        .shrink()
+        .color(Color::WHITE)
+        .placeholder("搜索命令或对话…", muted())
+        .on_edit(|s: &mut State| &mut s.palette.query)
+        .on_input_change(|s: &mut State, tx| {
+            s.palette.filter();
+            tx.scroll_to_y("palette-list", 0.);
+        })
+        .on_input_key(State::palette_key);
+    let header = row()
+        .w_full()
+        .center_y()
+        .px(12.)
+        .gap(12.)
+        .child(icon(&ic::MAGNIFYING_GLASS, 19.).color(muted()))
+        .child(input)
+        .child(
+            button("Esc")
+                .h(24.)
+                .fill(Color::WHITE.alpha(0.09))
+                .on_press(State::close_palette),
+        );
+    let mut panel = floating_panel()
+        .w(560.)
+        .radius(20.)
+        .padding(8.)
+        .gap(5.)
+        .hit()
+        .child(header)
+        .child(el().h(1.).w_full().fill(Color::WHITE.alpha(0.10)));
+    let count = p.results.len();
+    if count == 0 {
+        panel = panel.child(
+            el().h(76.)
+                .w_full()
+                .center()
+                .child(label("没有匹配的命令或对话", 14., 470.).color(muted())),
+        );
+    } else {
+        let list = col().w_full().virtual_rows(
+            count,
+            40.,
+            |s: &State, i| format!("palette-entry-{}", s.palette.results[i]).into(),
+            entry,
+        );
+        panel = panel.child(
+            col()
+                .key("palette-list")
+                .w_full()
+                .h(count.min(9) as f32 * 40.)
+                .scroll(ScrollSpec::default())
+                .child(list),
+        );
+    }
+    col()
+        .pin(Some(0.), Some(78.), Some(0.), None)
+        .items_center()
+        .child(reveal(panel, Side::Bottom))
+}
+
+#[test]
+fn command_search_jumps_to_a_thread_without_editing_the_draft_or_sidebar_filter() {
+    let mut rt = crate::app().headless_runtime((1040., 800.), rune::Env::new(true, 1.));
+    crate::timeline::navigation_demo(&mut rt.state);
+    rt.frame(0.);
+    rt.click("search-threads");
+    rt.paste("视频");
+    rt.frame(0.02);
+    assert!(rt.find("chat-2").is_some());
+    assert!(rt.find("chat-1").is_none());
+    rt.click("search");
+    rt.frame(0.02);
+    assert_eq!(rt.state.menu, Some(Menu::Palette));
+    rt.key(Key::Escape.into());
+    rt.frame(0.02);
+    assert_eq!(rt.state.menu, None);
+    rt.click("prompt");
+    rt.paste("保留草稿");
+    rt.key(Key::Left.into());
+    rt.key(Key::Command('k').into());
+    rt.frame(0.02);
+    assert_eq!(rt.state.menu, Some(Menu::Palette));
+    rt.paste("视解码");
+    rt.frame(0.02);
+    rt.key(Key::Enter.into());
+    rt.frame(0.02);
+    assert_eq!(rt.state.active, 2);
+    assert_eq!(rt.state.chats[0].draft.text.text, "保留草稿");
+    assert_eq!(rt.state.nav.query.text, "视频");
+    rt.click("clear-threads");
+    rt.frame(0.02);
+    assert!(rt.find("chat-1").is_some());
+}

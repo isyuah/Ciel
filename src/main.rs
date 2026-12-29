@@ -12,6 +12,7 @@ mod history_actions;
 mod items;
 mod links;
 mod output;
+mod palette;
 mod parts;
 mod picker;
 mod preferences;
@@ -58,6 +59,7 @@ struct State {
     viewer: Option<attachments::Viewer>,
     rename: TextEdit,
     nav: sidebar::Navigation,
+    palette: palette::Palette,
     tip: Option<tooltip::Tip>,
     rail: rail::Rail,
     panel: settings::Panel,
@@ -95,6 +97,7 @@ impl State {
             viewer: None,
             rename: TextEdit::new(""),
             nav: Default::default(),
+            palette: Default::default(),
             tip: None,
             rail: Default::default(),
             panel: Default::default(),
@@ -239,7 +242,10 @@ fn app() -> App<State> {
             }),
             ("appearance", |s| s.settings = true),
         ],
-        on_key: Some(|s, key, tx| {
+        ..AppSpec::new("Ciel", (1340.0, 840.0), State::new, ui::view)
+    };
+    App::new(spec)
+        .on_key_capture(|s, key, tx| {
             if s.viewer.is_some() {
                 match key.key {
                     Key::Left => s.next_image(false),
@@ -247,6 +253,14 @@ fn app() -> App<State> {
                     Key::Escape => s.viewer = None,
                     _ => (),
                 }
+                return true;
+            }
+            if key.is_command('k') && !key.mods.shift && !key.mods.alt {
+                s.toggle_palette(tx);
+                return true;
+            }
+            if key.key == Key::Escape && s.menu == Some(Menu::Palette) {
+                s.close_palette(tx);
                 return true;
             }
             if key.key == Key::Escape && (s.link_menu.take().is_some() || s.menu.take().is_some()) {
@@ -261,10 +275,7 @@ fn app() -> App<State> {
                 return true;
             }
             false
-        }),
-        ..AppSpec::new("Ciel", (1340.0, 840.0), State::new, ui::view)
-    };
-    App::new(spec)
+        })
         .titlebar(rune::Titlebar::new(ui::TITLEBAR_HEIGHT).own_frame(true))
         .color_scheme(rune::ColorScheme::Dark)
         .font_smoothing(rune::FontSmoothing::System)
