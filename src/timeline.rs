@@ -1084,6 +1084,7 @@ pub fn view(s: &State, width: f32) -> El {
 fn scroller(s: &State, rows: El) -> El {
     let mut pane = col()
         .key("timeline")
+        .on_secondary_press(crate::links::LinkMenu::selection)
         .w_full()
         .grow(1.)
         .shrink()

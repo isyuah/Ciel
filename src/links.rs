@@ -160,7 +160,44 @@ pub struct LinkMenu {
     selection: Option<String>,
     image: Option<rune::Image>,
 }
+fn quote(s: &mut State, tx: &mut Tx) {
+    let selection = s.link_menu.take().unwrap().selection.unwrap();
+    let edit = &mut s.chats[s.active].draft.text;
+    let at = edit.focus;
+    let mut block = String::new();
+    if at > 0 && !edit.text[..at].ends_with('\n') {
+        block.push('\n');
+    }
+    for line in selection.lines() {
+        block.push_str("> ");
+        block.push_str(line);
+        block.push('\n');
+    }
+    block.push('\n');
+    edit.set_selection(at, at);
+    edit.insert(&block);
+    s.input_changed(tx);
+    tx.focus("prompt", false);
+}
 impl LinkMenu {
+    pub fn selection(s: &mut State, press: PointerPress, tx: &mut Tx) {
+        let Some(text) = tx
+            .text_selection()
+            .map(|v| v.text().to_owned())
+            .filter(|v| !v.is_empty())
+        else {
+            return;
+        };
+        s.menu = None;
+        s.tip = None;
+        s.link_menu = Some(Self {
+            point: [press.x, press.y],
+            address: String::new(),
+            path: None,
+            image: None,
+            selection: Some(text),
+        });
+    }
     pub fn image(
         s: &mut State,
         address: String,
@@ -192,7 +229,8 @@ impl LinkMenu {
             path,
             selection: tx
                 .text_selection()
-                .map(|selected| selected.text().to_owned()),
+                .map(|selected| selected.text().to_owned())
+                .filter(|v| !v.is_empty()),
         });
     }
 
@@ -213,30 +251,33 @@ impl LinkMenu {
             .padding(6.)
             .gap(2.)
             .hit()
-            .anchored_rect_fit([x, y, 0., 0.], Side::Bottom, Align::Start, 3.)
-            .child(
-                ui::action(&ic::OPEN_FILE, label, false)
-                    .key("open-link")
-                    .on_press(|s: &mut State, tx: &mut Tx| {
-                        let menu = s.link_menu.take().unwrap();
-                        if let Some(image) = menu.image {
-                            s.viewer = Some(Viewer::image(menu.address, image));
-                        } else {
-                            open(s, &menu.address, tx);
-                        }
-                    }),
-            )
-            .child(
-                ui::action(&ic::COPY, copy, false)
-                    .key("copy-link")
-                    .on_press(|s: &mut State, tx: &mut Tx| {
-                        let menu = s.link_menu.take().unwrap();
-                        tx.copy(
-                            menu.path
-                                .map_or(menu.address, |p| p.to_string_lossy().into_owned()),
-                        );
-                    }),
-            );
+            .anchored_rect_fit([x, y, 0., 0.], Side::Bottom, Align::Start, 3.);
+        if !self.address.is_empty() {
+            panel = panel
+                .child(
+                    ui::action(&ic::OPEN_FILE, label, false)
+                        .key("open-link")
+                        .on_press(|s: &mut State, tx: &mut Tx| {
+                            let menu = s.link_menu.take().unwrap();
+                            if let Some(image) = menu.image {
+                                s.viewer = Some(Viewer::image(menu.address, image));
+                            } else {
+                                open(s, &menu.address, tx);
+                            }
+                        }),
+                )
+                .child(
+                    ui::action(&ic::COPY, copy, false)
+                        .key("copy-link")
+                        .on_press(|s: &mut State, tx: &mut Tx| {
+                            let menu = s.link_menu.take().unwrap();
+                            tx.copy(
+                                menu.path
+                                    .map_or(menu.address, |p| p.to_string_lossy().into_owned()),
+                            );
+                        }),
+                );
+        }
         if let Some(image) = &self.image {
             let pending = image.size().is_none();
             panel = panel
@@ -285,11 +326,17 @@ impl LinkMenu {
             ));
         }
         if self.selection.is_some() {
-            panel = panel.child(ui::action(&ic::COPY, "复制所选文本", false).on_press(
-                |s: &mut State, tx: &mut Tx| {
-                    tx.copy(s.link_menu.take().unwrap().selection.unwrap());
-                },
-            ));
+            panel = panel
+                .child(ui::action(&ic::COPY, "复制所选文本", false).on_press(
+                    |s: &mut State, tx: &mut Tx| {
+                        tx.copy(s.link_menu.take().unwrap().selection.unwrap());
+                    },
+                ))
+                .child(
+                    ui::action(&ic::PENCIL_LINE, "引用到输入框", false)
+                        .key("quote-selection")
+                        .on_press(quote),
+                );
         }
         panel
     }
@@ -424,6 +471,56 @@ pub fn wire(markdown: Markdown, s: &State, index: usize) -> Markdown {
 mod tests {
     use super::*;
 
+    #[test]
+    fn plain_selection_quotes_at_cursor_and_reopens_prompt() {
+        let mut rt = rune::Runtime::new(
+            State::new(),
+            |s, _| {
+                let mut root = rune::col()
+                    .w_full()
+                    .h_full()
+                    .child(
+                        rune::col()
+                            .w_full()
+                            .on_secondary_press(LinkMenu::selection)
+                            .child(
+                                ui::label("selected text", 16., 450.)
+                                    .key("sample")
+                                    .selectable(true),
+                            ),
+                    )
+                    .child(
+                        ui::search(&s.current().draft.text, "prompt", "")
+                            .on_edit(|s: &mut State| &mut s.chats[0].draft.text),
+                    );
+                if let Some(menu) = &s.link_menu {
+                    root = root.child(menu.view());
+                }
+                root
+            },
+            (600., 400.),
+            rune::Env::new(true, 1.),
+        );
+        let edit = &mut rt.state.chats[0].draft.text;
+        edit.insert("ab");
+        edit.set_selection(1, 1);
+        rt.frame(0.);
+        let (x, y) = rt.find("sample").unwrap();
+        rt.pointer_down(1., y);
+        rt.pointer_move(x + 65., y);
+        rt.pointer_up(x + 65., y);
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(0.1);
+        assert!(rt.state.link_menu.is_some());
+        rt.click("quote-selection");
+        rt.frame(0.2);
+        assert_eq!(
+            rt.state.current().draft.text.text,
+            "a\n> selected text\n\nb"
+        );
+        assert_eq!(rt.presented_focus_key(), Some("prompt"));
+    }
     #[test]
     fn local_targets_resolve_from_the_project_and_decode_once() {
         let root = std::env::current_dir().unwrap();
