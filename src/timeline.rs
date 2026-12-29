@@ -30,6 +30,7 @@ flowchart LR
 ~~~"#;
 
 pub const STRESS_ROWS: usize = 10_000;
+const FOLD: rune::Spring = rune::Spring::new(0.25, 0.);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Page {
@@ -481,22 +482,20 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
             } else {
                 &item.body
             };
-            ui::appear(
-                col()
-                    .w_full()
-                    .key(format!("detail-{i}"))
-                    .sticky_top_showing(0.)
-                    .pl(46.)
-                    .pr(8.)
-                    .py(6.)
-                    .child(
-                        text(body.to_owned())
-                            .font(TextStyle::new(13., 450.).lh(21.).mono())
-                            .color(ui::muted())
-                            .wrap_anywhere()
-                            .selectable(true),
-                    ),
-            )
+            col()
+                .w_full()
+                .key(format!("detail-{i}"))
+                .sticky_top_showing(0.)
+                .pl(46.)
+                .pr(8.)
+                .py(6.)
+                .child(
+                    text(body.to_owned())
+                        .font(TextStyle::new(13., 450.).lh(21.).mono())
+                        .color(ui::muted())
+                        .wrap_anywhere()
+                        .selectable(true),
+                )
         }
     }
 }
@@ -559,7 +558,15 @@ pub fn view(s: &State, width: f32) -> El {
                     let h = &s.chats[id].history;
                     h.rows[i].key(h).into()
                 },
-                move |s: &State, i| work(s, id, s.chats[id].history.rows[i], width),
+                move |s: &State, i| {
+                    let row = s.chats[id].history.rows[i];
+                    let element = work(s, id, row, width);
+                    match row {
+                        Row::Message(_) => element,
+                        // Disclosures arrive complete. Streaming text alone needs a speed cap.
+                        _ => element.fold_glide(FOLD).fold_feather(8.),
+                    }
+                },
             )
             .on_visible_rows(move |s: &mut State, range| crate::rail::Rail::observe(s, id, range))
             .virtual_rows_version(h.layout_version)
@@ -696,4 +703,43 @@ pub fn navigation_demo(s: &mut State) {
         }
         s.chats.push(chat);
     }
+}
+
+#[test]
+fn disclosure_time_is_independent_of_output_length() {
+    let frames_to_open = |lines| {
+        let mut rt = crate::app().headless_runtime((1040., 2300.), rune::Env::new(true, 1.));
+        sticky_demo(&mut rt.state);
+        let history = &mut rt.state.chats[0].history;
+        history.items[2].expanded = false;
+        history.items[2].body = "output\n".repeat(lines);
+        history.layout();
+        rt.frame(0.);
+        rt.settle_all();
+        let next = "detail-demo/5";
+        let start = rt.find(next).unwrap().1;
+        let (x, y) = rt.find("detail-demo/3").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        let mut positions = vec![];
+        for _ in 0..36 {
+            rt.frame(1. / 60.);
+            positions.push(rt.find(next).unwrap().1);
+        }
+        rt.settle_all();
+        rt.frame(1. / 60.);
+        let distance = rt.find(next).unwrap().1 - start;
+        assert!(distance > 0.);
+        positions
+            .iter()
+            .position(|y| y - start >= distance * 0.95)
+            .unwrap()
+            + 1
+    };
+    let short = frames_to_open(2);
+    let tall = frames_to_open(64);
+    assert!(
+        (5..=22).contains(&tall) && short.abs_diff(tall) <= 3,
+        "{short} vs {tall}"
+    );
 }
