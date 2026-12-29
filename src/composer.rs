@@ -573,7 +573,7 @@ pub fn view(s: &State, height: f32) -> El {
         .child(body);
     let mut stack = col().w_full().gap(8.).key("composer-stack");
     if !s.stress {
-        stack = stack.child(crate::plan::tracker(s));
+        stack = stack.children(crate::plan::tracker(s));
         if !s.current().queue.is_empty() {
             stack = stack.child(crate::queue::view(s));
         }

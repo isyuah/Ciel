@@ -829,15 +829,14 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
         Row::Gallery(start, end) => gallery(s, start, end),
         Row::Message(i) => {
             let item = &h.items[i];
-            if item.kind == Kind::Plan {
-                return crate::plan::card(s, i, width);
-            }
+            let plan = item.kind == Kind::Plan;
             if item.kind == Kind::Notice {
                 return notice(s, i);
             }
             let key = format!("message-{id}-{}-{i}", h.generation);
             let copies = s.copies.message(format!("{id}/{}", item.key));
             let c = &s.chats[id];
+            let width = if plan { (width - 28.).max(1.) } else { width };
             let body = memo(
                 key.clone(),
                 (
@@ -856,11 +855,17 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
                     &copies,
                 ),
                 || {
+                    if plan && item.expanded {
+                        return el();
+                    }
                     math::collect(&key, || {
                         render_message(Page::Chat(id), i, s, width, &copies)
                     })
                 },
             );
+            if plan {
+                return crate::plan::card(s, i, body, &copies);
+            }
             // Playback updates separately from memoized Markdown and syntax layout.
             let mut message = col().w_full();
             if item.kind == Kind::User && !item.user_parts.is_empty() {

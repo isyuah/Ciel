@@ -6,8 +6,7 @@ use crate::{
     ui::*,
 };
 use rune::{Color, El, FileDialogOptions, ScrollSpec, TextEdit, Tx, col, row};
-use rune_kit::{Markdown, MarkdownStyle};
-use rune_theme_opencode::{icons as ic, kit};
+use rune_theme_opencode::icons as ic;
 use serde_json::{Value, json};
 
 #[derive(Default)]
@@ -190,10 +189,10 @@ pub fn banner() -> El {
                 .on_press(State::toggle_plan),
         )
 }
-pub fn tracker(s: &State) -> El {
+pub fn tracker(s: &State) -> Option<El> {
     let p = &s.current().plan;
     if p.steps.is_empty() {
-        return rune::el();
+        return None;
     }
     let done = p
         .steps
@@ -206,18 +205,53 @@ pub fn tracker(s: &State) -> El {
         .find(|st| st.status == Status::InProgress)
         .map(|st| st.step.as_str())
         .unwrap_or_default();
-    let mut card = col().w_full().gap(5.).child(
-        button(format!(
-            "{}  已完成 {done} / {}   {label_text}",
-            if p.expanded { "▾" } else { "▸" },
-            p.steps.len()
-        ))
+    let progress = done as f32 / p.steps.len() as f32;
+    let bar = row()
+        .size(58., 5.)
+        .radius(3.)
+        .fill(Color::WHITE.alpha(0.12))
+        .child(
+            rune::el()
+                .size(58. * progress, 5.)
+                .radius(3.)
+                .fill(Color::srgba(0xa8bfffff)),
+        );
+    let head = row()
         .key("plan-progress")
+        .role("button")
+        .label("任务进度")
+        .focusable(true)
+        .w_full()
+        .center_y()
+        .gap(10.)
+        .child(bar)
+        .child(
+            rune::text(format!("{done} / {}", p.steps.len()))
+                .font(rune::TextStyle::new(12., 540.).mono())
+                .color(Color::WHITE),
+        )
+        .child(label(label_text, 13., 520.).truncate().shrink().grow(1.))
+        .child(
+            rune::icon(
+                if p.expanded {
+                    &ic::CHEVRON_DOWN
+                } else {
+                    &ic::CHEVRON_RIGHT
+                },
+                14.,
+            )
+            .color(muted()),
+        )
         .on_press(|s: &mut State| {
             let plan = &mut s.chats[s.active].plan;
             plan.expanded = !plan.expanded;
-        }),
-    );
+        });
+    let mut card = inline_panel()
+        .px(12.)
+        .py(8.)
+        .radius(12.)
+        .gap(8.)
+        .child(head);
     if p.expanded {
         let mut steps = col()
             .w_full()
@@ -228,44 +262,67 @@ pub fn tracker(s: &State) -> El {
             steps = steps.child(label(note, 13., 480.).wrap_anywhere().color(muted()));
         }
         for st in &p.steps {
-            let status = match st.status {
-                Status::Pending => "○",
-                Status::InProgress => "◉ 进行中",
-                Status::Completed => "✓",
+            let active = st.status == Status::InProgress;
+            let marker = match st.status {
+                Status::Completed => rune::icon(&ic::CHECK, 14.).color(Color::srgba(0x9de4baff)),
+                Status::InProgress => rune::el().size(8., 8.).radius(4.).fill(accent()).shadow(
+                    0.,
+                    6.,
+                    accent().alpha(0.75),
+                ),
+                Status::Pending => rune::el()
+                    .size(8., 8.)
+                    .radius(4.)
+                    .border(1., Color::WHITE.alpha(0.48)),
             };
-            steps =
-                steps.child(label(format!("{status}   {}", st.step), 13., 500.).wrap_anywhere());
+            steps = steps.child(
+                row()
+                    .w_full()
+                    .gap(8.)
+                    .py(2.)
+                    .center_y()
+                    .opacity(if st.status == Status::Completed {
+                        0.68
+                    } else {
+                        1.
+                    })
+                    .child(rune::el().size(16., 18.).center().child(marker))
+                    .child(
+                        label(&st.step, 13., if active { 590. } else { 480. })
+                            .color(if active { Color::WHITE } else { muted() })
+                            .shrink()
+                            .wrap_anywhere(),
+                    ),
+            );
         }
-        card = card.child(steps);
+        card = card.child(divider()).child(steps);
     }
-    card
+    Some(card)
 }
-pub fn card(s: &State, i: usize, width: f32) -> El {
+pub fn card(s: &State, i: usize, body: El, copies: &crate::blocks::Copies) -> El {
     let c = s.current();
     let item = &c.history.items[i];
-    let copies = s.copies.message(item.key.clone());
     let mut panel = col()
         .w_full()
-        .gap(8.)
-        .radius(14.)
-        .padding(13.)
-        .fill(Color::BLACK.alpha(0.27));
+        .padding(14.)
+        .gap(12.)
+        .radius(16.)
+        .continuous_corners()
+        .fill(Color::srgba(0x131620cc))
+        .border_gradient(1., Color::srgba(0x8eb0ff38), Color::WHITE.alpha(0.05));
     let head = row()
         .w_full()
         .center_y()
+        .gap(7.)
         .child(
-            button(if item.expanded {
-                "▸  实施计划"
-            } else {
-                "▾  实施计划"
-            })
-            .grow(1.)
-            .on_press(move |s: &mut State| {
-                let item = &mut s.chats[s.active].history.items[i];
-                item.expanded = !item.expanded;
-                item.revision += 1;
-            }),
+            rune::el()
+                .size(28., 28.)
+                .radius(9.)
+                .center()
+                .fill(Color::srgba(0x7899f52d))
+                .child(rune::icon(&ic::CHECKLIST, 17.).color(Color::srgba(0xb9ccffff))),
         )
+        .child(label("实施计划", 15., 600.).grow(1.))
         .child(
             copies.button(crate::blocks::Part::Answer, "复制计划", move |s| {
                 s.current().history.items[i].body.clone()
@@ -287,16 +344,20 @@ pub fn card(s: &State, i: usize, width: f32) -> El {
                 );
             },
         ));
-    panel = panel.child(head);
+    let fold = if item.expanded {
+        &ic::CHEVRON_RIGHT
+    } else {
+        &ic::CHEVRON_DOWN
+    };
+    panel = panel.child(head.child(icon_button(fold, "展开或收起计划").on_press(
+        move |s: &mut State| {
+            let plan = &mut s.chats[s.active].history.items[i];
+            plan.expanded = !plan.expanded;
+            plan.revision += 1;
+        },
+    )));
     if !item.expanded {
-        let style = MarkdownStyle::from_kit(kit(true)).text(Color::WHITE);
-        let md = crate::links::wire(Markdown::borrowed(), s, i);
-        panel = panel.child(
-            crate::blocks::wire(md, false, width - 26., &copies, s, &style)
-                .selectable(true)
-                .wrap_anywhere(true)
-                .render_str(&style, &item.body),
-        );
+        panel = panel.child(body);
     }
     if !item.live()
         && !c.archived
@@ -309,21 +370,21 @@ pub fn card(s: &State, i: usize, width: f32) -> El {
         if c.plan.creating.is_some() {
             return panel.child(label("正在准备新会话…", 13., 500.));
         }
-        panel = panel.child(
+        panel = panel.child(divider()).child(
             row()
+                .flex_wrap()
                 .w_full()
-                .gap(3.)
+                .gap(7.)
                 .child(
-                    button("批准并开始实现")
-                        .fill(Color::WHITE.alpha(0.16))
+                    primary("批准并开始实现")
                         .on_press(move |s: &mut State| s.execute_plan(i, false)),
                 )
                 .child(
-                    button("在新会话中执行此计划")
+                    secondary("在新会话中执行")
                         .on_press(move |s: &mut State| s.execute_plan(i, true)),
                 )
                 .child(
-                    button("提出修改意见").on_press(|s: &mut State, tx: &mut Tx| {
+                    ghost("提出修改意见").on_press(|s: &mut State, tx: &mut Tx| {
                         s.set_plan(s.active, true);
                         tx.focus("prompt", false);
                     }),
