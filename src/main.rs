@@ -2,6 +2,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod attachments;
+mod blocks;
 mod chat;
 mod codex;
 mod composer;
@@ -9,6 +10,7 @@ mod config;
 mod drafts;
 mod history_actions;
 mod items;
+mod links;
 mod parts;
 mod picker;
 mod preferences;
@@ -45,7 +47,9 @@ struct State {
     prefs: preferences::Preferences,
     apply_fonts: bool,
     menu: Option<Menu>,
-    cache: Option<rune::ImageCache>,
+    link_menu: Option<links::LinkMenu>,
+    inline_images: links::InlineImages,
+    cache: Option<std::rc::Rc<rune::ImageCache>>,
     logo: Option<rune::Image>,
     viewer: Option<attachments::Viewer>,
     rename: TextEdit,
@@ -79,6 +83,8 @@ impl State {
             prefs: Default::default(),
             apply_fonts: false,
             menu: None,
+            link_menu: None,
+            inline_images: Default::default(),
             cache: None,
             logo: None,
             viewer: None,
@@ -108,7 +114,7 @@ impl State {
             logo.wait().expect("内置图标解码失败");
         }
         self.logo = Some(logo);
-        self.cache = Some(cache);
+        self.cache = Some(std::rc::Rc::new(cache));
         self.waker = Some(waker);
         if !rune::is_headless() {
             match preferences::Preferences::read() {
@@ -187,7 +193,15 @@ impl State {
         let replay = self.stress && self.stream.tick(now, tx);
         let slider = self.menu == Some(Menu::Model) && self.picker.motion.tick(tx);
         let draft_error = self.poll_drafts(now, tx);
-        self.poll_server(tx) || folding || draft_error || slider || changed || replay || fonts
+        let images = self.inline_images.poll(&mut self.chats);
+        self.poll_server(tx)
+            || folding
+            || draft_error
+            || slider
+            || changed
+            || replay
+            || fonts
+            || images
     }
 }
 
@@ -228,7 +242,7 @@ fn app() -> App<State> {
                 }
                 return true;
             }
-            if key.key == Key::Escape && s.menu.take().is_some() {
+            if key.key == Key::Escape && (s.link_menu.take().is_some() || s.menu.take().is_some()) {
                 return true;
             }
             if key.key == Key::Escape && s.settings {

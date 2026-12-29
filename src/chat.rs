@@ -212,6 +212,7 @@ impl State {
         self.tip = None;
         self.rail = Default::default();
         self.active = id;
+        self.link_menu = None;
         self.stress = false;
         self.menu = None;
         self.error = None;

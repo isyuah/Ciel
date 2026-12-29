@@ -1,0 +1,371 @@
+use crate::{
+    State,
+    attachments::{Attachment, Viewer},
+    ui,
+};
+use rune::{Align, Cursor, El, PointerPress, Side, Tx, el};
+use rune_kit::Markdown;
+use rune_theme_opencode::icons as ic;
+use rune_url::{Url, percent_decode_str};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+
+enum Target {
+    Web(String),
+    Local(PathBuf),
+}
+
+fn without_location(mut path: &str) -> &str {
+    for _ in 0..2 {
+        if let Some((prefix, line)) = path.rsplit_once(':')
+            && !line.is_empty()
+            && line.bytes().all(|c| c.is_ascii_digit())
+        {
+            path = prefix;
+        } else {
+            break;
+        }
+    }
+    path
+}
+
+impl Target {
+    fn resolve(address: &str, project: &Path) -> Result<Self, &'static str> {
+        let address = address.trim();
+        let scheme = address.split_once(':').map(|(s, _)| s.to_ascii_lowercase());
+        match scheme.as_deref() {
+            Some("http" | "https" | "mailto") => return Ok(Self::Web(address.to_owned())),
+            Some("file") => {
+                let url = Url::parse(without_location(address)).map_err(|_| "文件链接格式无效")?;
+                if url.host_str().is_some_and(|host| !host.is_empty()) {
+                    return Err("仅支持本机文件链接");
+                }
+                let path = url.to_file_path().map_err(|_| "文件路径无效")?;
+                return Ok(Self::Local(path));
+            }
+            _ => (),
+        }
+        let path = without_location(address.split(['?', '#']).next().unwrap());
+        let raw = percent_decode_str(path)
+            .decode_utf8()
+            .map_err(|_| "文件路径编码无效")?;
+        let path = raw.replace('\\', "/");
+        let path = if cfg!(windows) && path.as_bytes().get(2..4) == Some(b":/") {
+            path.strip_prefix('/').unwrap_or(&path)
+        } else {
+            &path
+        };
+        if path.is_empty() || path.starts_with("//") || path.contains('\0') {
+            return Err("本地文件路径无效");
+        }
+        if let Some((prefix, rest)) = path.split_once(':')
+            && !(prefix.len() == 1
+                && prefix.as_bytes()[0].is_ascii_alphabetic()
+                && rest.starts_with('/'))
+        {
+            return Err("暂不支持此类链接");
+        }
+        Ok(Self::Local(project.join(path)))
+    }
+
+    fn open(self, state: &mut State, tx: &mut Tx) -> Result<(), String> {
+        match self {
+            Self::Web(url) => tx.open_url(&url).map_err(|e| e.to_string()),
+            Self::Local(path) => {
+                if !path.try_exists().map_err(|e| e.to_string())? {
+                    return Err(format!("找不到文件 {}", path.display()));
+                }
+                if let image @ Attachment::Image(_) = Attachment::from(path.clone()) {
+                    state.viewer = Some(Viewer::new(&image, None, state.cache.as_ref().unwrap()));
+                    return Ok(());
+                }
+                // Hand media and documents to the OS. Reveal scripts and executables as files.
+                let ext = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                match ext.as_str() {
+                    "exe" | "cmd" | "bat" | "com" | "ps1" | "vbs" | "js" | "lnk" | "url"
+                    | "msi" | "scr" | "sh" | "py" | "app" => tx.reveal_path(path),
+                    _ => tx.open_path(path),
+                }
+                .map_err(|e| e.to_string())
+            }
+        }
+    }
+}
+
+fn open(s: &mut State, address: &str, tx: &mut Tx) {
+    let target = Target::resolve(address, &s.current().project).map_err(str::to_owned);
+    if let Err(error) = target.and_then(|t| t.open(s, tx)) {
+        s.error = Some(error);
+    }
+}
+
+pub struct LinkMenu {
+    point: [f32; 2],
+    address: String,
+    path: Option<PathBuf>,
+    selection: Option<String>,
+}
+impl LinkMenu {
+    fn show(s: &mut State, address: &str, press: PointerPress, tx: &mut Tx) {
+        let path = match Target::resolve(address, &s.current().project) {
+            Ok(Target::Local(path)) => Some(path),
+            _ => None,
+        };
+        s.menu = None;
+        s.tip = None;
+        s.link_menu = Some(Self {
+            point: [press.x, press.y],
+            address: address.into(),
+            path,
+            selection: tx
+                .text_selection()
+                .map(|selected| selected.text().to_owned()),
+        });
+    }
+
+    pub fn view(&self) -> El {
+        let [x, y] = self.point;
+        let (label, copy) = match &self.path {
+            Some(path) if matches!(Attachment::from(path.clone()), Attachment::Image(_)) => {
+                ("预览图片", "复制路径")
+            }
+            Some(_) => ("打开文件", "复制路径"),
+            None => ("打开链接", "复制链接"),
+        };
+        let mut panel = ui::floating_panel()
+            .key("link-menu")
+            .w(184.)
+            .padding(6.)
+            .gap(2.)
+            .hit()
+            .anchored_rect([x, y, 0., 0.], Side::Bottom, Align::Start, 3.)
+            .child(
+                ui::action(&ic::OPEN_FILE, label, false)
+                    .key("open-link")
+                    .on_press(|s: &mut State, tx: &mut Tx| {
+                        let menu = s.link_menu.take().unwrap();
+                        open(s, &menu.address, tx);
+                    }),
+            )
+            .child(
+                ui::action(&ic::COPY, copy, false)
+                    .key("copy-link")
+                    .on_press(|s: &mut State, tx: &mut Tx| {
+                        let menu = s.link_menu.take().unwrap();
+                        tx.copy(
+                            menu.path
+                                .map_or(menu.address, |p| p.to_string_lossy().into_owned()),
+                        );
+                    }),
+            );
+        if self.path.is_some() {
+            panel = panel.child(ui::action(&ic::FOLDER, "在文件夹中显示", false).on_press(
+                |s: &mut State, tx: &mut Tx| {
+                    let path = s.link_menu.take().unwrap().path.unwrap();
+                    if let Err(err) = tx.reveal_path(path) {
+                        s.error = Some(err.to_string());
+                    }
+                },
+            ));
+        }
+        if self.selection.is_some() {
+            panel = panel.child(ui::action(&ic::COPY, "复制所选文本", false).on_press(
+                |s: &mut State, tx: &mut Tx| {
+                    tx.copy(s.link_menu.take().unwrap().selection.unwrap());
+                },
+            ));
+        }
+        panel
+    }
+}
+
+// A decode can finish after the virtual list has already cached the row's measured height.
+// Invalidate just that message, and discard requests for superseded history generations.
+#[derive(PartialEq, Eq, Hash)]
+struct ImageRequest {
+    chat: usize,
+    generation: u64,
+    index: usize,
+    path: PathBuf,
+}
+
+#[derive(Default, Clone)]
+pub struct InlineImages {
+    pending: Rc<RefCell<HashMap<ImageRequest, rune::Image>>>,
+}
+
+impl InlineImages {
+    pub fn poll(&self, chats: &mut [crate::chat::Chat]) -> bool {
+        let mut changed = false;
+        self.pending.borrow_mut().retain(|request, image| {
+            let h = &mut chats[request.chat].history;
+            if h.generation != request.generation {
+                return false;
+            }
+            if !image.is_ready() && image.error().is_none() {
+                return true;
+            }
+            h.items[request.index].revision += 1;
+            changed = true;
+            false
+        });
+        changed
+    }
+}
+
+pub fn wire(markdown: Markdown, s: &State, index: usize) -> Markdown {
+    let cache = s.cache.as_ref().unwrap().clone();
+    let project = s.current().project.clone();
+    let chat = s.active;
+    let generation = s.current().history.generation;
+    let images = s.inline_images.clone();
+    markdown
+        .link_menu(false)
+        .on_link_tx(open)
+        .on_link_secondary(LinkMenu::show)
+        .image_fallback(move |src, alt| {
+            let title = if alt.is_empty() { src } else { alt };
+            let element = match Target::resolve(src, &project) {
+                Ok(Target::Local(path)) => {
+                    let image = cache.file_scaled(&path, 1600., 1.);
+                    if let Some([w, h]) = image.size() {
+                        el().pixels(image.pixels())
+                            .w_full()
+                            .max_w(w as f32)
+                            .aspect_ratio(w as f32 / h as f32)
+                            .radius(10.)
+                            .cursor(Cursor::ZoomIn)
+                    } else if let Some(error) = image.error() {
+                        ui::action(&ic::OUTLINE_PHOTO, title, false).help(error.to_string())
+                    } else {
+                        let placeholder = el()
+                            .w_full()
+                            .h(40.)
+                            .pixels_fit(image.pixels(), rune::SurfaceFit::Fit);
+                        images.pending.borrow_mut().insert(
+                            ImageRequest {
+                                chat,
+                                generation,
+                                index,
+                                path,
+                            },
+                            image,
+                        );
+                        placeholder
+                    }
+                }
+                _ => ui::action(&ic::OPEN_FILE, title, false),
+            };
+            let address = src.to_owned();
+            let context = address.clone();
+            Some(
+                element
+                    .role("button")
+                    .focusable(true)
+                    .label(title)
+                    .on_press(move |s: &mut State, tx: &mut Tx| open(s, &address, tx))
+                    .on_secondary_press(move |s: &mut State, p, tx| {
+                        LinkMenu::show(s, &context, p, tx)
+                    }),
+            )
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_targets_resolve_from_the_project_and_decode_once() {
+        let root = std::env::current_dir().unwrap();
+        let path = root.join("预览 图.png");
+        let file_url = Url::from_file_path(&path).unwrap();
+        for address in [
+            "预览%20图.png",
+            "预览%20图.png:15:8",
+            "预览 图.png#L4",
+            file_url.as_str(),
+        ] {
+            let Target::Local(actual) = Target::resolve(address, &root).unwrap() else {
+                panic!()
+            };
+            assert_eq!(actual, path);
+        }
+        assert!(Target::resolve("javascript:alert(1)", &root).is_err());
+        assert!(Target::resolve("file://server/share/a.png", &root).is_err());
+        #[cfg(windows)]
+        for address in [
+            "E:/Proj/image.png",
+            "file:///E:/Proj/image.png",
+            r"E:\Proj\image.png",
+            "/E:/Proj/image.png",
+        ] {
+            let Target::Local(actual) = Target::resolve(address, &root).unwrap() else {
+                panic!()
+            };
+            assert_eq!(actual, Path::new("E:/Proj/image.png"));
+        }
+    }
+
+    #[test]
+    fn inline_image_remeasures_after_decode_and_opens_without_a_draft() {
+        let mut rt = crate::app().headless_runtime((1020., 1000.), rune::Env::new(true, 1.));
+        crate::timeline::demo(&mut rt.state);
+        rt.state.chats[0].history.items[3].body = "![壁纸](assets/twilight.png)".into();
+        rt.frame(0.);
+        let path = rt.state.current().project.join("assets/twilight.png");
+        let image = rt
+            .state
+            .cache
+            .as_ref()
+            .unwrap()
+            .file_scaled(path, 1600., 1.);
+        let [w, h] = image.wait().unwrap();
+        rt.frame(1. / 60.);
+        rt.settle_all();
+        rt.frame(1. / 60.);
+        let rect = rt.find_by_role("button", "壁纸").unwrap().rect;
+        assert!((rect[3] - rect[2] * h as f32 / w as f32).abs() < 1.);
+        rt.click_by_role("button", "壁纸");
+        assert!(rt.state.viewer.is_some());
+    }
+
+    #[test]
+    fn markdown_links_open_files_preview_images_and_copy_from_context_menu() {
+        let mut rt = crate::app().headless_runtime((1040., 940.), rune::Env::new(true, 1.));
+        let clip = rune::clipboard::memory();
+        rt.use_clipboard(&clip);
+        crate::timeline::demo(&mut rt.state);
+        let project = rt.state.current().project.clone();
+        rt.state.chats[0].history.items[3].body =
+            "[项目文件](Cargo.toml) · [图标](assets/ciel.png) · [文档](https://openai.com/)".into();
+        rt.frame(0.);
+        rt.click_by_role("link", "项目文件");
+        let paths = rt.take_path_requests();
+        assert_eq!(paths[0].path, project.join("Cargo.toml"));
+        assert_eq!(paths[0].action, rune::PathAction::Open);
+        let (x, y) = rt.find("https://openai.com/").unwrap();
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(0.);
+        assert!(rt.popup_menu().is_none());
+        rt.click_by_role("button", "复制链接");
+        assert_eq!(
+            clip.text().as_deref().map(String::as_str),
+            Some("https://openai.com/")
+        );
+        rt.click_by_role("link", "图标");
+        assert!(rt.state.viewer.is_some());
+        assert!(rt.state.current().draft.files.is_empty());
+        rt.click("close-image");
+        assert!(rt.state.viewer.is_none());
+    }
+}

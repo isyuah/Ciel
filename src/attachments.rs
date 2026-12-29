@@ -24,7 +24,9 @@ impl From<PathBuf> for Attachment {
             .to_ascii_lowercase()
             .as_str()
         {
-            ext if PICTURES.contains(&ext) || matches!(ext, "gif" | "bmp" | "avif") => {
+            ext if PICTURES.contains(&ext)
+                || matches!(ext, "gif" | "bmp" | "avif" | "svg" | "ico") =>
+            {
                 Self::Image(path)
             }
             "mp3" | "wav" | "m4a" | "ogg" | "flac" | "opus" | "aac" | "aiff" | "weba" => {
@@ -107,17 +109,17 @@ impl State {
         );
     }
     fn open_image(&mut self, index: usize) {
-        self.viewer = Some(Viewer {
-            index,
-            zoom: 1.,
-            image: self.current().draft.files[index]
-                .preview(self.cache.as_ref().unwrap(), 4096.)
-                .unwrap(),
-        });
+        self.viewer = Some(Viewer::new(
+            &self.current().draft.files[index],
+            Some(index),
+            self.cache.as_ref().unwrap(),
+        ));
     }
     pub fn next_image(&mut self, forward: bool) {
         let files = &self.current().draft.files;
-        let index = self.viewer.as_ref().unwrap().index;
+        let Some(index) = self.viewer.as_ref().unwrap().draft_index else {
+            return;
+        };
         for offset in 1..files.len() {
             let next = (index
                 + if forward {
@@ -135,12 +137,24 @@ impl State {
 }
 
 pub struct Viewer {
-    index: usize,
+    draft_index: Option<usize>,
+    name: String,
     zoom: f32,
     image: Image,
 }
 
-pub fn viewer(s: &State, v: &Viewer) -> El {
+impl Viewer {
+    pub fn new(file: &Attachment, draft_index: Option<usize>, cache: &ImageCache) -> Self {
+        Self {
+            draft_index,
+            name: file.name(),
+            zoom: 1.,
+            image: file.preview(cache, 4096.).unwrap(),
+        }
+    }
+}
+
+pub fn viewer(v: &Viewer) -> El {
     let zoom = v.zoom;
     let mut picture = el()
         .w_full()
@@ -156,17 +170,13 @@ pub fn viewer(s: &State, v: &Viewer) -> El {
     let bar = row()
         .center_y()
         .gap(8.)
-        .child(
-            label(s.current().draft.files[v.index].name(), 14., 550.)
-                .truncate()
-                .max_w(360.),
-        )
-        .child(
-            icon_button(&ic::CHEVRON_LEFT, "上一张").on_press(|s: &mut State| s.next_image(false)),
-        )
-        .child(
-            icon_button(&ic::CHEVRON_RIGHT, "下一张").on_press(|s: &mut State| s.next_image(true)),
-        )
+        .child(label(&v.name, 14., 550.).truncate().max_w(360.))
+        .children(v.draft_index.map(|_| {
+            icon_button(&ic::CHEVRON_LEFT, "上一张").on_press(|s: &mut State| s.next_image(false))
+        }))
+        .children(v.draft_index.map(|_| {
+            icon_button(&ic::CHEVRON_RIGHT, "下一张").on_press(|s: &mut State| s.next_image(true))
+        }))
         .child(
             icon_button(&ic::MINUS, "缩小").on_press(move |s: &mut State| {
                 s.viewer.as_mut().unwrap().zoom = (zoom / 1.25).max(0.1)

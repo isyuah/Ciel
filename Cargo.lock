@@ -51,6 +51,7 @@ dependencies = [
  "rune-kit",
  "rune-parts",
  "rune-theme-opencode",
+ "rune-url",
  "rusqlite",
  "serde",
  "serde_json",
@@ -962,6 +963,14 @@ version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=05f5d0096ca6b058b94b164b87069bf0aa81d864#05f5d0096ca6b058b94b164b87069bf0aa81d864"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "rune-url"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=05f5d0096ca6b058b94b164b87069bf0aa81d864#05f5d0096ca6b058b94b164b87069bf0aa81d864"
+dependencies = [
+ "rune-unicode",
 ]
 
 [[package]]

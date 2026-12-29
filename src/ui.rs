@@ -534,7 +534,18 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             overlay(s, menu, cx.is_reduced_motion()).key(format!("menu-{menu:?}")),
         ));
     }
+    if let Some(menu) = &s.link_menu {
+        root = root
+            .child(
+                el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
+                    .hit()
+                    .on_secondary_press(|s: &mut State, _, _| s.link_menu = None)
+                    .on_press(|s: &mut State| s.link_menu = None),
+            )
+            .child(appear(menu.view()));
+    }
     if !s.settings
+        && s.link_menu.is_none()
         && s.menu.is_none()
         && s.viewer.is_none()
         && let Some(card) = s.tip.as_ref().and_then(|tip| tip.card(s))
@@ -542,7 +553,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(appear(card));
     }
     if let Some(v) = &s.viewer {
-        root = root.child(attachments::viewer(s, v));
+        root = root.child(attachments::viewer(v));
     }
     if let Some(err) = &s.error {
         root = root.child(

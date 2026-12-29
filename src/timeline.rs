@@ -149,7 +149,7 @@ fn render_message(page: Page, i: usize, s: &State, width: f32) -> El {
         .text(Color::WHITE)
         .muted(ui::muted())
         .inline_code_bg(Color::WHITE.alpha(0.14))
-        .code_block(Color::BLACK.alpha(0.41), Color::WHITE.alpha(0.15))
+        .code_block(Color::BLACK.alpha(0.21), Color::WHITE.alpha(0.06))
         .diagram_surface(
             Color::srgba(0x48484869),
             Color::WHITE.alpha(0.16),
@@ -163,24 +163,13 @@ fn render_message(page: Page, i: usize, s: &State, width: f32) -> El {
         .diagram_hover(ui::accent(), true)
         .code_block_radius(12.0);
     let native = s.prefs.generative == crate::preferences::Generative::Ciel;
-    let item = markdown
-        .code_frame(move |card, frame| {
-            if native && !user && frame.language == Some("ui") && !frame.open {
-                crate::parts::render(frame.source, width, card)
-            } else {
-                card
-            }
-        })
-        .code_frame_key((user, native, width.to_bits()))
+    let markdown = match page {
+        Page::Stress => markdown,
+        Page::Chat(_) => crate::links::wire(markdown, s, i),
+    };
+    let item = crate::blocks::wire(markdown, native && !user, width)
         .selectable(true)
         .wrap_anywhere(true)
-        .on_link_tx(|s: &mut State, url, tx| {
-            if (url.starts_with("https://") || url.starts_with("http://"))
-                && let Err(e) = tx.open_url(url)
-            {
-                s.error = Some(e.to_string());
-            }
-        })
         .render_str(&style, &body);
     if user {
         let bubble = row().w_full().justify_end().child(
