@@ -138,7 +138,11 @@ pub(super) fn entries(s: &State) -> Vec<Entry> {
         .iter()
         .map(|sec| Bucket {
             group: Group::Section(sec.id.clone()),
-            name: &sec.name,
+            name: if sec.id == catalog::PINNED {
+                "置顶"
+            } else {
+                &sec.name
+            },
             recent: 0,
             chats: vec![],
             draft: None,
@@ -202,6 +206,7 @@ pub(super) fn entries(s: &State) -> Vec<Entry> {
     }
     let mut loose = vec![];
     let mut pinned = vec![];
+    let local_pins = !catalog::server_pins(s);
     for (id, c) in s.chats.iter().enumerate() {
         if c.deleted || nav.archived != c.archived || filtered && !visible[id] {
             continue;
@@ -248,9 +253,10 @@ pub(super) fn entries(s: &State) -> Vec<Entry> {
         if let Some(index) = section {
             sections[index].recent = sections[index].recent.max(c.updated);
         }
-        if c.thread
-            .as_ref()
-            .is_some_and(|thread| s.prefs.pinned.contains(thread))
+        if local_pins
+            && c.thread
+                .as_ref()
+                .is_some_and(|thread| s.prefs.pinned.contains(thread))
         {
             pinned.push(id);
         } else if let Some(index) = section {
@@ -280,6 +286,12 @@ pub(super) fn entries(s: &State) -> Vec<Entry> {
                 Sort::Name => buckets.sort_by_cached_key(|b| b.name.to_lowercase()),
                 Sort::Recent => buckets.sort_by_key(|b| Reverse(b.recent)),
             }
+        }
+        if let Some(index) = sections
+            .iter()
+            .position(|bucket| matches!(&bucket.group, Group::Section(id) if id == catalog::PINNED))
+        {
+            sections[..=index].rotate_right(1);
         }
         for bucket in sections.into_iter().chain(projects) {
             add_bucket(s, &mut rows, &children, bucket, filtered);
@@ -441,6 +453,9 @@ fn group(s: &State, key: &Group, name: &str, count: usize, draft: Option<usize>)
     line = line.child(label_area);
     if let Some(id) = draft {
         line = line.child(draft_tag().on_press(move |s: &mut State, tx: &mut Tx| s.select(id, tx)));
+    }
+    if matches!(key, Group::Section(id) if id == catalog::PINNED) {
+        return line;
     }
     line = line.child(
         icon_button(&ic::OUTLINE_DOTS, "分组操作")

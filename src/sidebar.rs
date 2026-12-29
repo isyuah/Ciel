@@ -6,7 +6,9 @@ mod sync;
 #[cfg(test)]
 mod tests;
 
-pub use catalog::{open, project_id, project_name, resolve_project};
+pub use catalog::{
+    open, pinned, project_id, project_name, resolve_project, server_pins, toggle_pin,
+};
 pub use export::export;
 pub use menu::{context, menu};
 pub use sync::{Request, disconnect, failed, notify, ready, receipt, receipts, response, selected};

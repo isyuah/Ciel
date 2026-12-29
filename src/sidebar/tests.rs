@@ -130,3 +130,36 @@ fn historical_project_resolves_after_catalog_load_and_respects_explicit_moves() 
     s.register(&json!({"id":"legacy","cwd":"D:/app/nested","projectId":"p"}));
     assert_eq!(project_name(&s, 1), "App");
 }
+#[test]
+fn built_in_pins_use_server_membership_and_cannot_be_edited() {
+    use serde_json::json;
+    let mut s = State::new();
+    let (server, requests) = crate::codex::Server::in_memory();
+    s.rpc.server = Some(server);
+    s.rpc.ready = true;
+    s.register(&json!({"id":"x"}));
+    s.prefs.pinned.insert("x".into());
+    s.nav.catalog.sections =
+        serde_json::from_value(json!([{"id":catalog::PINNED,"name":"Pinned"}])).unwrap();
+    assert!(!pinned(&s, 1));
+    menu::group(&mut s, Group::Section(catalog::PINNED.into()));
+    assert!(s.menu.is_none());
+    toggle_pin(&mut s, 1);
+    let req = requests.try_recv().unwrap();
+    assert_eq!(req["method"], "thread/section/move");
+    assert_eq!(req["params"]["sectionId"], catalog::PINNED);
+    catalog::response(&mut s, Request::MoveThread(1), &json!({})).unwrap();
+    assert!(pinned(&s, 1));
+    assert!(
+        !rows::entries(&s)
+            .iter()
+            .any(|r| matches!(r, rows::Entry::Heading("置顶")))
+    );
+    toggle_pin(&mut s, 1);
+    assert!(
+        requests
+            .try_iter()
+            .any(|req| req["method"] == "thread/section/move"
+                && req["params"]["sectionId"].is_null())
+    );
+}

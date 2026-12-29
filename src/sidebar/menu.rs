@@ -54,6 +54,9 @@ pub fn context(s: &mut State, id: usize) {
 }
 
 pub(super) fn group(s: &mut State, group: Group) {
+    if matches!(&group, Group::Section(id) if id == catalog::PINNED) {
+        return;
+    }
     s.nav.menu.anchor = format!("nav-{group:?}");
     show(s, Page::Group(group));
 }
@@ -175,13 +178,13 @@ fn conversation(s: &State, id: usize) -> El {
     if !c.project.as_os_str().is_empty() {
         list = directory(list, c.project.clone());
     }
-    let Some(thread) = &c.thread else {
+    if c.thread.is_none() {
         if !c.busy() && s.has_draft(c) {
             list = list.child(remove("清除草稿", Removal::Draft(id)));
         }
         return list;
     };
-    let pinned = s.prefs.pinned.contains(thread);
+    let pinned = catalog::pinned(s, id);
     let unread = c.unread;
     let archived = c.archived;
     let running = c.busy() || c.waiting() || c.status == "active";
@@ -198,13 +201,7 @@ fn conversation(s: &State, id: usize) -> El {
             } else {
                 "置顶对话"
             },
-            move |s, _| {
-                let thread = s.chats[id].thread.as_ref().unwrap();
-                if !s.prefs.pinned.remove(thread) {
-                    s.prefs.pinned.insert(thread.clone());
-                }
-                s.save_prefs();
-            },
+            move |s, _| catalog::toggle_pin(s, id),
         ));
     }
     list = list
@@ -313,6 +310,9 @@ fn sections(s: &State, id: usize) -> El {
         }
     }
     for section in &s.nav.catalog.sections {
+        if section.id == catalog::PINNED {
+            continue;
+        }
         let key = section.id.clone();
         let selected = current == Some(&key);
         list = list.child(action(&ic::BULLET_LIST, &section.name, selected).on_press(

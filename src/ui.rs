@@ -366,8 +366,8 @@ fn top_menu(s: &State, m: Menu) -> El {
 fn title_menu(s: &State) -> El {
     let c = s.current();
     let mut menu = popup("chat-title", Side::Bottom, Align::Start, 248.);
-    if let Some(thread) = &c.thread {
-        let pinned = s.prefs.pinned.contains(thread);
+    if c.thread.is_some() {
+        let pinned = sidebar::pinned(s, s.active);
         menu = menu
             .child(
                 action(
@@ -380,12 +380,8 @@ fn title_menu(s: &State) -> El {
                     false,
                 )
                 .on_press(|s: &mut State| {
-                    let id = s.current().thread.clone().unwrap();
-                    if !s.prefs.pinned.remove(&id) {
-                        s.prefs.pinned.insert(id);
-                    }
+                    sidebar::toggle_pin(s, s.active);
                     s.menu = None;
-                    s.save_prefs();
                 }),
             )
             .child(action(&ic::PENCIL_LINE, "重命名", false).on_press(

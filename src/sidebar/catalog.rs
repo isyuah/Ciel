@@ -9,6 +9,37 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+// The app-server reserves this UUID even when the display language changes.
+pub(super) const PINNED: &str = "01984de2-8f74-7c91-a3b2-5c5e937cf318";
+
+pub fn server_pins(s: &State) -> bool {
+    s.nav.catalog.section(PINNED).is_some()
+}
+
+pub fn pinned(s: &State, id: usize) -> bool {
+    let c = &s.chats[id];
+    if server_pins(s) {
+        c.section["id"] == PINNED
+    } else {
+        c.thread
+            .as_ref()
+            .is_some_and(|key| s.prefs.pinned.contains(key))
+    }
+}
+
+pub fn toggle_pin(s: &mut State, id: usize) {
+    if server_pins(s) {
+        let section = (!pinned(s, id)).then(|| PINNED.to_owned());
+        move_thread(s, id, section, None);
+    } else {
+        let thread = s.chats[id].thread.as_ref().unwrap();
+        if !s.prefs.pinned.remove(thread) {
+            s.prefs.pinned.insert(thread.clone());
+        }
+        s.save_prefs();
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Project {

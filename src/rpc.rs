@@ -564,6 +564,7 @@ impl State {
                 }
                 crate::sidebar::receipts(self, &r["readStates"]);
                 if self.rpc.cursor.is_some()
+                    && !crate::sidebar::server_pins(self)
                     && self
                         .prefs
                         .pinned
