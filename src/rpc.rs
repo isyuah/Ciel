@@ -11,6 +11,9 @@ pub enum Request {
     Models,
     Threads,
     Turns(usize),
+    Fork(usize),
+    BeforeRevert(usize, usize),
+    Revert(usize),
     Start(usize),
     Resume(usize),
     Mode(usize, crate::preferences::Generative),
@@ -32,7 +35,9 @@ impl Request {
             Self::Turns(_) => "thread/turns/list",
             Self::Start(_) => "thread/start",
             Self::Mode(..) => "thread/inject_items",
-            Self::Resume(_) => "thread/resume",
+            Self::Fork(_) => "thread/fork",
+            Self::Revert(_) => "thread/revert",
+            Self::BeforeRevert(..) | Self::Resume(_) => "thread/resume",
             Self::Send(_) => "turn/start",
             Self::Steer(_) => "turn/steer",
             Self::Stop(_) => "turn/interrupt",
@@ -52,6 +57,7 @@ pub struct Connection {
     pub threads: HashMap<String, usize>,
     pub cursor: Option<String>,
     pub loading: bool,
+    select_branch: Option<(usize, usize)>,
     pub plugins: Vec<(String, bool)>,
 }
 fn string(v: &Value) -> Option<String> {
@@ -142,6 +148,10 @@ impl State {
                     c.paused = true;
                 }
             }
+            Request::Fork(id) | Request::BeforeRevert(id, _) | Request::Revert(id) => {
+                self.chats[id].loading = false;
+                self.advance(id);
+            }
             Request::Stop(id) => self.chats[id].stopping = false,
             Request::Config => self.config.writing = false,
             Request::Write => {
@@ -169,6 +179,13 @@ impl State {
             if let Err(e) = event.and_then(|v| self.receive(v)) {
                 self.disconnect(e);
                 return true;
+            }
+            if let Some((source, branch)) = self.rpc.select_branch.take()
+                && self.active == source
+                && !self.settings
+                && self.viewer.is_none()
+            {
+                self.select(branch, tx);
             }
         }
         tx.request_poll();
@@ -313,6 +330,49 @@ impl State {
                 {
                     self.threads();
                 }
+            }
+            Request::Fork(id) => {
+                let thread = string(&r["thread"]["id"])
+                    .ok_or_else(|| io::Error::other("分支缺少会话 ID"))?;
+                self.register(&r["thread"]);
+                let branch = self.rpc.threads[&thread];
+                self.chats[id].loading = false;
+                let options = self.chats[id].options.clone();
+                let loose = self.chats[id].loose;
+                let c = &mut self.chats[branch];
+                c.loose = loose;
+                c.resumed = true;
+                c.resolved_model = string(&r["model"]);
+                c.options = options;
+                if loose && self.prefs.loose.insert(thread) {
+                    self.save_prefs();
+                }
+                self.rpc.select_branch = Some((id, branch));
+                self.advance(id);
+            }
+            Request::BeforeRevert(id, item) => {
+                self.chats[id].resumed = true;
+                self.chats[id].resolved_model = string(&r["model"]);
+                self.revert(id, item);
+            }
+            Request::Revert(id) => {
+                let c = &mut self.chats[id];
+                let generation = c.history.generation + 1;
+                c.history = Default::default();
+                c.history.generation = generation;
+                c.generative = None;
+                c.usage = Value::Null;
+                c.preview = string(&r["thread"]["preview"]).unwrap_or_default();
+                c.cursor = string(&r["turnsBackwardsCursor"]);
+                c.loading = false;
+                c.read = false;
+                c.completed_turn = None;
+                if id == self.active {
+                    self.rail = Default::default();
+                    self.tip = None;
+                    self.menu = None;
+                }
+                self.load_turns(id);
             }
             Request::Turns(id) => {
                 let c = &mut self.chats[id];
@@ -581,5 +641,41 @@ mod tests {
             .receive(json!({"id":change["id"],"result":{}}))
             .unwrap();
         assert_eq!(requests.try_recv().unwrap()["method"], "turn/start");
+    }
+    #[test]
+    fn revert_restores_only_the_server_prefix_and_fork_includes_the_selected_turn() {
+        let (mut state, requests) = connected();
+        for id in ["a", "b"] {
+            state.chats[0]
+                .history
+                .snapshot(Item::parse(id, &json!({"type":"userMessage","id":"1"}), false).unwrap());
+        }
+        state.chats[0].draft.text.insert("unrelated draft");
+        state.change_history(0, true);
+        let fork = requests.try_recv().unwrap();
+        assert_eq!(fork["params"]["lastTurnId"], "a");
+        state
+            .receive(json!({"id":fork["id"],"result":{"thread":{"id":"copy","cwd":"work"}}}))
+            .unwrap();
+        assert_eq!(state.rpc.threads["copy"], 1);
+        assert!(state.chats[1].draft.empty());
+        state.chats[0].resumed = false;
+        state.change_history(1, false);
+        let load = requests.try_recv().unwrap();
+        assert_eq!(load["method"], "thread/resume");
+        state
+            .receive(json!({"id":load["id"],"result":{"thread":{"id":"thread"}}}))
+            .unwrap();
+        let revert = requests.try_recv().unwrap();
+        assert_eq!(revert["params"]["beforeTurnId"], "b");
+        state
+            .receive(json!({"id":revert["id"],"result":{"thread":{"id":"thread","turns":[]}}}))
+            .unwrap();
+        let page = requests.try_recv().unwrap();
+        assert_eq!(page["method"], "thread/turns/list");
+        state.receive(json!({"id":page["id"],"result":{"data":[{"id":"a","items":[{"id":"1","type":"userMessage"}]}]}})).unwrap();
+        assert_eq!(state.current().history.items.len(), 1);
+        assert_eq!(state.current().draft.text.text, "unrelated draft");
+        assert!(requests.try_recv().is_err());
     }
 }

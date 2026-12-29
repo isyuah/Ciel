@@ -183,7 +183,11 @@ fn render_message(page: Page, i: usize, s: &State, width: f32) -> El {
         })
         .render_str(&style, &body);
     if user {
-        return row().w_full().py(12.0).justify_end().child(
+        let mut bubble = row().w_full().py(12.).gap(6.).center_y().justify_end();
+        if let Page::Chat(_) = page {
+            bubble = bubble.child(crate::history_actions::message_actions(i));
+        }
+        return bubble.child(
             col()
                 .max_w(550.0)
                 .shrink()

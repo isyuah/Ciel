@@ -14,6 +14,7 @@ pub enum Menu {
     Help,
     User,
     Title,
+    Revert(usize),
     Rename,
     Plugins,
     Permission,
@@ -365,6 +366,19 @@ fn title_menu(s: &State) -> El {
                 }),
             )
             .child(action(&ic::COLLAPSE, "压缩上下文", false).on_press(State::compact));
+        if let Some(&last) = c.history.prompts.last() {
+            menu = menu
+                .child(
+                    action(&ic::BRANCH, "创建会话分支", false)
+                        .key("fork-thread")
+                        .on_press(move |s: &mut State| s.change_history(last, true)),
+                )
+                .child(
+                    action(&ic::RESET, "撤销上一轮…", false)
+                        .key("undo-turn")
+                        .on_press(move |s: &mut State| s.confirm_revert(last)),
+                );
+        }
     }
     menu.child(action(&ic::FOLDER_ADD_LEFT, "选择项目并新建对话", false).on_press(open_folder))
         .child(action(&ic::NEW_SESSION, "新建无项目对话", false).on_press(
@@ -390,6 +404,7 @@ fn overlay(s: &State, m: Menu, reduce: bool) -> El {
     match m {
         Menu::File | Menu::Edit | Menu::View | Menu::Help => top_menu(s, m),
         Menu::Title => title_menu(s),
+        Menu::Revert(i) => crate::history_actions::confirm(s, i),
         Menu::Rename => popup("chat-title", Side::Bottom, Align::Start, 290.)
             .child(
                 search(&s.rename, "rename", "对话标题")

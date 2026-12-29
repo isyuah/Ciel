@@ -238,13 +238,16 @@ impl State {
         self.select(id, tx);
     }
     pub fn earlier(&mut self) {
-        let c = &mut self.chats[self.active];
+        self.load_turns(self.active);
+    }
+    pub fn load_turns(&mut self, id: usize) {
+        let c = &mut self.chats[id];
         if c.loading {
             return;
         }
         c.loading = true;
         let params = json!({"threadId":c.thread,"limit":24,"sortDirection":"desc","itemsView":"full","cursor":c.cursor});
-        self.request(Request::Turns(self.active), params);
+        self.request(Request::Turns(id), params);
     }
     pub fn submit(&mut self, steer: bool, tx: &mut Tx) {
         let id = self.active;

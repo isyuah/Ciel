@@ -112,6 +112,9 @@ fn user_text(v: &Value) -> String {
         .join("\n")
 }
 impl Item {
+    pub fn turn(&self) -> &str {
+        self.key.split_once('/').unwrap().0
+    }
     pub fn parse(turn: &str, v: &Value, live: bool) -> Option<Self> {
         let key = format!("{turn}/{}", v["id"].as_str()?);
         let get = |k: &str| v[k].as_str().unwrap_or_default();

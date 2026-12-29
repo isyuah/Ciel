@@ -7,6 +7,7 @@ mod codex;
 mod composer;
 mod config;
 mod drafts;
+mod history_actions;
 mod items;
 mod parts;
 mod picker;
