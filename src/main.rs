@@ -175,10 +175,12 @@ impl State {
                 }
                 Err(e) => self.error = Some(e.to_string()),
             }
-            if let Err(e) = self.open_drafts(self.waker.clone().unwrap()) {
-                self.error = Some(format!("无法读取草稿，{e}"));
+            if !benchmarking() {
+                if let Err(e) = self.open_drafts(self.waker.clone().unwrap()) {
+                    self.error = Some(format!("无法读取草稿，{e}"));
+                }
+                self.connect();
             }
-            self.connect();
         }
         if self.wallpaper.empty() {
             self.load(None);
@@ -377,10 +379,6 @@ fn app() -> App<State> {
         .srgb_blend(true)
         .transparent(true)
         .on_visibility(|s, visible, _| s.wallpaper.visibility(visible))
-        .on_close_request(|s, tx| {
-            desktop::tray::close(s, tx);
-            rune::CloseResponse::Defer
-        })
         .on_close(|s, _| {
             s.close_drafts();
             desktop::close(s);
@@ -388,11 +386,36 @@ fn app() -> App<State> {
                 s.save();
             }
         });
-    desktop::app(app)
+    if benchmarking() {
+        return app;
+    }
+    desktop::app(app.on_close_request(|s, tx| {
+        desktop::tray::close(s, tx);
+        rune::CloseResponse::Defer
+    }))
+}
+
+// Native benchmarks use a private config directory and scripted scenes. They
+// must never signal the primary instance, register a tray icon or launch Codex.
+fn benchmarking() -> bool {
+    std::env::var_os("CIEL_BENCH").is_some()
 }
 
 fn main() -> std::io::Result<()> {
-    let _instance = if rune::is_headless() {
+    if let Ok(case @ ("blank" | "text")) = std::env::var("CIEL_BENCH").as_deref() {
+        let spec = AppSpec::without_init("Ciel", (1340., 840.), |text: &bool, _| {
+            let window = rune::el().w_full().h_full().fill(rune::Color::BLACK);
+            if *text {
+                window.child(ui::label("中文排版 Ciel", 16., 400.))
+            } else {
+                window
+            }
+        });
+        let window = spec.with_state(case == "text").transparent(true);
+        window.run();
+        return Ok(());
+    }
+    let _instance = if rune::is_headless() || benchmarking() {
         None
     } else {
         let Some(lock) = desktop::claim()? else {
