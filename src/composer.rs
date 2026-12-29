@@ -439,6 +439,46 @@ fn resize_handle(id: usize, limit: f32) -> El {
             }
         })
 }
+fn quotes(s: &State) -> El {
+    let mut list = col()
+        .w_full()
+        .gap(6.)
+        .max_h(124.)
+        .scroll(ScrollSpec::default());
+    for (i, quote) in s.current().draft.quotes.iter().enumerate() {
+        let card = row()
+            .key(format!("quote-{i}"))
+            .w_full()
+            .center_y()
+            .gap(8.)
+            .radius(10.)
+            .px(9.)
+            .py(6.)
+            .fill(Color::WHITE.alpha(0.055))
+            .border(1., Color::WHITE.alpha(0.08))
+            .child(el().size(3., 31.).radius(2.).fill(accent()))
+            .child(icon(&ic::OUTLINE_QUOTE, 15.).color(muted()))
+            .child(
+                label(quote, 12.5, 470.)
+                    .grow(1.)
+                    .shrink()
+                    .wrap_anywhere()
+                    .max_lines(2)
+                    .help(quote.clone()),
+            )
+            .child(
+                icon_button(&ic::CLOSE_SMALL, "移除引用")
+                    .size(24., 24.)
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        s.chats[s.active].draft.quotes.remove(i);
+                        s.save_draft(s.active);
+                        focus_prompt(s, tx);
+                    }),
+            );
+        list = list.child(card);
+    }
+    list
+}
 pub fn view(s: &State, height: f32) -> El {
     let limit = (height * 0.48).max(43.);
     let id = s.active;
@@ -512,6 +552,9 @@ pub fn view(s: &State, height: f32) -> El {
         }
         if let Some(issue) = &c.issue {
             body = body.child(issue.view(s));
+        }
+        if !c.draft.quotes.is_empty() {
+            body = body.child(quotes(s));
         }
         if !c.draft.files.is_empty() {
             body = body.child(attachments::strip(s));

@@ -114,6 +114,7 @@ struct Queued {
     id: u64,
     body: String,
     references: Marks,
+    quotes: Vec<String>,
     files: Vec<Attachment>,
     options: Options,
     steer: bool,
@@ -124,6 +125,7 @@ impl From<&Outgoing> for Queued {
             id: message.id,
             body: message.draft.text.text.clone(),
             references: marks(&message.draft.text),
+            quotes: message.draft.quotes.clone(),
             files: message.draft.files.clone(),
             options: message.options.clone(),
             steer: message.steer,
@@ -136,6 +138,7 @@ struct Snapshot {
     previous: Option<String>,
     body: String,
     references: Marks,
+    quotes: Vec<String>,
     files: Option<Vec<Attachment>>,
     queue: Option<Vec<Queued>>,
     paused: bool,
@@ -145,7 +148,8 @@ impl Snapshot {
         if let Some(old) = &self.previous {
             db.execute("DELETE FROM drafts WHERE scope=?1", [old])?;
         }
-        db.execute("INSERT INTO drafts(scope,body) VALUES(?1,?2) ON CONFLICT(scope) DO UPDATE SET body=excluded.body", params![self.key,self.body])?;
+        let quotes = serde_json::to_string(&self.quotes).map_err(encode_error)?;
+        db.execute("INSERT INTO drafts(scope,body,quotes) VALUES(?1,?2,?3) ON CONFLICT(scope) DO UPDATE SET body=excluded.body,quotes=excluded.quotes", params![self.key,self.body,quotes])?;
         db.execute("DELETE FROM draft_references WHERE scope=?1", [&self.key])?;
         let mut insert = db.prepare_cached(
             "INSERT INTO draft_references(scope,start,end,reference) VALUES(?1,?2,?3,?4)",
@@ -175,11 +179,11 @@ impl Snapshot {
             [&self.key],
         )?;
         let mut message = db.prepare_cached(
-            "INSERT INTO queued_messages(scope,message_id,position,body,marks,options,steer,paused)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
+            "INSERT INTO queued_messages(scope,message_id,position,body,marks,options,steer,paused,quotes)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)
              ON CONFLICT(scope,message_id) DO UPDATE SET position=excluded.position,
              body=excluded.body,marks=excluded.marks,options=excluded.options,
-             steer=excluded.steer,paused=excluded.paused",
+             steer=excluded.steer,paused=excluded.paused,quotes=excluded.quotes",
         )?;
         let mut trim = db.prepare_cached(
             "DELETE FROM queued_attachments WHERE scope=?1 AND message_id=?2 AND position>=?3",
@@ -197,7 +201,8 @@ impl Snapshot {
                 references,
                 options,
                 item.steer,
-                self.paused
+                self.paused,
+                serde_json::to_string(&item.quotes).map_err(encode_error)?
             ])?;
             trim.execute(params![self.key, id, item.files.len() as i64])?;
             write_files(db, &self.key, Some(id), &item.files)?;
@@ -283,6 +288,22 @@ impl Store {
                 PRIMARY KEY(scope,message_id,position),
                 FOREIGN KEY(scope,message_id) REFERENCES queued_messages(scope,message_id) ON DELETE CASCADE);",
         )?;
+        let migration =
+            writer.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        for table in ["drafts", "queued_messages"] {
+            let exists: bool = migration.query_row(
+                "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name='quotes')",
+                [table],
+                |r| r.get(0),
+            )?;
+            if !exists {
+                migration.execute(
+                    &format!("ALTER TABLE {table} ADD COLUMN quotes TEXT NOT NULL DEFAULT '[]'"),
+                    [],
+                )?;
+            }
+        }
+        migration.commit()?;
         let reader = Connection::open(path)?;
         let unloaded = reader
             .prepare("SELECT scope FROM drafts")?
@@ -311,9 +332,11 @@ impl Store {
     }
     fn read(&mut self, key: &str) -> rusqlite::Result<(Draft, VecDeque<Outgoing>)> {
         let tx = self.reader.transaction()?;
-        let body = tx.query_row("SELECT body FROM drafts WHERE scope=?1", [key], |r| {
-            r.get(0)
-        })?;
+        let (body, quotes) = tx.query_row(
+            "SELECT body,quotes FROM drafts WHERE scope=?1",
+            [key],
+            |r| Ok((r.get(0)?, decode(r, 1)?)),
+        )?;
         let marks = tx
             .prepare(
                 "SELECT start,end,reference FROM draft_references WHERE scope=?1 ORDER BY start",
@@ -335,7 +358,7 @@ impl Store {
         let mut queue = VecDeque::new();
         {
             let mut messages = tx.prepare(
-                "SELECT message_id,body,marks,options,steer FROM queued_messages WHERE scope=?1 ORDER BY position"
+                "SELECT message_id,body,marks,options,steer,quotes FROM queued_messages WHERE scope=?1 ORDER BY position"
             )?;
             let mut attachments = tx.prepare(
                 "SELECT kind,path,png FROM queued_attachments WHERE scope=?1 AND message_id=?2 ORDER BY position"
@@ -350,7 +373,11 @@ impl Store {
                 queue.push_back(Outgoing {
                     id: u64::try_from(id)
                         .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, id))?,
-                    draft: Draft { text, files },
+                    draft: Draft {
+                        text,
+                        files,
+                        quotes: decode(row, 5)?,
+                    },
                     options: decode(row, 3)?,
                     steer: row.get(4)?,
                 });
@@ -358,7 +385,14 @@ impl Store {
         }
         tx.commit()?;
         self.unloaded.remove(key);
-        Ok((Draft { text, files }, queue))
+        Ok((
+            Draft {
+                text,
+                files,
+                quotes,
+            },
+            queue,
+        ))
     }
     fn send(&self, update: Update) -> Result<(), String> {
         self.updates
@@ -480,6 +514,7 @@ impl State {
                 previous,
                 body: draft.text.text.clone(),
                 references: marks(&draft.text),
+                quotes: draft.quotes.clone(),
                 files: full.then(|| draft.files.clone()),
                 queue: full.then(|| c.sending.iter().chain(&c.queue).map(Queued::from).collect()),
                 paused: c.paused,
@@ -552,6 +587,16 @@ fn independent_drafts_follow_new_threads_and_restore_attachments() {
         Attachment::Audio("a.wav".into()),
         Attachment::File("manual.md".into()),
     ];
+    s.chats[project].draft.quotes.push("一段引用".into());
+    s.chats[project].queue.push_back(Outgoing {
+        id: 1,
+        draft: Draft {
+            quotes: vec!["排队引用".into()],
+            ..Default::default()
+        },
+        options: Options::default(),
+        steer: false,
+    });
     s.save_draft(project);
     let edit = &mut s.chats[project].draft.text;
     edit.insert("检查 ");
@@ -571,7 +616,9 @@ fn independent_drafts_follow_new_threads_and_restore_attachments() {
     let mut db = open();
     assert_eq!(db.read("loose").unwrap().0.text.text, "loose");
     assert_eq!(db.read("project:work").unwrap().0.text.text, "next");
-    let restored = db.read("thread:abc").unwrap().0;
+    let (restored, queue) = db.read("thread:abc").unwrap();
+    assert_eq!(restored.quotes, ["一段引用"]);
+    assert_eq!(queue[0].draft.quotes, ["排队引用"]);
     assert_eq!(restored.text.text, "检查 @中文 文件.rs");
     let (range, id) = restored.text.pills().next().unwrap();
     assert_eq!(&restored.text.text[range], "@中文 文件.rs");

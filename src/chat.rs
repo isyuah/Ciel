@@ -7,21 +7,26 @@ use std::{collections::VecDeque, path::PathBuf};
 pub struct Draft {
     pub text: TextEdit,
     pub files: Vec<Attachment>,
+    pub quotes: Vec<String>,
 }
 impl Default for Draft {
     fn default() -> Self {
         Self {
             text: TextEdit::new(""),
             files: vec![],
+            quotes: vec![],
         }
     }
 }
 impl Draft {
     pub fn empty(&self) -> bool {
-        self.text.text.trim().is_empty() && self.files.is_empty()
+        self.text.text.trim().is_empty() && self.files.is_empty() && self.quotes.is_empty()
     }
     pub fn summary(&self) -> String {
         if self.text.text.trim().is_empty() {
+            if let Some(quote) = self.quotes.first() {
+                return format!("引用 · {}", quote.chars().take(150).collect::<String>());
+            }
             self.files
                 .iter()
                 .map(Attachment::name)
@@ -32,7 +37,7 @@ impl Draft {
         }
     }
     fn input(&self, model: &Value) -> Vec<Value> {
-        let (mut text, elements, mut input) = crate::references::input(&self.text);
+        let (mut text, elements, mut input) = crate::references::input(&self.text, &self.quotes);
         for f in &self.files {
             let part = f.input(model);
             // Codex consumes mentions as metadata. Include file references in the prompt too.
@@ -428,4 +433,19 @@ impl State {
             json!({"threadId":c.thread,"turnId":c.turn}),
         );
     }
+}
+#[test]
+fn markdown_quotes_precede_the_prompt_and_shift_reference_byte_offsets() {
+    let mut draft = Draft::default();
+    draft.quotes = vec!["你好\n\nWorld".into(), "下一段".into()];
+    assert!(!draft.empty());
+    crate::references::Reference::file(std::path::Path::new("abc.rs"))
+        .insert(&mut draft.text, 0..0);
+    let input = draft.input(&Value::Null);
+    let text = input[0]["text"].as_str().unwrap();
+    assert_eq!(text, "> 你好\n> \n> World\n\n> 下一段\n\n@abc.rs");
+    assert_eq!(
+        input[0]["text_elements"][0]["byteRange"]["start"],
+        text.find('@').unwrap()
+    );
 }

@@ -74,7 +74,7 @@ impl State {
             id: c.next_message,
             draft: Draft {
                 text: TextEdit::new(prompt),
-                files: vec![],
+                ..Default::default()
             },
             options: c.options.clone(),
             steer: false,

@@ -101,9 +101,17 @@ pub fn copy(id: &str) -> Option<String> {
     Reference::decode(id).map(|reference| reference.plain())
 }
 
-pub fn input(edit: &TextEdit) -> (String, Vec<Value>, Vec<Value>) {
+pub fn input(edit: &TextEdit, quotes: &[String]) -> (String, Vec<Value>, Vec<Value>) {
     let mut parts = vec![];
     let mut text = String::new();
+    for quote in quotes {
+        for line in quote.lines() {
+            text.push_str("> ");
+            text.push_str(line);
+            text.push('\n');
+        }
+        text.push('\n');
+    }
     let mut elements = vec![];
     let mut offset = 0;
     for (range, id) in edit.pills() {

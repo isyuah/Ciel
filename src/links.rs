@@ -163,22 +163,9 @@ pub struct LinkMenu {
 }
 fn quote(s: &mut State, tx: &mut Tx) {
     let selection = s.link_menu.take().unwrap().selection.unwrap();
-    let edit = &mut s.chats[s.active].draft.text;
-    let at = edit.focus;
-    let mut block = String::new();
-    if at > 0 && !edit.text[..at].ends_with('\n') {
-        block.push('\n');
-    }
-    for line in selection.lines() {
-        block.push_str("> ");
-        block.push_str(line);
-        block.push('\n');
-    }
-    block.push('\n');
-    edit.set_selection(at, at);
-    edit.insert(&block);
-    s.input_changed(tx);
-    tx.focus("prompt", false);
+    s.chats[s.active].draft.quotes.push(selection);
+    s.save_draft(s.active);
+    crate::composer::focus_prompt(s, tx);
 }
 impl LinkMenu {
     pub fn file(s: &mut State, path: PathBuf, press: PointerPress) {
@@ -515,7 +502,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn plain_selection_quotes_at_cursor_and_reopens_prompt() {
+    fn plain_selection_adds_a_quote_without_changing_the_editor() {
         let mut rt = rune::Runtime::new(
             State::new(),
             |s, _| {
@@ -558,10 +545,8 @@ mod tests {
         assert!(rt.state.link_menu.is_some());
         rt.click("quote-selection");
         rt.frame(0.2);
-        assert_eq!(
-            rt.state.current().draft.text.text,
-            "a\n> selected text\n\nb"
-        );
+        assert_eq!(rt.state.current().draft.text.text, "ab");
+        assert_eq!(rt.state.current().draft.quotes, ["selected text"]);
         assert_eq!(rt.presented_focus_key(), Some("prompt"));
     }
     #[test]
