@@ -62,18 +62,10 @@ pub(super) fn button(label: impl Into<String>) -> El {
     ui::button(label).focusable(true)
 }
 pub(super) fn choice(label: &str, selected: bool) -> El {
-    row()
-        .w_full()
-        .px(9.)
-        .py(6.)
-        .gap(8.)
-        .center_y()
-        .radius(8.)
+    ui::option_card(selected)
         .role("button")
         .label(label.to_owned())
         .focusable(true)
-        .fill(Color::WHITE.alpha(if selected { 0.16 } else { 0.035 }))
-        .hover_fill(Color::WHITE.alpha(0.13))
         .child(ui::label(if selected { "✓" } else { "○" }, 13., 560.))
         .child(ui::label(label, 13.5, 520.).shrink().wrap_anywhere())
 }

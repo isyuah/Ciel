@@ -359,7 +359,6 @@ fn pending(s: &State, index: usize) -> El {
 
 pub fn view(s: &State) -> El {
     const ROW: f32 = 36.;
-    const TUCK: f32 = 5.;
     let count = s.current().queue.len();
     let mut header = row().w_full().center_y().h(31.).px(6.).child(
         label(format!("待发送 · {count}"), 12.5, 550.)
@@ -368,14 +367,14 @@ pub fn view(s: &State) -> El {
     );
     if s.current().paused && !s.current().stopping {
         header = header.child(
-            button("继续发送队列")
+            primary("继续发送队列")
                 .key("queue-resume")
                 .focusable(true)
                 .on_press(State::resume_queue),
         );
     }
     header = header.child(
-        button("清空队列")
+        ghost("清空队列")
             .key("queue-clear")
             .focusable(true)
             .on_press(State::clear_queue),
@@ -399,21 +398,15 @@ pub fn view(s: &State) -> El {
             .key("queue-tray")
             .on_press_within(crate::composer::focus_prompt)
             .w_full()
-            .px(14.)
-            .mb(-TUCK),
+            .px(14.),
         rune::Side::Top,
     )
     .child(
-        col()
-            .w_full()
-            .px(6.)
-            .pt(4.)
-            .pb(4. + TUCK)
-            .radius(16.)
-            .continuous_corners()
-            .backdrop_blur(frost(16.))
-            .fill(Color::srgba(0x303030c9))
+        inline_panel()
+            .padding(8.)
+            .gap(5.)
             .child(header)
+            .child(divider())
             .child(list),
     )
 }

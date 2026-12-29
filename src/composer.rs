@@ -568,19 +568,14 @@ pub fn view(s: &State, height: f32) -> El {
         .continuous_corners()
         .fill(Color::BLACK.alpha(0.54))
         .child(body);
-    let mut stack = col().w_full().key("composer-stack");
+    let mut stack = col().w_full().gap(8.).key("composer-stack");
     if !s.stress {
         stack = stack.child(crate::plan::tracker(s));
         if !s.current().queue.is_empty() {
             stack = stack.child(crate::queue::view(s));
         }
         if crate::requests::visible(s) {
-            stack = stack.child(
-                floating_panel()
-                    .w_full()
-                    .padding(12.)
-                    .child(crate::requests::view(s)),
-            );
+            stack = stack.child(inline_panel().padding(12.).child(crate::requests::view(s)));
         }
     }
     stack.child(card.children((!s.stress).then(|| resize_handle(id, limit))))

@@ -253,10 +253,8 @@ fn command(p: &Value) -> El {
             .wrap_anywhere()
             .selectable(true);
         body = body.child(
-            row()
+            ui::inset(row())
                 .w_full()
-                .fill(Color::BLACK.alpha(0.32))
-                .radius(9.)
                 .px(9.)
                 .py(6.)
                 .gap(5.)

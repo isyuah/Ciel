@@ -360,12 +360,7 @@ pub fn view(s: &State) -> El {
         .gap(12.)
         .child(icon(&ic::MAGNIFYING_GLASS, 19.).color(muted()))
         .child(input)
-        .child(
-            button("Esc")
-                .h(24.)
-                .fill(Color::WHITE.alpha(0.09))
-                .on_press(State::close_palette),
-        );
+        .child(keycap("Esc").focusable(true).on_press(State::close_palette));
     let mut panel = floating_panel()
         .w_full()
         .max_w(560.)

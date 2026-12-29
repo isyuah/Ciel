@@ -167,13 +167,13 @@ pub fn dialog(s: &State) -> Option<El> {
                     row()
                         .gap(10.)
                         .child(
-                            ui::button("取消")
+                            ui::secondary("取消")
                                 .key("cancel-exit")
                                 .focusable(true)
                                 .on_press(|s: &mut State| s.desktop.tray.exit = Exit::Idle),
                         )
                         .child(
-                            ui::button("中断并退出")
+                            ui::danger("中断并退出")
                                 .key("confirm-exit")
                                 .focusable(true)
                                 .on_press(confirm),

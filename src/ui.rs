@@ -81,11 +81,105 @@ pub fn frost(sigma: f32) -> rune::BackdropBlur {
 
 pub fn floating_panel() -> El {
     col()
-        .radius(14.)
+        .radius(16.)
         .continuous_corners()
-        .backdrop_blur(rune::BackdropBlur::new(26.).saturate(0.55).contrast(0.82))
-        .fill(Color::srgba(0x262626bd))
-        .shadow(8., 26., Color::BLACK.alpha(0.32))
+        .fill(Color::srgba(0x13141ad9))
+        .backdrop_blur(rune::BackdropBlur::new(28.).saturate(1.22).contrast(0.92))
+        .border_gradient(1., Color::WHITE.alpha(0.18), Color::WHITE.alpha(0.05))
+        .shadow(14., 36., Color::BLACK.alpha(0.46))
+}
+pub fn inline_panel() -> El {
+    col()
+        .w_full()
+        .radius(16.)
+        .continuous_corners()
+        .fill(Color::srgba(0x111218cc))
+        .backdrop_blur(rune::BackdropBlur::new(22.).saturate(1.16))
+        .border_gradient(1., Color::WHITE.alpha(0.15), Color::WHITE.alpha(0.05))
+}
+pub fn inset(panel: El) -> El {
+    panel
+        .fill(Color::BLACK.alpha(0.38))
+        .border(1., Color::WHITE.alpha(0.08))
+        .radius(10.)
+}
+pub fn option_card(selected: bool) -> El {
+    let card = row()
+        .w_full()
+        .center_y()
+        .px(12.)
+        .py(9.)
+        .gap(10.)
+        .radius(11.)
+        .continuous_corners();
+    if selected {
+        card.fill(Color::WHITE.alpha(0.10)).border_gradient(
+            1.,
+            accent().alpha(0.45),
+            accent().alpha(0.16),
+        )
+    } else {
+        card.fill(Color::WHITE.alpha(0.035))
+            .border(1., Color::WHITE.alpha(0.065))
+            .hover_fill(Color::WHITE.alpha(0.08))
+    }
+}
+pub fn keycap(key: &str) -> El {
+    row()
+        .center()
+        .h(18.)
+        .px(5.)
+        .radius(5.)
+        .fill(Color::WHITE.alpha(0.08))
+        .border(0.5, Color::WHITE.alpha(0.14))
+        .child(
+            text(key.to_owned())
+                .font(TextStyle::new(10.5, 510.).mono())
+                .color(Color::WHITE.alpha(0.78)),
+        )
+}
+pub fn divider() -> El {
+    el().w_full()
+        .h(1.)
+        .border_sides([0.5, 0., 0., 0.], Color::WHITE.alpha(0.08))
+}
+fn control(title: &str, weight: f32, ink: Color) -> El {
+    row()
+        .h(32.)
+        .px(14.)
+        .center()
+        .gap(6.)
+        .radius(9.)
+        .continuous_corners()
+        .role("button")
+        .focusable(true)
+        .label(title.to_owned())
+        .press_scale(0.97)
+        .motion(motion::SNAPPY)
+        .child(label(title, 13., weight).color(ink).shrink().truncate())
+}
+pub fn primary(title: &str) -> El {
+    control(title, 590., Color::srgba(0x121318ff))
+        .fill(Color::WHITE.alpha(0.94))
+        .hover_fill(Color::WHITE)
+}
+pub fn secondary(title: &str) -> El {
+    control(title, 530., Color::WHITE)
+        .fill(Color::WHITE.alpha(0.08))
+        .border_gradient(1., Color::WHITE.alpha(0.14), Color::WHITE.alpha(0.05))
+        .hover_fill(Color::WHITE.alpha(0.14))
+}
+pub fn ghost(title: &str) -> El {
+    control(title, 510., Color::WHITE.alpha(0.72))
+        .px(9.)
+        .hover_fill(Color::WHITE.alpha(0.08))
+        .hover_brightness(1.4)
+}
+pub fn danger(title: &str) -> El {
+    control(title, 540., Color::srgba(0xffa3a8ff))
+        .fill(Color::srgba(0xe5484d22))
+        .border(1., Color::srgba(0xff7b8242))
+        .hover_fill(Color::srgba(0xe5484d34))
 }
 
 pub fn muted() -> Color {
