@@ -643,15 +643,19 @@ pub fn button(title: impl Into<String>) -> El {
         .child(label(value, 13., 540.).shrink().truncate())
 }
 pub fn reveal(panel: El, side: Side) -> El {
-    use rune::Edge;
-    let edge = match side {
-        Side::Bottom => Edge::Top,
-        Side::Top => Edge::Bottom,
-        Side::Right => Edge::Leading,
-        Side::Left => Edge::Trailing,
+    use rune::{Edge, Vec2};
+    let transition = match side {
+        Side::Bottom => Transition::reveal(Edge::Top),
+        Side::Top => Transition::reveal(Edge::Bottom),
+        Side::Right => Transition::scale_anchor(0.86, Vec2::new(0.0, 0.0))
+            .allow_small_scale()
+            .combined(Transition::offset(-6., -4.)),
+        Side::Left => Transition::scale_anchor(0.86, Vec2::new(1.0, 0.0))
+            .allow_small_scale()
+            .combined(Transition::offset(6., -4.)),
     };
     panel
-        .transition(Transition::reveal(edge).springs(motion::pair::INSTANT))
+        .transition(transition.springs(motion::pair::INSTANT))
         .motion(motion::SNAPPY)
 }
 pub fn popup(key: &str, side: Side, align: Align, width: f32) -> El {
@@ -1363,7 +1367,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(appear(panel));
     }
     if let Some(menu) = s.menu {
-        if !matches!(menu, Menu::Commands | Menu::Files | Menu::Skills) {
+        let mut panel = overlay(s, menu, cx.is_reduced_motion(), cx.window_size().0)
+            .key(format!("menu-{menu:?}"));
+        if matches!(menu, Menu::Palette | Menu::Revert(_) | Menu::Hub) {
             root = root.child(
                 el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
                     .hit()
@@ -1381,11 +1387,18 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                         }
                     }),
             );
+        } else if !matches!(menu, Menu::Commands | Menu::Files | Menu::Skills) {
+            panel = panel
+                .modal(true, |s: &mut State| s.menu = None)
+                .modal_escape_dismiss(false)
+                .modal_primary_repost(true)
+                .modal_secondary_repost(true)
+                .modal_wheel_through(true);
+            if matches!(menu, Menu::Permission | Menu::Model) {
+                panel = panel.modal_accessory("prompt");
+            }
         }
-        root = root.child(
-            overlay(s, menu, cx.is_reduced_motion(), cx.window_size().0)
-                .key(format!("menu-{menu:?}")),
-        );
+        root = root.child(panel);
     }
     if let Some(v) = &s.viewer {
         root = root.child(attachments::viewer(
@@ -1396,14 +1409,15 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         ));
     }
     if let Some(menu) = &s.link_menu {
-        root = root
-            .child(
-                el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
-                    .hit()
-                    .on_secondary_press(|s: &mut State, _, _| s.link_menu = None)
-                    .on_press(|s: &mut State| s.link_menu = None),
-            )
-            .child(reveal(menu.view(s), Side::Bottom));
+        root = root.child(
+            reveal(menu.view(s), Side::Bottom)
+                .key("link-menu")
+                .modal(true, |s: &mut State| s.link_menu = None)
+                .modal_escape_dismiss(false)
+                .modal_primary_repost(true)
+                .modal_secondary_repost(true)
+                .modal_wheel_through(true),
+        );
     }
     if !crate::link_preview::blocked(s)
         && let Some(card) = s
@@ -1429,5 +1443,30 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             if s.sidebar { sidebar::width(s) } else { 0. },
             sidebar::open,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_menu_reposts_clicks_to_other_controls_and_toggles_own_trigger() {
+        let mut rt = crate::app().headless_runtime((1180., 800.), rune::Env::new(true, 1.));
+        rt.frame(0.05);
+
+        rt.click("top-File");
+        rt.frame(0.05);
+        assert_eq!(rt.state.menu, Some(Menu::File));
+
+        // Clicking another top menu button switches directly in a single click.
+        rt.click("top-Edit");
+        rt.frame(0.05);
+        assert_eq!(rt.state.menu, Some(Menu::Edit));
+
+        // Clicking the currently open menu's own trigger dismisses it without reopening.
+        rt.click("top-Edit");
+        rt.frame(0.05);
+        assert_eq!(rt.state.menu, None);
     }
 }

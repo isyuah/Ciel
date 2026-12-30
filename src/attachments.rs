@@ -170,6 +170,12 @@ impl State {
 enum Pictures {
     Gallery(Rc<Vec<UserPart>>),
     Rendered(ImageLoad),
+    Mermaid {
+        source: String,
+        style: rune_kit::MarkdownStyle,
+        width: f32,
+        svg: Rc<String>,
+    },
 }
 
 // Retain the previous image only while the next zoom level is decoding.
@@ -191,6 +197,23 @@ pub struct Viewer {
 impl Viewer {
     pub fn image(name: String, image: Image) -> Self {
         Self::open(name, Pictures::Rendered(ImageLoad::new(image)), 0)
+    }
+    pub fn mermaid(
+        source: String,
+        style: rune_kit::MarkdownStyle,
+        width: f32,
+        svg: Rc<String>,
+    ) -> Self {
+        Self::open(
+            "Mermaid".into(),
+            Pictures::Mermaid {
+                source,
+                style,
+                width,
+                svg,
+            },
+            0,
+        )
     }
     pub fn new(file: &Attachment, draft_index: Option<usize>) -> Self {
         let part = file.image_part();
@@ -233,12 +256,14 @@ impl Viewer {
                 .get_mut()
                 .as_mut()
                 .is_some_and(|r| r.requested.poll()),
+            Pictures::Mermaid { .. } => false,
         }
     }
     fn display(&self, cache: &ImageCache, viewport: [f32; 2], scale: f32) -> Image {
         let parts = match &self.pictures {
             Pictures::Rendered(load) => return load.handle.clone(),
             Pictures::Gallery(parts) => parts,
+            Pictures::Mermaid { .. } => unreachable!("mermaid viewer renders vector canvas"),
         };
         let mut raster = self.raster.borrow_mut();
         let mut size = viewport;
@@ -298,6 +323,7 @@ impl Viewer {
         match &self.pictures {
             Pictures::Gallery(parts) => crate::media::export(&parts[self.index], cache),
             Pictures::Rendered(load) => load.handle.clone(),
+            Pictures::Mermaid { .. } => unreachable!("mermaid viewer exports via SVG/PNG actions"),
         }
     }
 }
@@ -307,47 +333,84 @@ pub fn viewer(v: &Viewer, cache: &ImageCache, window: (f32, f32), scale: f32) ->
         (window.0 - 40.).max(1.),
         (window.1 - TITLEBAR_HEIGHT - 82.).max(1.),
     ];
-    let image = v.display(cache, size, scale);
-    let picture = if let Some(original) = image.intrinsic_size() {
-        let content = el().hit().pixels_fit(image.pixels(), SurfaceFit::Fit);
-        rune_kit::Canvas::new(
-            |s: &mut State| &mut s.viewer.as_mut().unwrap().zoom,
-            original,
-            content,
-        )
-        .key("image-canvas")
-        .label(v.name.clone())
-        .max_scale(16.)
-        .build(&v.zoom, size)
-        .on_background_press(State::close_viewer)
-        .on_secondary_press(|s: &mut State, p, tx| {
-            let v = s.viewer.as_ref().unwrap();
-            crate::links::LinkMenu::image(
-                s,
-                v.name.clone(),
-                v.export(s.cache.as_ref().unwrap()),
-                p,
-                tx,
-            );
-        })
-    } else {
-        el().w_full().grow(1.).center().child(label(
-            if image.error().is_some() {
-                "图片无法读取"
+    let (picture, mermaid_svg) = match &v.pictures {
+        Pictures::Mermaid {
+            source,
+            style,
+            width,
+            svg,
+        } => {
+            let canvas = if let Some(drawing) = rune_kit::mermaid::drawing(source, style, *width) {
+                let content = el()
+                    .key("mermaid-fullscreen")
+                    .hit()
+                    .size(drawing.size[0], drawing.size[1])
+                    .clip_rounded(12.)
+                    .fill(drawing.surface)
+                    .child(drawing.el);
+                rune_kit::Canvas::new(
+                    |s: &mut State| &mut s.viewer.as_mut().unwrap().zoom,
+                    drawing.size,
+                    content,
+                )
+                .key("image-canvas")
+                .label(v.name.clone())
+                .max_scale(16.)
+                .build(&v.zoom, size)
+                .on_background_press(State::close_viewer)
             } else {
-                "正在加载图片…"
-            },
-            14.,
-            500.,
-        ))
+                el().w_full()
+                    .grow(1.)
+                    .center()
+                    .child(label("图表无法渲染", 14., 500.))
+            };
+            (canvas, Some(svg.clone()))
+        }
+        _ => {
+            let image = v.display(cache, size, scale);
+            let canvas = if let Some(original) = image.intrinsic_size() {
+                let content = el().hit().pixels_fit(image.pixels(), SurfaceFit::Fit);
+                rune_kit::Canvas::new(
+                    |s: &mut State| &mut s.viewer.as_mut().unwrap().zoom,
+                    original,
+                    content,
+                )
+                .key("image-canvas")
+                .label(v.name.clone())
+                .max_scale(16.)
+                .build(&v.zoom, size)
+                .on_background_press(State::close_viewer)
+                .on_secondary_press(|s: &mut State, p, tx| {
+                    let v = s.viewer.as_ref().unwrap();
+                    crate::links::LinkMenu::image(
+                        s,
+                        v.name.clone(),
+                        v.export(s.cache.as_ref().unwrap()),
+                        p,
+                        tx,
+                    );
+                })
+            } else {
+                el().w_full().grow(1.).center().child(label(
+                    if image.error().is_some() {
+                        "图片无法读取"
+                    } else {
+                        "正在加载图片…"
+                    },
+                    14.,
+                    500.,
+                ))
+            };
+            (canvas, None)
+        }
     };
     let zoom = v.zoom.scale();
     let count = match &v.pictures {
         Pictures::Gallery(parts) => parts.len(),
-        Pictures::Rendered(_) => 1,
+        Pictures::Rendered(_) | Pictures::Mermaid { .. } => 1,
     };
     let multiple = v.draft_index.is_some() || count > 1;
-    let bar = row()
+    let mut bar = row()
         .center_y()
         .gap(8.)
         .child(label(&v.name, 14., 550.).truncate().max_w(360.))
@@ -377,12 +440,27 @@ pub fn viewer(v: &Viewer, cache: &ImageCache, window: (f32, f32), scale: f32) ->
             icon_button(&ic::PLUS, "放大").on_press(|s: &mut State, tx: &mut Tx| {
                 s.viewer.as_mut().unwrap().zoom.zoom_by(1.25, tx)
             }),
-        )
-        .child(
-            icon_button(&ic::CLOSE, "关闭预览")
-                .key("close-image")
-                .on_press(State::close_viewer),
         );
+    if let Some(svg) = mermaid_svg {
+        bar = bar
+            .child(button("SVG").on_press(move |_: &mut State, tx: &mut Tx| {
+                crate::media::save("Mermaid", "svg", svg.as_bytes().to_vec(), tx)
+            }))
+            .child(button("PNG").on_press(|_: &mut State, tx: &mut Tx| {
+                tx.capture_subtree(
+                    "mermaid-fullscreen",
+                    |s: &mut State, result, tx| match result {
+                        Ok(pixels) => crate::media::save_png(s, "Mermaid", &pixels, tx),
+                        Err(e) => s.error = Some(e),
+                    },
+                )
+            }));
+    }
+    let bar = bar.child(
+        icon_button(&ic::CLOSE, "关闭预览")
+            .key("close-image")
+            .on_press(State::close_viewer),
+    );
     appear(
         col()
             .key("lightbox")
@@ -586,4 +664,23 @@ fn only_explicitly_missing_modalities_warn() {
                 .is_none()
         );
     }
+}
+
+#[test]
+fn mermaid_fullscreen_renders_vector_canvas_without_svg_rasterization() {
+    let mut rt = crate::app().headless_runtime((1080., 760.), rune::Env::new(true, 1.));
+    let source = "flowchart TD\n  A[创建或恢复会话] --> B{modelProvider 是 magpie?}\n  B -->|是| C[读取 base_url]";
+    let style = rune_kit::MarkdownStyle::from_kit(rune_theme_opencode::kit(true));
+    let drawing = rune_kit::mermaid::drawing(source, &style, 760.).expect("valid mermaid");
+    let svg = Rc::new(drawing.to_svg());
+    rt.update(|s, _| {
+        s.viewer = Some(Viewer::mermaid(source.into(), style.clone(), 760., svg));
+    });
+    rt.frame(0.05);
+    assert!(rt.find("lightbox").is_some());
+    assert!(rt.find("image-canvas").is_some());
+    assert!(rt.find("mermaid-fullscreen").is_some());
+    rt.click("close-image");
+    rt.frame(0.05);
+    assert!(rt.state.viewer.is_none());
 }

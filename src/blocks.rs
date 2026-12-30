@@ -206,7 +206,9 @@ pub fn wire(
                         pinch(s).borrow_mut().handle_magnify(e, tx)
                     })
                     .child(content);
-                let preview = svg.clone();
+                let fs_source = frame.source.to_owned();
+                let fs_style = style.clone();
+                let fs_svg = svg.clone();
                 let controls_bar = row()
                     .pin(Some(8.), None, None, Some(8.))
                     .center_y()
@@ -222,44 +224,38 @@ pub fn wire(
                         .border(0.8, Color::WHITE.alpha(0.12))
                         .backdrop_blur(ui::frost(12.))
                 }
-                    .child(ui::button("−").on_press(move |s: &mut State, tx: &mut Tx| {
-                        minus(s).borrow_mut().zoom_by(0.8, tx)
-                    }))
-                    .child(
-                        ui::button(format!("{:.0}%", scale * 100.))
-                            .help("适应画布")
-                            .on_press(move |s: &mut State, tx: &mut Tx| {
-                                reset(s).borrow_mut().fit(tx)
-                            }),
-                    )
-                    .child(ui::button("+").on_press(move |s: &mut State, tx: &mut Tx| {
-                        lens(s).borrow_mut().zoom_by(1.25, tx)
-                    }))
-                    .child(ui::button("全屏").on_press(move |s: &mut State| {
-                        // Fullscreen diagrams are also the source for Copy and Save As.
-                        let image = rune::ImageCache::new(s.waker.clone().unwrap()).svg(
-                            preview.as_bytes(),
-                            2400.,
-                            1.,
-                        );
-                        s.viewer = Some(crate::attachments::Viewer::image("Mermaid".into(), image));
-                    }))
-                    .child(
-                        ui::button("SVG").on_press(move |_: &mut State, tx: &mut Tx| {
-                            crate::media::save("Mermaid", "svg", svg.as_bytes().to_vec(), tx)
-                        }),
-                    )
-                    .child(
-                        ui::button("PNG").on_press(move |_: &mut State, tx: &mut Tx| {
-                            tx.capture_subtree(
-                                key.clone(),
-                                |s: &mut State, result, tx| match result {
-                                    Ok(pixels) => crate::media::save_png(s, "Mermaid", &pixels, tx),
-                                    Err(e) => s.error = Some(e),
-                                },
-                            )
-                        }),
-                    );
+                .child(ui::button("−").on_press(move |s: &mut State, tx: &mut Tx| {
+                    minus(s).borrow_mut().zoom_by(0.8, tx)
+                }))
+                .child(
+                    ui::button(format!("{:.0}%", scale * 100.))
+                        .help("适应画布")
+                        .on_press(move |s: &mut State, tx: &mut Tx| reset(s).borrow_mut().fit(tx)),
+                )
+                .child(ui::button("+").on_press(move |s: &mut State, tx: &mut Tx| {
+                    lens(s).borrow_mut().zoom_by(1.25, tx)
+                }))
+                .child(ui::button("全屏").on_press(move |s: &mut State| {
+                    s.viewer = Some(crate::attachments::Viewer::mermaid(
+                        fs_source.clone(),
+                        fs_style.clone(),
+                        width,
+                        fs_svg.clone(),
+                    ));
+                }))
+                .child(
+                    ui::button("SVG").on_press(move |_: &mut State, tx: &mut Tx| {
+                        crate::media::save("Mermaid", "svg", svg.as_bytes().to_vec(), tx)
+                    }),
+                )
+                .child(ui::button("PNG").on_press(
+                    move |_: &mut State, tx: &mut Tx| {
+                        tx.capture_subtree(key.clone(), |s: &mut State, result, tx| match result {
+                            Ok(pixels) => crate::media::save_png(s, "Mermaid", &pixels, tx),
+                            Err(e) => s.error = Some(e),
+                        })
+                    },
+                ));
                 pane = pane.child(controls).child(
                     diagram
                         .button(Part::Fence(index), "复制代码", {
@@ -355,10 +351,7 @@ fn with_copy(card: El, language: &str, source: &str, copies: &Copies, part: Part
         }
     }
     let header = header.child(copy);
-    ui::code_surface()
-        .radius(13.)
-        .child(header)
-        .child(content)
+    ui::code_surface().radius(13.).child(header).child(content)
 }
 
 #[test]
