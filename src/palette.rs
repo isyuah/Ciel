@@ -366,7 +366,8 @@ fn entry(s: &State, index: usize) -> El {
         .on_press(move |s: &mut State, tx: &mut Tx| s.run_action(action, tx));
     if p.selected == index {
         line = line
-            .fill(Color::WHITE.alpha(0.15))
+            .fill(Color::WHITE.alpha(0.14))
+            .border(0.8, Color::WHITE.alpha(0.18))
             .child(icon(&ic::ENTER, 14.).color(muted()));
     }
     col().w_full().h(height).center_y().child(line)

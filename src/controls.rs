@@ -304,15 +304,12 @@ pub fn menu(s: &State) -> El {
         .child(heading("访问权限"));
     for (value, title, subtitle, symbol) in ACCESS {
         let selected = mode(s) == Some(value);
-        let mark = el()
-            .size(16., 16.)
-            .radius(8.)
-            .center()
-            .border(1., Color::WHITE.alpha(if selected { 0.7 } else { 0.24 }));
         let mark = if selected {
-            mark.child(el().size(8., 8.).radius(4.).fill(accent()))
+            el().size(20., 20.)
+                .center()
+                .child(icon(&ic::CHECK, 15.).color(accent()))
         } else {
-            mark
+            el().size(20., 20.)
         };
         panel = panel.child(
             option_card(selected)

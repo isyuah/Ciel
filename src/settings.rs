@@ -874,7 +874,9 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
         .padding(20.)
         .gap(13.)
         .radius(18.)
-        .fill(Color::BLACK.alpha(0.31));
+        .continuous_corners()
+        .fill(Color::srgba(0x0c0f1644))
+        .border_gradient(1., Color::WHITE.alpha(0.14), Color::WHITE.alpha(0.04));
     if !query.is_empty() {
         card = card.child(label(tab.title(), 17., 610.).color(accent()));
     }

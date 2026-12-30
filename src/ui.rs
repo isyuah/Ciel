@@ -75,32 +75,113 @@ pub fn segment_theme() -> rune_kit::Kit {
     theme
 }
 
+#[derive(Clone, Copy)]
+struct GlassProfile {
+    glass: crate::wallpaper::Glass,
+    frost: f32,
+    shade: f32,
+    saturation: f32,
+}
+impl Default for GlassProfile {
+    fn default() -> Self {
+        Self {
+            glass: crate::wallpaper::Glass::Soft,
+            frost: 20.,
+            shade: 12.,
+            saturation: 115.,
+        }
+    }
+}
+thread_local! {
+    static GLASS_PROFILE: std::cell::Cell<GlassProfile> = const {
+        std::cell::Cell::new(GlassProfile {
+            glass: crate::wallpaper::Glass::Soft,
+            frost: 20.,
+            shade: 12.,
+            saturation: 115.,
+        })
+    };
+}
+
 pub fn frost(sigma: f32) -> rune::BackdropBlur {
     rune::BackdropBlur::new(sigma).saturate(0.18)
 }
 
+fn glass_surface(base: El, elevated: bool) -> El {
+    use crate::wallpaper::Glass;
+    let p = GLASS_PROFILE.get();
+    let shade_bias = ((p.shade - 12.) / 100.).clamp(-0.08, 0.14);
+    let sat_scale = (p.saturation / 100.).clamp(0.75, 1.5);
+    let frost_ratio = (p.frost / 20.).clamp(0.55, 1.5);
+    let (alpha, blur, top_edge, bottom_edge) = match p.glass {
+        Glass::Soft => {
+            let a = if elevated { 0.48 } else { 0.38 } + shade_bias;
+            let sigma = (if elevated { 20. } else { 15. }) * frost_ratio;
+            (
+                a.clamp(0.32, 0.68),
+                Some(
+                    rune::BackdropBlur::new(sigma)
+                        .saturate((1.36 * sat_scale).clamp(1.05, 1.75))
+                        .contrast(1.03),
+                ),
+                0.24,
+                0.06,
+            )
+        }
+        Glass::Liquid => {
+            let a = if elevated { 0.36 } else { 0.28 } + shade_bias * 0.7;
+            let sigma = (if elevated { 10. } else { 7.5 }) * frost_ratio;
+            (
+                a.clamp(0.22, 0.52),
+                Some(
+                    rune::BackdropBlur::new(sigma)
+                        .saturate((1.52 * sat_scale).clamp(1.2, 1.9))
+                        .contrast(1.08),
+                ),
+                0.32,
+                0.09,
+            )
+        }
+        Glass::Frosted => {
+            let a = if elevated { 0.58 } else { 0.48 } + shade_bias;
+            let sigma = (if elevated { 26. } else { 20. }) * frost_ratio;
+            (
+                a.clamp(0.44, 0.74),
+                Some(
+                    rune::BackdropBlur::new(sigma)
+                        .saturate((1.16 * sat_scale).clamp(0.95, 1.45))
+                        .contrast(0.98),
+                ),
+                0.20,
+                0.06,
+            )
+        }
+        Glass::Plain => {
+            let a = if elevated { 0.72 } else { 0.56 } + shade_bias;
+            (a.clamp(0.48, 0.84), None, 0.18, 0.05)
+        }
+    };
+    let panel = base
+        .fill(Color::srgba(0x0c0f16ff).alpha(alpha))
+        .border_gradient(1., Color::WHITE.alpha(top_edge), Color::WHITE.alpha(bottom_edge));
+    if let Some(blur) = blur {
+        panel.backdrop_blur(blur)
+    } else {
+        panel
+    }
+}
+
 pub fn floating_panel() -> El {
-    col()
-        .radius(16.)
-        .continuous_corners()
-        .fill(Color::srgba(0x13141ad9))
-        .backdrop_blur(rune::BackdropBlur::new(28.).saturate(1.22).contrast(0.92))
-        .border_gradient(1., Color::WHITE.alpha(0.18), Color::WHITE.alpha(0.05))
-        .shadow(14., 36., Color::BLACK.alpha(0.46))
+    glass_surface(col().radius(16.).continuous_corners(), true)
+        .shadow(16., 40., Color::BLACK.alpha(0.50))
 }
 pub fn inline_panel() -> El {
-    col()
-        .w_full()
-        .radius(16.)
-        .continuous_corners()
-        .fill(Color::srgba(0x111218cc))
-        .backdrop_blur(rune::BackdropBlur::new(22.).saturate(1.16))
-        .border_gradient(1., Color::WHITE.alpha(0.15), Color::WHITE.alpha(0.05))
+    glass_surface(col().w_full().radius(16.).continuous_corners(), false)
 }
 pub fn inset(panel: El) -> El {
     panel
-        .fill(Color::BLACK.alpha(0.38))
-        .border(1., Color::WHITE.alpha(0.08))
+        .fill(Color::BLACK.alpha(0.22))
+        .border(0.8, Color::WHITE.alpha(0.09))
         .radius(10.)
 }
 pub fn option_card(selected: bool) -> El {
@@ -459,7 +540,8 @@ pub fn search(input: &TextEdit, key: &str, placeholder: &str) -> El {
         .py(8.)
         .px(10.)
         .radius(10.)
-        .fill(Color::BLACK.alpha(0.22))
+        .fill(Color::BLACK.alpha(0.20))
+        .border(0.8, Color::WHITE.alpha(0.10))
 }
 fn titlebar(s: &State, cx: &mut Cx<State>) -> El {
     let insets = cx.chrome_insets();
@@ -834,11 +916,18 @@ fn conversation(s: &State, width: f32, height: f32, scale: f32) -> El {
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     cx.zoom(s.prefs.ui_size.clamp(70., 160.) / 100.);
     ACCENT.set(s.prefs.accent);
+    let surface_pref = &s.wallpaper.appearance.sidebar;
+    GLASS_PROFILE.set(GlassProfile {
+        glass: surface_pref.glass,
+        frost: surface_pref.frost,
+        shade: surface_pref.shade,
+        saturation: surface_pref.saturation,
+    });
     cx.help_look(
         rune::HelpLook::system(true)
-            .fill(Color::srgba(0x2b2b2bf2))
+            .fill(Color::srgba(0x0f131cd8))
             .ink(Color::WHITE)
-            .ring(0., Color::TRANSPARENT)
+            .ring(0.8, Color::WHITE.alpha(0.16))
             .radius(9.)
             .padding(10., 6.)
             .fade(0.12, 0.08, 0.98),
@@ -994,7 +1083,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             root = root.child(
                 el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
                     .hit()
-                    .fill(Color::BLACK.alpha(if menu == Menu::Palette { 0.24 } else { 0. }))
+                    .fill(Color::BLACK.alpha(if menu == Menu::Palette { 0.10 } else { 0. }))
                     .on_press(|s: &mut State, tx: &mut Tx| {
                         if s.menu == Some(Menu::Palette) {
                             s.close_palette(tx);
