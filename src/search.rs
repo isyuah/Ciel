@@ -127,7 +127,7 @@ pub fn failed(s: &mut State, req: Request, error: &Value) {
         Request::Occurrences(id, v) if s.active == id && s.search.generation == v => (),
         _ => return,
     }
-    s.error = Some(error["message"].as_str().unwrap_or("搜索失败").into());
+    s.notices.report(error["message"].as_str().unwrap_or("搜索失败"));
 }
 fn filtered(s: &State) -> Vec<usize> {
     let title = s.search.title.text.trim().to_lowercase();

@@ -126,7 +126,7 @@ impl State {
                             .extend(paths.into_iter().flatten().map(Attachment::from));
                         s.save_draft(id);
                     }
-                    Err(e) => s.error = Some(e.to_string()),
+                    Err(e) => s.notices.report(e.to_string()),
                 }
                 if s.active == id {
                     crate::composer::focus_prompt(s, tx);
@@ -451,7 +451,7 @@ pub fn viewer(v: &Viewer, cache: &ImageCache, window: (f32, f32), scale: f32) ->
                     "mermaid-fullscreen",
                     |s: &mut State, result, tx| match result {
                         Ok(pixels) => crate::media::save_png(s, "Mermaid", &pixels, tx),
-                        Err(e) => s.error = Some(e),
+                        Err(e) => s.notices.report(e),
                     },
                 )
             }));

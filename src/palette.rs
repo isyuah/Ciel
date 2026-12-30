@@ -1,3 +1,4 @@
+use crate::{Menu, shell::open_folder};
 use crate::{State, config::Tab, settings::TABS, ui::*};
 use rune::{
     Color, El, Icon, Key, KeyEvent, ScrollSpec, Side, TextEdit, TextStyle, Tx, col, el, icon, row,

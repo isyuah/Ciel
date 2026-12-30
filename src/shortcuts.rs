@@ -1,4 +1,4 @@
-use crate::{Menu, State, items::Kind, queue::EditAction, search, ui};
+use crate::{Menu, State, items::Kind, queue::EditAction, search};
 use rune::{Key, KeyEvent, TextEdit, Tx};
 
 impl State {
@@ -100,7 +100,7 @@ fn escape(s: &mut State, tx: &mut Tx) -> bool {
         s.toast("再按一次 Esc 中断生成");
     } else {
         s.stop();
-        s.toast = None;
+        s.notices.toast = None;
     }
     true
 }
@@ -150,7 +150,7 @@ pub fn handle(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
         ('n', true) => s.new_chat(tx),
         ('b', false) => s.sidebar = !s.sidebar,
         (',', false) => s.toggle_settings(),
-        ('o', false) => ui::open_folder(s, tx),
+        ('o', false) => crate::shell::open_folder(s, tx),
         ('m', false) => s.show_models(tx),
         ('f', true) => s.global_search(String::new()),
         ('f', false) if !s.settings => {

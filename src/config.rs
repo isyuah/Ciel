@@ -380,7 +380,7 @@ impl State {
     }
     pub fn write_settings(&mut self, values: &[(&str, Value)]) {
         if let Err(error) = self.config.can_edit(self) {
-            self.error = Some(error.to_owned());
+            self.notices.report(error.to_owned());
             return;
         }
         match self.config.write_params(values) {
@@ -389,7 +389,7 @@ impl State {
                 self.config.writing = true;
                 send(self, Op::Write, params);
             }
-            Err(error) => self.error = Some(error),
+            Err(error) => self.notices.report(error),
         }
     }
 }

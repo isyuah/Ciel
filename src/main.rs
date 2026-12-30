@@ -41,6 +41,7 @@ mod rollout_usage;
 mod rpc;
 mod search;
 mod settings;
+mod shell;
 mod shortcuts;
 mod sidebar;
 mod timeline;
@@ -53,9 +54,9 @@ mod update;
 mod wallpaper;
 
 use rune::{App, AppSpec, Key, TextEdit, Tx, Waker};
+use shell::Menu;
 use std::path::PathBuf;
 use timeline::Replay;
-use ui::Menu;
 use wallpaper::{Appearance, Wallpaper};
 
 struct State {
@@ -75,10 +76,7 @@ struct State {
     sidebar: bool,
     settings: bool,
     save_after_load: bool,
-    error: Option<String>,
-    removed: Vec<queue::Removed>,
-    toast: Option<(String, Option<f64>)>,
-    details: bool,
+    notices: shell::Notifications,
     stress: bool,
     stream: Replay,
     copies: blocks::Feedback,
@@ -128,10 +126,7 @@ impl State {
             sidebar: true,
             settings: false,
             save_after_load: false,
-            error: None,
-            removed: vec![],
-            toast: None,
-            details: false,
+            notices: Default::default(),
             stress: false,
             stream: Replay::default(),
             copies: Default::default(),
@@ -173,11 +168,11 @@ impl State {
         if !cfg!(test) && !rune::is_headless() && wallpaper.is_none() {
             match Appearance::read() {
                 Ok(settings) => self.wallpaper.appearance = settings,
-                Err(e) => self.error = Some(e.to_string()),
+                Err(e) => self.notices.report(e.to_string()),
             }
         }
         if let Err(e) = self.wallpaper.setup(wallpaper, &waker) {
-            self.error = Some(e);
+            self.notices.report(e);
         }
         let limits = rune::ImageLimits::new()
             .with_first_frame_only(true)
@@ -199,19 +194,19 @@ impl State {
                     sidebar::restore_closed(self);
                     self.apply_fonts = true;
                 }
-                Err(e) => self.error = Some(e.to_string()),
+                Err(e) => self.notices.report(e.to_string()),
             }
             if !benchmarking() {
                 self.updater.setup(&self.prefs.updates);
                 if let Err(e) = self.open_drafts(self.waker.clone().unwrap()) {
-                    self.error = Some(format!("无法读取草稿，{e}"));
+                    self.notices.report(format!("无法读取草稿，{e}"));
                 }
                 self.connect();
             }
         }
         if self.wallpaper.appearance.background == wallpaper::Background::Wallpaper
             && self.wallpaper.empty()
-            && self.error.is_none()
+            && !self.notices.has_error()
         {
             self.load(None);
         }
@@ -228,7 +223,7 @@ impl State {
             .wallpaper
             .enable_wallpaper(self.waker.as_ref().unwrap())
         {
-            self.error = Some(e);
+            self.notices.report(e);
         } else if self.settings {
             self.save_after_load = true;
         }
@@ -242,7 +237,7 @@ impl State {
             if let Some(file) = path {
                 self.wallpaper.forget(&file);
             }
-            self.error = Some(e);
+            self.notices.report(e);
         } else if self.settings {
             self.save_after_load = true;
         }
@@ -253,13 +248,13 @@ impl State {
             && !rune::is_headless()
             && let Err(e) = self.wallpaper.appearance.save()
         {
-            self.error = Some(format!("无法保存外观，{e}"));
+            self.notices.report(format!("无法保存外观，{e}"));
         }
     }
 
     fn save_prefs(&mut self) {
         if let Err(e) = self.prefs.save() {
-            self.error = Some(e.to_string());
+            self.notices.report(e.to_string());
         }
     }
     fn toggle_settings(&mut self) {
@@ -277,20 +272,9 @@ impl State {
         }
     }
 
-    fn toast(&mut self, message: impl Into<String>) {
-        self.toast = Some((message.into(), None));
-    }
     fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         let mut expired = queue::expire(self, now, tx);
-        if let Some((_, deadline)) = &mut self.toast {
-            let due = *deadline.get_or_insert(now + 3.);
-            if now >= due {
-                self.toast = None;
-                expired = true;
-            } else {
-                tx.wake_at(due);
-            }
-        }
+        expired |= self.notices.poll(now, tx);
         #[cfg(feature = "memory-profile")]
         memory_profile::sample();
         let previews = self.poll_font_previews(tx);
@@ -303,7 +287,7 @@ impl State {
         let changed = match self.wallpaper.poll(visible) {
             Ok(changed) => changed,
             Err(e) => {
-                self.error = Some(format!("壁纸加载失败，{e}"));
+                self.notices.report(format!("壁纸加载失败，{e}"));
                 if self.wallpaper.appearance.background == wallpaper::Background::Wallpaper
                     && self.wallpaper.empty()
                 {
@@ -415,7 +399,7 @@ fn app() -> App<State> {
             }),
             ("appearance", |s| s.settings = true),
         ],
-        ..AppSpec::new("Ciel", (1340.0, 840.0), State::new, ui::view)
+        ..AppSpec::new("Ciel", (1340.0, 840.0), State::new, shell::view)
     };
     let app = App::new(spec)
         .on_key_capture(|s, key, tx| {

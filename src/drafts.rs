@@ -469,7 +469,7 @@ impl State {
             return false;
         };
         if let Ok(err) = store.errors.try_recv() {
-            self.error = Some(err);
+            self.notices.report(err);
             return true;
         }
         if let Some(due) = store.due {
@@ -535,7 +535,7 @@ impl State {
             })
         };
         if let Err(error) = store.send(update) {
-            self.error = Some(error);
+            self.notices.report(error);
         }
     }
     pub fn remove_drafts(&mut self, id: usize) {
@@ -549,7 +549,7 @@ impl State {
             let key = c.scope();
             store.unloaded.remove(&key);
             if let Err(error) = store.send(Update::Remove(key, None)) {
-                self.error = Some(error);
+                self.notices.report(error);
             }
         }
     }
@@ -562,7 +562,7 @@ impl State {
             store.unloaded.clear();
             store.due = None;
             if let Err(error) = store.send(Update::Clear) {
-                self.error = Some(error);
+                self.notices.report(error);
             }
         }
     }
@@ -577,7 +577,7 @@ impl State {
         if let Some(store) = self.drafts.take()
             && let Err(err) = store.finish()
         {
-            self.error = Some(err);
+            self.notices.report(err);
         }
     }
 }

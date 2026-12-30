@@ -659,5 +659,5 @@ pub fn failed(s: &mut State, req: Request, error: &Value) {
         _ => catalog::failed(s, req),
     }
     let message = error["message"].as_str().unwrap_or("请求失败");
-    s.error = Some(format!("{} · {message}", req.method()));
+    s.notices.report_from(req.method(), message);
 }

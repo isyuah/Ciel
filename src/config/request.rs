@@ -170,7 +170,7 @@ fn problem(s: &mut State, op: Op, message: String) {
     match op {
         Op::Write => {
             s.config.writing = false;
-            s.error = Some(format!("配置保存失败，{message}"));
+            s.notices.report(format!("配置保存失败，{message}"));
             if s.rpc.ready {
                 layers::refresh(s);
             }

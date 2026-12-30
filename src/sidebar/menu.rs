@@ -1,4 +1,5 @@
 use super::{Group, Request, Sort, catalog, export, rows, scroll, send, sync};
+use crate::{Menu, shell::open_folder};
 use crate::{
     State,
     type_filter::{self, TypeFilter},
@@ -313,7 +314,7 @@ fn directory(list: El, path: PathBuf) -> El {
         "打开所在文件夹",
         move |s, tx| {
             if let Err(error) = tx.open_path(&path) {
-                s.error = Some(error.to_string());
+                s.notices.report(error.to_string());
             }
         },
     ))
@@ -913,7 +914,7 @@ fn add_project_root(_s: &mut State, tx: &mut Tx) {
         FileDialogOptions::new(),
         |s: &mut State, answer, _| match answer {
             Ok(Some(dir)) => append_project_root(s, dir),
-            Err(error) => s.error = Some(error.to_string()),
+            Err(error) => s.notices.report(error.to_string()),
             Ok(None) => (),
         },
     );

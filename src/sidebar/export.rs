@@ -88,7 +88,7 @@ pub fn export(s: &mut State, id: usize, tx: &mut Tx) {
     tx.save_file(options, move |s: &mut State, result, _| match result {
         Ok(Some(path)) => start(s, id, path),
         Ok(None) => (),
-        Err(error) => s.error = Some(error.to_string()),
+        Err(error) => s.notices.report(error.to_string()),
     });
 }
 
@@ -106,7 +106,7 @@ pub(super) fn start(s: &mut State, id: usize, path: PathBuf) {
             s.nav.exports.insert(id, export);
             request(s, id, None);
         }
-        Err(error) => s.error = Some(format!("无法创建 Markdown 文件，{error}")),
+        Err(error) => s.notices.report(format!("无法创建 Markdown 文件，{error}")),
     }
 }
 

@@ -360,7 +360,7 @@ impl State {
         }
         self.flush_draft();
         if let Err(e) = self.load_draft(id) {
-            self.error = Some(format!("无法打开草稿，{e}"));
+            self.notices.report(format!("无法打开草稿，{e}"));
             return;
         }
         self.tip = None;
@@ -374,7 +374,7 @@ impl State {
         self.link_menu = None;
         self.stress = false;
         self.menu = None;
-        self.error = None;
+        self.notices.clear_error();
         if self.current().thread.is_some() && !self.current().read {
             self.earlier();
         }
@@ -460,7 +460,7 @@ impl State {
         let id = self.active;
         let c = &mut self.chats[id];
         if c.archived || c.deleted {
-            self.error = Some("请先恢复会话再发送消息".into());
+            self.notices.report("请先恢复会话再发送消息");
             return;
         }
         if c.draft.empty() || c.draft.text.is_composing() {
@@ -503,7 +503,7 @@ impl State {
         }
         c.paused = false;
         self.menu = None;
-        self.error = None;
+        self.notices.clear_error();
         if c.unread && c.thread.is_some() {
             crate::sidebar::mark_read(self, id);
         }
@@ -603,7 +603,7 @@ impl State {
         c.failed = false;
         c.issue = None;
         c.queue.push_front(failed.message);
-        self.error = None;
+        self.notices.clear_error();
         self.save_draft(id);
         tx.scroll_to_bottom_instant("timeline");
         self.advance(id);

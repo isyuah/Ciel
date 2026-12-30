@@ -21,7 +21,7 @@ fn close(s: &mut State) {
 
 fn releases(s: &mut State, tx: &mut Tx) {
     if let Err(error) = tx.open_url(feed::RELEASES) {
-        s.error = Some(error.to_string());
+        s.notices.report(error.to_string());
     }
 }
 

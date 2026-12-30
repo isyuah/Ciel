@@ -146,12 +146,12 @@ pub fn open(s: &mut State, address: &str, tx: &mut Tx) {
             cmd.arg("-g");
         }
         if let Err(error) = cmd.arg(format!("{}{location}", path.display())).spawn() {
-            s.error = Some(format!("无法启动编辑器，{error}"));
+            s.notices.report(format!("无法启动编辑器，{error}"));
         }
         return;
     }
     if let Err(error) = target.and_then(|t| t.open(s, tx)) {
-        s.error = Some(error);
+        s.notices.report(error);
     }
 }
 
@@ -345,7 +345,7 @@ impl LinkMenu {
                 panel = panel.child(ui::button("系统默认应用打开").on_press(
                     |s: &mut State, tx: &mut Tx| {
                         if let Err(e) = tx.open_path(s.link_menu.take().unwrap().path.unwrap()) {
-                            s.error = Some(e.to_string());
+                            s.notices.report(e.to_string());
                         }
                     },
                 ));
@@ -374,7 +374,7 @@ impl LinkMenu {
                 .on_press(|s: &mut State, tx: &mut Tx| {
                     let path = s.link_menu.take().unwrap().path.unwrap();
                     if let Err(err) = tx.reveal_path(path) {
-                        s.error = Some(err.to_string());
+                        s.notices.report(err.to_string());
                     }
                 }),
             );

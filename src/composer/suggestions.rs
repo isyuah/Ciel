@@ -2,7 +2,7 @@ use super::{Choice, Command, Rpc, context};
 use crate::{
     State,
     references::{Kind, Reference},
-    ui::Menu,
+    shell::Menu,
 };
 use serde_json::{Value, json};
 use std::{

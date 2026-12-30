@@ -196,7 +196,7 @@ fn cancel_before_device_login_starts_is_retryable_without_opening_a_browser() {
     );
     let cancel = request(&s, Op::Cancel);
     failed(&mut s, cancel, &json!({"message":"one-time"}));
-    assert!(!s.toast.as_ref().unwrap().0.contains("one-time"));
+    assert!(!s.notices.toast.as_ref().unwrap().0.contains("one-time"));
     assert!(matches!(
         s.account.login,
         Login::Waiting { open: false, .. }
@@ -344,7 +344,7 @@ fn key_is_discarded_on_submit_and_errors_are_redacted() {
     let req = request(&s, Op::Start);
     failed(&mut s, req, &json!({"code":401,"message":marker}));
     assert!(s.account.errors.values().all(|e| !e.contains(&marker)));
-    assert!(!s.toast.as_ref().unwrap().0.contains(&marker));
+    assert!(!s.notices.toast.as_ref().unwrap().0.contains(&marker));
     assert!(!s.rpc.logs().contains(&marker));
 }
 

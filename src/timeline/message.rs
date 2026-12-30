@@ -104,7 +104,7 @@ pub(super) fn render_message(
                                     source.clone(),
                                     |s: &mut State, result, _| match result {
                                         Ok(()) => s.toast("已复制公式源码"),
-                                        Err(e) => s.error = Some(e.to_string()),
+                                        Err(e) => s.notices.report(e.to_string()),
                                     },
                                 );
                             }),

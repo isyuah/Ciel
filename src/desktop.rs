@@ -203,7 +203,7 @@ fn workspace(s: &mut State, tx: &mut Tx) -> bool {
     if s.desktop.save_at.is_some_and(|due| tx.clock() >= due) {
         s.desktop.save_at = None;
         s.save_prefs();
-        redraw |= s.error.is_some();
+        redraw |= s.notices.has_error();
     }
     redraw
 }

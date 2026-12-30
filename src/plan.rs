@@ -105,7 +105,7 @@ impl State {
     pub fn prepare_plan(&mut self, id: usize, r: &Value) {
         let Some(thread) = r["thread"]["id"].as_str() else {
             self.chats[id].plan.cancel();
-            self.error = Some("新会话缺少 ID".into());
+            self.notices.report("新会话缺少 ID");
             return;
         };
         self.register(&r["thread"]);
@@ -124,7 +124,7 @@ impl State {
         self.chats[id].plan.cancel();
         self.chats[dest].loading = false;
         let Some(prompt) = r["prompt"].as_str().filter(|p| !p.is_empty()) else {
-            self.error = Some("未能准备计划执行指令".into());
+            self.notices.report("未能准备计划执行指令");
             return;
         };
         self.rpc.select_branch = Some((id, dest));
@@ -343,9 +343,9 @@ pub fn card(s: &State, i: usize, body: El, copies: &crate::blocks::Copies) -> El
                     move |s: &mut State, result, _| match result {
                         Ok(Some(path)) => match std::fs::write(path, text) {
                             Ok(()) => s.toast("已导出计划"),
-                            Err(e) => s.error = Some(e.to_string()),
+                            Err(e) => s.notices.report(e.to_string()),
                         },
-                        Err(e) => s.error = Some(e.to_string()),
+                        Err(e) => s.notices.report(e.to_string()),
                         _ => (),
                     },
                 );

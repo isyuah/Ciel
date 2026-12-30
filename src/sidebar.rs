@@ -1,3 +1,4 @@
+use crate::{Menu, shell::open_folder};
 mod catalog;
 mod export;
 mod menu;

@@ -324,11 +324,11 @@ fn create_empty(path: &Path) -> io::Result<()> {
 fn agents(s: &mut State, tx: &mut Tx) {
     let file = s.current().project.join("AGENTS.md");
     if let Err(e) = create_empty(&file) {
-        s.error = Some(format!("无法创建 AGENTS.md，{e}"));
+        s.notices.report(format!("无法创建 AGENTS.md，{e}"));
         return;
     }
     if let Err(e) = tx.open_path(file) {
-        s.error = Some(e.to_string());
+        s.notices.report(e.to_string());
     }
 }
 fn ensure_config(file: &Path) -> io::Result<()> {
@@ -353,17 +353,17 @@ pub fn poll_file(s: &mut State, tx: &mut Tx) -> bool {
     match result {
         Ok(path) => {
             if let Err(e) = tx.open_path(path) {
-                s.error = Some(format!("无法打开配置文件，{e}"));
+                s.notices.report(format!("无法打开配置文件，{e}"));
             }
         }
-        Err(e) => s.error = Some(format!("无法访问配置文件，{e}")),
+        Err(e) => s.notices.report(format!("无法访问配置文件，{e}")),
     }
     true
 }
 fn create_config(s: &mut State) {
     let file = s.current().project.join(".codex").join("config.toml");
     if let Err(e) = ensure_config(&file) {
-        s.error = Some(e.to_string());
+        s.notices.report(e.to_string());
         return;
     }
     refresh(s);

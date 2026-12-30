@@ -135,8 +135,7 @@ impl State {
         if self.rpc.server.is_some() {
             self.disconnect(io::Error::other("正在重新连接"));
         }
-        self.error = None;
-        self.details = false;
+        self.notices.clear_error();
         self.connect();
     }
     pub fn connect(&mut self) {
@@ -152,7 +151,7 @@ impl State {
                 self.rpc.server = Some(server);
                 self.rpc.handshake = Some(SystemTime::now() + Duration::from_secs(25));
             }
-            Err(e) => self.error = Some(format!("无法启动 Codex，{e}")),
+            Err(e) => self.notices.report(format!("无法启动 Codex，{e}")),
         }
     }
     pub fn fetching_history(&self, id: usize) -> bool {
@@ -249,7 +248,7 @@ impl State {
             c.status.clear();
             self.park_history(id);
         }
-        self.error = Some(format!("Codex 连接中断，{error}"));
+        self.notices.report(format!("Codex 连接中断，{error}"));
     }
     fn failed_request(&mut self, req: Request, error: &Value) {
         self.nav.activity_changed();
@@ -330,7 +329,7 @@ impl State {
             _ => (),
         }
         let message = error["message"].as_str().unwrap_or("请求失败");
-        self.error = Some(format!("{} • {message}", req.method()));
+        self.notices.report_from(req.method(), message);
     }
     fn health(&mut self, now: SystemTime, tx: &mut Tx) -> bool {
         if self.rpc.server.is_none() {
@@ -493,7 +492,7 @@ impl State {
                     self.chats[id].clear_retry_notice();
                 }
                 if !id.is_some_and(|id| crate::requests::receive(self, id, call, method, p)) {
-                    self.error = Some(format!("无法处理该交互请求 {method}"));
+                    self.notices.report(format!("无法处理该交互请求 {method}"));
                     self.rpc.server.as_mut().unwrap().send(json!({"id":call,"error":{"code":-32601,"message":"Unsupported client request"}}))?;
                 }
             } else {

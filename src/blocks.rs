@@ -78,7 +78,7 @@ impl Copies {
             let id = id.clone();
             tx.copy_then(content(s), move |s: &mut State, result, tx| {
                 if let Err(err) = result {
-                    s.error = Some(err.to_string());
+                    s.notices.report(err.to_string());
                     return;
                 }
                 let due = tx.clock() + 1.6;
@@ -252,7 +252,7 @@ pub fn wire(
                     move |_: &mut State, tx: &mut Tx| {
                         tx.capture_subtree(key.clone(), |s: &mut State, result, tx| match result {
                             Ok(pixels) => crate::media::save_png(s, "Mermaid", &pixels, tx),
-                            Err(e) => s.error = Some(e),
+                            Err(e) => s.notices.report(e),
                         })
                     },
                 ));

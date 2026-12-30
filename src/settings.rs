@@ -1,3 +1,4 @@
+use crate::Menu;
 use crate::{
     State,
     config::{Control, FIELDS, Setting, Tab},
@@ -117,7 +118,7 @@ impl State {
                     Value::Null
                 } else if matches!(FIELDS[i].3, Control::Number) {
                     let Some(number) = value.parse::<i64>().ok().filter(|v| *v > 0) else {
-                        self.error = Some("请输入正整数".into());
+                        self.notices.report("请输入正整数");
                         return;
                     };
                     json!(number)
@@ -240,7 +241,7 @@ fn choose_wallpaper(_: &mut State, tx: &mut Tx) {
         .filter("视频", wallpaper::VIDEOS);
     tx.open_file(options, |s: &mut State, answer, _| match answer {
         Ok(Some(file)) => s.load(Some(file)),
-        Err(e) => s.error = Some(e.to_string()),
+        Err(e) => s.notices.report(e.to_string()),
         Ok(None) => (),
     });
 }
@@ -735,7 +736,7 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
                             match crate::font_preview::Previews::open(s.waker.clone().unwrap()) {
                                 Ok(previews) => s.panel.previews = Some(previews),
                                 Err(e) => {
-                                    s.error = Some(format!("字体预览启动失败，{e}"));
+                                    s.notices.report(format!("字体预览启动失败，{e}"));
                                     return;
                                 }
                             }
@@ -862,7 +863,7 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
                                     s.save_prefs();
                                 }
                                 Ok(None) => (),
-                                Err(e) => s.error = Some(e.to_string()),
+                                Err(e) => s.notices.report(e.to_string()),
                             },
                         )
                     }),

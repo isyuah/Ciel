@@ -70,7 +70,7 @@ fn project_name(path: &Path) -> String {
         .into_owned()
 }
 pub fn header(s: &State) -> El {
-    let mut badge = pill(s.menu == Some(ui::Menu::Git))
+    let mut badge = pill(s.menu == Some(crate::Menu::Git))
         .key("git-changes")
         .label("查看 Git 变更")
         .help("变更、代码审查与工作区")
@@ -98,7 +98,7 @@ pub fn header(s: &State) -> El {
 pub(super) fn copy(tx: &mut Tx, patch: String) {
     tx.copy_then(patch, |s: &mut State, result, _| match result {
         Ok(_) => s.toast("已复制补丁"),
-        Err(e) => s.error = Some(e.to_string()),
+        Err(e) => s.notices.report(e.to_string()),
     });
 }
 fn note(text: impl Into<String>) -> El {

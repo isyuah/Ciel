@@ -280,7 +280,7 @@ fn open_file(s: &mut State, tx: &mut Tx) {
     let editor = s.prefs.editor.trim();
     if editor.is_empty() && !cfg!(windows) {
         if let Err(e) = tx.reveal_path(path) {
-            s.error = Some(e.to_string());
+            s.notices.report(e.to_string());
         }
         return;
     }
@@ -295,7 +295,7 @@ fn open_file(s: &mut State, tx: &mut Tx) {
                 let _ = child.wait();
             });
         }
-        Err(e) => s.error = Some(format!("无法启动编辑器，{e}")),
+        Err(e) => s.notices.report(format!("无法启动编辑器，{e}")),
     }
 }
 fn navigation(s: &State, path: &str) -> El {

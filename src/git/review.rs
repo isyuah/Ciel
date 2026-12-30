@@ -120,7 +120,7 @@ pub(super) fn fail(s: &mut State, req: Request, id: usize, message: String) {
     if s.menu == Some(Menu::Git) && s.git.drawer.page == Page::Review && s.git.drawer.id == id {
         s.git.drawer.error = Some(message);
     } else {
-        s.error = Some(message);
+        s.notices.report(message);
     }
 }
 pub(super) fn response(s: &mut State, req: Request, r: &Value) {

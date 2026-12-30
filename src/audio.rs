@@ -350,7 +350,7 @@ pub fn menu(s: &State, mut panel: El, id: &str) -> El {
                 move |s: &mut State, tx: &mut Tx| {
                     s.link_menu = None;
                     if let Err(e) = tx.open_path(open.clone()) {
-                        s.error = Some(e.to_string());
+                        s.notices.report(e.to_string());
                     }
                 },
             ))
@@ -371,10 +371,10 @@ pub fn menu(s: &State, mut panel: El, id: &str) -> El {
                             }
                             match std::fs::copy(from, to) {
                                 Ok(_) => s.toast("已保存音频"),
-                                Err(e) => s.error = Some(e.to_string()),
+                                Err(e) => s.notices.report(e.to_string()),
                             }
                         }
-                        Err(e) => s.error = Some(e.to_string()),
+                        Err(e) => s.notices.report(e.to_string()),
                         Ok(None) => (),
                     });
                 }),

@@ -1,3 +1,4 @@
+use crate::Menu;
 use crate::{
     State,
     attachments::Attachment,
@@ -66,7 +67,7 @@ impl State {
             self.menu = Some(Menu::Revert(i));
         } else {
             self.menu = None;
-            self.error = Some("请先结束当前请求并处理完队列。".into());
+            self.notices.report("请先结束当前请求并处理完队列。");
         }
     }
     pub fn edit_message(&mut self, i: usize, tx: &mut Tx) {
@@ -147,7 +148,8 @@ impl State {
         let id = self.active;
         let chat = &mut self.chats[id];
         if !chat.can_change_history() {
-            self.error = Some("请等当前请求结束并处理完队列后再操作会话历史。".into());
+            self.notices
+                .report("请等当前请求结束并处理完队列后再操作会话历史。");
             return;
         }
         chat.loading = true;

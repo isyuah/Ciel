@@ -422,7 +422,7 @@ fn valid(s: &State, reading: &Reading) -> bool {
 }
 pub(super) fn fail(s: &mut State, token: u64, error: String) {
     if s.git.history.serial == token && s.git.history.reading.take().is_some() {
-        s.error = Some(format!("文件回退已停止 · {error}"));
+        s.notices.report_from("文件回退已停止", error);
     }
 }
 pub(super) fn page(s: &mut State, token: u64, r: &Value) {
@@ -521,7 +521,7 @@ pub(super) fn prepared(s: &mut State, token: u64, plan: Plan) {
         && valid(s, &reading)
     {
         if super::busy(s, &plan.root) {
-            s.error = Some("工作区有运行中的任务，请等任务结束后回退".into());
+            s.notices.report("工作区有运行中的任务，请等任务结束后回退");
             return;
         }
         s.git.history.pending = Some((reading.id, plan));
@@ -547,7 +547,7 @@ pub(super) fn restored(s: &mut State, _id: usize) {
     s.toast("对话和文件已回退");
 }
 pub(super) fn restore_failed(s: &mut State, id: usize, error: String) {
-    s.error = Some(format!(
+    s.notices.report(format!(
         "对话已回退，恢复文件遇到冲突。请在 Git 面板重试或复制补丁。{error}"
     ));
     if s.active == id && s.menu != Some(Menu::Git) {

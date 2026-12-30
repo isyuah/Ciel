@@ -58,9 +58,9 @@ fn save_logs(s: &mut State, tx: &mut rune::Tx) {
         move |s: &mut State, r, _| match r {
             Ok(Some(path)) => match std::fs::write(path, text) {
                 Ok(()) => s.toast("日志已导出"),
-                Err(e) => s.error = Some(e.to_string()),
+                Err(e) => s.notices.report(e.to_string()),
             },
-            Err(e) => s.error = Some(e.to_string()),
+            Err(e) => s.notices.report(e.to_string()),
             Ok(None) => (),
         },
     );
@@ -68,7 +68,7 @@ fn save_logs(s: &mut State, tx: &mut rune::Tx) {
 fn feedback(s: &mut State) {
     let reason = s.config.diagnostics.feedback.text.trim().to_owned();
     if reason.is_empty() {
-        s.error = Some("请填写反馈内容".into());
+        s.notices.report("请填写反馈内容");
         return;
     }
     send(

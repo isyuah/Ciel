@@ -7,7 +7,7 @@ mod tests;
 mod view;
 mod worktree;
 
-use crate::{State, rpc::Request as RpcRequest, type_filter::TypeFilter, ui::Menu};
+use crate::{State, rpc::Request as RpcRequest, type_filter::TypeFilter, shell::Menu};
 use changes::{Changes, File};
 use repo::{Location, Repo, Result};
 use rune::{TextEdit, Tx};
@@ -204,7 +204,7 @@ fn finish_error(s: &mut State, kind: Kind, error: String) {
             s.git.drawer.confirm = None;
         }
         Kind::Read(_) => (),
-        Kind::Write(_) => s.error = Some(error),
+        Kind::Write(_) => s.notices.report(error),
     }
 }
 fn finish(s: &mut State, kind: Kind, result: Result<Outcome>, tx: &mut Tx) {

@@ -1,3 +1,4 @@
+use crate::Menu;
 mod effort;
 use crate::chat::Options;
 use crate::{State, timeline, ui::*};

@@ -22,16 +22,16 @@ pub struct Removed {
     until: f64,
 }
 pub fn expire(s: &mut State, now: f64, tx: &mut Tx) -> bool {
-    let n = s.removed.len();
-    s.removed
+    let n = s.notices.removed.len();
+    s.notices.removed
         .retain(|v| v.until > now && !s.chats[v.chat].deleted);
-    if let Some(first) = s.removed.first() {
+    if let Some(first) = s.notices.removed.first() {
         tx.wake_at(first.until);
     }
-    n != s.removed.len()
+    n != s.notices.removed.len()
 }
 pub fn undo(s: &mut State) {
-    let Some(removed) = s.removed.pop() else {
+    let Some(removed) = s.notices.removed.pop() else {
         return;
     };
     let id = removed.chat;
@@ -97,7 +97,7 @@ impl State {
             tx.focus("prompt", false);
         }
         chat.queue.clear();
-        self.removed.retain(|v| v.chat != self.active);
+        self.notices.removed.retain(|v| v.chat != self.active);
         self.save_draft(self.active);
     }
     fn move_pending(&mut self, source: u64, target: u64, tx: &mut Tx) {
@@ -185,7 +185,7 @@ impl State {
         let message = chat.queue.remove(position).unwrap();
         let until = tx.clock() + 5.;
         let before = chat.queue.get(position).map(|m| m.id);
-        self.removed.push(Removed {
+        self.notices.removed.push(Removed {
             chat: self.active,
             before,
             position,

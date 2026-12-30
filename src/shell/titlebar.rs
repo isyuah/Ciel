@@ -1,0 +1,79 @@
+use super::*;
+
+pub(super) fn titlebar(s: &State, cx: &mut Cx<State>) -> El {
+    let insets = cx.chrome_insets();
+    cx.caption_color(Color::WHITE);
+    let mut bar = row()
+        .key("titlebar")
+        .w_full()
+        .h(TITLEBAR_HEIGHT)
+        .pl(insets.leading + 6.)
+        .pr(insets.trailing)
+        .center_y()
+        .window_drag()
+        .child(
+            icon_button(
+                &ic::SIDEBAR,
+                if s.sidebar {
+                    "收起侧栏"
+                } else {
+                    "展开侧栏"
+                },
+            )
+            .key("toggle-sidebar")
+            .no_window_drag()
+            .on_press(|s: &mut State| s.sidebar = !s.sidebar),
+        );
+    for (name, menu) in [
+        ("文件", Menu::File),
+        ("编辑", Menu::Edit),
+        ("视图", Menu::View),
+        ("帮助", Menu::Help),
+    ] {
+        bar = bar.child(
+            button(name)
+                .key(format!("top-{menu:?}"))
+                .no_window_drag()
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if menu == Menu::Edit {
+                        s.edit_target = tx.focused().map(str::to_owned);
+                    }
+                    s.menu = Some(menu);
+                }),
+        );
+    }
+    let (conn_text, conn_tone) = if s.rpc.ready {
+        ("已连接", Tone::Success)
+    } else if s.rpc.server.is_some() {
+        ("连接中", Tone::Warning)
+    } else {
+        ("已断开", Tone::Danger)
+    };
+    let (conn_bg, conn_stroke, conn_ink) = conn_tone.colors();
+    bar = bar.child(
+        row()
+            .key("top-Connection")
+            .h(26.)
+            .px(10.)
+            .ml(4.)
+            .gap(6.)
+            .center_y()
+            .radius(13.)
+            .fill(conn_bg)
+            .border(0.8, conn_stroke)
+            .hover_fill(Color::WHITE.alpha(0.12))
+            .role("button")
+            .focusable(true)
+            .label(format!("Codex {conn_text}"))
+            .press_scale(0.97)
+            .motion(motion::SNAPPY)
+            .no_window_drag()
+            .on_press(|s: &mut State| s.menu = Some(Menu::Connection))
+            .child(label("Codex", 12.5, 560.))
+            .child(label(conn_text, 12., 520.).color(conn_ink)),
+    );
+    if let Some(update) = crate::update::title(s) {
+        bar = bar.child(el().grow(1.)).child(update).child(el().w(8.));
+    }
+    bar
+}

@@ -229,7 +229,7 @@ fn add_root(s: &mut State, tx: &mut Tx) {
                         roots.push(path);
                     }
                 }
-                Err(error) => s.error = Some(error.to_string()),
+                Err(error) => s.notices.report(error.to_string()),
                 Ok(None) => (),
             }
         },

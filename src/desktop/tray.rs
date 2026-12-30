@@ -87,7 +87,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) {
         if tray.enabled {
             match create(app.clone()) {
                 Ok(icon) => tray.icon = Some(icon),
-                Err(e) => s.error = Some(format!("系统托盘不可用，关闭窗口将退出应用。{e}")),
+                Err(e) => s.notices.report(format!("系统托盘不可用，关闭窗口将退出应用。{e}")),
             }
         }
     }

@@ -59,9 +59,9 @@ pub fn save(name: &str, ext: &'static str, data: Vec<u8>, tx: &mut rune::Tx) {
     tx.save_file(options, move |s: &mut State, result, _| match result {
         Ok(Some(path)) => match std::fs::write(path, data) {
             Ok(()) => s.toast("已保存图片"),
-            Err(e) => s.error = Some(e.to_string()),
+            Err(e) => s.notices.report(e.to_string()),
         },
-        Err(e) => s.error = Some(e.to_string()),
+        Err(e) => s.notices.report(e.to_string()),
         Ok(None) => (),
     });
 }
