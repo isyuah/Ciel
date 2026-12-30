@@ -77,11 +77,13 @@ fn title_opens_dismissible_update_and_preserves_download_state() {
     let mut rt = app().headless_runtime((840., 590.), rune::Env::new(true, 1.));
     rt.frame(0.);
     assert!(rt.find("update-title").is_none());
-    rt.state.updater.installed = Some(Version::new(1, 2, 2));
-    event(
-        &mut rt.state,
-        Event::Checked(Some(Box::new(serde_json::from_value(manifest()).unwrap()))),
-    );
+    rt.update(|s, _| {
+        s.updater.installed = Some(Version::new(1, 2, 2));
+        event(
+            s,
+            Event::Checked(Some(Box::new(serde_json::from_value(manifest()).unwrap()))),
+        );
+    });
     rt.frame(0.1);
     let (x, y) = rt.find("update-title").unwrap();
     assert_eq!(
@@ -90,7 +92,7 @@ fn title_opens_dismissible_update_and_preserves_download_state() {
     );
     rt.click("update-title");
     assert!(rt.state.updater.open && rt.find("update-action").is_some());
-    event(&mut rt.state, Event::Progress(Progress::Full(50)));
+    rt.update(|s, _| event(s, Event::Progress(Progress::Full(50))));
     rt.click("update-close");
     assert!(!rt.state.updater.open);
     assert!(matches!(
