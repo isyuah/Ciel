@@ -1,0 +1,69 @@
+use super::*;
+
+#[test]
+fn independent_drafts_follow_new_threads_and_restore_attachments() {
+    use std::sync::Arc;
+    let file = std::env::temp_dir().join(format!("ciel-{}-drafts.sqlite3", std::process::id()));
+    let open = || Store::open(&file, Arc::new(|| {})).unwrap();
+    let mut s = State::new();
+    s.drafts = Some(open());
+    let mut tx = Tx::default();
+    s.new_chat(&mut tx);
+    let global = s.sessions.active;
+    s.sessions[global].input.draft.text.insert("loose");
+    s.draft_edited(&mut tx);
+    s.new_in("work".into(), crate::chat::WorkspaceKind::Project, &mut tx);
+    let project = s.sessions.active;
+    s.sessions[project].input.draft.files = vec![
+        Attachment::screenshot(vec![1, 2, 3].into()),
+        Attachment::Audio("a.wav".into()),
+        Attachment::File("manual.md".into()),
+    ];
+    s.sessions[project]
+        .input
+        .draft
+        .quotes
+        .push("一段引用".into());
+    s.sessions[project].outbox.queue.push_back(Outgoing {
+        id: 1,
+        draft: Draft {
+            quotes: vec!["排队引用".into()],
+            ..Default::default()
+        },
+        options: Options::default(),
+        mode: crate::chat::SendMode::Queue,
+    });
+    s.save_draft(project);
+    let edit = &mut s.sessions[project].input.draft.text;
+    edit.insert("检查 ");
+    let end = edit.focus;
+    crate::references::Reference::file(Path::new("src/中文 文件.rs")).insert(edit, end..end);
+    s.draft_edited(&mut tx);
+    s.new_chat(&mut tx);
+    assert_eq!(s.sessions.active, global);
+    s.new_in("work".into(), crate::chat::WorkspaceKind::Project, &mut tx);
+    assert_eq!(s.sessions.active, project);
+    s.bind_thread(project, "abc".into());
+    s.new_in("work".into(), crate::chat::WorkspaceKind::Project, &mut tx);
+    let new = s.sessions.active;
+    s.sessions[new].input.draft.text.insert("next");
+    s.draft_edited(&mut tx);
+    s.close_drafts();
+    let mut db = open();
+    assert_eq!(db.read("loose").unwrap().0.text.text, "loose");
+    assert_eq!(db.read("project:work").unwrap().0.text.text, "next");
+    let (restored, queue) = db.read("thread:abc").unwrap();
+    assert_eq!(restored.quotes, ["一段引用"]);
+    assert_eq!(queue[0].draft.quotes, ["排队引用"]);
+    assert_eq!(restored.text.text, "检查 @中文 文件.rs");
+    let (range, id) = restored.text.pills().next().unwrap();
+    assert_eq!(&restored.text.text[range], "@中文 文件.rs");
+    assert_eq!(crate::references::copy(id).unwrap(), "@src/中文 文件.rs");
+    assert!(
+        matches!(&restored.files[0],Attachment::Clipboard{bytes:b,name} if **b==[1,2,3] && name.starts_with("剪贴板图片-"))
+    );
+    assert_eq!(restored.files[1].name(), "a.wav");
+    assert_eq!(restored.files[2].name(), "manual.md");
+    db.finish().unwrap();
+    fs::remove_file(file).unwrap();
+}

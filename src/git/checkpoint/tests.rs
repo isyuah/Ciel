@@ -1,0 +1,197 @@
+use super::*;
+
+use crate::git::{
+    repo::{git, local_patch, stage},
+    tests::RepoTest,
+};
+use std::fs;
+fn diff(root: &Path) -> Source {
+    Source::Diff(
+        String::from_utf8(local_patch(root, false, &[]).unwrap())
+            .unwrap()
+            .into(),
+    )
+}
+#[test]
+fn reverse_later_turns_first_and_preserve_independent_user_staging() {
+    let working = RepoTest::new();
+    let root = &working.0;
+    fs::write(root.join("user.txt"), "staged\n").unwrap();
+    stage(root, &["user.txt".into()]).unwrap();
+    fs::write(root.join("主 文件.txt"), "first turn\n").unwrap();
+    let first = diff(root);
+    fs::write(root.join("主 文件.txt"), "second turn\n").unwrap();
+    let second = Source::Change(
+        json!({"path":"主 文件.txt","kind":{"type":"update"},"diff":"@@ -1 +1 @@\n-first turn\n+second turn\n"}),
+    );
+    let plan = prepare(root, vec![second, first]).unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join("主 文件.txt")).unwrap(),
+        "second turn\n"
+    );
+    plan.restore().unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join("主 文件.txt")).unwrap(),
+        "base\n"
+    );
+    assert_eq!(git(root, &["show", ":user.txt"]).unwrap(), "staged\n");
+}
+#[test]
+fn conflict_prevents_partial_restore_and_catches_changes_after_preflight() {
+    let working = RepoTest::new();
+    let root = &working.0;
+    fs::write(root.join("new.txt"), "created\n").unwrap();
+    fs::remove_file(root.join("主 文件.txt")).unwrap();
+    let source = diff(root);
+    let plan = prepare(root, vec![diff(root)]).unwrap();
+    fs::write(root.join("new.txt"), "user edit\n").unwrap();
+    assert!(plan.restore().is_err());
+    assert!(prepare(root, vec![source]).is_err());
+    assert!(!root.join("主 文件.txt").exists());
+    assert_eq!(
+        fs::read_to_string(root.join("new.txt")).unwrap(),
+        "user edit\n"
+    );
+    fs::write(root.join("new.txt"), "created\n").unwrap();
+    plan.restore().unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join("主 文件.txt")).unwrap(),
+        "base\n"
+    );
+    assert!(!root.join("new.txt").exists());
+}
+#[cfg(windows)]
+#[test]
+fn checkpoint_resolves_deleted_paths_across_windows_directory_aliases() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let project = root.join("子目录");
+    fs::create_dir(&project).unwrap();
+    let project = project.canonicalize().unwrap();
+    let deleted = project.join("gone.txt");
+    for name in ["gone.txt", deleted.to_str().unwrap()] {
+        assert_eq!(relative(root, &project, name).unwrap(), "子目录/gone.txt");
+    }
+    assert!(relative(root, &project, "../../outside.txt").is_err());
+}
+#[test]
+fn recorded_changes_resolve_project_paths_and_restore_moves_and_deletions() {
+    let working = RepoTest::new();
+    let project = working.0.join("目录");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("after.txt"), "moved").unwrap();
+    fs::write(project.join("new.txt"), "new file\n").unwrap();
+    let changes = vec![
+        Source::Change(
+            json!({"path":"before.txt", "kind":{"type":"update","move_path":"after.txt"},"diff":""}),
+        ),
+        Source::Change(json!({"path":"gone.txt", "kind":{"type":"delete"},"diff":"old file\n"})),
+        Source::Change(
+            json!({"path":project.join("new.txt"), "kind":{"type":"add"},"diff":"new file\n"}),
+        ),
+    ];
+    prepare(&project, changes).unwrap().restore().unwrap();
+    assert_eq!(
+        fs::read_to_string(project.join("before.txt")).unwrap(),
+        "moved"
+    );
+    assert_eq!(
+        fs::read_to_string(project.join("gone.txt")).unwrap(),
+        "old file\n"
+    );
+    assert!(!project.join("new.txt").exists());
+    assert!(!project.join("after.txt").exists());
+}
+
+#[test]
+fn binary_patch_cannot_overwrite_a_later_user_edit() {
+    let working = RepoTest::new();
+    let root = &working.0;
+    let path = root.join("binary.dat");
+    fs::write(&path, [0, 1, 2, 255]).unwrap();
+    let plan = prepare(root, vec![diff(root)]).unwrap();
+    fs::write(&path, [0, 1, 3, 255]).unwrap();
+    assert!(plan.restore().is_err());
+    assert!(
+        prepare(
+            root,
+            vec![Source::Change(
+                json!({"path":"../outside", "kind":{"type":"delete"},"diff":"old"})
+            )]
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(path).unwrap(), [0, 1, 3, 255]);
+}
+
+#[test]
+fn paginated_checkpoint_waits_for_revert_and_can_retry_after_rejection() {
+    let working = RepoTest::new();
+    let path = working.0.join("主 文件.txt");
+    fs::write(&path, "last\n").unwrap();
+    let mut s = State::new();
+    let (server, rx) = crate::codex::Server::in_memory();
+    s.rpc.server = Some(server);
+    s.rpc.ready = true;
+    let c = &mut s.sessions[ChatId(0)];
+    c.meta.thread = Some("thread".into());
+    c.session.resumed = true;
+    c.workspace.project = working.0.clone();
+    let item = crate::items::Item::parse(
+        "first",
+        &json!({
+            "type":"userMessage", "id":"prompt", "content":[{"type":"text","text":"edit"}]
+        }),
+        false,
+    )
+    .unwrap();
+    c.history.prepend(vec![item]);
+    let turn = |id: &str, from: &str, to: &str| {
+        json!({
+            "id":id, "itemsView":"full", "status":"completed", "items":[{
+                "type":"fileChange", "status":"completed", "changes":[{
+                    "path":"主 文件.txt", "kind":{"type":"update"},
+                    "diff":format!("@@ -1 +1 @@\n-{from}\n+{to}\n")
+                }]
+            }]
+        })
+    };
+    let finish_job = |s: &mut State| {
+        let job = s.git.job.take().unwrap();
+        let result = job
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap();
+        super::super::finish(s, job.kind, result, &mut rune::Tx::default());
+    };
+    for success in [false, true] {
+        s.confirm_revert(0);
+        begin(&mut s, 0, "first/prompt");
+        let token = s.git.history.serial;
+        assert_eq!(rx.try_recv().unwrap()["method"], "thread/turns/list");
+        page(
+            &mut s,
+            token,
+            &json!({"data":[turn("last", "middle", "last")],"nextCursor":"next"}),
+        );
+        assert_eq!(rx.try_recv().unwrap()["params"]["cursor"], "next");
+        page(
+            &mut s,
+            token,
+            &json!({"data":[turn("first", "base", "middle")]}),
+        );
+        finish_job(&mut s);
+        let request = rx.try_recv().unwrap();
+        assert_eq!(request["method"], "thread/revert");
+        assert_eq!(request["params"]["beforeTurnId"], "first");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "last\n");
+        s.sessions[ChatId(0)].history.loading = false;
+        reverted(&mut s, ChatId(0), success);
+        if !success {
+            assert!(s.git.job.is_none());
+            assert_eq!(fs::read_to_string(&path).unwrap(), "last\n");
+        }
+    }
+    finish_job(&mut s);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "base\n");
+}
