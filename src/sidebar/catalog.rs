@@ -333,6 +333,73 @@ fn create(s: &mut State, dir: PathBuf) {
     send(s, Request::Create, project_params(&dir, false));
 }
 
+pub(super) fn create_project(s: &mut State, name: String, roots: Vec<PathBuf>) {
+    if !s.rpc.ready {
+        s.toast("请先连接 Codex 再创建项目");
+        return;
+    }
+    let name = name.trim();
+    if name.is_empty() {
+        s.toast("请输入项目名称");
+        return;
+    }
+    let roots = dedup_roots(roots);
+    if roots.is_empty() {
+        s.toast("请至少添加一个工作区目录");
+        return;
+    }
+    if s.nav.catalog.creating.is_some() {
+        s.toast("正在添加项目，请稍后再试");
+        return;
+    }
+    let key = format!(
+        "ciel:create:{}:{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let payload: Vec<Value> = roots.iter().map(|dir| json!({"path": dir})).collect();
+    s.nav.catalog.creating = Some(roots[0].clone());
+    send(
+        s,
+        Request::Create,
+        json!({"name": name, "roots": payload, "idempotencyKey": key}),
+    );
+}
+
+pub(super) fn update_project(s: &mut State, id: String, name: String, roots: Vec<PathBuf>) {
+    if !s.rpc.ready {
+        s.toast("请先连接 Codex 再更新项目");
+        return;
+    }
+    let name = name.trim();
+    if name.is_empty() {
+        s.toast("请输入项目名称");
+        return;
+    }
+    let roots = dedup_roots(roots);
+    if roots.is_empty() {
+        s.toast("项目至少保留 1 个工作区目录");
+        return;
+    }
+    let payload: Vec<Value> = roots.iter().map(|dir| json!({"path": dir})).collect();
+    send(
+        s,
+        Request::UpdateProject,
+        json!({"projectId": id, "name": name, "roots": payload}),
+    );
+}
+
+fn dedup_roots(roots: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut seen = HashSet::new();
+    roots
+        .into_iter()
+        .filter(|dir| !dir.as_os_str().is_empty() && seen.insert(path_key(dir)))
+        .collect()
+}
+
 pub(super) fn sections(s: &mut State) {
     let catalog = &mut s.nav.catalog;
     catalog.section_epoch += 1;

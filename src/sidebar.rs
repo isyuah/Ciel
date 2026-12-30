@@ -445,7 +445,23 @@ pub fn view(s: &State) -> El {
                 .key("plugins")
                 .on_press(State::open_plugins),
         )
-        .child(action(&ic::FOLDER_ADD_LEFT, "打开项目", false).on_press(open_folder))
+        .child(
+            row()
+                .center_y()
+                .gap(3.)
+                .child(
+                    action(&ic::FOLDER_ADD_LEFT, "打开项目", false)
+                        .grow(1.)
+                        .on_press(open_folder),
+                )
+                .child(
+                    icon_button(&ic::PLUS_SMALL, "新建多目录项目")
+                        .key("new-multi-project")
+                        .on_press(|s: &mut State, tx: &mut Tx| {
+                            menu::new_project(s, "new-multi-project", tx)
+                        }),
+                ),
+        )
         .child(filter(nav))
         .child(
             row()

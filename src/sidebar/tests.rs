@@ -370,3 +370,114 @@ fn new_chat_workspace_picker_filters_switches_and_carries_unsent_draft() {
                 && c.draft.text.text == "帮我检查路由配置")
     );
 }
+
+#[test]
+fn multi_root_project_form_creates_and_updates_project_roots() {
+    use serde_json::json;
+    let mut rt = crate::app().headless_runtime((1180., 800.), rune::Env::new(true, 1.));
+    let (server, requests) = crate::codex::Server::in_memory();
+    rt.update(|s, _| {
+        s.rpc.server = Some(server);
+        s.rpc.ready = true;
+    });
+    rt.frame(0.05);
+
+    // 1. Create a new multi-root project from the sidebar button.
+    rt.click("new-multi-project");
+    rt.frame(0.05);
+    assert_eq!(rt.state.menu, Some(Menu::Sidebar));
+    assert!(rt.find("project-roots-empty").is_some());
+    assert!(rt.find("add-project-root").is_some());
+
+    rt.update(|s, _| {
+        menu::append_project_root(s, PathBuf::from("D:/Workspace/frontend"));
+        // Duplicate path should be ignored.
+        menu::append_project_root(s, PathBuf::from("d:/workspace/frontend"));
+        menu::append_project_root(s, PathBuf::from("D:/Workspace/backend"));
+    });
+    rt.frame(0.05);
+    assert_eq!(rt.state.nav.menu.project.name.text, "frontend");
+    assert_eq!(rt.state.nav.menu.project.roots.len(), 2);
+    assert!(rt.find("project-root-0").is_some());
+    assert!(rt.find("project-root-1").is_some());
+
+    rt.update(|s, _| {
+        s.nav.menu.project.name = rune::TextEdit::new("Fullstack");
+    });
+    rt.frame(0.05);
+    rt.click("save-project-form");
+    rt.frame(0.05);
+    assert_eq!(rt.state.menu, None);
+
+    let create = requests
+        .try_iter()
+        .find(|r| r["method"] == "project/create")
+        .expect("should send project/create");
+    assert_eq!(create["params"]["name"], "Fullstack");
+    assert_eq!(
+        create["params"]["roots"],
+        json!([
+            {"path": "D:/Workspace/frontend"},
+            {"path": "D:/Workspace/backend"}
+        ])
+    );
+
+    // Simulate server response and verify catalog + auto-opened new chat.
+    rt.update(|s, _| {
+        catalog::response(
+            s,
+            Request::Create,
+            &json!({"project":{
+                "id": "p-multi",
+                "name": "Fullstack",
+                "roots": [
+                    {"path": "D:/Workspace/frontend"},
+                    {"path": "D:/Workspace/backend"}
+                ]
+            }}),
+        )
+        .unwrap();
+    });
+    rt.frame(0.05);
+    // Drain any background requests sent during frame polling.
+    let _ = requests.try_iter().count();
+    assert_eq!(
+        rt.state.current().project,
+        PathBuf::from("D:/Workspace/frontend")
+    );
+    assert_eq!(rt.state.current().project_id.as_deref(), Some("p-multi"));
+
+    // 2. Manage existing project's roots from project group menu.
+    rt.update(|s, _| {
+        menu::group(s, Group::Project("p-multi".into()));
+    });
+    rt.frame(0.05);
+    rt.click("manage-project-roots");
+    rt.frame(0.05);
+    assert_eq!(rt.state.nav.menu.project.roots.len(), 2);
+
+    // Remove first root and add a third root.
+    rt.click("remove-project-root-0");
+    rt.frame(0.05);
+    assert_eq!(rt.state.nav.menu.project.roots.len(), 1);
+    rt.update(|s, _| {
+        menu::append_project_root(s, PathBuf::from("D:/Workspace/shared"));
+    });
+    rt.frame(0.05);
+    rt.click("save-project-form");
+    rt.frame(0.05);
+
+    let update = requests
+        .try_iter()
+        .find(|r| r["method"] == "project/update")
+        .expect("should send project/update");
+    assert_eq!(update["params"]["projectId"], "p-multi");
+    assert_eq!(update["params"]["name"], "Fullstack");
+    assert_eq!(
+        update["params"]["roots"],
+        json!([
+            {"path": "D:/Workspace/backend"},
+            {"path": "D:/Workspace/shared"}
+        ])
+    );
+}

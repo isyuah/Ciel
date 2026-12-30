@@ -4,7 +4,10 @@ use crate::{
     type_filter::{self, TypeFilter},
     ui::*,
 };
-use rune::{Align, El, Icon, KeyEvent, ScrollSpec, Side, TextEdit, Tx, col, row};
+use rune::{
+    Align, Color, El, FileDialogOptions, Icon, KeyEvent, ScrollSpec, Side, TextEdit, Tx, col, icon,
+    row,
+};
 use rune_theme_opencode::icons as ic;
 use serde_json::json;
 use std::path::PathBuf;
@@ -12,10 +15,18 @@ use std::path::PathBuf;
 const FILTER_KEY: &str = "sidebar-menu-filter";
 
 #[derive(Default)]
+pub(super) struct ProjectForm {
+    pub(super) project_id: Option<String>,
+    pub(super) name: TextEdit,
+    pub(super) roots: Vec<PathBuf>,
+}
+
+#[derive(Default)]
 pub(super) struct Panel {
     anchor: String,
     page: Page,
     name: TextEdit,
+    pub(super) project: ProjectForm,
     filter: TypeFilter,
 }
 
@@ -28,6 +39,7 @@ enum Page {
     Projects(usize),
     Sections(usize),
     Workspace,
+    ProjectForm,
     Edit(Edit),
     Confirm(Removal),
 }
@@ -53,12 +65,15 @@ fn show(s: &mut State, page: Page) {
 }
 
 pub fn menu_filter_composing(s: &State) -> bool {
-    s.menu == Some(Menu::Sidebar)
-        && matches!(
-            s.nav.menu.page,
-            Page::Projects(_) | Page::Sections(_) | Page::Workspace
-        )
-        && s.nav.menu.filter.is_composing()
+    if s.menu != Some(Menu::Sidebar) {
+        return false;
+    }
+    match s.nav.menu.page {
+        Page::Projects(_) | Page::Sections(_) | Page::Workspace => s.nav.menu.filter.is_composing(),
+        Page::ProjectForm => s.nav.menu.project.name.is_composing(),
+        Page::Edit(_) => s.nav.menu.name.is_composing(),
+        _ => false,
+    }
 }
 
 pub fn clear_menu_filter(s: &mut State, tx: &mut Tx) -> bool {
@@ -109,6 +124,28 @@ pub(super) fn new_section(s: &mut State, tx: &mut Tx) {
     edit(s, Edit::Create(None), "", tx);
 }
 
+pub(super) fn new_project(s: &mut State, anchor: &str, tx: &mut Tx) {
+    s.nav.menu.anchor = anchor.into();
+    s.nav.menu.project = ProjectForm::default();
+    show(s, Page::ProjectForm);
+    tx.focus("project-form-name", false);
+}
+
+fn edit_project_roots(s: &mut State, id: &str, tx: &mut Tx) {
+    let Some(project) = s.nav.catalog.project(id) else {
+        return;
+    };
+    let mut name = TextEdit::new(&project.name);
+    name.set_selection(0, name.text.len());
+    s.nav.menu.project = ProjectForm {
+        project_id: Some(project.id.clone()),
+        name,
+        roots: project.roots.iter().map(|r| r.path.clone()).collect(),
+    };
+    show(s, Page::ProjectForm);
+    tx.focus("project-form-name", false);
+}
+
 fn command(symbol: &'static Icon, title: &str, run: impl Fn(&mut State, &mut Tx) + 'static) -> El {
     action(symbol, title, false).on_press(move |s: &mut State, tx: &mut Tx| {
         s.menu = None;
@@ -150,21 +187,33 @@ pub fn menu(s: &State, m: Menu) -> El {
         Page::Projects(id) => projects(s, *id),
         Page::Sections(id) => sections(s, *id),
         Page::Workspace => workspaces(s),
+        Page::ProjectForm => project_form(s),
         Page::Edit(edit) => editor(s, edit),
         Page::Confirm(target) => confirm(s, target),
     };
+    let form_width = matches!(panel.page, Page::ProjectForm);
     let (side, align, width) = match panel.anchor.as_str() {
-        "welcome-project" => (Side::Bottom, Align::Center, 304.),
+        "welcome-project" => (
+            Side::Bottom,
+            Align::Center,
+            if form_width { 360. } else { 304. },
+        ),
         "chat-title" | "chat-project" => (
             Side::Bottom,
             Align::Start,
-            if matches!(panel.page, Page::Workspace) {
+            if form_width {
+                360.
+            } else if matches!(panel.page, Page::Workspace) {
                 304.
             } else {
                 254.
             },
         ),
-        _ => (Side::Right, Align::Start, 254.),
+        _ => (
+            Side::Right,
+            Align::Start,
+            if form_width { 360. } else { 254. },
+        ),
     };
     let mut pop = popup(&panel.anchor, side, align, width);
     match &panel.page {
@@ -615,6 +664,14 @@ fn workspaces(s: &State) -> El {
                 action(&ic::FOLDER_ADD_LEFT, "选择其他文件夹…", false)
                     .key("pick-workspace-browse")
                     .on_press(open_folder),
+            )
+            .child(
+                action(&ic::GRID_PLUS, "新建多目录项目…", false)
+                    .key("pick-workspace-new-multi")
+                    .on_press(|s: &mut State, tx: &mut Tx| {
+                        let anchor = s.nav.menu.anchor.clone();
+                        new_project(s, &anchor, tx);
+                    }),
             );
     }
     list
@@ -799,6 +856,14 @@ fn group_menu(s: &State, key: &Group) -> El {
                     );
                 });
             }
+            let manage_id = id.clone();
+            list = list.child(
+                action(&ic::FOLDER_ADD_LEFT, "管理工作区目录…", false)
+                    .key("manage-project-roots")
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        edit_project_roots(s, &manage_id, tx);
+                    }),
+            );
             ("重命名项目", "移除项目")
         }
         Group::Section(_) => ("重命名分组", "删除分组"),
@@ -841,6 +906,179 @@ fn editor(s: &State, target: &Edit) -> El {
                 .child(ghost("取消").on_press(close))
                 .child(primary("保存").on_press(save)),
         )
+}
+
+fn add_project_root(_s: &mut State, tx: &mut Tx) {
+    tx.open_folder(
+        FileDialogOptions::new(),
+        |s: &mut State, answer, _| match answer {
+            Ok(Some(dir)) => append_project_root(s, dir),
+            Err(error) => s.error = Some(error.to_string()),
+            Ok(None) => (),
+        },
+    );
+}
+
+pub(super) fn append_project_root(s: &mut State, dir: PathBuf) {
+    let form = &mut s.nav.menu.project;
+    if form
+        .roots
+        .iter()
+        .any(|existing| catalog::same_path(existing, &dir))
+    {
+        s.toast("该目录已在列表中");
+        return;
+    }
+    if form.project_id.is_none() && form.name.text.trim().is_empty() {
+        let name = dir
+            .file_name()
+            .unwrap_or(dir.as_os_str())
+            .to_string_lossy()
+            .into_owned();
+        form.name = TextEdit::new(name);
+    }
+    form.roots.push(dir);
+}
+
+fn save_project_form(s: &mut State) {
+    if s.nav.menu.project.name.is_composing() {
+        return;
+    }
+    let name = s.nav.menu.project.name.text.trim().to_owned();
+    let roots = s.nav.menu.project.roots.clone();
+    let project_id = s.nav.menu.project.project_id.clone();
+    if name.is_empty() {
+        s.toast("请输入项目名称");
+        return;
+    }
+    if roots.is_empty() {
+        s.toast("请至少添加一个工作区目录");
+        return;
+    }
+    s.menu = None;
+    if let Some(id) = project_id {
+        catalog::update_project(s, id, name, roots);
+    } else {
+        catalog::create_project(s, name, roots);
+    }
+}
+
+fn project_form(s: &State) -> El {
+    let form = &s.nav.menu.project;
+    let editing = form.project_id.is_some();
+    let title = if editing {
+        "管理工作区目录"
+    } else {
+        "新建多目录项目"
+    };
+    let mut roots_col = col().w_full().gap(5.).key("project-roots-list");
+    if form.roots.is_empty() {
+        roots_col = roots_col.child(
+            inset(
+                label("尚未添加目录，点击下方按钮添加一个或多个工作区", 12., 480.)
+                    .color(muted())
+                    .wrap_anywhere(),
+            )
+            .key("project-roots-empty")
+            .w_full()
+            .px(10.)
+            .py(9.),
+        );
+    } else {
+        for (i, dir) in form.roots.iter().enumerate() {
+            let folder = dir
+                .file_name()
+                .unwrap_or(dir.as_os_str())
+                .to_string_lossy()
+                .into_owned();
+            let full = dir.to_string_lossy().into_owned();
+            roots_col = roots_col.child(
+                inset(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .gap(8.)
+                        .child(icon(&ic::FOLDER, 14.).color(accent()))
+                        .child(
+                            col()
+                                .grow(1.)
+                                .shrink()
+                                .min_w(0.)
+                                .gap(1.)
+                                .child(label(folder, 12.5, 550.).truncate())
+                                .child(
+                                    label(full.clone(), 11.5, 450.)
+                                        .color(muted())
+                                        .truncate()
+                                        .help(full),
+                                ),
+                        )
+                        .child(
+                            icon_button(&ic::CLOSE_SMALL, "移除目录")
+                                .key(format!("remove-project-root-{i}"))
+                                .size(24., 24.)
+                                .on_press(move |s: &mut State| {
+                                    if i < s.nav.menu.project.roots.len() {
+                                        s.nav.menu.project.roots.remove(i);
+                                    }
+                                }),
+                        ),
+                )
+                .key(format!("project-root-{i}"))
+                .w_full()
+                .px(9.)
+                .py(7.),
+            );
+        }
+    }
+    let can_save = !form.name.text.trim().is_empty() && !form.roots.is_empty();
+    let mut footer = row().w_full().center_y().gap(6.).key("project-form-footer");
+    if form.roots.is_empty() {
+        footer = footer.child(
+            label("至少保留 1 个目录", 11.5, 480.)
+                .key("project-form-hint")
+                .color(Color::srgba(0xffd896ff)),
+        );
+    }
+    footer = footer
+        .child(rune::el().key("project-form-spacer").grow(1.))
+        .child(ghost("取消").key("cancel-project-form").on_press(close))
+        .child(
+            primary(if editing { "保存" } else { "创建项目" })
+                .key("save-project-form")
+                .disabled(!can_save)
+                .on_press(save_project_form),
+        );
+    col()
+        .w_full()
+        .gap(9.)
+        .padding(4.)
+        .child(
+            row()
+                .key("project-form-header")
+                .w_full()
+                .center_y()
+                .gap(8.)
+                .child(label(title, 14., 620.))
+                .child(
+                    badge(format!("{} 个目录", form.roots.len()), Tone::Neutral)
+                        .h(20.)
+                        .px(7.),
+                ),
+        )
+        .child(
+            search(&form.name, "project-form-name", "项目名称")
+                .on_edit(|s: &mut State| &mut s.nav.menu.project.name)
+                .on_submit(|s: &mut State, _: &mut Tx| save_project_form(s)),
+        )
+        .child(roots_col)
+        .child(
+            secondary("添加工作区目录…")
+                .key("add-project-root")
+                .w_full()
+                .on_press(add_project_root),
+        )
+        .child(footer)
 }
 
 fn close(s: &mut State) {
