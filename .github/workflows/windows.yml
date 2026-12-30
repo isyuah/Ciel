@@ -32,13 +32,19 @@ jobs:
       - run: cargo test --release --locked --no-run
       - run: cargo test --release --locked -- --test-threads=1
       - run: cargo build --release --locked
-      - run: dotnet tool install vpk --tool-path target/vpk --version $env:VPK_VERSION
+      - name: Install Velopack CLI
+        run: |
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue target/vpk, target/distribution, target/previous
+          dotnet tool install vpk --tool-path "$env:RUNNER_TEMP/vpk" --version $env:VPK_VERSION
       - name: Package Windows x64
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          $options = @{}
+          $options = @{
+            Destination = "$env:RUNNER_TEMP/distribution"
+            VpkPath     = "$env:RUNNER_TEMP/vpk"
+          }
           if ($env:GITHUB_REF_TYPE -eq 'tag') {
             $options.Tag = $env:GITHUB_REF_NAME
             $type = git cat-file -t "refs/tags/$env:GITHUB_REF_NAME"
@@ -52,8 +58,9 @@ jobs:
               $base = $last.Substring(1)
               $changedKey = git diff --name-only $last HEAD -- assets/update-public.pem
               if (!$changedKey) {
-                gh release download $last --dir target/previous -p latest.json -p latest.json.sig -p "CielApp-$base-full.nupkg"
-                $options.Previous = 'target/previous'
+                $previousDir = "$env:RUNNER_TEMP/previous"
+                gh release download $last --dir $previousDir -p latest.json -p latest.json.sig -p "CielApp-$base-full.nupkg"
+                $options.Previous = $previousDir
               }
             }
           }
@@ -61,7 +68,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Ciel-win-x64
-          path: target/distribution/*
+          path: ${{ runner.temp }}/distribution/*
           if-no-files-found: error
           compression-level: 0
 

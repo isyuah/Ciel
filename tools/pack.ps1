@@ -1,10 +1,11 @@
-#Requires -Version 7.3
+﻿#Requires -Version 7.3
 # Run from the repository root after cargo build --release --locked.
 param(
     [string]$Destination = 'target/distribution',
     [string]$Previous,
     [string]$Notes,
-    [string]$Tag
+    [string]$Tag,
+    [string]$VpkPath = 'target/vpk'
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -33,7 +34,7 @@ function Get-PackageContents([string]$Path) {
 
 function Get-Delta($Old, $Full, $Patch, $Work) {
     $rebuilt = Join-Path $Work $Full.file
-    $updater = Get-ChildItem -Path target/vpk -Filter Update.exe -Recurse -Force | Select-Object -First 1
+    $updater = Get-ChildItem -Path $VpkPath -Filter Update.exe -Recurse -Force | Select-Object -First 1
     $process = Start-Process -FilePath $updater.FullName -WindowStyle Hidden -PassThru -Wait -ArgumentList @(
         'patch', '--old', ('"' + (Join-Path $packages $Old.full.file) + '"'),
         '--delta', ('"' + (Join-Path $packages $Patch.file) + '"'), '--output', ('"' + $rebuilt + '"')
@@ -84,7 +85,7 @@ try {
     }
     $notesPath = Join-Path $work 'notes.md'
     Set-Content -LiteralPath $notesPath -Value $Notes -NoNewline -Encoding utf8NoBOM
-    & target/vpk/vpk.exe pack --packId CielApp --packTitle Ciel --packAuthors isyuah --packVersion $version --packDir $inputDir --mainExe ciel.exe --outputDir $packages --runtime win-x64 --icon assets/ciel.ico --aumid dev.ciel.desktop --noPortable --releaseNotes $notesPath
+    & (Join-Path $VpkPath 'vpk.exe') pack --packId CielApp --packTitle Ciel --packAuthors isyuah --packVersion $version --packDir $inputDir --mainExe ciel.exe --outputDir $packages --runtime win-x64 --icon assets/ciel.ico --aumid dev.ciel.desktop --noPortable --releaseNotes $notesPath
     $full = Get-Asset (Join-Path $packages "CielApp-$version-full.nupkg")
     $setup = Get-Asset (Join-Path $packages 'CielApp-win-Setup.exe')
     $manifest = [ordered]@{
