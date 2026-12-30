@@ -367,6 +367,15 @@ impl State {
         }
         false
     }
+    pub fn reset_after_revert(&mut self, id: usize) {
+        self.discard_history(id);
+        self.rpc.usage_probe.take_if(|job| job.chat == id);
+        self.magpie.invalidate(id);
+        self.chats[id].reset_after_revert();
+        if self.active == id {
+            self.menu = None;
+        }
+    }
     pub fn ensure_usage(&mut self) {
         let id = self.active;
         let Some(c) = self.chats.get(id) else {
@@ -769,23 +778,10 @@ impl State {
                 self.revert(id, item);
             }
             Request::Revert(id) => {
-                self.discard_history(id);
+                self.reset_after_revert(id);
                 let c = &mut self.chats[id];
-                c.session.generative = None;
-                c.runtime.usage = None;
-                c.runtime.metrics = Default::default();
-                c.runtime.route = None;
-                c.runtime.route_fetched = false;
-                c.runtime.usage_loaded = false;
                 c.meta.preview = string(&r["thread"]["preview"]).unwrap_or_default();
                 c.history.cursor = string(&r["turnsBackwardsCursor"]);
-                c.turn_state.completed = None;
-                c.outbox.delivery = Default::default();
-                c.turn_state.issue = None;
-                c.turn_state.retry = None;
-                if id == self.active {
-                    self.menu = None;
-                }
                 crate::git::reverted(self, id, true);
                 if let Some(resend) = self.chats[id].turn_state.after_revert.take() {
                     let c = &mut self.chats[id];
@@ -1080,6 +1076,72 @@ mod tests {
             json!({"model":"simple","inputModalities":["text"]}),
         ];
         (state, requests)
+    }
+    #[test]
+    fn external_revert_clears_measurements_and_route_but_keeps_user_choices() {
+        let (mut s, _requests) = connected();
+        let c = &mut s.chats[0];
+        c.runtime.metrics.last_duration_ms = Some(3200);
+        c.runtime.metrics.last_tps = Some(28.);
+        c.runtime.route_fetched = true;
+        c.runtime.route_seq = 18;
+        c.runtime.route = Some(crate::magpie::Route {
+            seq: 18,
+            id: None,
+            model: "resolved".into(),
+            effort: None,
+            served: None,
+            done: true,
+            status: Some(200),
+        });
+        c.input.options.model = Some("selected".into());
+        c.input.draft.text.insert("draft");
+        s.receive(json!({"method":"thread/reverted","params":{"threadId":"thread"}}))
+            .unwrap();
+        let c = s.current();
+        assert_eq!(c.runtime.metrics.last_duration_ms, None);
+        assert_eq!(c.runtime.metrics.last_tps, None);
+        assert!(c.runtime.route.is_none() && !c.runtime.route_fetched);
+        assert_eq!(c.runtime.route_seq, 0);
+        assert_eq!(c.input.options.model.as_deref(), Some("selected"));
+        assert_eq!(c.input.draft.text.text, "draft");
+    }
+    #[test]
+    fn revert_notification_and_response_in_either_order_preserve_resend() {
+        for notified_first in [true, false] {
+            let (mut s, requests) = connected();
+            s.chats[0].history.snapshot(Item::parse("a", &json!({"type":"userMessage","id":"q","content":[{"type":"text","text":"old"}]}),false).unwrap());
+            s.edit_message(0, &mut Tx::default());
+            s.chats[0].input.draft.text = rune::TextEdit::new("new");
+            s.submit(crate::chat::SendMode::Queue, &mut Tx::default());
+            let req = requests.try_recv().unwrap();
+            assert_eq!(req["method"], "thread/revert");
+            let notice = json!({"method":"thread/reverted","params":{"threadId":"thread"}});
+            if notified_first {
+                s.receive(notice.clone()).unwrap();
+            }
+            s.receive(json!({"id":req["id"],"result":{"thread":{"id":"thread"}}}))
+                .unwrap();
+            let mut page = requests.try_recv().unwrap();
+            if !notified_first {
+                s.receive(notice).unwrap();
+                s.receive(json!({"id":page["id"],"result":{"data":[]}}))
+                    .unwrap();
+                page = requests.try_recv().unwrap();
+            }
+            assert_eq!(page["method"], "thread/turns/list");
+            s.receive(json!({"id":page["id"],"result":{"data":[]}}))
+                .unwrap();
+            let send = requests
+                .try_iter()
+                .find(|r| r["method"] == "thread/inject_items")
+                .unwrap();
+            s.receive(json!({"id":send["id"],"result":{}})).unwrap();
+            let turn = requests.try_recv().unwrap();
+            assert_eq!(turn["method"], "turn/start");
+            assert_eq!(turn["params"]["input"][0]["text"], "new");
+            assert!(requests.try_recv().is_err());
+        }
     }
     #[test]
     fn late_page_cannot_replace_a_reloaded_history_or_end_its_request() {

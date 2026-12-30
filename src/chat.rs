@@ -42,6 +42,16 @@ impl Chat {
             ..Self::default()
         }
     }
+    pub fn reset_after_revert(&mut self) {
+        self.session.generative = None;
+        self.runtime.clear_observations();
+        self.turn_state.completed = None;
+        self.turn_state.retry = None;
+        self.turn_state.failed = false;
+        self.turn_state.issue = None;
+        self.outbox.delivery.clear_echo();
+        self.outbox.delivery.clear_failed();
+    }
     pub fn resumed_from(&mut self, response: &Value) {
         if !self.session.resumed {
             self.session.access = Some(Box::new(crate::controls::AccessPolicy::read(response)));

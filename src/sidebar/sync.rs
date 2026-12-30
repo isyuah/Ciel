@@ -450,16 +450,8 @@ fn reverted(s: &mut State, id: usize) {
         s.nav.sessions.reload.insert(id, c.history.generation());
         return;
     }
-    s.discard_history(id);
-    let c = &mut s.chats[id];
-    c.turn_state.completed = None;
-    c.session.generative = None;
-    c.runtime.usage = None;
-    c.runtime.usage_loaded = false;
-    c.turn_state.issue = None;
-    c.turn_state.retry = None;
+    s.reset_after_revert(id);
     if s.active == id {
-        s.menu = None;
         s.load_turns(id);
     }
     read(s, id, None);

@@ -87,6 +87,10 @@ impl Watcher {
         self.backoff_until = None;
     }
 
+    pub fn invalidate(&mut self, chat: usize) {
+        self.inflight.take_if(|job| job.chat == chat);
+        self.final_sync.take_if(|id| *id == chat);
+    }
     pub fn request_final_sync(&mut self, chat: usize) {
         self.final_sync = Some(chat);
         self.backoff_until = None;

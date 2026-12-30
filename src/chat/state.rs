@@ -52,6 +52,16 @@ pub struct ModelRuntime {
     pub usage_loaded: bool,
     pub resolved_model: Option<String>,
 }
+impl ModelRuntime {
+    pub(super) fn clear_observations(&mut self) {
+        self.usage = None;
+        self.usage_loaded = false;
+        self.metrics = Default::default();
+        self.route = None;
+        self.route_seq = 0;
+        self.route_fetched = false;
+    }
+}
 #[derive(Default)]
 pub struct TurnState {
     pub approvals: VecDeque<crate::requests::Pending>,
