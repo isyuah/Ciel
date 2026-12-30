@@ -219,7 +219,7 @@ pub(super) struct Changes {
 pub(super) struct Details {
     pub title: String,
     pub status: Option<Status>,
-    pub byline: String,
+    pub meta: Vec<String>,
     pub labels: Vec<String>,
     pub changes: Option<Changes>,
     pub summary: String,
@@ -244,7 +244,7 @@ fn summary(body: &str) -> String {
     }
     web::shorten(&plain, 220)
 }
-fn byline(author: &Value, date: &Value, comments: &Value) -> String {
+fn byline(author: &Value, date: &Value, comments: &Value) -> Vec<String> {
     let mut parts = Vec::new();
     if let Some(name) = author.as_str() {
         parts.push(web::shorten(name, 45));
@@ -260,7 +260,7 @@ fn byline(author: &Value, date: &Value, comments: &Value) -> String {
     if let Some(count) = comments.as_u64() {
         parts.push(format!("{count} 条评论"));
     }
-    parts.join(" · ")
+    parts
 }
 fn changes(stats: &Value, files: Option<u64>) -> Option<Changes> {
     Some(Changes {
@@ -282,7 +282,7 @@ fn details(link: &Link, bytes: &[u8]) -> Option<Details> {
                 "open" => Status::Open,
                 _ => return None,
             });
-            info.byline = byline(&v["user"]["login"], &v["updated_at"], &v["comments"]);
+            info.meta = byline(&v["user"]["login"], &v["updated_at"], &v["comments"]);
             info.labels = v["labels"]
                 .as_array()
                 .into_iter()
@@ -305,7 +305,7 @@ fn details(link: &Link, bytes: &[u8]) -> Option<Details> {
             } else {
                 &commit["author"]["name"]
             };
-            info.byline = byline(author, &commit["author"]["date"], &commit["comment_count"]);
+            info.meta = byline(author, &commit["author"]["date"], &commit["comment_count"]);
             info.changes = changes(
                 &v["stats"],
                 v["files"].as_array().map(|files| files.len() as u64),
@@ -313,7 +313,7 @@ fn details(link: &Link, bytes: &[u8]) -> Option<Details> {
         }
         Kind::Repo => {
             v["full_name"].as_str()?;
-            info.byline = byline(&v["owner"]["login"], &v["updated_at"], &Value::Null);
+            info.meta = byline(&v["owner"]["login"], &v["updated_at"], &Value::Null);
             info.summary = web::shorten(v["description"].as_str().unwrap_or_default(), 220);
             if let Some(lang) = v["language"].as_str() {
                 info.labels.push(web::shorten(lang, 22));
@@ -334,7 +334,7 @@ fn details(link: &Link, bytes: &[u8]) -> Option<Details> {
             let data = STANDARD.decode(encoded).ok()?;
             info.lines = Some(local::snippet(&data[..], path, *location)?);
             info.title = path.clone();
-            info.byline = format!("{reference} · {}", local::size(data.len() as u64));
+            info.meta = vec![reference.clone(), local::size(data.len() as u64)];
         }
     }
     Some(info)
@@ -434,6 +434,8 @@ mod tests {
                             title: "OG".into(),
                             description: String::new(),
                             url: "https://github.com/acme/project/issues/3".into(),
+                            kind: web::PageKind::Web,
+                            github_host: true,
                         }),
                         image: None,
                     })

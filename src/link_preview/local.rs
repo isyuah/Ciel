@@ -152,14 +152,23 @@ pub(super) fn snippet(
 pub(super) struct FileInfo {
     pub path: PathBuf,
     pub directory: bool,
-    pub metadata: String,
+    pub kind: String,
+    pub size: Option<String>,
+    pub modified: Option<String>,
     pub lines: Option<Vec<Line>>,
 }
 pub(super) fn size(bytes: u64) -> String {
-    match bytes {
-        0..1024 => format!("{bytes} B"),
-        1024..1048576 => format!("{:.1} KiB", bytes as f64 / 1024.),
-        _ => format!("{:.1} MiB", bytes as f64 / 1048576.),
+    const KIB: f64 = 1024.;
+    const MIB: f64 = 1024. * 1024.;
+    const GIB: f64 = 1024. * 1024. * 1024.;
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if (bytes as f64) < MIB {
+        format!("{:.1} KiB", bytes as f64 / KIB)
+    } else if (bytes as f64) < GIB {
+        format!("{:.1} MiB", bytes as f64 / MIB)
+    } else {
+        format!("{:.2} GiB", bytes as f64 / GIB)
     }
 }
 pub(super) fn fetch(path: &Path, location: Option<Location>) -> Option<Fetched> {
@@ -174,11 +183,11 @@ pub(super) fn fetch(path: &Path, location: Option<Location>) -> Option<Fetched> 
             |ext| format!("{} 文件", ext.to_uppercase()),
         )
     };
-    let mut metadata = format!("{kind} · {}", size(meta.len()));
-    if let Ok(time) = meta.modified() {
-        let modified = chrono::DateTime::<chrono::Local>::from(time);
-        metadata.push_str(&format!(" · 修改于 {}", modified.format("%Y-%m-%d %H:%M")));
-    }
+    let file_size = (!directory).then(|| size(meta.len()));
+    let modified = meta.modified().ok().map(|time| {
+        let dt = chrono::DateTime::<chrono::Local>::from(time);
+        format!("修改于 {}", dt.format("%Y-%m-%d %H:%M"))
+    });
     let mut image = None;
     let mut lines = None;
     if meta.is_file() {
@@ -192,7 +201,9 @@ pub(super) fn fetch(path: &Path, location: Option<Location>) -> Option<Fetched> 
         content: Content::File(FileInfo {
             path,
             directory,
-            metadata,
+            kind,
+            size: file_size,
+            modified,
             lines,
         }),
         image,
