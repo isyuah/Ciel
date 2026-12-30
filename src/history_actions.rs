@@ -3,10 +3,10 @@ use crate::{
     State,
     attachments::Attachment,
     blocks::{Copies, Part},
+    chat::Request,
     chat::{Chat, Draft},
     items::{Item, Kind, UserPart},
     references::Inline,
-    rpc::Request,
     ui::*,
 };
 use rune::{Color, El, Tx, el, row};
@@ -156,19 +156,19 @@ impl State {
         let turn = chat.history.items[item].turn();
         if fork {
             let params = json!({"threadId":chat.meta.thread,"lastTurnId":turn,"excludeTurns":true});
-            self.request(Request::Fork(id), params);
+            self.chat_request(Request::Fork(id), params);
         } else if chat.session.resumed {
             self.revert(id, item);
         } else {
             let params = json!({"threadId":chat.meta.thread,"excludeTurns":true});
-            self.request(Request::BeforeRevert(id, item), params);
+            self.chat_request(Request::BeforeRevert(id, item), params);
         }
     }
     pub fn revert(&mut self, id: usize, item: usize) {
         let chat = &self.chats[id];
         let params =
             json!({"threadId":chat.meta.thread,"beforeTurnId":chat.history.items[item].turn()});
-        self.request(Request::Revert(id), params);
+        self.chat_request(Request::Revert(id), params);
     }
 }
 pub fn restore(item: &Item) -> Result<Draft, &'static str> {

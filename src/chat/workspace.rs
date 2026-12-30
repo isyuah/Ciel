@@ -51,7 +51,11 @@ impl State {
         let id = self
             .chats
             .iter()
-            .position(|c| c.meta.thread.is_none() && c.workspace.loose == loose && (loose || c.workspace.project == project))
+            .position(|c| {
+                c.meta.thread.is_none()
+                    && c.workspace.loose == loose
+                    && (loose || c.workspace.project == project)
+            })
             .unwrap_or_else(|| {
                 self.chats.push(Chat::new(project, kind));
                 self.chats.len() - 1

@@ -1,8 +1,8 @@
 use crate::{
     State,
+    chat::Request,
     chat::{Draft, Outgoing},
     items::Kind,
-    rpc::Request,
     ui::*,
 };
 use rune::{Color, El, FileDialogOptions, ScrollSpec, TextEdit, Tx, col, row};
@@ -93,7 +93,7 @@ impl State {
         if new {
             c.turn_state.plan.creating = Some(markdown);
             let params = json!({"cwd":c.workspace.project,"projectId":c.workspace.project_id,"model":c.input.options.model});
-            self.request(Request::NewPlan(id), params);
+            self.chat_request(Request::NewPlan(id), params);
         } else {
             self.set_plan(id, false);
             self.send_generated(
@@ -118,7 +118,7 @@ impl State {
         c.input.options = options;
         c.input.options.plan = false;
         let params = json!({"threadId":thread,"markdown":self.chats[id].turn_state.plan.creating});
-        self.request(Request::PreparePlan(id, dest), params);
+        self.chat_request(Request::PreparePlan(id, dest), params);
     }
     pub fn plan_prepared(&mut self, id: usize, dest: usize, r: &Value) {
         self.chats[id].turn_state.plan.cancel();

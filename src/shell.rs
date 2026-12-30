@@ -4,7 +4,9 @@ mod notification;
 mod overlay;
 mod titlebar;
 use crate::ui::*;
-use crate::{State, attachments, composer, config::Tab, rpc::Request, settings, sidebar, timeline};
+use crate::{
+    State, attachments, chat::Request, composer, config::Tab, settings, sidebar, timeline,
+};
 use conversation::conversation;
 pub use menu::{Menu, open_folder};
 pub(crate) use notification::Notifications;

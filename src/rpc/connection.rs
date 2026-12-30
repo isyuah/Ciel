@@ -1,0 +1,99 @@
+use super::*;
+
+impl State {
+    pub fn reconnect(&mut self) {
+        self.menu = None;
+        if self.rpc.server.is_some() {
+            self.disconnect(io::Error::other("正在重新连接"));
+        }
+        self.notices.clear_error();
+        self.connect();
+    }
+    pub fn connect(&mut self) {
+        if self.rpc.server.is_some() {
+            return;
+        }
+        match Server::start(
+            self.waker.as_ref().unwrap().clone(),
+            &self.prefs.codex,
+            self.rpc.diagnostics.clone(),
+        ) {
+            Ok(server) => {
+                self.rpc.server = Some(server);
+                self.rpc.handshake = Some(SystemTime::now() + Duration::from_secs(25));
+            }
+            Err(e) => self.notices.report(format!("无法启动 Codex，{e}")),
+        }
+    }
+    pub fn disconnect(&mut self, error: io::Error) {
+        self.nav.invalidate();
+        self.rpc.ready = false;
+        self.rpc.probe = None;
+        self.rpc.next_check = None;
+        self.rpc.handshake = None;
+        self.rpc.server = None;
+        self.rpc.pending.clear();
+        self.rpc.reading.clear();
+        self.rpc.open = None;
+        self.rpc.open_restoring = false;
+        self.rpc.restoring_select = false;
+        self.rpc.select_branch = None;
+        self.rpc.usage_probe = None;
+        self.magpie.reset();
+        crate::requests::disconnect(self);
+        crate::composer::disconnect(self);
+        crate::sidebar::disconnect(self);
+        crate::hub::disconnect(self);
+        crate::git::disconnect(self);
+        crate::account::disconnect(self);
+        crate::config::disconnect(self);
+        self.config.collaboration = false;
+        self.search = Default::default();
+        self.config.writing = false;
+        self.rpc.loading = false;
+        self.disconnect_chats(&error);
+    }
+    pub(super) fn initialized(&mut self, event: &Value) -> io::Result<bool> {
+        if event["error"].is_object() {
+            return Err(io::Error::other("初始化失败"));
+        }
+        self.rpc
+            .server
+            .as_mut()
+            .unwrap()
+            .send(json!({"method":"initialized"}))?;
+        self.config.models.clear();
+        self.rpc.cursor = None;
+        self.rpc.ready = true;
+        self.rpc.handshake = None;
+        self.rpc.version = string(&event["result"]["userAgent"]).unwrap_or_default();
+        self.config.home = event["result"]["codexHome"].as_str().map(PathBuf::from);
+        self.toast("Codex 已连接");
+        self.request(Request::Models, json!({}));
+        self.threads();
+        self.request(Request::Modes, json!({}));
+        crate::account::ready(self);
+        crate::config::ready(self);
+        crate::hub::ready(self);
+        crate::sidebar::ready(self);
+        crate::composer::ready(self);
+        if self.rpc.restore_done {
+            if let Some(thread) = self.current().meta.thread.clone() {
+                self.chat_request(
+                    ChatRequest::Read(0),
+                    json!({"threadId":thread,"includeTurns":false}),
+                );
+                if !self.current().history.loaded && !self.current().history.loading {
+                    self.earlier();
+                }
+            }
+        } else {
+            self.rpc.restore_done = true;
+            if let Some(t) = self.prefs.last_thread.clone() {
+                self.open_thread(&t);
+                self.rpc.open_restoring = true;
+            }
+        }
+        Ok(true)
+    }
+}

@@ -210,7 +210,7 @@ fn title_menu(s: &State) -> El {
 fn rename(s: &mut State) {
     if !s.rename.is_composing() && !s.rename.text.trim().is_empty() {
         s.menu = None;
-        s.request(
+        s.chat_request(
             Request::Name,
             serde_json::json!({"threadId":s.current().meta.thread,"name":s.rename.text.trim()}),
         );

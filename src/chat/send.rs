@@ -12,7 +12,7 @@ impl State {
         c.history.loading = true;
         let params = json!({"threadId":c.meta.thread,"limit":24,"sortDirection":"desc","itemsView":"full","cursor":c.history.cursor});
         let generation = c.history.generation();
-        self.request(Request::Turns(id, generation), params);
+        self.chat_request(Request::Turns(id, generation), params);
     }
     pub fn submit(&mut self, mode: SendMode, tx: &mut Tx) {
         let id = self.active;
@@ -118,9 +118,9 @@ impl State {
             if reconfigure || config != json!({}) {
                 params["config"] = config;
             }
-            self.request(Request::Resume(id), params);
+            self.chat_request(Request::Resume(id), params);
         } else if !c.session.resumed {
-            self.request(
+            self.chat_request(
                 Request::Project(id),
                 json!({"cwd":self.chats[id].workspace.project,"excludeOrigins":true}),
             );
@@ -140,7 +140,7 @@ impl State {
             let mode = self.prefs.generative;
             let instructions = crate::parts::instructions("", mode);
             let params = json!({"threadId":c.meta.thread,"items":[{"type":"message","role":"developer","content":[{"type":"input_text","text":instructions}]}]});
-            self.request(Request::Mode(id, mode), params);
+            self.chat_request(Request::Mode(id, mode), params);
             return;
         }
         let message = c.outbox.delivery.sending().unwrap();
@@ -158,7 +158,7 @@ impl State {
             );
             Request::Send(id)
         };
-        self.request(request, params);
+        self.chat_request(request, params);
     }
     pub fn retry_failed_send(&mut self, tx: &mut Tx) {
         let id = self.active;
@@ -193,7 +193,7 @@ impl State {
     }
     pub fn interrupt(&mut self, id: usize) {
         let c = &self.chats[id];
-        self.request(
+        self.chat_request(
             Request::Stop(id),
             json!({"threadId":c.meta.thread,"turnId":c.turn_state.id}),
         );

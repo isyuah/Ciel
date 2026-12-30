@@ -23,7 +23,7 @@ impl State {
         if self.chats[id].session.resumed {
             self.start_compact(id);
         } else {
-            self.request(
+            self.chat_request(
                 Request::BeforeCompact(id),
                 json!({"threadId": thread, "excludeTurns": true}),
             );
@@ -31,7 +31,7 @@ impl State {
     }
     pub fn start_compact(&mut self, id: usize) {
         if let Some(thread) = &self.chats[id].meta.thread {
-            self.request(Request::Compact(id), json!({"threadId": thread}));
+            self.chat_request(Request::Compact(id), json!({"threadId": thread}));
         }
     }
 }
