@@ -25,7 +25,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: rustup toolchain install nightly --profile minimal
-      - run: cargo test --release --locked
+      - run: cargo test --release --locked -- --test-threads=1
       - run: cargo build --release --locked
       - run: dotnet tool install vpk --tool-path target/vpk --version $env:VPK_VERSION
       - name: Package Windows x64
