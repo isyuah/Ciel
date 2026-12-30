@@ -1,4 +1,4 @@
-use super::{Content, Hover, Phase, Route, local};
+use super::{Content, Hover, Phase, Route, github, local};
 use crate::{State, links, tooltip, ui};
 use rune::{Align, Color, El, Side, TextStyle, Tx, col, el, icon, row};
 use rune_kit::syntax::SyntaxTheme;
@@ -60,6 +60,97 @@ fn picture(panel: El, image: &rune::Image) -> El {
         panel
     }
 }
+fn pill(text: &str, ink: Color) -> El {
+    row()
+        .radius(10.)
+        .px(8.)
+        .h(21.)
+        .center_y()
+        .max_w(126.)
+        .shrink()
+        .fill(ink.alpha(0.14))
+        .child(ui::label(text, 11.5, 560.).color(ink).shrink().truncate())
+}
+fn github_header(link: &github::Link, status: Option<github::Status>) -> El {
+    let mut header = row()
+        .w_full()
+        .center_y()
+        .gap(8.)
+        .child(icon(&ic::GITHUB, 17.).color(Color::WHITE))
+        .child(
+            ui::label(&link.repo, 14., 620.)
+                .grow(1.)
+                .shrink()
+                .truncate(),
+        );
+    if let Some(state) = status {
+        use github::Status;
+        let (text, color) = match state {
+            Status::Open => ("Open", 0x63df92ff),
+            Status::Merged => ("Merged", 0xc398ffff),
+            Status::Closed => ("Closed", 0xff858bff),
+            Status::Draft => ("Draft", 0xb7b9c0ff),
+        };
+        header = header.child(pill(text, Color::srgba(color)));
+    }
+    if !matches!(link.kind, github::Kind::Repo | github::Kind::Blob { .. }) {
+        header = header.child(ui::label(link.suffix(), 13., 560.).color(ui::muted()));
+    }
+    header
+}
+fn github_body(mut panel: El, link: &github::Link, info: &github::Details) -> El {
+    panel = panel.child(github_header(link, info.status));
+    if !info.title.is_empty() {
+        panel = panel.child(
+            ui::label(&info.title, 15., 620.)
+                .w_full()
+                .wrap_anywhere()
+                .max_lines(3),
+        );
+    }
+    if !info.byline.is_empty() {
+        panel = panel.child(detail(&info.byline));
+    }
+    if !info.labels.is_empty() {
+        let mut labels = row().w_full().gap(5.);
+        for label in &info.labels {
+            labels = labels.child(pill(label, Color::srgba(0xa7ceffff)));
+        }
+        panel = panel.child(labels);
+    }
+    if let Some(changes) = &info.changes {
+        panel = panel.child(
+            row()
+                .center_y()
+                .gap(10.)
+                .child(
+                    ui::label(format!("+{}", changes.additions), 13., 570.)
+                        .color(Color::srgba(0x63df92ff)),
+                )
+                .child(
+                    ui::label(format!("−{}", changes.deletions), 13., 570.)
+                        .color(Color::srgba(0xff858bff)),
+                )
+                .child(
+                    ui::label(format!("{} 个文件变更", changes.files), 12., 470.)
+                        .color(ui::muted()),
+                ),
+        );
+    }
+    if !info.summary.is_empty() {
+        panel = panel.child(
+            ui::label(&info.summary, 13., 460.)
+                .color(ui::muted())
+                .w_full()
+                .wrap_anywhere()
+                .max_lines(4),
+        );
+    }
+    if let Some(lines) = &info.lines {
+        panel = panel.child(snippet(lines));
+    }
+    panel
+}
 pub(super) fn card(s: &State, h: &Hover) -> Option<El> {
     let token = h.token;
     let frame = ui::floating_panel()
@@ -88,22 +179,42 @@ pub(super) fn card(s: &State, h: &Hover) -> Option<El> {
             }
         }
         Phase::Loading => panel.key("loading").child(detail("正在加载预览…")),
-        Phase::Ready(None) => panel
-            .key("unavailable")
-            .child(heading(&ic::LINK, &h.address)),
+        Phase::Ready(None) => {
+            panel = panel.key("unavailable");
+            if let Route::Github(_, link) = &h.route {
+                panel = panel.child(github_header(link, None));
+                if matches!(link.kind, github::Kind::Blob { .. }) {
+                    panel = panel.child(detail(link.suffix()));
+                }
+                panel.child(detail(&h.address))
+            } else {
+                panel.child(heading(&ic::LINK, &h.address))
+            }
+        }
         Phase::Ready(Some(card)) => {
             match &card.content {
+                Content::Github(info) => {
+                    let Route::Github(_, link) = &h.route else {
+                        unreachable!()
+                    };
+                    panel = github_body(panel, link, info);
+                }
                 Content::Web(page) => {
                     panel = panel
                         .child(heading(&ic::GLOBE, &page.site))
                         .child(detail(&page.url));
                     if !page.title.is_empty() {
-                        panel =
-                            panel.child(ui::label(&page.title, 15., 620.).w_full().wrap_anywhere());
+                        panel = panel.child(
+                            ui::label(&page.title, 15., 620.)
+                                .w_full()
+                                .wrap_anywhere()
+                                .max_lines(3),
+                        );
                     }
                     if !page.description.is_empty() {
                         panel = panel.child(
                             ui::label(&page.description, 13., 460.)
+                                .max_lines(4)
                                 .w_full()
                                 .wrap_anywhere()
                                 .color(ui::muted()),

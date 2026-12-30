@@ -671,15 +671,23 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
                 ));
             }
             if matches("外部网页与远程链接悬停预览 GitHub link_preview_web") {
-                rows.push(col().w_full().child(field(
-                    "外部网页与远程链接悬停预览",
-                    option(if s.prefs.link_preview_web { "开启" } else { "关闭" })
-                        .key("link-preview-web")
-                        .on_press(|s: &mut State| {
-                            s.prefs.link_preview_web = !s.prefs.link_preview_web;
-                            s.save_prefs();
-                        }),
-                )).child(label("开启后，悬停会请求目标网站和封面图片。GitHub 链接优先使用已登录的 gh。",12.,450.).color(muted()).wrap_anywhere()));
+                let toggle = option(if s.prefs.link_preview_web {
+                    "开启"
+                } else {
+                    "关闭"
+                })
+                .key("link-preview-web")
+                .on_press(|s: &mut State| {
+                    s.prefs.link_preview_web = !s.prefs.link_preview_web;
+                    s.save_prefs();
+                });
+                let hint = "开启后，悬停会请求目标网站和封面图片。GitHub 链接优先使用已登录的 gh。";
+                rows.push(
+                    col()
+                        .w_full()
+                        .child(field("外部网页与远程链接悬停预览", toggle))
+                        .child(label(hint, 12., 450.).color(muted()).wrap_anywhere()),
+                );
             }
             if matches("上下文占用 压缩阈值") {
                 rows.push(field(

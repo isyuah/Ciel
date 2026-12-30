@@ -158,6 +158,11 @@ fn bounded(reader: impl Read, length: Option<u64>, limit: u64) -> Option<Vec<u8>
     reader.take(limit + 1).read_to_end(&mut bytes).ok()?;
     (bytes.len() as u64 <= limit && !bytes.is_empty()).then_some(bytes)
 }
+pub(super) fn api(url: Url, accept: &str, limit: u64) -> Option<Vec<u8>> {
+    let (_, response) = get(url, accept, Instant::now() + TIMEOUT)?;
+    let len = length(&response);
+    bounded(response.into_body().into_reader(), len, limit)
+}
 fn image(response: Response<Body>) -> Option<Vec<u8>> {
     if !mime(&response).starts_with("image/") {
         return None;
@@ -377,13 +382,13 @@ mod tests {
     }
     #[test]
     fn head_stream_priorities_entities_and_early_stop() {
-        let html=r#"<HEAD><title>fallback</title><!-- <meta property=og:title content=wrong> -->
+        let html = r#"<HEAD><title>fallback</title><!-- <meta property=og:title content=wrong> -->
             <script>let test = '</head>';</script>
             <META name=twitter:title content=twitter><meta name='description' content='last'>
             <meta content='A &amp; B &#x1f600;' property='og:title'><meta name=twitter:description content='second'>
             <meta property=og:description content='&quot;first&quot; &copy;'>
             <meta property='og:site_name' content='Site'><meta property='og:image' content='../a.png'>
-            </HeAd>"#.to_owned()+&"x".repeat(200000);
+            </HeAd>"#.to_owned() + &"x".repeat(200000);
         let mut stream = html.as_bytes();
         let h = head(&mut stream, "text/html").unwrap();
         assert_eq!(first(h.titles, 100), "A & B 😀");
@@ -402,9 +407,46 @@ mod tests {
         assert_eq!(data.len() - stream.len(), HEAD_LIMIT as usize);
         assert_eq!(first(h.titles, 100), "Hi <x>");
         assert_eq!(first(h.descriptions, 100), "ok");
-        let h=head(&b"<meta charset=windows-1252><meta name=twitter:title content='caf\xe9 &amp; tea'><meta name=twitter:description content=second>"[..],"").unwrap();
+        let html =
+            b"<meta charset=windows-1252><meta name=twitter:title content='caf\xe9 &amp; tea'>\
+            <meta name=twitter:description content=second>";
+        let h = head(html.as_slice(), "").unwrap();
         assert_eq!(first(h.titles, 100), "café & tea");
         assert_eq!(first(h.descriptions, 100), "second");
+    }
+    #[test]
+    fn image_decode_requires_an_image_response_and_preserves_source_size() {
+        let response = |mime: &str| {
+            Response::builder()
+                .header("content-type", mime)
+                .body(Body::builder().data(crate::ui::LOGO))
+                .unwrap()
+        };
+        assert!(image(response("application/octet-stream")).is_none());
+        let data = image(response("IMAGE/PNG; charset=binary")).unwrap();
+        let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+        let local = local::fetch(std::path::Path::new("assets/ciel.png"), None)
+            .unwrap()
+            .decode(&cache);
+        let remote = Fetched {
+            content: Content::Web(Page {
+                site: "example.com".into(),
+                title: "a.png".into(),
+                description: String::new(),
+                url: "https://example.com/a.png".into(),
+            }),
+            image: Some(Source::Bytes(data)),
+        }
+        .decode(&cache);
+        let local = local.image.as_ref().unwrap();
+        let remote = remote.image.as_ref().unwrap();
+        local.wait().unwrap();
+        remote.wait().unwrap();
+        assert_eq!(
+            local.intrinsic_size().unwrap(),
+            remote.intrinsic_size().unwrap()
+        );
+        assert!(remote.size().unwrap().iter().all(|&v| v <= 512));
     }
     #[test]
     fn rejects_oversize_streams_even_without_a_length() {

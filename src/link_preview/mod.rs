@@ -1,3 +1,4 @@
+mod github;
 pub(crate) mod local;
 mod view;
 mod web;
@@ -19,6 +20,7 @@ const WORKERS: usize = 2;
 enum Route {
     Thread(String),
     Web(rune_url::Url),
+    Github(rune_url::Url, github::Link),
     File(PathBuf, Option<local::Location>),
 }
 impl Route {
@@ -29,6 +31,9 @@ impl Route {
         match Target::resolve(address, &s.current().project).ok()? {
             Target::Web(address) if s.prefs.link_preview_web => {
                 let url = rune_url::Url::parse(&address).ok()?;
+                if let Some(link) = github::Link::parse(&url) {
+                    return Some(Self::Github(url, link));
+                }
                 matches!(url.scheme(), "http" | "https").then_some(Self::Web(url))
             }
             Target::Local(path) if s.prefs.link_preview_local => {
@@ -40,6 +45,7 @@ impl Route {
     fn fetch(&self) -> Option<Fetched> {
         match self {
             Self::Web(url) => web::fetch(url),
+            Self::Github(url, link) => github::fetch(link, url),
             Self::File(path, loc) => local::fetch(path, *loc),
             Self::Thread(_) => unreachable!("thread previews use the session RPC"),
         }
@@ -48,6 +54,7 @@ impl Route {
 enum Content {
     File(local::FileInfo),
     Web(web::Page),
+    Github(github::Details),
 }
 enum Source {
     File(PathBuf),
@@ -339,6 +346,10 @@ mod tests {
         }
         s.prefs.link_preview_web = true;
         assert!(matches!(
+            Route::resolve(&s, "https://github.com/acme/tool/issues/1"),
+            Some(Route::Github(..))
+        ));
+        assert!(matches!(
             Route::resolve(&s, "https://example.com/a.png"),
             Some(Route::Web(_))
         ));
@@ -403,6 +414,36 @@ mod tests {
         assert!(p.cache.get(&Route::File("1".into(), None), 2.).is_none());
         assert!(p.cache.get(&key, 899.).is_some());
         assert!(p.cache.get(&key, 900.).is_none());
+    }
+    #[test]
+    fn overlays_and_timeline_scroll_end_hover() {
+        let mut rt = crate::app().headless_runtime((1040., 740.), rune::Env::new(true, 1.));
+        crate::timeline::sticky_demo(&mut rt.state);
+        rt.frame(0.);
+        rt.settle_all();
+        let show = |s: &mut State, tx: &mut Tx| {
+            hover(
+                s,
+                Some("codex://threads/test"),
+                Some([320., 50., 40., 17.]),
+                tx,
+            );
+            poll(s, tx.clock() + OPEN_DELAY, tx);
+        };
+        rt.update(show);
+        rt.frame(0.);
+        assert!(rt.find("link-preview").is_some());
+        let (x, y) = rt.find("timeline").unwrap();
+        rt.wheel(x, y, 100.);
+        rt.frame(1. / 60.);
+        assert!(rt.state.link_preview.active.is_none());
+        rt.settle_all();
+        rt.update(show);
+        rt.update(|s, tx| {
+            s.menu = Some(crate::Menu::File);
+            poll(s, tx.clock(), tx);
+        });
+        assert!(rt.state.link_preview.active.is_none());
     }
     #[test]
     fn markdown_hover_keeps_actions_live_and_copies_target() {

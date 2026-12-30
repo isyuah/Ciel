@@ -185,6 +185,7 @@ pub struct Navigation {
     pub timers: crate::agents::Timers,
     anchors: HashMap<usize, (String, f32)>,
     distance: f32,
+    scroll_offset: [f32; 2],
     near_top: bool,
     reveal_epoch: u64,
     requested: Option<(usize, String)>,
@@ -209,6 +210,7 @@ pub fn reindexed(s: &mut State, id: usize) {
         s.timeline.viewport = StreamViewport::default();
         s.rail = Default::default();
         s.tip = None;
+        s.link_preview.dismiss();
     }
 }
 
@@ -362,7 +364,8 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
 }
 
 fn scrolled(s: &mut State, pos: rune::ScrollPos, tx: &mut Tx) {
-    let dismissed = s.link_preview.dismiss();
+    let dismissed = pos.offset != s.timeline.scroll_offset && s.link_preview.dismiss();
+    s.timeline.scroll_offset = pos.offset;
     if matches!(
         pos.source,
         rune::ScrollSource::Direct | rune::ScrollSource::Momentum

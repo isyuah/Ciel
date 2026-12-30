@@ -91,6 +91,7 @@ dependencies = [
  "procwatch",
  "rune",
  "rune-kit",
+ "rune-markdown",
  "rune-notify",
  "rune-parts",
  "rune-theme-opencode",
