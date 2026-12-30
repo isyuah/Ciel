@@ -207,6 +207,7 @@ impl State {
         self.rpc.restoring_select = false;
         self.rpc.select_branch = None;
         self.rpc.usage_probe = None;
+        self.magpie.reset();
         crate::requests::disconnect(self);
         crate::composer::disconnect(self);
         crate::sidebar::disconnect(self);
@@ -238,6 +239,7 @@ impl State {
             }
             c.resumed = false;
             c.usage_loaded = false;
+            c.route_fetched = false;
             c.metrics.clear_live();
             c.compacting = false;
             c.loading = false;
@@ -647,6 +649,10 @@ impl State {
         }
         if !fresh && !c.resumed && c.metadata_updated > prev_updated {
             c.usage_loaded = false;
+            c.route_fetched = false;
+        }
+        if let Some(provider) = string(&t["modelProvider"]).filter(|s| !s.is_empty()) {
+            c.model_provider = Some(provider);
         }
         c.project = PathBuf::from(t["cwd"].as_str().unwrap_or_default());
         c.section = t["section"].clone();
@@ -772,6 +778,8 @@ impl State {
                 c.generative = None;
                 c.usage = Value::Null;
                 c.metrics = Default::default();
+                c.route = None;
+                c.route_fetched = false;
                 c.usage_loaded = false;
                 c.preview = string(&r["thread"]["preview"]).unwrap_or_default();
                 c.cursor = string(&r["turnsBackwardsCursor"]);
@@ -842,6 +850,12 @@ impl State {
                 }
                 let c = &mut self.chats[id];
                 c.resumed_from(r);
+                if let Some(provider) = string(&r["thread"]["modelProvider"])
+                    .or_else(|| string(&r["modelProvider"]))
+                    .filter(|s| !s.is_empty())
+                {
+                    c.model_provider = Some(provider);
+                }
                 c.thread_config = c.sending.as_ref().unwrap().options.controls.config();
                 c.read = true;
                 c.branch = string(&r["thread"]["gitInfo"]["branch"]).unwrap_or_default();
@@ -987,6 +1001,9 @@ impl State {
                 }
                 c.plan.finish();
                 c.metrics.on_turn_end(std::time::Instant::now());
+                if id == self.active {
+                    self.magpie.request_final_sync(id);
+                }
                 c.completed_turn = c.turn.take();
                 c.pending_echo = None;
                 c.stopping = false;

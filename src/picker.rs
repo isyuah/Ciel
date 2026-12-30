@@ -16,7 +16,7 @@ pub struct Picker {
     cursor: usize,
     defaults: Option<Options>,
 }
-fn effort_name(e: &str) -> &str {
+pub(crate) fn effort_name(e: &str) -> &str {
     match e {
         "none" => "关闭",
         "minimal" => "最低",
@@ -137,19 +137,50 @@ pub fn current_summary(s: &State) -> ModelSummary {
     }
 }
 
+pub(crate) fn route_model_display(s: &State, route: &crate::magpie::Route) -> String {
+    let (_, short) = route.split_model();
+    for candidate in [route.model.as_str(), short] {
+        if let Some(name) = s.config.model(candidate)["displayName"]
+            .as_str()
+            .filter(|v| !v.is_empty())
+        {
+            return name.to_owned();
+        }
+    }
+    short.to_owned()
+}
+
 pub fn trigger(s: &State) -> El {
-    let name = display(s, model_name(s));
-    let name = if name.is_empty() {
+    let selected_id = model_name(s);
+    let selected_display = display(s, selected_id);
+    let selected_display = if selected_display.is_empty() {
         "默认模型"
     } else {
-        name
+        selected_display
     };
-    let effort = effort(s);
+    let selected_effort = effort(s);
     let tier = speed(s);
+    let route = (!s.settings).then(|| s.current().route.as_ref()).flatten();
+    let (model_differs, effort_differs, actual_display, shown_effort) = match route {
+        Some(r) => {
+            let (_, short) = r.split_model();
+            let actual = route_model_display(s, r);
+            let m_diff = !r.model.eq_ignore_ascii_case(selected_id)
+                && !short.eq_ignore_ascii_case(selected_id)
+                && !actual.eq_ignore_ascii_case(selected_display);
+            let e_diff = r
+                .effort
+                .as_deref()
+                .is_some_and(|e| !e.eq_ignore_ascii_case(selected_effort));
+            let shown_e = r.effort.as_deref().unwrap_or(selected_effort);
+            (m_diff, e_diff, Some(actual), shown_e)
+        }
+        None => (false, false, None, selected_effort),
+    };
     let mut picker = row()
         .key("model")
         .role("button")
-        .label(format!("选择模型，{name}"))
+        .label(format!("选择模型，{selected_display}"))
         .focusable(true)
         .center_y()
         .shrink()
@@ -160,17 +191,54 @@ pub fn trigger(s: &State) -> El {
         .radius(9.)
         .hover_fill(Color::WHITE.alpha(0.12))
         .press_scale(0.97)
-        .motion(motion::SNAPPY)
-        .child(label(name, 13., 600.).min_w(0.).shrink().truncate());
-    if !effort.is_empty() {
-        picker = picker.child(badge(effort_name(effort), effort::palette(effort).1));
+        .motion(motion::SNAPPY);
+    if model_differs && let Some(actual) = actual_display {
+        picker = picker
+            .child(
+                label(selected_display, 12.5, 500.)
+                    .key("model-asked")
+                    .color(muted())
+                    .max_w(118.)
+                    .shrink()
+                    .truncate(),
+            )
+            .child(
+                icon(&ic::CHEVRON_RIGHT, 11.)
+                    .key("model-route-arrow")
+                    .color(muted()),
+            )
+            .child(
+                label(actual, 13., 620.)
+                    .key("model-actual")
+                    .max_w(156.)
+                    .shrink()
+                    .truncate(),
+            );
+    } else {
+        picker = picker.child(
+            label(selected_display, 13., 600.)
+                .key("model-selected")
+                .min_w(0.)
+                .shrink()
+                .truncate(),
+        );
+    }
+    if !shown_effort.is_empty() {
+        let _ = effort_differs;
+        picker = picker.child(
+            badge(effort_name(shown_effort), effort::palette(shown_effort).1).key("model-effort"),
+        );
     }
     if tier != "default" {
-        picker = picker.child(badge(speed_name(tier), Color::srgba(0x85e2c7ff)));
+        picker = picker.child(badge(speed_name(tier), Color::srgba(0x85e2c7ff)).key("model-speed"));
     }
     crate::tooltip::Tip::Model.bind(
         picker
-            .child(icon(&ic::CHEVRON_DOWN, 13.).color(muted()))
+            .child(
+                icon(&ic::CHEVRON_DOWN, 13.)
+                    .key("model-chevron")
+                    .color(muted()),
+            )
             .on_press(State::show_models),
     )
 }
@@ -243,6 +311,9 @@ impl State {
         options.model = Some(name);
         options.effort = effort;
         options.speed = None;
+        if !self.settings {
+            self.chats[self.active].route = None;
+        }
     }
     fn model_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
         if self.picker.query.is_composing() || self.picker.found.is_empty() {

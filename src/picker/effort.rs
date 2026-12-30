@@ -73,6 +73,9 @@ fn select(s: &mut State, levels: &[String], value: f32, done: bool, reduce: bool
         tx.request_poll();
     }
     s.model_options().effort = Some(levels[to].clone());
+    if !s.settings && to != index {
+        s.chats[s.active].route = None;
+    }
     if done {
         crate::composer::focus_prompt(s, tx);
     }

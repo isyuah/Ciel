@@ -441,6 +441,42 @@ fn model_panel(s: &State) -> El {
                 .truncate(),
         );
     }
+    if let Some(route) = &c.route {
+        let (provider, short) = route.split_model();
+        let actual_name = crate::picker::route_model_display(s, route);
+        let mut route_head = row()
+            .w_full()
+            .center_y()
+            .gap(6.)
+            .child(label("实际路由", 12., 580.).color(muted()))
+            .child(badge("Magpie", Tone::Accent).h(19.).px(6.));
+        if !route.done {
+            route_head = route_head.child(badge("进行中", Tone::Neutral).h(19.).px(6.));
+        } else if let Some(code) = route.status.filter(|&code| code >= 400) {
+            route_head =
+                route_head.child(badge(format!("HTTP {code}"), Tone::Danger).h(19.).px(6.));
+        }
+        panel =
+            panel
+                .child(rule())
+                .child(route_head)
+                .child(stat_row("实际模型", actual_name, None));
+        if let Some(provider) = provider {
+            panel = panel.child(stat_row("实际供应商", provider.to_owned(), Some(accent())));
+        }
+        if let Some(effort) = &route.effort {
+            panel = panel.child(stat_row(
+                "实际推理强度",
+                crate::picker::effort_name(effort).to_owned(),
+                None,
+            ));
+        }
+        if let Some(served) = &route.served
+            && !served.eq_ignore_ascii_case(short)
+        {
+            panel = panel.child(stat_row("上游声明", served.clone(), Some(muted())));
+        }
+    }
     if tps.is_some() || last_cache_rate.is_some() || duration_ms.is_some() {
         panel = panel.child(rule());
         if let Some(rate) = tps {
@@ -504,5 +540,48 @@ mod tests {
         let tps = metrics.last_tps.expect("should compute streaming tps");
         assert!((tps - 120.0).abs() < 1.0, "expected ~120 tok/s, got {tps}");
         assert_eq!(metrics.last_duration_ms, Some(12_000));
+    }
+
+    #[test]
+    fn magpie_route_displays_arrow_without_mutating_user_selection_and_clears_on_pick() {
+        let mut rt = crate::app().headless_runtime((1180., 800.), rune::Env::new(true, 1.));
+        rt.update(|s, _| {
+            s.config.models = vec![
+                json!({"model":"group/auto-route","displayName":"Auto-Route","defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"medium"},{"reasoningEffort":"high"}]}),
+                json!({"model":"anzhiyu/gpt-6.3-astra","displayName":"GPT-6.3 Astra","defaultReasoningEffort":"high","supportedReasoningEfforts":[{"reasoningEffort":"medium"},{"reasoningEffort":"high"}]}),
+            ];
+            s.chats[0].options.model = Some("group/auto-route".into());
+            s.chats[0].options.effort = Some("medium".into());
+            s.chats[0].route = Some(crate::magpie::Route {
+                seq: 42,
+                id: Some(7),
+                model: "anzhiyu/gpt-6.3-astra".into(),
+                effort: Some("high".into()),
+                served: Some("gpt-6.3-astra".into()),
+                done: true,
+                status: Some(200),
+            });
+            s.tip = Some(Tip::Model);
+        });
+        rt.frame(0.05);
+        assert!(rt.find("model-asked").is_some());
+        assert!(rt.find("model-route-arrow").is_some());
+        assert!(rt.find("model-actual").is_some());
+        assert!(rt.find("model-info-card").is_some());
+        // Original user selection must never be overwritten by Magpie route info.
+        assert_eq!(
+            rt.state.current().options.model.as_deref(),
+            Some("group/auto-route")
+        );
+        assert_eq!(rt.state.current().options.effort.as_deref(), Some("medium"));
+
+        // Manually picking a different model clears stale route display.
+        rt.click("model");
+        rt.frame(0.05);
+        rt.click("model-anzhiyu/gpt-6.3-astra");
+        rt.frame(0.05);
+        assert!(rt.state.current().route.is_none());
+        assert!(rt.find("model-route-arrow").is_none());
+        assert!(rt.find("model-selected").is_some());
     }
 }

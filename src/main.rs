@@ -23,6 +23,7 @@ mod items;
 mod link_preview;
 mod links;
 mod logging;
+mod magpie;
 mod media;
 #[cfg(feature = "memory-profile")]
 mod memory_profile;
@@ -86,6 +87,7 @@ struct State {
     history_cache: history_cache::HistoryCache,
     active: usize,
     rpc: rpc::Connection,
+    magpie: magpie::Watcher,
     config: config::Config,
     prefs: preferences::Preferences,
     apply_fonts: bool,
@@ -141,6 +143,7 @@ impl State {
             history_cache: Default::default(),
             active: 0,
             rpc: Default::default(),
+            magpie: Default::default(),
             config: Default::default(),
             prefs: Default::default(),
             apply_fonts: false,
@@ -327,6 +330,7 @@ impl State {
         let viewer = self.viewer.as_mut().is_some_and(attachments::Viewer::poll);
         let link_menu = self.link_menu.as_mut().is_some_and(links::LinkMenu::poll);
         let updates = self.poll_server(tx);
+        let magpie = magpie::poll(self, now, tx);
         let timelines = timeline::poll(self, tx);
         let search = search::poll(self, tx);
         let git = git::poll(self, tx);
@@ -343,6 +347,7 @@ impl State {
             || interactions
             || hub
             || updates
+            || magpie
             || timelines
             || search
             || git
