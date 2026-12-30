@@ -20,6 +20,7 @@ mod history_actions;
 mod history_cache;
 mod hub;
 mod items;
+mod link_preview;
 mod links;
 mod logging;
 mod media;
@@ -85,6 +86,7 @@ struct State {
     prefs: preferences::Preferences,
     apply_fonts: bool,
     menu: Option<Menu>,
+    link_preview: link_preview::Previews,
     link_menu: Option<links::LinkMenu>,
     inline_images: links::InlineImages,
     cache: Option<std::rc::Rc<rune::ImageCache>>,
@@ -138,6 +140,7 @@ impl State {
             prefs: Default::default(),
             apply_fonts: false,
             menu: None,
+            link_preview: Default::default(),
             link_menu: None,
             inline_images: Default::default(),
             cache: None,
@@ -300,7 +303,8 @@ impl State {
         let hub = hub::poll(self, tx);
         let account = account::poll(self, tx);
         let desktop = desktop::poll(self, tx);
-        account
+        link_preview::poll(self, now, tx)
+            || account
             || desktop
             || composing
             || interactions
@@ -378,6 +382,9 @@ fn app() -> App<State> {
     let app = App::new(spec)
         .on_key_capture(|s, key, tx| {
             if desktop::tray::captures(s, &key.key) {
+                return true;
+            }
+            if key.key == Key::Escape && s.link_preview.dismiss() {
                 return true;
             }
             if s.link_menu.is_some() && key.key == Key::Escape {

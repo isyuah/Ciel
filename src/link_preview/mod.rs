@@ -1,0 +1,411 @@
+pub(crate) mod local;
+mod view;
+
+use crate::{
+    State,
+    links::{self, Target},
+    media::ImageLoad,
+};
+use rune::{El, Tx};
+use std::{collections::VecDeque, path::PathBuf, rc::Rc, sync::mpsc, thread};
+
+const OPEN_DELAY: f64 = 0.4;
+const CLOSE_DELAY: f64 = 0.15;
+const CAPACITY: usize = 128;
+const WORKERS: usize = 2;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Route {
+    Thread(String),
+    File(PathBuf, Option<local::Location>),
+}
+impl Route {
+    fn resolve(s: &State, address: &str) -> Option<Self> {
+        if let Some(thread) = links::thread_id(address) {
+            return Some(Self::Thread(thread.into()));
+        }
+        match Target::resolve(address, &s.current().project).ok()? {
+            Target::Local(path) if s.prefs.link_preview_local => {
+                Some(Self::File(path, local::split_location(address).1))
+            }
+            _ => None,
+        }
+    }
+    fn fetch(&self) -> Option<Fetched> {
+        match self {
+            Self::File(path, loc) => local::fetch(path, *loc),
+            Self::Thread(_) => unreachable!("thread previews use the session RPC"),
+        }
+    }
+}
+enum Content {
+    File(local::FileInfo),
+}
+enum Source {
+    File(PathBuf),
+}
+struct Fetched {
+    content: Content,
+    image: Option<Source>,
+}
+struct Card {
+    content: Content,
+    image: Option<rune::Image>,
+}
+impl Fetched {
+    fn decode(self, cache: &rune::ImageCache) -> Rc<Card> {
+        let image = self.image.map(|source| match source {
+            Source::File(path) => cache.file_scaled(path, 512., 1.),
+        });
+        Rc::new(Card {
+            content: self.content,
+            image,
+        })
+    }
+}
+type ResultCard = Option<Rc<Card>>;
+struct Entry {
+    route: Route,
+    expires: f64,
+    card: ResultCard,
+}
+#[derive(Default)]
+struct Cache(VecDeque<Entry>);
+impl Cache {
+    fn get(&mut self, route: &Route, now: f64) -> Option<ResultCard> {
+        let index = self.0.iter().position(|item| &item.route == route)?;
+        let item = self.0.remove(index).unwrap();
+        if item.expires <= now {
+            return None;
+        }
+        let card = item.card.clone();
+        self.0.push_back(item);
+        Some(card)
+    }
+    fn put(&mut self, route: Route, card: ResultCard, now: f64) {
+        self.0
+            .retain(|item| item.expires > now && item.route != route);
+        if self.0.len() == CAPACITY {
+            self.0.pop_front();
+        }
+        let expires = now + if card.is_some() { 900. } else { 90. };
+        self.0.push_back(Entry {
+            route,
+            card,
+            expires,
+        });
+    }
+}
+
+enum Phase {
+    Waiting(f64),
+    Loading,
+    Ready(ResultCard),
+    Thread,
+}
+struct Hover {
+    token: u64,
+    chat: usize,
+    address: String,
+    route: Route,
+    rect: [f32; 4],
+    phase: Phase,
+    on_link: bool,
+    on_card: bool,
+    close_at: Option<f64>,
+    decoding: Option<ImageLoad>,
+}
+impl Hover {
+    fn display(&mut self, card: ResultCard) {
+        self.decoding = card
+            .as_ref()
+            .and_then(|c| c.image.clone())
+            .map(ImageLoad::new);
+        self.phase = Phase::Ready(card);
+    }
+    fn keep_alive(&mut self, tx: &mut Tx) {
+        self.close_at = if self.on_link || self.on_card {
+            None
+        } else {
+            let due = tx.clock() + CLOSE_DELAY;
+            tx.wake_at(due);
+            Some(due)
+        };
+    }
+}
+struct Job {
+    token: u64,
+    route: Route,
+    result: mpsc::Receiver<Option<Fetched>>,
+}
+#[derive(Default)]
+pub struct Previews {
+    serial: u64,
+    active: Option<Hover>,
+    cache: Cache,
+    running: Vec<Job>,
+}
+impl Previews {
+    pub fn dismiss(&mut self) -> bool {
+        self.active.take().is_some()
+    }
+    fn card_hover(&mut self, token: u64, inside: bool, tx: &mut Tx) {
+        if let Some(h) = &mut self.active
+            && h.token == token
+        {
+            h.on_card = inside;
+            h.keep_alive(tx);
+        }
+    }
+    fn finish(&mut self, token: u64, route: Route, card: ResultCard, now: f64) -> bool {
+        self.cache.put(route.clone(), card.clone(), now);
+        if let Some(h) = &mut self.active
+            && h.token == token
+            && h.route == route
+        {
+            h.display(card);
+            return true;
+        }
+        false
+    }
+    fn collect(&mut self, cache: &rune::ImageCache, now: f64) -> bool {
+        let mut changed = false;
+        for i in (0..self.running.len()).rev() {
+            let card = match self.running[i].result.try_recv() {
+                Ok(value) => value.map(|data| data.decode(cache)),
+                Err(mpsc::TryRecvError::Empty) => continue,
+                Err(mpsc::TryRecvError::Disconnected) => None,
+            };
+            let job = self.running.swap_remove(i);
+            changed |= self.finish(job.token, job.route, card, now);
+        }
+        changed
+    }
+}
+pub fn blocked(s: &State) -> bool {
+    s.settings
+        || s.menu.is_some()
+        || s.viewer.is_some()
+        || s.link_menu.is_some()
+        || s.desktop.tray.dialog_open()
+}
+pub fn hover(s: &mut State, address: Option<&str>, rect: Option<[f32; 4]>, tx: &mut Tx) {
+    let Some((address, rect)) = address.zip(rect) else {
+        if let Some(h) = &mut s.link_preview.active {
+            if matches!(h.phase, Phase::Waiting(_)) {
+                s.link_preview.dismiss();
+            } else {
+                h.on_link = false;
+                h.keep_alive(tx);
+            }
+        }
+        return;
+    };
+    let address = address.trim();
+    if blocked(s) || tx.pressing() {
+        s.link_preview.dismiss();
+        return;
+    }
+    let Some(route) = Route::resolve(s, address) else {
+        s.link_preview.dismiss();
+        return;
+    };
+    s.tip = None;
+    let previews = &mut s.link_preview;
+    if let Some(h) = &mut previews.active
+        && h.rect == rect
+        && h.address == address
+        && h.chat == s.active
+    {
+        h.on_link = true;
+        h.keep_alive(tx);
+        return;
+    }
+    previews.serial += 1;
+    let due = tx.clock() + OPEN_DELAY;
+    previews.active = Some(Hover {
+        token: previews.serial,
+        chat: s.active,
+        address: address.into(),
+        route,
+        rect,
+        phase: Phase::Waiting(due),
+        on_link: true,
+        on_card: false,
+        close_at: None,
+        decoding: None,
+    });
+    tx.wake_at(due);
+}
+
+pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let mut changed = false;
+    if !s.link_preview.running.is_empty() {
+        changed = s.link_preview.collect(s.cache.as_ref().unwrap(), now);
+    }
+    let Some(h) = &s.link_preview.active else {
+        return changed;
+    };
+    if blocked(s)
+        || s.tip.is_some()
+        || h.chat != s.active
+        || h.close_at.is_some_and(|due| due <= now)
+    {
+        return s.link_preview.dismiss();
+    }
+    let previews = &mut s.link_preview;
+    let h = previews.active.as_mut().unwrap();
+    if let Some(due) = h.close_at {
+        tx.wake_at(due);
+    }
+    if let Phase::Waiting(due) = h.phase {
+        if now < due {
+            tx.wake_at(due);
+            return changed;
+        }
+        if let Route::Thread(id) = &h.route {
+            h.phase = Phase::Thread;
+            let id = id.clone();
+            s.preview_thread(&id);
+            return true;
+        }
+        if let Some(card) = previews.cache.get(&h.route, now) {
+            h.display(card);
+            return true;
+        }
+        h.phase = Phase::Loading;
+        changed = true;
+    }
+    if !matches!(h.phase, Phase::Loading) {
+        return h.decoding.as_mut().is_some_and(ImageLoad::poll) || changed;
+    }
+    // Only the visible request waits for a slot. A new hover replaces it immediately.
+    if let Some(job) = previews.running.iter_mut().find(|job| job.route == h.route) {
+        job.token = h.token;
+    } else if previews.running.len() < WORKERS && h.close_at.is_none() {
+        let (send, result) = mpsc::channel();
+        let wake = s.waker.clone().unwrap();
+        let route = h.route.clone();
+        thread::spawn(move || {
+            if send.send(route.fetch()).is_ok() {
+                wake();
+            }
+        });
+        previews.running.push(Job {
+            token: h.token,
+            route: h.route.clone(),
+            result,
+        });
+    }
+    changed
+}
+pub fn view(s: &State) -> Option<El> {
+    let h = s.link_preview.active.as_ref()?;
+    view::card(s, h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn enter(s: &mut State, url: &str) {
+        hover(s, Some(url), Some([1.; 4]), &mut Tx::default());
+    }
+    #[test]
+    fn routes_only_enabled_targets() {
+        let mut s = State::new();
+        assert!(matches!(
+            Route::resolve(&s, "src/main.rs:8"),
+            Some(Route::File(_, Some(_)))
+        ));
+        s.prefs.link_preview_local = false;
+        for url in [
+            "src/main.rs",
+            "https://github.com/a/b",
+            "mailto:a@b",
+            "file://server/a",
+            "javascript:bad",
+        ] {
+            assert!(Route::resolve(&s, url).is_none());
+        }
+        assert_eq!(
+            Route::resolve(&s, "codex://threads/abc"),
+            Some(Route::Thread("abc".into()))
+        );
+    }
+    #[test]
+    fn debounce_and_crossing_to_card() {
+        let mut s = State::new();
+        let mut tx = Tx::default();
+        enter(&mut s, "src/main.rs");
+        assert!(!poll(&mut s, 0.39, &mut tx));
+        hover(&mut s, None, None, &mut tx);
+        assert!(!poll(&mut s, 1., &mut tx));
+        assert!(s.link_preview.running.is_empty());
+        enter(&mut s, "codex://threads/test");
+        assert!(poll(&mut s, 0.4, &mut tx));
+        hover(&mut s, None, None, &mut tx);
+        let token = s.link_preview.serial;
+        s.link_preview.card_hover(token, true, &mut tx);
+        poll(&mut s, 0.9, &mut tx);
+        assert!(s.link_preview.active.is_some());
+        s.link_preview.card_hover(token, false, &mut tx);
+        assert!(!poll(&mut s, tx.clock() + 0.14, &mut tx));
+        assert!(poll(&mut s, tx.clock() + 0.16, &mut tx));
+        assert!(s.link_preview.active.is_none());
+    }
+    #[test]
+    fn stale_results_only_populate_the_bounded_cache() {
+        let mut s = State::new();
+        enter(&mut s, "src/main.rs");
+        let key = Route::resolve(&s, "src/main.rs").unwrap();
+        let token = s.link_preview.serial;
+        enter(&mut s, "Cargo.toml");
+        let p = &mut s.link_preview;
+        assert!(!p.finish(token, key.clone(), None, 0.));
+        assert!(matches!(
+            p.active.as_ref().unwrap().phase,
+            Phase::Waiting(_)
+        ));
+        assert!(matches!(p.cache.get(&key, 89.), Some(None)));
+        assert!(p.cache.get(&key, 90.).is_none());
+        let file = local::fetch(std::path::Path::new("Cargo.toml"), None).unwrap();
+        let card = Rc::new(Card {
+            content: file.content,
+            image: None,
+        });
+        p.cache.put(key.clone(), Some(card), 0.);
+        for i in 1..CAPACITY {
+            p.cache
+                .put(Route::File(i.to_string().into(), None), None, 0.);
+        }
+        assert!(p.cache.get(&key, 1.).is_some());
+        p.cache.put(Route::File("last".into(), None), None, 1.);
+        assert!(p.cache.get(&Route::File("1".into(), None), 2.).is_none());
+        assert!(p.cache.get(&key, 899.).is_some());
+        assert!(p.cache.get(&key, 900.).is_none());
+    }
+    #[test]
+    fn markdown_hover_keeps_actions_live_and_copies_target() {
+        let mut rt = crate::app().headless_runtime((1040., 940.), rune::Env::new(true, 1.));
+        let clip = rune::clipboard::memory();
+        rt.use_clipboard(&clip);
+        crate::timeline::demo(&mut rt.state);
+        rt.state.chats[0].history.items[3].body = "[源码](src/main.rs#L10-L14)".into();
+        rt.frame(0.);
+        let (x, y) = rt.find("src/main.rs#L10-L14").unwrap();
+        rt.pointer_move(x, y);
+        rt.frame(0.2);
+        assert!(rt.find("link-preview").is_none());
+        rt.frame(0.45);
+        let (x, y) = rt.find("link-preview").unwrap();
+        rt.pointer_move(x, y);
+        rt.frame(0.5);
+        rt.frame(0.8);
+        rt.click("preview-copy");
+        assert_eq!(
+            clip.text().as_deref().map(String::as_str),
+            Some("src/main.rs#L10-L14")
+        );
+        assert!(rt.state.link_preview.active.is_none());
+    }
+}

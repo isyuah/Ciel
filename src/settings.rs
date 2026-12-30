@@ -655,6 +655,21 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
                     }),
                 ));
             }
+            if matches("本地文件与代码行悬停预览 link_preview_local") {
+                rows.push(field(
+                    "本地文件与代码行悬停预览",
+                    option(if s.prefs.link_preview_local {
+                        "开启"
+                    } else {
+                        "关闭"
+                    })
+                    .key("link-preview-local")
+                    .on_press(|s: &mut State| {
+                        s.prefs.link_preview_local = !s.prefs.link_preview_local;
+                        s.save_prefs();
+                    }),
+                ));
+            }
             if matches("上下文占用 压缩阈值") {
                 rows.push(field(
                     "上下文用量基准",

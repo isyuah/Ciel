@@ -831,11 +831,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             )
             .child(reveal(menu.view(s), Side::Bottom));
     }
-    if !s.settings
-        && s.link_menu.is_none()
-        && s.menu.is_none()
-        && s.viewer.is_none()
-        && let Some(card) = s.tip.as_ref().and_then(|tip| tip.card(s))
+    if !crate::link_preview::blocked(s)
+        && let Some(card) = s
+            .tip
+            .as_ref()
+            .and_then(|tip| tip.card(s))
+            .or_else(|| crate::link_preview::view(s))
     {
         root = root.child(card);
     }

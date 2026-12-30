@@ -1,6 +1,7 @@
 use crate::{
     State,
     attachments::{Attachment, Viewer},
+    link_preview::{self, local::split_location},
     media::{ImageLoad, image_settled},
     ui,
 };
@@ -15,12 +16,12 @@ use std::{
     rc::Rc,
 };
 
-enum Target {
+pub(crate) enum Target {
     Web(String),
     Local(PathBuf),
 }
 
-fn thread_id(address: &str) -> Option<&str> {
+pub(crate) fn thread_id(address: &str) -> Option<&str> {
     let (scheme, rest) = address.trim().split_once("://")?;
     let path = rest.split(['?', '#']).next()?.trim_end_matches('/');
     let id = match scheme {
@@ -37,28 +38,14 @@ fn thread_id(address: &str) -> Option<&str> {
     .then_some(id)
 }
 
-fn without_location(mut path: &str) -> &str {
-    for _ in 0..2 {
-        if let Some((prefix, line)) = path.rsplit_once(':')
-            && !line.is_empty()
-            && line.bytes().all(|c| c.is_ascii_digit())
-        {
-            path = prefix;
-        } else {
-            break;
-        }
-    }
-    path
-}
-
 impl Target {
-    fn resolve(address: &str, project: &Path) -> Result<Self, &'static str> {
+    pub(crate) fn resolve(address: &str, project: &Path) -> Result<Self, &'static str> {
         let address = address.trim();
         let scheme = address.split_once(':').map(|(s, _)| s.to_ascii_lowercase());
         match scheme.as_deref() {
             Some("http" | "https" | "mailto") => return Ok(Self::Web(address.to_owned())),
             Some("file") => {
-                let url = Url::parse(without_location(address)).map_err(|_| "文件链接格式无效")?;
+                let url = Url::parse(split_location(address).0).map_err(|_| "文件链接格式无效")?;
                 if url.host_str().is_some_and(|host| !host.is_empty()) {
                     return Err("仅支持本机文件链接");
                 }
@@ -67,7 +54,7 @@ impl Target {
             }
             _ => (),
         }
-        let path = without_location(address.split(['?', '#']).next().unwrap());
+        let (path, _) = split_location(address);
         let raw = percent_decode_str(path)
             .decode_utf8()
             .map_err(|_| "文件路径编码无效")?;
@@ -119,6 +106,7 @@ impl Target {
 }
 
 pub fn open(s: &mut State, address: &str, tx: &mut Tx) {
+    s.link_preview.dismiss();
     if let Some(thread) = thread_id(address) {
         if let Some(&id) = s.rpc.threads.get(thread) {
             s.select(id, tx);
@@ -138,8 +126,10 @@ pub fn open(s: &mut State, address: &str, tx: &mut Tx) {
             Attachment::Image(_) | Attachment::Audio(_)
         )
     {
-        let raw = address.split(['?', '#']).next().unwrap();
-        let location = &raw[without_location(raw).len()..];
+        let location = split_location(address.trim())
+            .1
+            .map(|loc| loc.editor_suffix())
+            .unwrap_or_default();
         let mut cmd = std::process::Command::new(&s.prefs.editor);
         if !location.is_empty() && s.prefs.editor != "zed" {
             cmd.arg("-g");
@@ -173,6 +163,7 @@ impl LinkMenu {
         self.image.as_mut().is_some_and(ImageLoad::poll)
     }
     pub fn file(s: &mut State, path: PathBuf, press: PointerPress) {
+        s.link_preview.dismiss();
         s.tip = None;
         s.menu = None;
         s.link_menu = Some(Self {
@@ -193,6 +184,7 @@ impl LinkMenu {
             return;
         };
         s.menu = None;
+        s.link_preview.dismiss();
         s.tip = None;
         s.link_menu = Some(Self {
             point: [press.x, press.y],
@@ -248,6 +240,7 @@ impl LinkMenu {
         tx: &mut Tx,
     ) {
         s.menu = None;
+        s.link_preview.dismiss();
         s.tip = None;
         s.link_menu = Some(Self {
             point: [press.x, press.y],
@@ -509,9 +502,32 @@ impl InlineImages {
 }
 
 fn file_icon(address: &str) -> Option<rune::InlineIcon> {
-    let raw = address.split(['?', '#']).next()?;
-    let decoded = percent_decode_str(raw).decode_utf8().ok()?;
-    let path = Path::new(without_location(&decoded));
+    let symbol = if thread_id(address).is_some() {
+        &ic::NEW_SESSION
+    } else if let Ok(url) = Url::parse(address)
+        && matches!(url.scheme(), "http" | "https")
+    {
+        match url.host_str() {
+            Some("github.com" | "www.github.com") => &ic::GITHUB,
+            _ if matches!(
+                Attachment::from(PathBuf::from(url.path())),
+                Attachment::Image(_)
+            ) =>
+            {
+                &ic::OUTLINE_PHOTO
+            }
+            _ => &ic::GLOBE,
+        }
+    } else {
+        let decoded = percent_decode_str(split_location(address).0)
+            .decode_utf8()
+            .ok()?;
+        local_icon(Path::new(decoded.as_ref()))?
+    };
+    Some(rune::InlineIcon::glyph(symbol).size(14.).gap(4.))
+}
+
+fn local_icon(path: &Path) -> Option<&'static rune::Icon> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     let symbol = match Attachment::from(path.to_owned()) {
         Attachment::Image(_) => &ic::OUTLINE_PHOTO,
@@ -529,7 +545,7 @@ fn file_icon(address: &str) -> Option<rune::InlineIcon> {
             _ => return None,
         },
     };
-    Some(rune::InlineIcon::glyph(symbol).size(14.).gap(4.))
+    Some(symbol)
 }
 
 pub fn wire(markdown: Markdown, s: &State, index: usize) -> Markdown {
@@ -544,13 +560,7 @@ pub fn wire(markdown: Markdown, s: &State, index: usize) -> Markdown {
         .link_mark_key(())
         .link_menu(false)
         .on_link_tx(open)
-        .on_link_hover(|s: &mut State, address, rect, _| {
-            if let (Some(thread), Some([x, y, _, height])) = (address.and_then(thread_id), rect) {
-                crate::tooltip::thread_hover(s, thread, [x, y + height]);
-            } else {
-                crate::tooltip::leave_thread(s);
-            }
-        })
+        .on_link_hover(link_preview::hover)
         .on_link_secondary(LinkMenu::show)
         .image_fallback(move |src, alt| {
             let title = if alt.is_empty() { src } else { alt };

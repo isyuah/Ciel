@@ -362,6 +362,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
 }
 
 fn scrolled(s: &mut State, pos: rune::ScrollPos, tx: &mut Tx) {
+    let dismissed = s.link_preview.dismiss();
     if matches!(
         pos.source,
         rune::ScrollSource::Direct | rune::ScrollSource::Momentum
@@ -376,7 +377,7 @@ fn scrolled(s: &mut State, pos: rune::ScrollPos, tx: &mut Tx) {
     }
     s.timeline.near_top = near_top;
     s.timeline.distance = distance;
-    if !changed {
+    if !changed && !dismissed {
         tx.live_only();
     }
 }

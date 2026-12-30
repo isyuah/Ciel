@@ -7,20 +7,37 @@ use std::{path::PathBuf, time::Duration};
 pub enum Tip {
     Project(PathBuf),
     Thread(usize),
-    Link(String, [f32; 2]),
     Prompt(usize, usize),
     Context,
 }
-pub fn thread_hover(s: &mut State, id: &str, point: [f32; 2]) {
-    if s.menu.is_none() {
-        s.preview_thread(id);
-        s.tip = Some(Tip::Link(id.to_owned(), point));
+pub fn thread_panel(s: &State, id: usize, panel: El) -> El {
+    let c = &s.chats[id];
+    let status = if c.status == "waitingOnUserInput"
+        || c.approvals.iter().any(|request| request.is_question())
+    {
+        "等待输入"
+    } else if c.waiting() {
+        "等待审批"
+    } else if c.failed || c.status == "systemError" {
+        "出错"
+    } else if c.busy() || c.status == "active" {
+        "进行中"
+    } else if s.has_draft(c) {
+        "草稿"
+    } else {
+        "空闲"
+    };
+    let mut panel = panel.child(heading(&ic::NEW_SESSION, &c.title(), status));
+    if !c.preview.is_empty() && c.preview != c.title() {
+        panel = panel.child(description(&c.preview, 170));
     }
-}
-pub fn leave_thread(s: &mut State) {
-    if matches!(s.tip, Some(Tip::Link(..))) {
-        s.tip = None;
+    panel = panel
+        .child(rule())
+        .child(detail(&ic::FOLDER, &c.project.to_string_lossy()));
+    if !c.branch.is_empty() {
+        panel = panel.child(detail(&ic::BRANCH, &c.branch));
     }
+    panel
 }
 impl Tip {
     pub fn bind(self, element: El) -> El {
@@ -57,48 +74,7 @@ impl Tip {
                     .child(description(&path.to_string_lossy(), 190));
                 (format!("nav-{}", path.display()), panel)
             }
-            Self::Thread(_) | Self::Link(..) => {
-                let id = match self {
-                    Self::Thread(id) => id,
-                    Self::Link(key, _) => s.rpc.threads.get(key)?,
-                    _ => unreachable!(),
-                };
-                let c = &s.chats[*id];
-                let status = if c.status == "waitingOnUserInput"
-                    || c.approvals.iter().any(|request| request.is_question())
-                {
-                    "等待输入"
-                } else if c.waiting() {
-                    "等待审批"
-                } else if c.failed || c.status == "systemError" {
-                    "出错"
-                } else if c.busy() || c.status == "active" {
-                    "进行中"
-                } else if s.has_draft(c) {
-                    "草稿"
-                } else {
-                    "空闲"
-                };
-                let mut panel = card().child(heading(&ic::NEW_SESSION, &c.title(), status));
-                if !c.preview.is_empty() && c.preview != c.title() {
-                    panel = panel.child(description(&c.preview, 170));
-                }
-                panel = panel
-                    .child(rule())
-                    .child(detail(&ic::FOLDER, &c.project.to_string_lossy()));
-                if !c.branch.is_empty() {
-                    panel = panel.child(detail(&ic::BRANCH, &c.branch));
-                }
-                if let Self::Link(_, [x, y]) = self {
-                    return Some(reveal(panel, Side::Bottom).anchored_rect_fit(
-                        [*x, *y, 0., 0.],
-                        Side::Bottom,
-                        Align::Start,
-                        10.,
-                    ));
-                }
-                (format!("nav-{id}"), panel)
-            }
+            Self::Thread(id) => (format!("nav-{id}"), thread_panel(s, *id, card())),
             Self::Prompt(id, i) => {
                 let h = &s.chats[*id].history;
                 let msg = &h.items[*h.prompts.get(*i)?];

@@ -13,6 +13,9 @@ pub struct Controller {
     exit: Exit,
 }
 impl Controller {
+    pub fn dialog_open(&self) -> bool {
+        !matches!(self.exit, Exit::Idle)
+    }
     pub fn visible(&self) -> bool {
         self.app
             .as_ref()
