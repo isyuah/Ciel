@@ -67,6 +67,7 @@ pub(super) struct Bucket {
     pub limit_id: Option<String>,
     pub limit_name: Option<String>,
     pub normal_model_slug: Option<String>,
+    pub plan_type: Option<String>,
     pub primary: Option<Window>,
     pub secondary: Option<Window>,
     pub credits: Option<Credits>,
@@ -109,6 +110,17 @@ impl Bucket {
     }
 }
 impl Quota {
+    pub fn plan_type(&self) -> Option<&str> {
+        self.buckets
+            .get(&self.default_id)
+            .and_then(|b| b.plan_type.as_deref())
+            .or_else(|| {
+                self.buckets
+                    .values()
+                    .find_map(|b| b.plan_type.as_deref())
+            })
+            .filter(|v| !v.is_empty())
+    }
     pub fn next_reset(&self, after: i64) -> Option<i64> {
         self.buckets
             .values()
@@ -167,6 +179,7 @@ impl Account {
         if let Some(old) = quota.buckets.remove(&id) {
             next.limit_name = next.limit_name.or(old.limit_name);
             next.normal_model_slug = next.normal_model_slug.or(old.normal_model_slug);
+            next.plan_type = next.plan_type.or(old.plan_type);
             next.primary = merge_window(next.primary, old.primary);
             next.secondary = merge_window(next.secondary, old.secondary);
             if let Some(credits) = &mut next.credits {

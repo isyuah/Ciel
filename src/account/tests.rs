@@ -386,3 +386,39 @@ fn login_completion_can_arrive_before_the_browser_start_response() {
     take(&requests, "account/read");
     take(&requests, "accountSession/list");
 }
+
+#[test]
+fn external_provider_with_active_local_session_loads_quota_and_usage() {
+    let (mut s, requests) = connected();
+    s.config.values = json!({"model_provider": "magpie"});
+    ready(&mut s);
+    take(&requests, "account/read");
+    take(&requests, "accountSession/list");
+    reply(
+        &mut s,
+        Op::Read,
+        &json!({"account": null, "requiresOpenaiAuth": false, "workspaceRouting": null}),
+    );
+    assert!(requests.try_recv().is_err());
+    reply(
+        &mut s,
+        Op::Sessions,
+        &json!({
+            "supportsChatgptAccountSwitching": false,
+            "activeSessionId": "s1",
+            "sessions": [{
+                "sessionId": "s1",
+                "email": "isyuah@gmail.com",
+                "isActive": true,
+                "selectedWorkspaceAccountId": "workspace-1",
+                "workspaces": [{"accountId": "workspace-1", "isDeactivated": false}]
+            }]
+        }),
+    );
+    take(&requests, "account/rateLimits/read");
+    take(&requests, "account/usage/read");
+    take(&requests, "account/workspaceMessages/read");
+    reply(&mut s, Op::Limits, &quota());
+    assert!(summary(&s).contains("isyuah@gmail.com"));
+    assert!(summary(&s).contains("Plus"));
+}

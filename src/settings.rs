@@ -346,7 +346,7 @@ fn shared(s: &State, i: usize) -> El {
                     _ => "由 Codex 决定",
                 }
             };
-            inherited = Some(format!("当前继承 · {effective}"));
+            inherited = Some(effective.to_owned());
         }
         let names = std::iter::once("默认")
             .chain(names.iter().copied())
@@ -380,22 +380,48 @@ fn shared(s: &State, i: usize) -> El {
         .key(anchor)
         .on_press(move |s: &mut State| s.menu = Some(Menu::Setting(i)))
     };
+    let source = s.config.source(key);
+    let source_tone = if source.contains("项目") {
+        Tone::Accent
+    } else if source.contains("用户") {
+        Tone::Success
+    } else {
+        Tone::Neutral
+    };
     row()
         .w_full()
         .center_y()
         .gap(8.)
-        .min_h(50.)
+        .min_h(52.)
         .child(
             col()
                 .grow(1.)
                 .shrink()
-                .gap(3.)
-                .child(label(name, 14., 540.))
-                .children(inherited.map(|v| label(v, 12., 470.).color(muted()).wrap_anywhere()))
+                .gap(4.)
+                .child(label(name, 14., 550.))
+                .children(inherited.map(|v| {
+                    row()
+                        .center_y()
+                        .gap(6.)
+                        .child(badge("继承", Tone::Neutral).h(18.).px(6.))
+                        .child(
+                            label(v, 12., 470.)
+                                .color(Color::WHITE.alpha(0.68))
+                                .shrink()
+                                .wrap_anywhere(),
+                        )
+                }))
                 .child(
-                    label(format!("{key} · {}", s.config.source(key)), 12., 450.)
-                        .color(muted())
-                        .truncate(),
+                    row()
+                        .center_y()
+                        .flex_wrap()
+                        .gap(6.)
+                        .child(
+                            label(key, 11.5, 480.)
+                                .font(TextStyle::new(11.5, 480.).mono())
+                                .color(Color::WHITE.alpha(0.55)),
+                        )
+                        .child(badge(source, source_tone).h(18.).px(6.)),
                 ),
         )
         .child(if let Some(reason) = locked {
@@ -820,14 +846,14 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
                 ));
             }
             if tab == Tab::Models && matches("供应商 model_provider Magpie") {
+                let provider = s.config.values["model_provider"].as_str().unwrap_or("默认");
                 rows.push(field(
-                    "供应商 · 由 Magpie 管理",
-                    label(
-                        s.config.values["model_provider"].as_str().unwrap_or("默认"),
-                        14.,
-                        510.,
-                    )
-                    .color(muted()),
+                    "模型供应商",
+                    row()
+                        .center_y()
+                        .gap(6.)
+                        .child(badge(provider, Tone::Accent))
+                        .child(badge("由 Magpie 管理", Tone::Neutral)),
                 ));
             }
             for (i, Setting(category, name, key, _)) in FIELDS.iter().enumerate() {
@@ -904,7 +930,9 @@ pub fn view(s: &State) -> El {
     } else if matches!(s.panel.tab, Tab::Models | Tab::Agent | Tab::Permissions) {
         header = header
             .child(
-                button("Codex · config.toml")
+                secondary("config.toml")
+                    .h(29.)
+                    .px(10.)
                     .key("open-config")
                     .disabled(s.config.file().is_none())
                     .on_press(crate::config::open_file)
@@ -1035,8 +1063,14 @@ pub fn menu(s: &State, m: Menu) -> El {
             };
             popup(&key, Side::Bottom, Align::End, 340.)
                 .padding(12.)
+                .gap(8.)
                 .child(edit)
-                .child(button("保存").on_press(State::save_edit))
+                .child(
+                    row()
+                        .w_full()
+                        .child(rune::el().grow(1.))
+                        .child(primary("保存").h(30.).on_press(State::save_edit)),
+                )
         }
         _ => unreachable!(),
     }

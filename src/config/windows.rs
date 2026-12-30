@@ -1,5 +1,5 @@
-use super::{Op, bar, column, note, send, title};
-use crate::{State, ui::button};
+use super::{Op, bar, note, send, title};
+use crate::State;
 use rune::El;
 use serde_json::{Value, json};
 
@@ -72,28 +72,33 @@ pub(super) fn completed(s: &mut State, p: &Value) {
 pub fn sandbox(s: &State) -> El {
     let c = &s.config;
     let ws = &c.windows;
-    let mut panel = column().child(
-        bar().child(title("Windows 沙箱").grow(1.)).child(
-            button("检查状态")
-                .disabled(!s.rpc.ready || c.requests.busy(Op::Readiness))
-                .on_press(refresh),
-        ),
-    );
-    let status = if !s.rpc.ready {
-        "Codex 未连接"
+    let (status, status_tone) = if !s.rpc.ready {
+        ("Codex 未连接", crate::ui::Tone::Danger)
     } else if ws.running() {
-        "正在初始化，请完成系统授权…"
+        ("正在初始化，请完成系统授权…", crate::ui::Tone::Warning)
     } else if c.requests.busy(Op::Readiness) {
-        "正在检查…"
+        ("正在检查…", crate::ui::Tone::Warning)
     } else {
         match ws.status.as_deref() {
-            Some("ready") => "已就绪",
-            Some("notConfigured") => "尚未配置",
-            Some("updateRequired") => "需要更新",
-            _ => "状态未知",
+            Some("ready") => ("已就绪", crate::ui::Tone::Success),
+            Some("notConfigured") => ("尚未配置", crate::ui::Tone::Warning),
+            Some("updateRequired") => ("需要更新", crate::ui::Tone::Warning),
+            _ => ("状态未知", crate::ui::Tone::Neutral),
         }
     };
-    panel = panel.child(note(status));
+    let mut panel = crate::ui::section_card().child(
+        bar()
+            .child(title("Windows 沙箱"))
+            .child(crate::ui::badge(status, status_tone))
+            .child(rune::el().grow(1.))
+            .child(
+                crate::ui::secondary("检查状态")
+                    .h(28.)
+                    .px(10.)
+                    .disabled(!s.rpc.ready || c.requests.busy(Op::Readiness))
+                    .on_press(refresh),
+            ),
+    );
     for msg in [
         ws.result.as_deref(),
         c.requests.error(Op::Readiness),
@@ -110,11 +115,14 @@ pub fn sandbox(s: &State) -> El {
             .filter_map(Value::as_str)
             .collect::<Vec<_>>()
             .join("、");
-        panel = panel.child(note(if names.is_empty() {
-            "管理员已禁用 Windows 沙箱".into()
+        if names.is_empty() {
+            panel = panel.child(crate::ui::badge(
+                "管理员已禁用 Windows 沙箱",
+                crate::ui::Tone::Danger,
+            ));
         } else {
-            format!("管理员允许的实现 · {names}")
-        }));
+            panel = panel.child(crate::ui::kv_text("管理员允许的实现", names));
+        }
     }
     if s.rpc.ready
         && !ws.running()
@@ -127,8 +135,13 @@ pub fn sandbox(s: &State) -> El {
             ("unelevated", "普通用户初始化"),
         ] {
             if allowed(s, mode) {
+                let btn = if mode == "elevated" {
+                    crate::ui::primary(name)
+                } else {
+                    crate::ui::secondary(name)
+                };
                 actions = actions.child(
-                    button(name)
+                    btn.h(30.)
                         .key(format!("sandbox-{mode}"))
                         .on_press(move |s: &mut State| start(s, mode)),
                 );

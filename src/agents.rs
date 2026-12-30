@@ -256,22 +256,23 @@ pub fn panel(s: &State, steps: &[Item]) -> El {
     for a in members(s, steps) {
         let (status, color) = a.badge();
         let id = a.id.to_owned();
-        let info = [a.name, a.role, a.model, a.effort]
-            .into_iter()
-            .filter(|v| !v.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · ");
         let mut line = row()
             .center_y()
             .w_full()
-            .gap(8.)
-            .child(ui::label(info, 13., 560.).shrink().truncate())
+            .flex_wrap()
+            .gap(6.)
+            .child(ui::label(a.name, 13., 590.).shrink().truncate())
+            .children((!a.role.is_empty()).then(|| ui::badge(a.role, ui::Tone::Accent).h(19.).px(6.)))
+            .children((!a.model.is_empty()).then(|| ui::badge(a.model, ui::Tone::Neutral).h(19.).px(6.)))
+            .children((!a.effort.is_empty()).then(|| ui::badge(a.effort, ui::Tone::Neutral).h(19.).px(6.)))
             .child(
-                ui::label(status, 12., 550.)
+                ui::label(status, 11.5, 560.)
                     .color(color)
-                    .fill(color.alpha(0.12))
-                    .px(6.)
-                    .radius(6.),
+                    .fill(color.alpha(0.14))
+                    .border(0.6, color.alpha(0.32))
+                    .px(7.)
+                    .py(2.)
+                    .radius(9.),
             );
         if let Some(start) = a.start
             && (a.running() || matches!(a.status, "waitingOnApproval" | "waitingOnUserInput"))

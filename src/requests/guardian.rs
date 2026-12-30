@@ -253,56 +253,72 @@ impl Review {
         let review = &self.data["review"];
         let action = &self.data["action"];
         let risk = match review["riskLevel"].as_str() {
-            Some("critical") => " · 极高风险",
-            Some("high") => " · 高风险",
-            Some("medium") => " · 中风险",
-            Some("low") => " · 低风险",
-            _ => "",
+            Some("critical") => Some(("极高风险", ui::Tone::Danger)),
+            Some("high") => Some(("高风险", ui::Tone::Danger)),
+            Some("medium") => Some(("中风险", ui::Tone::Warning)),
+            Some("low") => Some(("低风险", ui::Tone::Accent)),
+            _ => None,
         };
-        let mut title = row().w_full().center_y().gap(5.).child(
-            ui::label(
-                format!("Guardian · {}{risk}", self.state.label()),
-                13.5,
-                590.,
-            )
-            .color(
-                if matches!(
-                    self.state,
-                    Status::Denied | Status::Warning | Status::Confirm
-                ) {
-                    Color::srgba(0xffc899ff)
-                } else {
-                    Color::WHITE
-                },
-            ),
-        );
+        let state_tone = match self.state {
+            Status::Denied | Status::Confirm | Status::Strict => ui::Tone::Danger,
+            Status::Warning | Status::TimedOut | Status::Aborted => ui::Tone::Warning,
+            Status::Approved | Status::Granted => ui::Tone::Success,
+            Status::Checking | Status::Sending => ui::Tone::Accent,
+        };
+        let mut title = row()
+            .w_full()
+            .center_y()
+            .flex_wrap()
+            .gap(6.)
+            .child(ui::label("Guardian", 13.5, 610.))
+            .child(ui::badge(self.state.label(), state_tone))
+            .children(risk.map(|(text, tone)| ui::badge(text, tone)));
         title = title.child(el().grow(1.));
         if self.state == Status::Denied {
-            title = title.child(button("人工复核").key(format!("review-{token}")).on_press(
-                move |s: &mut State, tx: &mut Tx| {
-                    if let Some(review) = lookup(s, token) {
-                        review.state = Status::Confirm;
-                    }
-                    tx.focus("prompt", false);
-                },
-            ));
+            title = title.child(
+                ui::secondary("人工复核")
+                    .h(28.)
+                    .px(10.)
+                    .key(format!("review-{token}"))
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        if let Some(review) = lookup(s, token) {
+                            review.state = Status::Confirm;
+                        }
+                        tx.focus("prompt", false);
+                    }),
+            );
         }
         if !matches!(
             self.state,
             Status::Checking | Status::Sending | Status::Confirm | Status::Strict
         ) {
-            title = title.child(button("关闭").on_press(move |s: &mut State, tx: &mut Tx| {
-                if let Some(thread) = &s.chats[s.active].thread
-                    && let Some(list) = s.requests.reviews.threads.get_mut(thread)
-                {
-                    list.retain(|r| r.token != token);
-                }
-                tx.focus("prompt", false);
-            }));
+            title = title.child(ui::ghost("关闭").h(28.).on_press(
+                move |s: &mut State, tx: &mut Tx| {
+                    if let Some(thread) = &s.chats[s.active].thread
+                        && let Some(list) = s.requests.reviews.threads.get_mut(thread)
+                    {
+                        list.retain(|r| r.token != token);
+                    }
+                    tx.focus("prompt", false);
+                },
+            ));
         }
-        let mut body = col().w_full().gap(4.).child(title);
+        let mut body = col().w_full().gap(6.).child(title);
         if self.state == Status::Confirm {
-            body = body.child(detail(format!("{action:#}")));
+            body = body.child(
+                ui::inset(col())
+                    .w_full()
+                    .max_h(160.)
+                    .padding(9.)
+                    .scroll(ScrollSpec::default())
+                    .child(
+                        ui::label(format!("{action:#}"), 12., 460.)
+                            .font(TextStyle::new(12., 460.).mono())
+                            .color(Color::srgba(0xbde9ffff))
+                            .wrap_anywhere()
+                            .selectable(true),
+                    ),
+            );
         } else if !action.is_null() {
             body = body.child(detail(summary(action)));
         }
@@ -318,24 +334,26 @@ impl Review {
         if self.state == Status::Confirm {
             body = body.child(
                 row()
-                    .gap(5.)
+                    .gap(6.)
                     .child(
-                        button("允许重试一次")
+                        ui::danger("允许重试一次")
+                            .h(30.)
+                            .px(11.)
                             .key(format!("approve-{token}"))
                             .on_press(move |s: &mut State, tx: &mut Tx| {
                                 approve(s, token);
                                 tx.focus("prompt", false);
                             }),
                     )
-                    .child(
-                        button("保留拒绝").on_press(move |s: &mut State, tx: &mut Tx| {
+                    .child(ui::secondary("保留拒绝").h(30.).px(11.).on_press(
+                        move |s: &mut State, tx: &mut Tx| {
                             if let Some(r) = lookup(s, token) {
                                 r.error = None;
                                 r.state = Status::Denied;
                             }
                             tx.focus("prompt", false);
-                        }),
-                    ),
+                        },
+                    )),
             );
         }
         body

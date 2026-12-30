@@ -1,5 +1,5 @@
 use super::{Config, FIELDS, Op, Scope, bar, choice, column, note, send};
-use crate::{State, ui::button};
+use crate::State;
 use rune::{El, Tx};
 use serde_json::{Value, json};
 use std::{collections::HashMap, fs, io, path::Path};
@@ -387,7 +387,9 @@ pub fn scope_bar(s: &State) -> El {
         .child(rune::el().grow(1.));
     if !s.current().loose {
         line = line.child(
-            button("打开或创建 AGENTS.md")
+            crate::ui::secondary("打开或创建 AGENTS.md")
+                .h(29.)
+                .px(11.)
                 .key("open-agents")
                 .on_press(agents),
         );
@@ -411,8 +413,12 @@ pub fn scope_bar(s: &State) -> El {
             && !c.requests.busy(Op::ProjectRead)
             && c.requests.error(Op::ProjectRead).is_none()
         {
-            panel =
-                panel.child(button("创建或重新读取 .codex/config.toml").on_press(create_config));
+            panel = panel.child(
+                crate::ui::secondary("创建或重新读取 .codex/config.toml")
+                    .h(29.)
+                    .px(11.)
+                    .on_press(create_config),
+            );
         }
     }
     if let Some(error) = c.requests.error(if project {

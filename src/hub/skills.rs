@@ -208,15 +208,16 @@ fn scope(v: &Value) -> &str {
 fn skill(s: &State, i: usize) -> El {
     let p = &s.hub.skills;
     let v = &p.entries[p.found[i]];
-    let enabled = if v["enabled"] == true {
-        "已启用"
+    let (enabled, tone) = if v["enabled"] == true {
+        ("已启用", ui::Tone::Success)
     } else {
-        "已停用"
+        ("已停用", ui::Tone::Neutral)
     };
     let source = v["pluginId"].as_str().unwrap_or_else(|| scope(v));
-    item(
+    item_with_badge(
         string(&v["name"]),
-        &format!("{source} · {enabled}"),
+        source,
+        Some((enabled, tone)),
         p.selected == Some(i),
     )
     .on_press(move |s: &mut State, tx: &mut Tx| {
@@ -229,7 +230,7 @@ fn root(s: &State, i: usize) -> El {
     bar()
         .py(6.)
         .child(note(path.display().to_string()).grow(1.).shrink().min_w(0.))
-        .child(action("移除", s.hub.busy(), move |s| {
+        .child(danger_action("移除", s.hub.busy(), move |s| {
             let mut roots = s.hub.skills.roots.clone();
             roots.retain(|p| p != &path);
             set_roots(s, roots);
@@ -261,30 +262,44 @@ fn detail(s: &State) -> El {
     } else {
         json!({"name":v["name"],"enabled":enable})
     };
+    let toggle_btn = if enable {
+        primary_action(
+            "启用",
+            s.hub.busy() || s.hub.pending.contains_key(&Op::Skills),
+            move |s| send(s, Op::ToggleSkill, params.clone()),
+        )
+    } else {
+        action(
+            "停用",
+            s.hub.busy() || s.hub.pending.contains_key(&Op::Skills),
+            move |s| send(s, Op::ToggleSkill, params.clone()),
+        )
+    };
     let header = card()
         .child(
             bar()
                 .child(heading(string(&v["name"])).grow(1.).shrink().min_w(0.))
-                .child(
-                    action(
-                        if enable { "启用" } else { "停用" },
-                        s.hub.busy() || s.hub.pending.contains_key(&Op::Skills),
-                        move |s| send(s, Op::ToggleSkill, params.clone()),
-                    )
-                    .key("hub-toggle-skill"),
-                ),
+                .child(ui::badge(scope(v), ui::Tone::Accent))
+                .child(toggle_btn.key("hub-toggle-skill")),
         )
-        .child(note(format!("{} · {path}", scope(v))))
+        .child(ui::kv_row(
+            "路径",
+            ui::label(path, 12., 460.)
+                .font(rune::TextStyle::new(12., 460.).mono())
+                .color(ui::muted())
+                .shrink()
+                .wrap_anywhere()
+                .selectable(true),
+        ))
         .child(note(string(&v["description"])));
     let mut body = scroll("hub-skill-detail").child(header);
     if let Some(text) = &p.body {
-        body = body
-            .child(heading("SKILL.md"))
-            .child(note(if text.is_empty() {
-                "文件为空"
-            } else {
-                text
-            }));
+        body = body.child(heading("SKILL.md")).child(
+            ui::inset(col())
+                .w_full()
+                .padding(11.)
+                .child(note(if text.is_empty() { "文件为空" } else { text })),
+        );
     } else if s.hub.pending.contains_key(&Op::File) {
         body = body.child(note("正在读取正文…"));
     } else {

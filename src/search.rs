@@ -219,11 +219,15 @@ pub fn global(s: &State) -> El {
                 .on_input_change(|s: &mut State, _| s.search.selected = 0),
         )
         .child(
-            button(if q.archived {
-                "✓ 已归档"
+            if q.archived {
+                secondary("✓ 已归档")
+                    .h(34.)
+                    .px(10.)
+                    .fill(accent().alpha(0.18))
+                    .border(1., accent().alpha(0.42))
             } else {
-                "未归档"
-            })
+                secondary("未归档").h(34.).px(10.)
+            }
             .on_press(|s: &mut State| {
                 s.search.archived = !s.search.archived;
                 run(s, false);
@@ -274,7 +278,13 @@ pub fn global(s: &State) -> El {
         ));
     }
     if q.cursor.is_some() && q.stream.is_none() {
-        body = body.child(button("更多结果").on_press(|s: &mut State| run(s, true)));
+        body = body.child(
+            row()
+                .w_full()
+                .center()
+                .pt(4.)
+                .child(secondary("更多结果").h(30.).on_press(|s: &mut State| run(s, true))),
+        );
     }
     col()
         .pin(Some(12.), Some(69.), Some(12.), Some(12.))

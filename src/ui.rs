@@ -182,6 +182,163 @@ pub fn danger(title: &str) -> El {
         .hover_fill(Color::srgba(0xe5484d34))
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Tone {
+    Neutral,
+    Accent,
+    Success,
+    Warning,
+    Danger,
+}
+impl Tone {
+    pub fn colors(self) -> (Color, Color, Color) {
+        match self {
+            Self::Neutral => (
+                Color::WHITE.alpha(0.075),
+                Color::WHITE.alpha(0.14),
+                Color::WHITE.alpha(0.84),
+            ),
+            Self::Accent => (
+                Color::srgba(0x7aa8ff22),
+                Color::srgba(0x8bb6ff48),
+                Color::srgba(0xb9d4ffff),
+            ),
+            Self::Success => (
+                Color::srgba(0x4fd1a520),
+                Color::srgba(0x6be0b844),
+                Color::srgba(0x95ebd0ff),
+            ),
+            Self::Warning => (
+                Color::srgba(0xf7b95522),
+                Color::srgba(0xffc97048),
+                Color::srgba(0xffd896ff),
+            ),
+            Self::Danger => (
+                Color::srgba(0xf05d6822),
+                Color::srgba(0xff7d8748),
+                Color::srgba(0xffadb3ff),
+            ),
+        }
+    }
+    pub fn ink(self) -> Color {
+        self.colors().2
+    }
+}
+
+pub fn badge(title: impl Into<String>, tone: Tone) -> El {
+    let (bg, stroke, ink) = tone.colors();
+    row()
+        .center()
+        .h(21.)
+        .px(7.)
+        .gap(4.)
+        .radius(10.5)
+        .fill(bg)
+        .border(0.8, stroke)
+        .child(label(title, 11.5, 560.).color(ink).truncate())
+}
+
+pub fn section_card() -> El {
+    col()
+        .w_full()
+        .gap(10.)
+        .radius(13.)
+        .continuous_corners()
+        .fill(Color::WHITE.alpha(0.04))
+        .border_gradient(1., Color::WHITE.alpha(0.11), Color::WHITE.alpha(0.04))
+        .padding(13.)
+}
+
+pub fn kv_row(key: impl Into<String>, value: El) -> El {
+    row()
+        .w_full()
+        .center_y()
+        .gap(12.)
+        .py(3.)
+        .child(
+            label(key, 12.5, 480.)
+                .color(Color::WHITE.alpha(0.62))
+                .shrink(),
+        )
+        .child(el().grow(1.))
+        .child(value)
+}
+
+pub fn kv_text(key: impl Into<String>, value: impl Into<String>) -> El {
+    kv_row(
+        key,
+        label(value, 12.5, 530.)
+            .color(Color::WHITE.alpha(0.92))
+            .shrink()
+            .wrap_anywhere()
+            .selectable(true),
+    )
+}
+
+pub fn stat_card(title: impl Into<String>, value: impl Into<String>, sub: Option<String>) -> El {
+    let mut card = col()
+        .grow(1.)
+        .shrink()
+        .min_w(0.)
+        .gap(4.)
+        .radius(11.)
+        .continuous_corners()
+        .fill(Color::WHITE.alpha(0.045))
+        .border(1., Color::WHITE.alpha(0.08))
+        .px(12.)
+        .py(10.)
+        .child(
+            label(title, 11.5, 500.)
+                .color(Color::WHITE.alpha(0.62))
+                .truncate(),
+        )
+        .child(
+            label(value, 18., 640.)
+                .color(Color::WHITE)
+                .truncate()
+                .selectable(true),
+        );
+    if let Some(sub) = sub {
+        card = card.child(
+            label(sub, 11.5, 460.)
+                .color(Color::WHITE.alpha(0.55))
+                .truncate(),
+        );
+    }
+    card
+}
+
+pub fn toggle(checked: bool, disabled: bool) -> El {
+    let (track, stroke, thumb_pad) = if checked {
+        (
+            Color::srgba(0x52c8a3cc),
+            Color::srgba(0x7be8c577),
+            (18., 2.),
+        )
+    } else {
+        (Color::WHITE.alpha(0.14), Color::WHITE.alpha(0.20), (2., 18.))
+    };
+    row()
+        .size(38., 22.)
+        .radius(11.)
+        .center_y()
+        .pl(thumb_pad.0)
+        .pr(thumb_pad.1)
+        .fill(track)
+        .border(1., stroke)
+        .role("switch")
+        .focusable(!disabled)
+        .disabled(disabled)
+        .press_scale(0.95)
+        .motion(motion::SNAPPY)
+        .child(
+            el().size(16., 16.)
+                .radius(8.)
+                .fill(Color::WHITE.alpha(if disabled { 0.55 } else { 0.96 }))
+                .shadow(1., 3., Color::BLACK.alpha(0.32)),
+        )
+}
+
 pub fn muted() -> Color {
     Color::srgba(0xdadadaff)
 }
@@ -333,16 +490,6 @@ fn titlebar(s: &State, cx: &mut Cx<State>) -> El {
         ("编辑", Menu::Edit),
         ("视图", Menu::View),
         ("帮助", Menu::Help),
-        (
-            if s.rpc.ready {
-                "Codex · 已连接"
-            } else if s.rpc.server.is_some() {
-                "Codex · 连接中"
-            } else {
-                "Codex · 已断开"
-            },
-            Menu::Connection,
-        ),
     ] {
         bar = bar.child(
             button(name)
@@ -356,6 +503,36 @@ fn titlebar(s: &State, cx: &mut Cx<State>) -> El {
                 }),
         );
     }
+    let (conn_text, conn_tone) = if s.rpc.ready {
+        ("已连接", Tone::Success)
+    } else if s.rpc.server.is_some() {
+        ("连接中", Tone::Warning)
+    } else {
+        ("已断开", Tone::Danger)
+    };
+    let (conn_bg, conn_stroke, conn_ink) = conn_tone.colors();
+    bar = bar.child(
+        row()
+            .key("top-Connection")
+            .h(26.)
+            .px(10.)
+            .ml(4.)
+            .gap(6.)
+            .center_y()
+            .radius(13.)
+            .fill(conn_bg)
+            .border(0.8, conn_stroke)
+            .hover_fill(Color::WHITE.alpha(0.12))
+            .role("button")
+            .focusable(true)
+            .label(format!("Codex {conn_text}"))
+            .press_scale(0.97)
+            .motion(motion::SNAPPY)
+            .no_window_drag()
+            .on_press(|s: &mut State| s.menu = Some(Menu::Connection))
+            .child(label("Codex", 12.5, 560.))
+            .child(label(conn_text, 12., 520.).color(conn_ink)),
+    );
     if let Some(update) = crate::update::title(s) {
         bar = bar.child(el().grow(1.)).child(update).child(el().w(8.));
     }
@@ -735,7 +912,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .gap(4.)
             .child(label(message, 13., 510.).grow(1.).shrink().truncate());
         if !s.removed.is_empty() {
-            let undo = button("撤销")
+            let undo = secondary("撤销")
+                .h(28.)
+                .px(10.)
                 .key("undo-queued")
                 .on_press(|s: &mut State, tx: &mut Tx| {
                     crate::queue::undo(s);
@@ -755,14 +934,17 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         if offline {
             bar = bar.child(
-                button("重启 Codex 服务")
+                primary("重启 Codex 服务")
+                    .h(28.)
+                    .px(10.)
                     .key("restart-codex")
                     .on_press(State::reconnect),
             );
         }
         if s.error.is_some() {
             bar = bar.child(
-                button("详情")
+                ghost("详情")
+                    .h(28.)
                     .key("error-details")
                     .on_press(|s: &mut State| s.details = !s.details),
             );
@@ -783,15 +965,26 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             let detail = format!("{}\n{}", message, s.rpc.logs());
             panel = panel
                 .child(
-                    col()
+                    inset(col())
                         .w_full()
                         .max_h(245.)
+                        .padding(9.)
                         .scroll(rune::ScrollSpec::default())
-                        .child(label(&detail, 12., 450.).wrap_anywhere().selectable(true)),
+                        .child(
+                            label(&detail, 12., 450.)
+                                .font(TextStyle::new(12., 450.).mono())
+                                .color(muted())
+                                .wrap_anywhere()
+                                .selectable(true),
+                        ),
                 )
                 .child(
-                    button("复制详情")
-                        .on_press(move |_: &mut State, tx: &mut Tx| tx.copy(detail.clone())),
+                    row().w_full().child(el().grow(1.)).child(
+                        secondary("复制详情")
+                            .h(28.)
+                            .px(10.)
+                            .on_press(move |_: &mut State, tx: &mut Tx| tx.copy(detail.clone())),
+                    ),
                 );
         }
         root = root.child(appear(panel));

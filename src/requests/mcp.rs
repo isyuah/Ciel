@@ -410,17 +410,31 @@ impl Elicitation {
         let mut footer = row().gap(6.).center_y();
         if let Some(label) = action {
             footer = footer.child(
-                button(label)
+                ui::primary(label)
+                    .h(30.)
+                    .px(12.)
                     .key("mcp-submit")
-                    .fill(Color::WHITE.alpha(0.15))
                     .on_press(move |s: &mut State, tx: &mut Tx| accept(s, token, tx)),
             );
         }
-        for (label, action) in [("拒绝", "decline"), ("取消", "cancel")] {
-            footer = footer.child(button(label).key(format!("mcp-{action}")).on_press(
-                move |s: &mut State, tx: &mut Tx| respond(s, token, action, Value::Null, tx),
-            ));
-        }
+        footer = footer
+            .child(
+                ui::danger("拒绝")
+                    .h(30.)
+                    .px(11.)
+                    .key("mcp-decline")
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        respond(s, token, "decline", Value::Null, tx)
+                    }),
+            )
+            .child(
+                ui::ghost("取消")
+                    .h(30.)
+                    .key("mcp-cancel")
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        respond(s, token, "cancel", Value::Null, tx)
+                    }),
+            );
         body.child(footer)
     }
 }

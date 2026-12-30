@@ -11,31 +11,50 @@ pub(super) fn confirm(s: &mut State, title: String, op: Op, params: Value) {
     s.hub.confirm = Some(Confirm { title, op, params });
 }
 pub(super) fn button(title: &str) -> El {
-    ui::button(title)
-        .focusable(true)
+    ui::secondary(title)
+        .h(30.)
+        .px(11.)
         .focus_ring(1.5, 1., ui::muted())
 }
 pub(super) fn choice(title: &str, active: bool) -> El {
     if active {
-        button(title).fill(Color::WHITE.alpha(0.16))
+        ui::secondary(title)
+            .h(30.)
+            .px(11.)
+            .fill(Color::WHITE.alpha(0.16))
+            .border(1., Color::WHITE.alpha(0.24))
+            .focus_ring(1.5, 1., ui::muted())
     } else {
-        button(title)
+        ui::ghost(title)
+            .h(30.)
+            .px(11.)
+            .focus_ring(1.5, 1., ui::muted())
     }
 }
-pub(super) fn action(title: &str, disabled: bool, run: impl Fn(&mut State) + 'static) -> El {
+fn styled_action(
+    control: El,
+    disabled: bool,
+    run: impl Fn(&mut State) + 'static,
+) -> El {
     if disabled {
-        return ui::label(title, 13., 510.)
-            .px(9.)
-            .color(Color::WHITE.alpha(0.43))
-            .disabled(true);
+        return control.disabled(true).opacity(0.45);
     }
-    button(title)
-        .fill(Color::WHITE.alpha(0.09))
+    control
+        .focus_ring(1.5, 1., ui::muted())
         .on_press(move |s: &mut State| {
             if !s.hub.busy() && s.hub.same_chat(s) {
                 run(s);
             }
         })
+}
+pub(super) fn action(title: &str, disabled: bool, run: impl Fn(&mut State) + 'static) -> El {
+    styled_action(ui::secondary(title).h(30.).px(11.), disabled, run)
+}
+pub(super) fn primary_action(title: &str, disabled: bool, run: impl Fn(&mut State) + 'static) -> El {
+    styled_action(ui::primary(title).h(30.).px(12.), disabled, run)
+}
+pub(super) fn danger_action(title: &str, disabled: bool, run: impl Fn(&mut State) + 'static) -> El {
+    styled_action(ui::danger(title).h(30.).px(11.), disabled, run)
 }
 pub(super) fn bar() -> El {
     row().w_full().center_y().gap(6.)
@@ -44,12 +63,7 @@ pub(super) fn column() -> El {
     col().grow(1.).shrink().min_w(0.).min_h(0.).h_full().gap(9.)
 }
 pub(super) fn card() -> El {
-    col()
-        .w_full()
-        .radius(12.)
-        .padding(13.)
-        .gap(7.)
-        .fill(Color::BLACK.alpha(0.16))
+    ui::section_card()
 }
 pub(super) fn scroll(key: &str) -> El {
     col()
@@ -90,29 +104,44 @@ pub(super) fn empty(s: &State, message: &str) -> El {
     };
     el().grow(1.).w_full().center().child(note(text))
 }
-pub(super) fn item(title: &str, subtitle: &str, selected: bool) -> El {
+pub(super) fn item_with_badge(
+    title: &str,
+    subtitle: &str,
+    tag: Option<(&str, ui::Tone)>,
+    selected: bool,
+) -> El {
+    let mut header = row()
+        .w_full()
+        .center_y()
+        .gap(6.)
+        .child(ui::label(title, 13.5, 570.).grow(1.).shrink().truncate());
+    if let Some((text, tone)) = tag {
+        header = header.child(ui::badge(text, tone).h(19.).px(6.));
+    }
     let mut line = col()
         .w_full()
         .h(60.)
         .center_y()
-        .gap(5.)
+        .gap(4.)
         .px(11.)
         .radius(10.)
         .role("button")
         .label(title)
         .focusable(true)
         .focus_ring(1., -1., ui::muted())
-        .hover_fill(Color::WHITE.alpha(0.1))
+        .hover_fill(Color::WHITE.alpha(0.09))
         .motion(rune::tok::motion::SNAPPY)
-        .child(ui::label(title, 14., 560.).w_full().truncate())
+        .child(header)
         .child(
             ui::label(subtitle, 12., 460.)
-                .color(ui::muted())
+                .color(Color::WHITE.alpha(0.6))
                 .w_full()
                 .truncate(),
         );
     if selected {
-        line = line.fill(Color::WHITE.alpha(0.15));
+        line = line
+            .fill(Color::WHITE.alpha(0.13))
+            .border(0.8, Color::WHITE.alpha(0.16));
     }
     line
 }
@@ -174,22 +203,28 @@ pub(super) fn problems(s: &mut State, errors: &Value, field: &str) {
     }
 }
 fn confirmation(c: &Confirm) -> El {
+    let destructive = matches!(c.op, Op::Uninstall | Op::WriteServer);
+    let confirm_btn = if destructive {
+        danger_action("确认", false, |s| {
+            let c = s.hub.confirm.take().unwrap();
+            send(s, c.op, c.params);
+        })
+    } else {
+        primary_action("确认", false, |s| {
+            let c = s.hub.confirm.take().unwrap();
+            send(s, c.op, c.params);
+        })
+    };
     column().center().child(
         card().max_w(490.).child(heading(&c.title)).child(
             bar()
                 .child(el().grow(1.))
                 .child(
-                    button("取消")
+                    ui::ghost("取消")
                         .key("hub-cancel")
                         .on_press(|s: &mut State| s.hub.confirm = None),
                 )
-                .child(
-                    action("确认", false, |s| {
-                        let c = s.hub.confirm.take().unwrap();
-                        send(s, c.op, c.params);
-                    })
-                    .key("hub-confirm"),
-                ),
+                .child(confirm_btn.key("hub-confirm")),
         ),
     )
 }

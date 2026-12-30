@@ -1,5 +1,5 @@
 use super::*;
-use rune::{col, row};
+use rune::{Color, col, row};
 use std::collections::VecDeque;
 
 #[derive(Default)]
@@ -144,9 +144,17 @@ fn entry(s: &State, i: usize) -> El {
         };
         (v, h.latest(v).map_or_else(|| state.into(), status))
     };
-    item(
+    let tag_tone = if summary.contains("已启用") || summary.contains("完成") {
+        ui::Tone::Success
+    } else if summary.contains("失败") || summary.contains("错误") || summary.contains("拦截") {
+        ui::Tone::Danger
+    } else {
+        ui::Tone::Neutral
+    };
+    item_with_badge(
         string(&v["eventName"]),
-        &format!("{} · {summary}", string(&v["handlerType"])),
+        string(&v["handlerType"]),
+        Some((&summary, tag_tone)),
         h.selected == Some(i),
     )
     .on_press(move |s: &mut State, tx: &mut Tx| {
@@ -164,60 +172,105 @@ fn detail(s: &State) -> El {
     } else {
         (&h.entries[i], h.latest(&h.entries[i]))
     };
-    let mut header = card()
-        .child(heading(format!(
-            "{} · {}",
-            string(&v["eventName"]),
-            string(&v["handlerType"])
-        )))
-        .child(note(format!(
-            "{} · {}",
-            string(&v["source"]),
-            string(&v["sourcePath"])
-        )));
+    let mut badges = bar()
+        .flex_wrap()
+        .gap(6.)
+        .child(ui::badge(string(&v["handlerType"]), ui::Tone::Accent));
     if !h.history {
-        let enabled = if v["enabled"] == true {
-            "已启用"
-        } else {
-            "已停用"
+        let enabled = v["enabled"] == true;
+        badges = badges.child(ui::badge(
+            if enabled { "已启用" } else { "已停用" },
+            if enabled {
+                ui::Tone::Success
+            } else {
+                ui::Tone::Neutral
+            },
+        ));
+        let (trust, trust_tone) = match string(&v["trustStatus"]) {
+            "managed" => ("受管", ui::Tone::Accent),
+            "trusted" => ("已信任", ui::Tone::Success),
+            "untrusted" => ("未信任", ui::Tone::Warning),
+            "modified" => ("已修改", ui::Tone::Warning),
+            other => (other, ui::Tone::Neutral),
         };
-        let trust = match string(&v["trustStatus"]) {
-            "managed" => "受管",
-            "trusted" => "已信任",
-            "untrusted" => "未信任",
-            "modified" => "已修改",
-            other => other,
-        };
-        header = header.child(note(format!(
-            "{enabled} · {trust} · 超时 {} 秒",
-            v["timeoutSec"]
-        )));
+        if !trust.is_empty() {
+            badges = badges.child(ui::badge(trust, trust_tone));
+        }
+        if let Some(secs) = v["timeoutSec"].as_u64() {
+            badges = badges.child(ui::badge(format!("超时 {secs}s"), ui::Tone::Neutral));
+        }
+    }
+    let mut header = card()
+        .child(heading(string(&v["eventName"])))
+        .child(badges)
+        .child(ui::divider());
+    let source = string(&v["source"]);
+    if !source.is_empty() {
+        header = header.child(ui::kv_text("来源", source));
+    }
+    let source_path = string(&v["sourcePath"]);
+    if !source_path.is_empty() {
+        header = header.child(ui::kv_row(
+            "路径",
+            ui::label(source_path, 12., 470.)
+                .font(rune::TextStyle::new(12., 470.).mono())
+                .color(ui::muted())
+                .shrink()
+                .wrap_anywhere()
+                .selectable(true),
+        ));
+    }
+    if !h.history {
         for (key, title) in [
-            ("matcher", "匹配"),
-            ("command", "命令"),
-            ("pluginId", "插件"),
-            ("server", "MCP"),
-            ("tool", "工具"),
+            ("matcher", "匹配规则"),
+            ("pluginId", "所属插件"),
+            ("server", "MCP 服务"),
+            ("tool", "目标工具"),
             ("statusMessage", "说明"),
         ] {
-            if let Some(text) = v[key].as_str() {
-                header = header.child(note(format!("{title} · {text}")));
+            if let Some(text) = v[key].as_str().filter(|t| !t.is_empty()) {
+                header = header.child(ui::kv_text(title, text));
             }
+        }
+        if let Some(cmd) = v["command"].as_str().filter(|t| !t.is_empty()) {
+            header = header.child(
+                col()
+                    .w_full()
+                    .gap(4.)
+                    .child(
+                        ui::label("执行命令", 12., 500.)
+                            .color(Color::WHITE.alpha(0.62)),
+                    )
+                    .child(
+                        ui::inset(row())
+                            .w_full()
+                            .px(10.)
+                            .py(8.)
+                            .child(
+                                ui::label(cmd, 12.5, 480.)
+                                    .font(rune::TextStyle::new(12.5, 480.).mono())
+                                    .color(Color::srgba(0xbde9ffff))
+                                    .wrap_anywhere()
+                                    .selectable(true),
+                            ),
+                    ),
+            );
         }
     }
     let mut body = scroll("hub-hook-detail").child(header);
     if let Some(run) = run {
-        body = body.child(heading(status(run)));
+        let mut exec_card = card().child(heading(status(run)));
         if let Some(message) = run["statusMessage"].as_str() {
-            body = body.child(note(message));
+            exec_card = exec_card.child(note(message));
         }
         for entry in list(&run["entries"]) {
             let output = string(&entry["text"]);
-            body = body.child(match string(&entry["kind"]) {
+            exec_card = exec_card.child(match string(&entry["kind"]) {
                 "error" | "warning" | "stop" => warning(output),
                 _ => note(output),
             });
         }
+        body = body.child(exec_card);
     } else {
         body = body.child(note("本次连接中尚未收到当前会话的执行记录"));
     }

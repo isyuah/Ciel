@@ -14,7 +14,7 @@ use std::{
     collections::HashMap,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-pub use view::{summary, view};
+pub use view::{menu_header, summary, view};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Op {
@@ -183,6 +183,20 @@ impl Account {
             Some(Identity::Chatgpt { .. })
         )
     }
+    fn active_session(&self) -> Option<&login::Session> {
+        let list = self.sessions.as_ref()?;
+        list.sessions.iter().find(|session| list.active(session))
+    }
+    fn local_chatgpt_session(&self) -> Option<&login::Session> {
+        let profile = self.profile.as_ref()?;
+        if profile.account.is_some() || profile.requires_openai_auth {
+            return None;
+        }
+        self.active_session()
+    }
+    fn has_chatgpt(&self) -> bool {
+        self.chatgpt() || self.local_chatgpt_session().is_some()
+    }
 }
 
 fn send(s: &mut State, op: Op, params: Value) {
@@ -238,7 +252,7 @@ fn receive(s: &mut State, op: Op, r: &Value) -> Result<(), &'static str> {
         Op::Read => {
             let profile: Profile = decode(r)?;
             s.account.profile = Some(profile);
-            if s.account.chatgpt() {
+            if s.account.has_chatgpt() && !s.account.pending.contains_key(&Op::Limits) {
                 load_usage(s);
             }
         }
@@ -247,6 +261,11 @@ fn receive(s: &mut State, op: Op, r: &Value) -> Result<(), &'static str> {
             if !s.account.matches_quota() {
                 s.account.quota = None;
                 send(s, Op::Limits, json!({}));
+            } else if s.account.local_chatgpt_session().is_some()
+                && s.account.quota.is_none()
+                && !s.account.pending.contains_key(&Op::Limits)
+            {
+                load_usage(s);
             }
         }
         Op::Limits => s.account.replace_quota(r)?,
@@ -311,7 +330,7 @@ pub fn notify(s: &mut State, method: &str, p: &Value) {
     match method {
         "account/updated" => refresh(s, false),
         "account/login/completed" => login::completed(s, p),
-        "account/rateLimits/updated" if s.account.chatgpt() => {
+        "account/rateLimits/updated" if s.account.has_chatgpt() => {
             // Coalesce notifications that arrive while the initial snapshot is in flight.
             if s.account.pending.contains_key(&Op::Limits) {
                 s.account.refresh_limits = true;
@@ -349,7 +368,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if !s.account.pending.is_empty() {
         tx.wake_after(Duration::from_secs(1));
     }
-    if s.account.chatgpt() && tx.window_visible() {
+    if s.account.has_chatgpt() && tx.window_visible() {
         let time = now();
         let previous = s.account.now;
         if time != previous {

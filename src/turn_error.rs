@@ -113,7 +113,8 @@ impl Problem {
                     .grow(1.),
             )
             .child(
-                button(if self.expanded { "收起" } else { "详情" })
+                ghost(if self.expanded { "收起" } else { "详情" })
+                    .h(27.)
                     .key("issue-detail")
                     .on_press(|s: &mut State| {
                         let p = s.chats[s.active].issue.as_mut().unwrap();
@@ -122,10 +123,11 @@ impl Problem {
             );
         if !self.retrying && !c.busy() && !c.loading && c.retry.is_some() {
             header = header.child(
-                button("继续")
+                primary("继续")
+                    .h(27.)
+                    .px(10.)
                     .help("发送“继续”，接着处理上一轮任务")
                     .key("retry")
-                    .fill(tint.alpha(0.12))
                     .on_press(State::retry),
             );
         }

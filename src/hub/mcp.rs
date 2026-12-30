@@ -1,7 +1,7 @@
 mod editor;
 
 use super::*;
-use rune::{col, el, row};
+use rune::{Color, col, el, row};
 use std::collections::{BTreeMap, VecDeque};
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -55,7 +55,7 @@ pub(super) struct Servers {
     scope: Option<String>,
     events: VecDeque<Value>,
     next: Option<String>,
-    inventory: Vec<(String, String)>,
+    inventory: Vec<(&'static str, String, String)>,
     pub(super) editor: Option<editor::Form>,
     pub(super) login: Option<Login>,
 }
@@ -100,18 +100,20 @@ impl Servers {
         if let Some(tools) = status["tools"].as_object() {
             for (name, tool) in tools {
                 self.inventory.push((
-                    format!("工具 · {name}"),
+                    "工具",
+                    name.clone(),
                     string(&tool["description"]).into(),
                 ));
             }
         }
         for (field, kind, uri) in [
             ("resources", "资源", "uri"),
-            ("resourceTemplates", "资源模板", "uriTemplate"),
+            ("resourceTemplates", "模板", "uriTemplate"),
         ] {
             for entry in list(&status[field]) {
                 self.inventory.push((
-                    format!("{kind} · {}", string(&entry["name"])),
+                    kind,
+                    string(&entry["name"]).into(),
                     format!("{}\n{}", string(&entry[uri]), string(&entry["description"]))
                         .trim()
                         .into(),
@@ -310,24 +312,60 @@ fn server_row(s: &State, i: usize) -> El {
     let m = &s.hub.mcp;
     let id = &m.ids[i];
     let state = m.records[id].state();
-    let subtitle = id
-        .environment
-        .as_ref()
-        .map_or_else(|| state.into(), |env| format!("{state} · {env}"));
-    item(&id.name, &subtitle, m.selected.as_ref() == Some(id)).on_press(
-        move |s: &mut State, tx: &mut Tx| {
-            select(s, i);
-            tx.scroll_to_y("hub-server-detail", 0.);
-        },
+    let tone = state_tone(state);
+    let subtitle = id.environment.as_deref().unwrap_or("本地环境");
+    item_with_badge(
+        &id.name,
+        subtitle,
+        Some((state, tone)),
+        m.selected.as_ref() == Some(id),
     )
+    .on_press(move |s: &mut State, tx: &mut Tx| {
+        select(s, i);
+        tx.scroll_to_y("hub-server-detail", 0.);
+    })
+}
+fn state_tone(state: &str) -> ui::Tone {
+    if state.contains("已连接") || state.contains("运行") || state.contains("就绪") {
+        ui::Tone::Success
+    } else if state.contains("失败") || state.contains("错误") || state.contains("停用") {
+        ui::Tone::Danger
+    } else if state.contains("启动") || state.contains("登录") || state.contains("授权") {
+        ui::Tone::Warning
+    } else {
+        ui::Tone::Neutral
+    }
 }
 fn resource(s: &State, i: usize) -> El {
-    let (name, description) = &s.hub.mcp.inventory[i];
+    let (kind, name, description) = &s.hub.mcp.inventory[i];
+    let tone = match *kind {
+        "工具" => ui::Tone::Accent,
+        "资源" => ui::Tone::Success,
+        _ => ui::Tone::Warning,
+    };
     col()
         .w_full()
-        .py(6.)
-        .gap(3.)
-        .child(heading(name))
+        .px(11.)
+        .py(8.)
+        .gap(4.)
+        .radius(9.)
+        .fill(Color::WHITE.alpha(0.03))
+        .border(0.6, Color::WHITE.alpha(0.06))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(7.)
+                .child(ui::badge(*kind, tone).h(19.).px(6.))
+                .child(
+                    ui::label(name, 13., 560.)
+                        .font(rune::TextStyle::new(13., 560.).mono())
+                        .grow(1.)
+                        .shrink()
+                        .truncate()
+                        .selectable(true),
+                ),
+        )
         .child(note(description))
 }
 fn detail(s: &State, id: &Id) -> El {
@@ -335,25 +373,33 @@ fn detail(s: &State, id: &Id) -> El {
     let m = &h.mcp;
     let server = &m.records[id];
     let v = &server.status;
-    let auth = match string(&v["authStatus"]) {
-        "oAuth" => "OAuth 已授权",
-        "notLoggedIn" => "未登录",
-        "bearerToken" => "令牌认证",
-        "unsupported" => "无需 OAuth",
-        _ => "认证状态未知",
+    let (auth, auth_tone) = match string(&v["authStatus"]) {
+        "oAuth" => ("OAuth 已授权", ui::Tone::Success),
+        "notLoggedIn" => ("未登录", ui::Tone::Warning),
+        "bearerToken" => ("令牌认证", ui::Tone::Accent),
+        "unsupported" => ("无需 OAuth", ui::Tone::Neutral),
+        _ => ("认证状态未知", ui::Tone::Neutral),
     };
+    let state = server.state();
     let mut header = card()
-        .child(heading(&id.name))
-        .child(note(format!("{} · {auth}", server.state())));
-    for text in [
-        &v["pluginId"],
-        &v["httpOrigin"],
-        &v["serverInfo"]["description"],
-    ]
-    .into_iter()
-    .filter_map(Value::as_str)
-    {
-        header = header.child(note(text));
+        .child(
+            bar()
+                .flex_wrap()
+                .gap(7.)
+                .child(heading(&id.name))
+                .child(ui::badge(state, state_tone(state)))
+                .child(ui::badge(auth, auth_tone)),
+        );
+    for (field_label, value) in [
+        ("插件", &v["pluginId"]),
+        ("服务地址", &v["httpOrigin"]),
+    ] {
+        if let Some(text) = value.as_str() {
+            header = header.child(ui::kv_text(field_label, text));
+        }
+    }
+    if let Some(desc) = v["serverInfo"]["description"].as_str() {
+        header = header.child(note(desc));
     }
     for error in [
         &server.startup["error"],
@@ -371,8 +417,9 @@ fn detail(s: &State, id: &Id) -> El {
         || v["runtimeStatus"] == "authenticationRequired"
         || (v["authStatus"] != "unsupported" && v["httpOrigin"].is_string())
     {
-        buttons = buttons
-            .child(action("OAuth 登录", h.busy() || m.login.is_some(), login).key("hub-login"));
+        buttons = buttons.child(
+            primary_action("OAuth 登录", h.busy() || m.login.is_some(), login).key("hub-login"),
+        );
     }
     if m.user[&id.name].is_object()
         && v["pluginId"].is_null()
@@ -382,7 +429,7 @@ fn detail(s: &State, id: &Id) -> El {
         let name = id.name.clone();
         buttons = buttons
             .child(action("编辑", locked, editor::edit_current))
-            .child(action("删除", locked, move |s| {
+            .child(danger_action("删除", locked, move |s| {
                 let params = json!({"expectedVersion":s.hub.version, "reloadUserConfig":true,
                 "edits":[edit(editor::path(&name),Value::Null)]});
                 confirm(
@@ -393,18 +440,23 @@ fn detail(s: &State, id: &Id) -> El {
                 );
             }));
     } else if server.configured {
-        header = header.child(note("由项目或其他配置层管理"));
+        header = header.child(ui::badge("由项目或其他配置层管理", ui::Tone::Neutral));
     }
     let mut body = scroll("hub-server-detail").child(header.child(buttons));
+    let tool_count = v["tools"].as_object().map_or(0, |o| o.len());
+    let resource_count = list(&v["resources"]).len();
+    let template_count = list(&v["resourceTemplates"]).len();
     if m.inventory.is_empty() {
         return body.child(note("暂无工具或资源"));
     }
-    body = body.child(heading(format!(
-        "工具 {} · 资源 {} · 模板 {}",
-        v["tools"].as_object().map_or(0, |o| o.len()),
-        list(&v["resources"]).len(),
-        list(&v["resourceTemplates"]).len()
-    )));
+    body = body.child(
+        row()
+            .w_full()
+            .gap(8.)
+            .child(ui::stat_card("工具", tool_count.to_string(), None))
+            .child(ui::stat_card("资源", resource_count.to_string(), None))
+            .child(ui::stat_card("模板", template_count.to_string(), None)),
+    );
     body.child(rows(s, "hub-resource", m.inventory.len(), resource))
 }
 pub(super) fn view(s: &State) -> El {

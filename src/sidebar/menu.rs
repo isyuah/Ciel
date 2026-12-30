@@ -79,13 +79,9 @@ fn command(symbol: &'static Icon, title: &str, run: impl Fn(&mut State, &mut Tx)
 }
 
 fn user(s: &State) -> El {
-    popup("user", Side::Top, Align::Start, 285.)
-        .child(
-            label(crate::account::summary(s), 13., 520.)
-                .color(muted())
-                .wrap_anywhere()
-                .padding(9.),
-        )
+    popup("user", Side::Top, Align::Start, 292.)
+        .child(crate::account::menu_header(s))
+        .child(divider())
         .child(
             action(&ic::STATUS, "账户与用量", false)
                 .key("account")
@@ -442,8 +438,11 @@ fn editor(s: &State, target: &Edit) -> El {
         )
         .child(
             row()
-                .child(button("取消").on_press(close))
-                .child(button("保存").on_press(save)),
+                .w_full()
+                .gap(6.)
+                .child(rune::el().grow(1.))
+                .child(ghost("取消").on_press(close))
+                .child(primary("保存").on_press(save)),
         )
 }
 
@@ -503,26 +502,33 @@ fn confirm(s: &State, target: &Removal) -> El {
     col()
         .child(label(message, 14., 530.).wrap_anywhere().padding(10.))
         .child(
-            row().child(button("取消").on_press(close)).child(
-                button("确认删除")
-                    .key("nav-confirm")
-                    .on_press(move |s: &mut State| {
-                        s.menu = None;
-                        match &target {
-                            Removal::Chat(id) => sync::lifecycle(s, *id, Request::Delete(*id)),
-                            Removal::Draft(id) => {
-                                if s.chats[*id].thread.is_none() && !s.chats[*id].busy() {
-                                    s.remove_drafts(*id);
+            row()
+                .w_full()
+                .gap(6.)
+                .px(6.)
+                .pb(4.)
+                .child(rune::el().grow(1.))
+                .child(ghost("取消").on_press(close))
+                .child(
+                    danger("确认删除")
+                        .key("nav-confirm")
+                        .on_press(move |s: &mut State| {
+                            s.menu = None;
+                            match &target {
+                                Removal::Chat(id) => sync::lifecycle(s, *id, Request::Delete(*id)),
+                                Removal::Draft(id) => {
+                                    if s.chats[*id].thread.is_none() && !s.chats[*id].busy() {
+                                        s.remove_drafts(*id);
+                                    }
+                                }
+                                Removal::Group(Group::Project(id)) => {
+                                    send(s, Request::DeleteProject, json!({"projectId":id}))
+                                }
+                                Removal::Group(Group::Section(id)) => {
+                                    send(s, Request::DeleteSection, json!({"sectionId":id}))
                                 }
                             }
-                            Removal::Group(Group::Project(id)) => {
-                                send(s, Request::DeleteProject, json!({"projectId":id}))
-                            }
-                            Removal::Group(Group::Section(id)) => {
-                                send(s, Request::DeleteSection, json!({"sectionId":id}))
-                            }
-                        }
-                    }),
-            ),
+                        }),
+                ),
         )
 }

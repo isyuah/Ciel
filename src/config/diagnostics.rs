@@ -1,5 +1,5 @@
-use super::{Op, bar, column, note, send, title};
-use crate::{State, ui::button};
+use super::{Op, bar, note, send, title};
+use crate::State;
 use rune::{Align, El, FileDialogOptions, ScrollSpec, Side, TextEdit};
 use serde_json::{Value, json};
 
@@ -91,50 +91,99 @@ pub fn diagnostics(s: &State, query: &str) -> Option<El> {
         return None;
     }
     let state = &c.diagnostics;
-    let mut panel = column().child(
+    let mut panel = crate::ui::section_card().child(
         bar()
             .child(title("诊断与维护").grow(1.))
-            .child(button("重启 Codex 服务").on_press(State::reconnect))
             .child(
-                button("运行诊断")
+                crate::ui::secondary("重启 Codex 服务")
+                    .h(29.)
+                    .px(11.)
+                    .on_press(State::reconnect),
+            )
+            .child(
+                crate::ui::primary("运行诊断")
+                    .h(29.)
+                    .px(11.)
                     .disabled(!s.rpc.ready || c.requests.busy(Op::Diagnostics))
                     .on_press(diagnostics_button),
             ),
     );
-    panel = panel.child(note(format!(
-        "Ciel {} · Codex {}",
-        env!("CARGO_PKG_VERSION"),
-        s.rpc.version
-    )));
+    let mut versions = rune::row()
+        .w_full()
+        .center_y()
+        .flex_wrap()
+        .gap(6.)
+        .child(crate::ui::badge(
+            format!("Ciel {}", env!("CARGO_PKG_VERSION")),
+            crate::ui::Tone::Neutral,
+        ));
+    if !s.rpc.version.is_empty() {
+        versions = versions.child(crate::ui::badge(
+            format!("Codex {}", s.rpc.version),
+            crate::ui::Tone::Accent,
+        ));
+    }
+    panel = panel.child(versions);
     if let Some(error) = c.requests.error(Op::Diagnostics) {
-        panel = panel.child(note(error));
+        panel = panel.child(
+            rune::row()
+                .w_full()
+                .px(10.)
+                .py(7.)
+                .radius(9.)
+                .fill(crate::ui::Tone::Danger.colors().0)
+                .border(0.8, crate::ui::Tone::Danger.colors().1)
+                .child(
+                    crate::ui::label(error, 12.5, 500.)
+                        .color(crate::ui::Tone::Danger.ink())
+                        .wrap_anywhere(),
+                ),
+        );
     }
     if c.requests.busy(Op::Diagnostics) {
-        panel = panel.child(note("正在运行服务端诊断…"));
+        panel = panel.child(crate::ui::badge(
+            "正在运行服务端诊断…",
+            crate::ui::Tone::Warning,
+        ));
     }
     if let Some(result) = &state.result {
-        panel = panel.child(note(format!("进程 {}", result["process"]["id"])));
+        let mut metrics = crate::ui::inset(rune::col()).w_full().gap(4.).padding(10.);
+        metrics = metrics.child(crate::ui::kv_text(
+            "服务进程 PID",
+            result["process"]["id"].to_string(),
+        ));
         for gauge in result["gauges"].as_array().into_iter().flatten() {
-            panel = panel.child(note(format!(
-                "{} · {}",
+            metrics = metrics.child(crate::ui::kv_text(
                 gauge["name"].as_str().unwrap_or("指标"),
-                gauge["value"]
-            )));
+                gauge["value"].to_string(),
+            ));
         }
+        panel = panel.child(metrics);
     }
     let text = logs(s);
     let count = text.lines().count();
-    panel = panel.child(
+    panel = panel.child(crate::ui::divider()).child(
         bar()
-            .child(note(format!("app-server stderr · {count} 行")).grow(1.))
-            .child(button("复制日志").disabled(text.is_empty()).on_press(
-                |s: &mut State, tx: &mut rune::Tx| {
-                    tx.copy(logs(s));
-                    s.toast("日志已复制");
-                },
+            .child(crate::ui::label("app-server stderr", 13., 560.))
+            .child(crate::ui::badge(
+                format!("{count} 行"),
+                crate::ui::Tone::Neutral,
             ))
+            .child(rune::el().grow(1.))
             .child(
-                button("导出日志")
+                crate::ui::secondary("复制日志")
+                    .h(28.)
+                    .px(10.)
+                    .disabled(text.is_empty())
+                    .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                        tx.copy(logs(s));
+                        s.toast("日志已复制");
+                    }),
+            )
+            .child(
+                crate::ui::secondary("导出日志")
+                    .h(28.)
+                    .px(10.)
                     .disabled(text.is_empty())
                     .on_press(save_logs),
             ),
@@ -149,61 +198,112 @@ pub fn diagnostics(s: &State, query: &str) -> Option<El> {
             .rev()
             .collect::<Vec<_>>()
             .join("\n");
-        panel = panel.child(note(recent).max_h(112.).scroll(ScrollSpec::default()));
+        panel = panel.child(
+            crate::ui::inset(rune::col())
+                .w_full()
+                .max_h(120.)
+                .padding(10.)
+                .scroll(ScrollSpec::default())
+                .child(
+                    crate::ui::label(recent, 12., 460.)
+                        .font(rune::TextStyle::new(12., 460.).mono())
+                        .color(crate::ui::muted())
+                        .wrap_anywhere()
+                        .selectable(true),
+                ),
+        );
     }
     let has_drafts = s.drafts.is_some();
-    panel = panel.child(
-        button("清理本地草稿与待发队列")
-            .key("clear-drafts")
-            .disabled(!has_drafts)
-            .on_press(|s: &mut State| {
-                s.config.diagnostics.confirming_clear = true;
-                s.rename = TextEdit::default();
-            }),
+    panel = panel.child(crate::ui::divider()).child(
+        bar()
+            .child(
+                rune::col()
+                    .grow(1.)
+                    .shrink()
+                    .gap(2.)
+                    .child(crate::ui::label("本地草稿与待发队列", 13., 560.))
+                    .child(note("清除所有会话中尚未发送的草稿与附件缓存")),
+            )
+            .child(
+                crate::ui::danger("清理草稿")
+                    .h(29.)
+                    .px(11.)
+                    .key("clear-drafts")
+                    .disabled(!has_drafts)
+                    .on_press(|s: &mut State| {
+                        s.config.diagnostics.confirming_clear = true;
+                        s.rename = TextEdit::default();
+                    }),
+            ),
     );
     if state.confirming_clear {
         let confirm = crate::ui::search(&s.rename, "clear-drafts-confirm", "输入 CLEAR 确认删除")
             .on_edit(|s: &mut State| &mut s.rename);
         panel = panel.child(
-            crate::ui::popup("clear-drafts", Side::Top, Align::End, 330.)
-                .child(note("此操作会删除所有会话的本地草稿、附件与待发队列。"))
+            crate::ui::popup("clear-drafts", Side::Top, Align::End, 340.)
+                .padding(12.)
+                .gap(8.)
+                .child(crate::ui::label("确认清除草稿数据库", 13.5, 600.))
+                .child(note("此操作会删除所有会话的本地草稿、附件与待发队列，无法撤销。"))
                 .child(confirm)
                 .child(
-                    button("清除草稿数据库")
-                        .disabled(s.rename.text != "CLEAR")
-                        .on_press(|s: &mut State| {
-                            s.clear_drafts();
-                            s.rename = TextEdit::default();
-                            s.config.diagnostics.confirming_clear = false;
-                            s.toast("本地草稿已清理");
-                        }),
-                )
-                .child(
-                    button("取消")
-                        .on_press(|s: &mut State| s.config.diagnostics.confirming_clear = false),
+                    bar()
+                        .child(rune::el().grow(1.))
+                        .child(crate::ui::ghost("取消").on_press(|s: &mut State| {
+                            s.config.diagnostics.confirming_clear = false
+                        }))
+                        .child(
+                            crate::ui::danger("清除草稿数据库")
+                                .disabled(s.rename.text != "CLEAR")
+                                .on_press(|s: &mut State| {
+                                    s.clear_drafts();
+                                    s.rename = TextEdit::default();
+                                    s.config.diagnostics.confirming_clear = false;
+                                    s.toast("本地草稿已清理");
+                                }),
+                        ),
                 ),
         );
     }
+    panel = panel.child(crate::ui::divider()).child(title("反馈"));
     if let Some(status) = &state.feedback_status {
-        panel = panel.child(note(status));
+        panel = panel.child(crate::ui::badge(status, crate::ui::Tone::Success));
     }
-    panel = panel.child(title("反馈"));
     panel = panel.child(
-        crate::ui::search(&state.feedback, "diagnostic-feedback", "描述问题或建议")
-            .label("反馈内容")
-            .on_edit(|s: &mut State| &mut s.config.diagnostics.feedback),
-    );
-    panel = panel.child(
-        button("提交反馈")
-            .disabled(
-                !s.rpc.ready
-                    || c.requests.busy(Op::Upload)
-                    || state.feedback.text.trim().is_empty(),
+        bar()
+            .child(
+                crate::ui::search(&state.feedback, "diagnostic-feedback", "描述问题或建议")
+                    .label("反馈内容")
+                    .grow(1.)
+                    .shrink()
+                    .on_edit(|s: &mut State| &mut s.config.diagnostics.feedback),
             )
-            .on_press(feedback),
+            .child(
+                crate::ui::primary("提交反馈")
+                    .h(34.)
+                    .disabled(
+                        !s.rpc.ready
+                            || c.requests.busy(Op::Upload)
+                            || state.feedback.text.trim().is_empty(),
+                    )
+                    .on_press(feedback),
+            ),
     );
     if let Some(error) = c.requests.error(Op::Upload) {
-        panel = panel.child(note(error));
+        panel = panel.child(
+            rune::row()
+                .w_full()
+                .px(10.)
+                .py(7.)
+                .radius(9.)
+                .fill(crate::ui::Tone::Danger.colors().0)
+                .border(0.8, crate::ui::Tone::Danger.colors().1)
+                .child(
+                    crate::ui::label(error, 12.5, 500.)
+                        .color(crate::ui::Tone::Danger.ink())
+                        .wrap_anywhere(),
+                ),
+        );
     }
     Some(panel)
 }

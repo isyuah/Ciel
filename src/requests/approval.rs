@@ -283,7 +283,21 @@ fn command(p: &Value) -> El {
         let protocol = p["networkApprovalContext"]["protocol"]
             .as_str()
             .unwrap_or_default();
-        body = body.child(detail(format!("网络目标 · {protocol} · {host}")));
+        body = body.child(ui::kv_row(
+            "网络目标",
+            row()
+                .center_y()
+                .gap(6.)
+                .children((!protocol.is_empty()).then(|| ui::badge(protocol, ui::Tone::Accent)))
+                .child(
+                    ui::label(host, 12.5, 520.)
+                        .font(TextStyle::new(12.5, 520.).mono())
+                        .color(Color::WHITE.alpha(0.9))
+                        .shrink()
+                        .wrap_anywhere()
+                        .selectable(true),
+                ),
+        ));
     }
     for action in list(&p["commandActions"]).chain(list(&p["parsedCmd"])) {
         let kind = match action["type"].as_str() {
@@ -350,7 +364,7 @@ pub(super) fn view(s: &State, entry: &Pending) -> El {
         ("grantRoot", "请求写入的根目录"),
     ] {
         if let Some(text) = p[field].as_str().filter(|t| !t.is_empty()) {
-            body = body.child(detail(format!("{name} · {text}")));
+            body = body.child(ui::kv_text(name, text));
         }
     }
     let decisions = match &entry.kind {

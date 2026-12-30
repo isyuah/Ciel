@@ -362,16 +362,17 @@ fn plugin(s: &State, i: usize) -> El {
     let p = &s.hub.plugins;
     let e = p.entry(i);
     let v = &e.plugin;
-    let status = if v["installed"] != true {
-        "未安装"
+    let (status, tone) = if v["installed"] != true {
+        ("未安装", ui::Tone::Neutral)
     } else if v["enabled"] == true {
-        "已启用"
+        ("已启用", ui::Tone::Success)
     } else {
-        "已停用"
+        ("已停用", ui::Tone::Warning)
     };
-    item(
+    item_with_badge(
         name(v),
-        &format!("{} · {status}", e.market.name),
+        &e.market.name,
+        Some((status, tone)),
         p.selected == Some(i),
     )
     .on_press(move |s: &mut State, tx: &mut Tx| {
@@ -387,18 +388,22 @@ fn buttons(s: &State, v: &Value) -> El {
     if v["installed"] == true {
         let enable = v["enabled"] != true;
         let path = format!("plugins.{}.enabled", json!(id));
-        line = line.child(
-            action(
-                if enable { "启用" } else { "停用" },
-                busy || s.hub.version.is_none() || (enable && disabled),
+        let toggle = if enable {
+            primary_action(
+                "启用",
+                busy || s.hub.version.is_none() || disabled,
                 move |s| {
-                    write(s, Op::TogglePlugin, vec![edit(path.clone(), json!(enable))]);
+                    write(s, Op::TogglePlugin, vec![edit(path.clone(), json!(true))]);
                 },
             )
-            .key("hub-toggle-plugin"),
-        );
+        } else {
+            action("停用", busy || s.hub.version.is_none(), move |s| {
+                write(s, Op::TogglePlugin, vec![edit(path.clone(), json!(false))]);
+            })
+        };
+        line = line.child(toggle.key("hub-toggle-plugin"));
         line = line.child(
-            action("卸载", busy, move |s| {
+            danger_action("卸载", busy, move |s| {
                 confirm(
                     s,
                     format!("卸载插件「{id}」？"),
@@ -409,19 +414,22 @@ fn buttons(s: &State, v: &Value) -> El {
             .key("hub-uninstall"),
         );
     } else if disabled || v["installPolicy"] == "NOT_AVAILABLE" {
-        line = line.child(warning(match string(&v["disabledReason"]) {
-            "disabled_by_admin" => "管理员已停用",
-            "plan_not_eligible" => "当前套餐不支持",
-            "required_app_unavailable" => "所需应用不可用",
-            _ => "暂不可安装",
-        }));
+        line = line.child(ui::badge(
+            match string(&v["disabledReason"]) {
+                "disabled_by_admin" => "管理员已停用",
+                "plan_not_eligible" => "当前套餐不支持",
+                "required_app_unavailable" => "所需应用不可用",
+                _ => "暂不可安装",
+            },
+            ui::Tone::Warning,
+        ));
     } else {
         let p = &s.hub.plugins;
         let e = p.entry(p.selected.unwrap());
         let params = e.market.plugin(string(&v["name"]));
         let prompt = format!("从「{}」安装插件「{}」？", e.market.name, name(v));
         line = line.child(
-            action("安装", busy, move |s| {
+            primary_action("安装", busy, move |s| {
                 confirm(s, prompt.clone(), Op::Install, params.clone())
             })
             .key("hub-install"),

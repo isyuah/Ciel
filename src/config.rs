@@ -374,10 +374,14 @@ fn title(text: impl Into<String>) -> rune::El {
     crate::ui::label(text, 15., 610.).wrap_anywhere()
 }
 fn choice(text: impl Into<String>, selected: bool) -> rune::El {
-    let button = crate::ui::button(text);
+    let text = text.into();
     if selected {
-        button.fill(crate::ui::accent().alpha(0.17))
+        crate::ui::secondary(&text)
+            .h(29.)
+            .px(11.)
+            .fill(crate::ui::accent().alpha(0.18))
+            .border(1., crate::ui::accent().alpha(0.42))
     } else {
-        button
+        crate::ui::ghost(&text).h(29.).px(11.)
     }
 }
