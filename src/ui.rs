@@ -215,8 +215,11 @@ fn glass_surface(base: El, elevated: bool) -> El {
 
 pub fn floating_panel() -> El {
     let shadow = if is_solid() { 0.65 } else { 0.50 };
-    glass_surface(col().radius(16.).continuous_corners(), true)
-        .shadow(14., 36., Color::BLACK.alpha(shadow))
+    glass_surface(col().radius(16.).continuous_corners(), true).shadow(
+        14.,
+        36.,
+        Color::BLACK.alpha(shadow),
+    )
 }
 pub fn inline_panel() -> El {
     let panel = glass_surface(col().w_full().radius(16.).continuous_corners(), false);
@@ -246,8 +249,11 @@ pub fn composer_surface() -> El {
             .border_gradient(1., Color::WHITE.alpha(0.16), Color::WHITE.alpha(0.07))
             .shadow(8., 22., Color::BLACK.alpha(0.36))
     } else {
-        card.fill(Color::BLACK.alpha(0.52))
-            .border_gradient(1., Color::WHITE.alpha(0.14), Color::WHITE.alpha(0.05))
+        card.fill(Color::BLACK.alpha(0.52)).border_gradient(
+            1.,
+            Color::WHITE.alpha(0.14),
+            Color::WHITE.alpha(0.05),
+        )
     }
 }
 pub fn bubble_surface() -> El {
@@ -287,11 +293,17 @@ pub fn settings_card() -> El {
         .radius(18.)
         .continuous_corners();
     if is_solid() {
-        card.fill(Color::srgba(0x1e1e1eff))
-            .border_gradient(1., Color::WHITE.alpha(0.11), Color::WHITE.alpha(0.05))
+        card.fill(Color::srgba(0x1e1e1eff)).border_gradient(
+            1.,
+            Color::WHITE.alpha(0.11),
+            Color::WHITE.alpha(0.05),
+        )
     } else {
-        card.fill(Color::srgba(0x10101044))
-            .border_gradient(1., Color::WHITE.alpha(0.14), Color::WHITE.alpha(0.04))
+        card.fill(Color::srgba(0x10101044)).border_gradient(
+            1.,
+            Color::WHITE.alpha(0.14),
+            Color::WHITE.alpha(0.04),
+        )
     }
 }
 pub fn sidebar_surface(s: &State, pane: El) -> El {
@@ -522,7 +534,11 @@ pub fn toggle(checked: bool, disabled: bool) -> El {
             (18., 2.),
         )
     } else {
-        (Color::WHITE.alpha(0.14), Color::WHITE.alpha(0.20), (2., 18.))
+        (
+            Color::WHITE.alpha(0.14),
+            Color::WHITE.alpha(0.20),
+            (2., 18.),
+        )
     };
     row()
         .size(38., 22.)
@@ -1138,22 +1154,68 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             } else {
                 0.
             };
+        let is_error = s.error.is_some();
+        let (err_source, err_summary) = if is_error {
+            message
+                .split_once(" • ")
+                .or_else(|| message.split_once(" · "))
+                .map_or((None, message), |(src, body)| (Some(src), body))
+        } else {
+            (None, message)
+        };
         let mut panel = floating_panel()
             .key("notifications")
             .pin(None, Some(top), Some(16.), None)
-            .w(360.)
+            .w(376.)
             .max_w((cx.window_size().0 - 32.).max(1.))
             .max_h((cx.window_size().1 - top - 11.).max(1.))
-            .scroll(rune::ScrollSpec::default())
-            .padding(10.)
-            .gap(5.)
+            .padding(11.)
+            .gap(8.)
             .hit();
+        if is_error {
+            panel = panel.border(1., Tone::Danger.colors().1);
+        }
+        let mut headline = col().grow(1.).shrink().min_w(0.).gap(4.);
+        if let Some(source) = err_source {
+            headline = headline.child(
+                row()
+                    .center_y()
+                    .gap(6.)
+                    .child(icon(&ic::WARNING, 14.).color(Tone::Danger.ink()))
+                    .child(badge(source, Tone::Danger).h(19.).px(7.)),
+            );
+        }
+        headline = headline.child(
+            row()
+                .center_y()
+                .gap(6.)
+                .children(
+                    (is_error && err_source.is_none())
+                        .then(|| icon(&ic::WARNING, 14.).color(Tone::Danger.ink())),
+                )
+                .children(
+                    (!is_error && offline)
+                        .then(|| icon(&ic::WARNING, 14.).color(Tone::Warning.ink())),
+                )
+                .child(
+                    label(err_summary, 13., 520.)
+                        .color(if is_error {
+                            Tone::Danger.ink()
+                        } else {
+                            Color::WHITE
+                        })
+                        .grow(1.)
+                        .shrink()
+                        .wrap_anywhere()
+                        .max_lines(2),
+                ),
+        );
         let mut bar = row()
             .key("notification-actions")
             .w_full()
             .center_y()
-            .gap(4.)
-            .child(label(message, 13., 510.).grow(1.).shrink().truncate());
+            .gap(6.)
+            .child(headline);
         if !s.removed.is_empty() {
             let undo = secondary("撤销")
                 .h(28.)
@@ -1163,12 +1225,13 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     crate::queue::undo(s);
                     crate::composer::focus_prompt(s, tx)
                 });
-            if offline || s.toast.is_some() || s.error.is_some() {
+            if offline || s.toast.is_some() || is_error {
                 panel = panel.child(
                     row()
+                        .key("removed-queued-row")
                         .center_y()
                         .gap(8.)
-                        .child(label("已移出队列", 13., 510.))
+                        .child(label("已移出队列", 12.5, 510.).color(muted()).grow(1.))
                         .child(undo),
                 );
             } else {
@@ -1184,10 +1247,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .on_press(State::reconnect),
             );
         }
-        if s.error.is_some() {
+        if is_error {
             bar = bar.child(
-                ghost("详情")
+                ghost(if s.details { "收起" } else { "详情" })
                     .h(28.)
+                    .px(8.)
                     .key("error-details")
                     .on_press(|s: &mut State| s.details = !s.details),
             );
@@ -1204,30 +1268,47 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     }),
             ),
         );
-        if s.details && s.error.is_some() {
-            let detail = format!("{}\n{}", message, s.rpc.logs());
+        if s.details && is_error {
+            let raw_logs = s.rpc.logs();
+            let detail = if raw_logs.is_empty() {
+                message.to_owned()
+            } else {
+                format!("{message}\n{raw_logs}")
+            };
             panel = panel
+                .child(divider().key("error-divider"))
                 .child(
                     inset(col())
+                        .key("error-detail-box")
                         .w_full()
-                        .max_h(245.)
-                        .padding(9.)
-                        .scroll(rune::ScrollSpec::default())
+                        .padding(6.)
                         .child(
-                            label(&detail, 12., 450.)
-                                .font(TextStyle::new(12., 450.).mono())
-                                .color(muted())
-                                .wrap_anywhere()
-                                .selectable(true),
+                            col()
+                                .w_full()
+                                .max_h(220.)
+                                .scroll(rune::ScrollSpec::default())
+                                .child(
+                                    label(&detail, 12., 450.)
+                                        .font(TextStyle::new(12., 450.).mono().lh(17.))
+                                        .color(muted())
+                                        .px(4.)
+                                        .py(3.)
+                                        .wrap_anywhere()
+                                        .selectable(true),
+                                ),
                         ),
                 )
                 .child(
-                    row().w_full().child(el().grow(1.)).child(
-                        secondary("复制详情")
-                            .h(28.)
-                            .px(10.)
-                            .on_press(move |_: &mut State, tx: &mut Tx| tx.copy(detail.clone())),
-                    ),
+                    row()
+                        .key("error-detail-actions")
+                        .w_full()
+                        .child(el().grow(1.))
+                        .child(secondary("复制详情").h(28.).px(10.).on_press(
+                            move |s: &mut State, tx: &mut Tx| {
+                                tx.copy(detail.clone());
+                                s.toast("错误详情已复制");
+                            },
+                        )),
                 );
         }
         root = root.child(appear(panel));

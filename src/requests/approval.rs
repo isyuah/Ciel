@@ -208,40 +208,68 @@ fn path_label(path: &Value) -> String {
     }
 }
 pub(super) fn permissions(p: &Value) -> El {
-    let mut lines = vec![];
+    let mut rows: Vec<(String, ui::Tone, String)> = vec![];
     if let Some(network) = p["network"]["enabled"].as_bool() {
-        lines.push(
+        rows.push((
+            "网络".into(),
             if network {
-                "网络 · 允许访问"
+                ui::Tone::Success
             } else {
-                "网络 · 禁止访问"
+                ui::Tone::Danger
+            },
+            if network {
+                "允许访问"
+            } else {
+                "禁止访问"
             }
-            .to_owned(),
-        );
+            .into(),
+        ));
     }
     let fs = &p["fileSystem"];
-    for (k, label) in [("read", "读取"), ("write", "写入")] {
+    for (k, label, tone) in [
+        ("read", "读取", ui::Tone::Neutral),
+        ("write", "写入", ui::Tone::Warning),
+    ] {
         for path in list(&fs[k]).filter_map(Value::as_str) {
-            lines.push(format!("{label} · {path}"));
+            rows.push((label.into(), tone, path.to_owned()));
         }
     }
     for entry in list(&fs["entries"]) {
-        let label = match entry["access"].as_str() {
-            Some("read") => "读取",
-            Some("write") => "写入",
-            Some("deny") => "禁止",
-            _ => "未知权限",
+        let (label, tone) = match entry["access"].as_str() {
+            Some("read") => ("读取", ui::Tone::Neutral),
+            Some("write") => ("写入", ui::Tone::Warning),
+            Some("deny") => ("禁止", ui::Tone::Danger),
+            _ => ("权限", ui::Tone::Neutral),
         };
-        lines.push(format!("{label} · {}", path_label(&entry["path"])));
+        rows.push((label.into(), tone, path_label(&entry["path"])));
     }
     if let Some(depth) = fs["globScanMaxDepth"].as_u64() {
-        lines.push(format!("路径匹配深度 · {depth}"));
+        rows.push(("路径深度".into(), ui::Tone::Neutral, depth.to_string()));
     }
-    lines.dedup();
-    if lines.is_empty() {
+    rows.dedup();
+    if rows.is_empty() {
         return detail("未指定额外权限范围");
     }
-    detail(lines.join("\n"))
+    let mut box_el = ui::inset(col()).w_full().padding(8.).gap(5.);
+    for (tag, tone, value) in rows {
+        box_el = box_el.child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(8.)
+                .child(ui::badge(tag, tone).h(20.).px(7.))
+                .child(
+                    ui::label(value, 12.5, 480.)
+                        .font(TextStyle::new(12.5, 480.).mono())
+                        .color(Color::WHITE.alpha(0.86))
+                        .grow(1.)
+                        .shrink()
+                        .wrap_anywhere()
+                        .selectable(true),
+                ),
+        );
+    }
+    box_el
 }
 fn command(p: &Value) -> El {
     let mut body = col().w_full().gap(5.);
@@ -310,16 +338,25 @@ fn command(p: &Value) -> El {
             .iter()
             .filter_map(|&k| action[k].as_str())
             .collect::<Vec<_>>()
-            .join(" · ");
+            .join("  ");
         if context.is_empty() {
             continue;
         }
         body = body.child(
-            detail(format!("{kind}  {context}"))
-                .px(7.)
-                .py(3.)
-                .radius(6.)
-                .fill(Color::WHITE.alpha(0.07)),
+            ui::inset(row())
+                .w_full()
+                .center_y()
+                .px(8.)
+                .py(5.)
+                .gap(7.)
+                .child(ui::badge(kind, ui::Tone::Neutral).h(19.).px(6.))
+                .child(
+                    ui::label(context, 12., 480.)
+                        .color(ui::muted())
+                        .grow(1.)
+                        .shrink()
+                        .wrap_anywhere(),
+                ),
         );
     }
     if let Some(profile) = p["additionalPermissions"].as_object()
@@ -402,7 +439,7 @@ pub(super) fn view(s: &State, entry: &Pending) -> El {
         if let Some(letter) = decision.shortcut {
             let cap = ui::keycap(if letter == 'y' { "Y" } else { "N" });
             action = action.child(if letter == 'y' {
-                cap.fill(Color::BLACK.alpha(0.48))
+                cap.fill(Color::srgba(0x181818cc))
             } else {
                 cap
             });

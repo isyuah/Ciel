@@ -236,13 +236,21 @@ fn summary(action: &Value) -> String {
     match text("type") {
         "command" => text("command").into(),
         "execve" => text("program").into(),
-        "writeStdin" => format!("终端输入 · {}", text("processId")),
-        "networkAccess" => format!("{} · {}", text("protocol"), text("target")),
+        "writeStdin" => format!("终端进程 #{}", text("processId")),
+        "networkAccess" => {
+            let protocol = text("protocol");
+            let target = text("target");
+            if protocol.is_empty() {
+                target.into()
+            } else {
+                format!("{protocol}://{target}")
+            }
+        }
         "applyPatch" => list(&action["files"])
             .filter_map(Value::as_str)
             .collect::<Vec<_>>()
             .join("、"),
-        "mcpToolCall" => format!("{} · {}", text("server"), text("toolName")),
+        "mcpToolCall" => format!("{} / {}", text("server"), text("toolName")),
         "requestPermissions" => text("reason").into(),
         _ => String::new(),
     }

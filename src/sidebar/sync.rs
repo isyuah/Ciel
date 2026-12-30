@@ -320,6 +320,7 @@ fn closed(s: &mut State, id: usize) {
     s.nav.invalidate();
     let c = &mut s.chats[id];
     c.resumed = false;
+    c.compacting = false;
     c.status = "notLoaded".into();
     c.clear_retry_notice();
     c.approvals.clear();

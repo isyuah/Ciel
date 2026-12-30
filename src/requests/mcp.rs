@@ -226,7 +226,11 @@ impl Field {
             }
         }
         if !hints.is_empty() {
-            body = body.child(detail(hints.join(" · ")));
+            let mut strip = row().w_full().flex_wrap().gap(5.);
+            for hint in hints {
+                strip = strip.child(ui::badge(hint, ui::Tone::Neutral).h(19.).px(6.));
+            }
+            body = body.child(strip);
         }
         match &self.input {
             Control::Edit(edit) => {
@@ -427,14 +431,9 @@ impl Elicitation {
                         respond(s, token, "decline", Value::Null, tx)
                     }),
             )
-            .child(
-                ui::ghost("取消")
-                    .h(30.)
-                    .key("mcp-cancel")
-                    .on_press(move |s: &mut State, tx: &mut Tx| {
-                        respond(s, token, "cancel", Value::Null, tx)
-                    }),
-            );
+            .child(ui::ghost("取消").h(30.).key("mcp-cancel").on_press(
+                move |s: &mut State, tx: &mut Tx| respond(s, token, "cancel", Value::Null, tx),
+            ));
         body.child(footer)
     }
 }

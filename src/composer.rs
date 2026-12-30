@@ -101,10 +101,15 @@ impl State {
             self.toast("当前会话还没有可压缩的上下文");
             return;
         };
+        if self.chats[id].compacting {
+            self.toast("正在压缩上下文，请稍候");
+            return;
+        }
         if self.chats[id].busy() || self.chats[id].waiting() || self.chats[id].status == "active" {
             self.toast("请等当前回复完成后再压缩上下文");
             return;
         }
+        self.chats[id].compacting = true;
         if self.chats[id].resumed {
             self.start_compact(id);
         } else {
@@ -116,7 +121,7 @@ impl State {
     }
     pub fn start_compact(&mut self, id: usize) {
         if let Some(thread) = &self.chats[id].thread {
-            self.request(Rpc::Compact, json!({"threadId": thread}));
+            self.request(Rpc::Compact(id), json!({"threadId": thread}));
         }
     }
     pub fn input_changed(&mut self, tx: &mut Tx) {
@@ -538,26 +543,60 @@ pub fn view(s: &State, height: f32, scale: f32) -> El {
             .gap(7.)
             .cursor(rune::Cursor::Text)
             .on_press(focus_prompt);
+        if c.compacting {
+            let (bg, stroke, ink) = Tone::Accent.colors();
+            body = body.child(
+                row()
+                    .key("compacting-banner")
+                    .w_full()
+                    .center_y()
+                    .gap(8.)
+                    .px(10.)
+                    .py(7.)
+                    .radius(10.)
+                    .fill(bg)
+                    .border(0.8, stroke)
+                    .child(
+                        icon(&SPINNER, 14.)
+                            .color(ink)
+                            .looping(rune::LoopSpec::rotation(0.9)),
+                    )
+                    .child(badge("压缩上下文", Tone::Accent).h(20.).px(7.))
+                    .child(
+                        label("正在整理历史对话，完成后可继续输入", 12.5, 500.)
+                            .color(ink)
+                            .grow(1.)
+                            .shrink()
+                            .wrap_anywhere(),
+                    ),
+            );
+        }
         if c.history_edit.is_some() {
+            let (bg, stroke, ink) = Tone::Warning.colors();
             body = body.child(
                 row()
                     .key("history-edit")
                     .w_full()
                     .center_y()
-                    .gap(7.)
-                    .px(8.)
+                    .gap(8.)
+                    .px(10.)
+                    .py(6.)
                     .radius(10.)
-                    .fill(Color::srgba(0xf8be551c))
-                    .child(icon(&ic::PENCIL_LINE, 16.).color(Color::srgba(0xffce85ff)))
+                    .fill(bg)
+                    .border(0.8, stroke)
+                    .child(icon(&ic::PENCIL_LINE, 15.).color(ink))
+                    .child(badge("编辑历史", Tone::Warning).h(20.).px(7.))
                     .child(
-                        label("正在编辑历史消息 · 发送后将从此轮重新生成", 12.5, 550.)
-                            .color(Color::srgba(0xffda9fff))
+                        label("发送后将从此轮重新生成", 12.5, 520.)
+                            .color(ink)
                             .grow(1.)
                             .shrink()
                             .wrap_anywhere(),
                     )
                     .child(
                         ghost("取消编辑")
+                            .h(26.)
+                            .px(8.)
                             .key("cancel-history-edit")
                             .child(keycap("Esc"))
                             .on_press(State::cancel_history_edit),

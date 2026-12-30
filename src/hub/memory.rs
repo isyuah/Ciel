@@ -103,8 +103,24 @@ pub(super) fn view(s: &State) -> El {
             ),
     );
     if let Some((count, ready)) = m.status {
-        let state = if ready { "已就绪" } else { "尚未就绪" };
-        global = global.child(note(format!("Memory V2 · {state} · 已整合 {count} 个会话")));
+        let (state, tone) = if ready {
+            ("已就绪", crate::ui::Tone::Success)
+        } else {
+            ("尚未就绪", crate::ui::Tone::Warning)
+        };
+        global = global.child(
+            rune::row()
+                .w_full()
+                .center_y()
+                .flex_wrap()
+                .gap(6.)
+                .child(crate::ui::badge("Memory V2", crate::ui::Tone::Neutral))
+                .child(crate::ui::badge(state, tone))
+                .child(crate::ui::badge(
+                    format!("已整合 {count} 个会话"),
+                    crate::ui::Tone::Neutral,
+                )),
+        );
     }
     let mut body = scroll("hub-memory-body").child(global);
     if let Some(thread) = &h.thread {

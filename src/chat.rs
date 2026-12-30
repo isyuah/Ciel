@@ -196,6 +196,7 @@ pub struct Chat {
     pub sending_echoed: bool,
     pub pending_echo: Option<PendingEcho>,
     pub failed_send: Option<FailedSend>,
+    pub compacting: bool,
     pub paused: bool,
 }
 impl Chat {

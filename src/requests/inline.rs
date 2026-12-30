@@ -68,7 +68,12 @@ pub fn inline(s: &State, i: usize) -> El {
     let key = &item.key;
     let reply = s.requests.replies.get(&(s.active, key.clone()));
     if !active(s, i, key) || reply.is_some_and(|r| r.sent) {
-        return detail(format!("已回答 · {} 个问题", item.questions.len())).py(4.);
+        return row()
+            .py(4.)
+            .center_y()
+            .gap(6.)
+            .child(ui::badge("已回答", ui::Tone::Success).h(20.).px(7.))
+            .child(detail(format!("{} 个问题", item.questions.len())));
     }
     let mut body = col().w_full().gap(5.).py(7.);
     let single = item.questions.len() == 1;

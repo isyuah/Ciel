@@ -153,37 +153,37 @@ pub fn toggle(s: &State) -> El {
         .child(label("Plan", 12.5, 560.).color(tint))
         .on_press(State::toggle_plan);
     if on {
-        pill.fill(Color::srgba(0x5b82f62b))
-            .border_gradient(1., Color::srgba(0x95b6ff66), Color::srgba(0x5b82f624))
-            .child(
-                rune::el()
-                    .size(5., 5.)
-                    .radius(3.)
-                    .fill(tint)
-                    .shadow(0., 5., tint),
-            )
+        let (bg, stroke, _) = Tone::Accent.colors();
+        pill.fill(bg).border(0.8, stroke)
     } else {
         pill
     }
 }
 pub fn banner() -> El {
+    let (bg, stroke, ink) = Tone::Accent.colors();
     row()
+        .key("plan-banner")
         .w_full()
-        .px(9.)
+        .px(10.)
+        .py(6.)
         .center_y()
-        .gap(6.)
+        .gap(8.)
         .radius(10.)
-        .fill(Color::srgba(0x5b82f618))
-        .child(rune::icon(&ic::CHECKLIST, 16.).color(Color::srgba(0xbcd4ffff)))
+        .fill(bg)
+        .border(0.8, stroke)
+        .child(rune::icon(&ic::CHECKLIST, 15.).color(ink))
+        .child(badge("Plan 规划模式", Tone::Accent).h(20.).px(7.))
         .child(
-            label("Plan 规划模式 · 仅输出方案，不直接改代码", 12.5, 520.)
-                .color(Color::srgba(0xc4d9ffff))
+            label("仅输出方案，不直接改代码", 12.5, 510.)
+                .color(ink)
                 .grow(1.)
                 .shrink()
                 .wrap_anywhere(),
         )
         .child(
             ghost("退出")
+                .h(26.)
+                .px(8.)
                 .child(keycap("Shift+Tab"))
                 .on_press(State::toggle_plan),
         )

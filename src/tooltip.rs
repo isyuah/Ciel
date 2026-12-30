@@ -246,15 +246,28 @@ impl Context {
             .unwrap_or_default();
         let mut panel = reveal(card(), Side::Top)
             .anchored_fit("context", Side::Top, Align::Center, 12.)
-            .child(heading(
-                &ic::STATUS,
-                if self.compact {
-                    "上下文 · 压缩阈值"
-                } else {
-                    "上下文 · 模型窗口"
-                },
-                &percent,
-            ));
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .gap(6.)
+                    .child(icon(&ic::STATUS, 16.).color(accent()))
+                    .child(label("上下文", 14., 620.))
+                    .child(
+                        badge(
+                            if self.compact {
+                                "压缩阈值"
+                            } else {
+                                "模型窗口"
+                            },
+                            Tone::Neutral,
+                        )
+                        .h(20.)
+                        .px(7.),
+                    )
+                    .child(el().grow(1.))
+                    .child(label(&percent, 13., 560.).color(muted())),
+            );
         if let Some(used) = self.used {
             panel = panel
                 .child(
@@ -271,7 +284,7 @@ impl Context {
                         .w_full()
                         .center_y()
                         .gap(8.)
-                        .child(el().size(7., 7.).radius(3.5).fill(color))
+                        .child(el().size(3., 11.).radius(1.5).fill(color))
                         .child(label(name, 13., 490.).color(muted()).grow(1.))
                         .child(label(number(value), 13., 540.)),
                 );

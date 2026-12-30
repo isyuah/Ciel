@@ -363,11 +363,15 @@ fn pending(s: &State, index: usize) -> El {
 pub fn view(s: &State) -> El {
     const ROW: f32 = 36.;
     let count = s.current().queue.len();
-    let mut header = row().w_full().center_y().h(31.).px(6.).child(
-        label(format!("待发送 · {count}"), 12.5, 550.)
-            .color(muted())
-            .grow(1.),
-    );
+    let mut header = row()
+        .w_full()
+        .center_y()
+        .h(31.)
+        .px(6.)
+        .gap(6.)
+        .child(label("待发送", 12.5, 560.).color(muted()))
+        .child(badge(count.to_string(), Tone::Neutral).h(19.).px(6.))
+        .child(rune::el().grow(1.));
     if s.current().paused && !s.current().stopping {
         header = header.child(
             primary("继续发送队列")

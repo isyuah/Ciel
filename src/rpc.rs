@@ -25,7 +25,7 @@ pub enum Request {
     Steer(usize),
     Stop(usize),
     Name,
-    Compact,
+    Compact(usize),
     Modes,
     NewPlan(usize),
     PreparePlan(usize, usize),
@@ -56,7 +56,7 @@ impl Request {
             Self::Steer(_) => "turn/steer",
             Self::Stop(_) => "turn/interrupt",
             Self::Name => "thread/name/set",
-            Self::Compact => "thread/compact/start",
+            Self::Compact(_) => "thread/compact/start",
             Self::Modes => "collaborationMode/list",
             Self::NewPlan(_) => "thread/start",
             Self::PreparePlan(..) => "thread/prepareApprovedPlan",
@@ -225,6 +225,7 @@ impl State {
                 c.history.finish_turn(&turn);
             }
             c.resumed = false;
+            c.compacting = false;
             c.loading = false;
             c.approvals.clear();
             c.plan = Default::default();
@@ -271,6 +272,9 @@ impl State {
                     c.paused = true;
                 }
                 self.park_history(id);
+            }
+            Request::BeforeCompact(id) | Request::Compact(id) => {
+                self.chats[id].compacting = false;
             }
             Request::Fork(id) | Request::BeforeRevert(id, _) | Request::Revert(id) => {
                 if !matches!(req, Request::Fork(_)) {
@@ -866,6 +870,7 @@ impl State {
         }
         match method {
             "thread/status/changed" => c.update_status(&p["status"]),
+            "thread/compacted" => c.compacting = false,
             "thread/name/updated" => c.name = string(&p["threadName"]).unwrap_or_default(),
             "thread/tokenUsage/updated" => c.usage = p["tokenUsage"].clone(),
             "serverRequest/resolved" => c.approvals.retain(|pending| pending.id != p["requestId"]),
@@ -887,6 +892,7 @@ impl State {
                 }
             }
             "turn/completed" => {
+                c.compacting = false;
                 if c.turn.as_deref() != p["turn"]["id"].as_str() {
                     return;
                 }
@@ -911,6 +917,11 @@ impl State {
             }
             "item/started" | "item/completed" => {
                 if let Some(item) = Item::parse(turn, &p["item"], method == "item/started") {
+                    if method == "item/completed"
+                        && matches!(item.detail, crate::items::Detail::Compaction)
+                    {
+                        c.compacting = false;
+                    }
                     if item.kind == crate::items::Kind::User {
                         c.pending_echo = None;
                         if c.sending.is_some() {
@@ -1541,6 +1552,7 @@ mod tests {
         state.chats[0].thread = Some("thread-compact".into());
         state.chats[0].resumed = false;
         state.compact();
+        assert!(state.chats[0].compacting);
         let resume = requests.try_recv().unwrap();
         assert_eq!(resume["method"], "thread/resume");
         assert_eq!(resume["params"]["threadId"], "thread-compact");
@@ -1550,16 +1562,27 @@ mod tests {
             .receive(json!({"id":resume["id"],"result":{"thread":{"id":"thread-compact"}}}))
             .unwrap();
         assert!(state.chats[0].resumed);
+        assert!(state.chats[0].compacting);
         let compact = requests.try_recv().unwrap();
         assert_eq!(compact["method"], "thread/compact/start");
         assert_eq!(compact["params"]["threadId"], "thread-compact");
         assert!(requests.try_recv().is_err());
-
-        // Already resumed thread sends compact directly.
+        // Duplicate /compact while compacting is ignored.
         state.compact();
+        assert!(requests.try_recv().is_err());
+        state.notification(0, "thread/compacted", &json!({"turnId": "t-1"}));
+        assert!(!state.chats[0].compacting);
+
+        // Already resumed thread sends compact directly, and error clears compacting.
+        state.compact();
+        assert!(state.chats[0].compacting);
         let direct = requests.try_recv().unwrap();
         assert_eq!(direct["method"], "thread/compact/start");
         assert_eq!(direct["params"]["threadId"], "thread-compact");
+        state
+            .receive(json!({"id":direct["id"],"error":{"message":"failed"}}))
+            .unwrap();
+        assert!(!state.chats[0].compacting);
     }
     #[test]
     fn automatic_retries_hold_queue_and_continue_sends_only_new_text() {

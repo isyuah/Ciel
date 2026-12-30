@@ -472,11 +472,15 @@ fn detail(s: &State) -> El {
         return body;
     }
     let v = &d["summary"];
-    let mut header = card().child(heading(name(v))).child(note(format!(
-        "{} · {}",
-        string(&d["marketplaceName"]),
-        string(&v["id"])
-    )));
+    let mut header = card().child(heading(name(v))).child(
+        row()
+            .w_full()
+            .center_y()
+            .flex_wrap()
+            .gap(6.)
+            .child(ui::badge(string(&d["marketplaceName"]), ui::Tone::Neutral))
+            .child(ui::badge(string(&v["id"]), ui::Tone::Neutral)),
+    );
     for text in [
         v["localVersion"].as_str().or(v["version"].as_str()),
         v["interface"]["developerName"].as_str(),
@@ -501,13 +505,17 @@ fn detail(s: &State) -> El {
             .map(|x| string(property.map_or(x, |k| &x[k])))
             .collect();
         if !values.is_empty() {
-            body = body.child(note(format!("{label} · {}", values.join("、"))));
+            body = body.child(ui::kv_text(label, values.join("、")));
         }
     }
     let n = list(&d["skills"]).len();
     if n > 0 {
         body = body
-            .child(heading(format!("包含的 Skills · {n}")))
+            .child(
+                bar()
+                    .child(heading("包含的 Skills"))
+                    .child(ui::badge(n.to_string(), ui::Tone::Neutral).h(20.).px(7.)),
+            )
             .child(rows(s, "hub-plugin-skill", n, plugin_skill));
     }
     body
@@ -558,8 +566,14 @@ pub(super) fn view(s: &State) -> El {
             .join("、");
         content = content.child(
             bar()
-                .child(note(format!("需授权应用 · {names}")).grow(1.).shrink())
-                .child(button("知道了").on_press(|s: &mut State| s.hub.plugins.auth.clear())),
+                .child(ui::badge("需授权应用", ui::Tone::Warning).h(20.).px(7.))
+                .child(note(names).grow(1.).shrink())
+                .child(
+                    ui::ghost("知道了")
+                        .h(27.)
+                        .px(9.)
+                        .on_press(|s: &mut State| s.hub.plugins.auth.clear()),
+                ),
         );
     }
     let query = ui::search(&p.query, "hub-plugin-query", "搜索插件")
@@ -569,10 +583,23 @@ pub(super) fn view(s: &State) -> El {
     let mut left = col().w(268.).h_full().gap(8.).child(
         bar()
             .child(col().grow(1.).shrink().min_w(0.).child(query))
-            .child(button("搜索").key("hub-plugin-search").on_press(submit)),
+            .child(
+                ui::secondary("搜索")
+                    .h(36.)
+                    .px(11.)
+                    .key("hub-plugin-search")
+                    .on_press(submit),
+            ),
     );
     if let Filter::Search(term) = &p.filter {
-        left = left.child(note(format!("搜索 · {term}")).truncate());
+        left = left.child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(6.)
+                .child(ui::badge("搜索", ui::Tone::Accent).h(19.).px(6.))
+                .child(note(term).grow(1.).shrink().truncate()),
+        );
     }
     left = left.child(index(
         s,
