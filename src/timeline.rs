@@ -662,6 +662,7 @@ fn render_message(
             return text;
         }
         let md = crate::blocks::wire(markdown, !user && native, width, copies, s, &style)
+            .hard_breaks(user)
             .selectable(true)
             .wrap_anywhere(true)
             .render_str(&style, &body);
@@ -1320,14 +1321,15 @@ fn optimistic_bubble(s: &State) -> El {
         .py(if s.prefs.compact { 6. } else { 12. })
         .gap(5.);
     if !user_parts.is_empty() {
-        stack = stack.child(
-            row().w_full().justify_end().child(
-                col()
-                    .w_full()
-                    .max_w(550.)
-                    .child(parts(s, &user_parts, &format!("pending-{id}"), true)),
-            ),
-        );
+        stack =
+            stack.child(row().w_full().justify_end().child(
+                col().w_full().max_w(550.).child(parts(
+                    s,
+                    &user_parts,
+                    &format!("pending-{id}"),
+                    true,
+                )),
+            ));
     }
     let indicator = if sending {
         Some(
@@ -1369,6 +1371,7 @@ fn optimistic_bubble(s: &State) -> El {
     }
     if !body.trim().is_empty() {
         let content = Markdown::borrowed()
+            .hard_breaks(true)
             .selectable(true)
             .wrap_anywhere(true)
             .render_str(&style, &body);
@@ -2245,7 +2248,10 @@ fn optimistic_message_shows_spinner_and_in_place_retry() {
     let retry = std::iter::from_fn(|| requests.try_recv().ok())
         .find(|req| req["method"] == "turn/start")
         .expect("expected turn/start on retry");
-    assert_eq!(retry["params"]["input"][0]["text"], first["params"]["input"][0]["text"]);
+    assert_eq!(
+        retry["params"]["input"][0]["text"],
+        first["params"]["input"][0]["text"]
+    );
     assert!(rt.find("sending-spinner").is_some());
     assert!(rt.find("retry-failed-send").is_none());
     assert_eq!(
@@ -2256,4 +2262,31 @@ fn optimistic_message_shows_spinner_and_in_place_retry() {
         1
     );
     assert!(rt.state.chats[0].history.items.is_empty());
+}
+
+#[test]
+fn user_message_preserves_single_line_breaks() {
+    let measure = |body: &str| {
+        let mut rt = crate::app().headless_runtime((1100., 760.), rune::Env::new(true, 1.));
+        let item = Item::parse(
+            "t",
+            &serde_json::json!({"id":"u","type":"userMessage","content":[{"type":"text","text":body}]}),
+            false,
+        )
+        .unwrap();
+        rt.state.chats[0].history.snapshot(item);
+        let row_key = Row::Message(0).key(&rt.state.chats[0].history);
+        rt.frame(0.);
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(row_key.as_str()))
+            .expect("user message row")
+            .rect[3]
+    };
+    let single = measure("第一行 第二行");
+    let multiline = measure("第一行\n第二行");
+    assert!(
+        multiline > single + 15.,
+        "single newline in user message should render as a line break: single={single}, multiline={multiline}"
+    );
 }
