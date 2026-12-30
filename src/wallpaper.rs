@@ -187,11 +187,8 @@ pub struct Wallpaper {
 }
 
 impl Wallpaper {
-    pub fn setup(&mut self, waker: &Waker) -> Result<(), String> {
-        let source = rune::extra_args()
-            .first()
-            .map(PathBuf::from)
-            .or(self.appearance.path.take());
+    pub fn setup(&mut self, wallpaper: Option<PathBuf>, waker: &Waker) -> Result<(), String> {
+        let source = wallpaper.or(self.appearance.path.take());
         self.restoring = true;
         self.replace(source, waker)
     }

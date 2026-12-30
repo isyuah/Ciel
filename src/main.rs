@@ -156,13 +156,14 @@ impl State {
     }
 
     fn setup(&mut self, waker: Waker) {
-        if !cfg!(test) && !rune::is_headless() && rune::extra_args().is_empty() {
+        let wallpaper = desktop::wallpaper_arg(rune::extra_args());
+        if !cfg!(test) && !rune::is_headless() && wallpaper.is_none() {
             match Appearance::read() {
                 Ok(settings) => self.wallpaper.appearance = settings,
                 Err(e) => self.error = Some(e.to_string()),
             }
         }
-        if let Err(e) = self.wallpaper.setup(&waker) {
+        if let Err(e) = self.wallpaper.setup(wallpaper, &waker) {
             self.error = Some(e);
         }
         let limits = rune::ImageLimits::new()
@@ -463,6 +464,9 @@ fn main() -> std::io::Result<()> {
         };
         Some(lock)
     };
+    #[cfg(windows)]
+    rune::set_app_icon_resource(1);
+    #[cfg(not(windows))]
     rune::set_app_icon(ui::LOGO).expect("无法设置 Ciel 图标");
     run(app());
     Ok(())

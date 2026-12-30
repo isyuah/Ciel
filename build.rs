@@ -35,6 +35,13 @@ fn revision() -> Option<String> {
 
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
+    if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
+        println!("cargo::rerun-if-changed=assets/ciel.ico");
+        winresource::WindowsResource::new()
+            .set_icon("assets/ciel.ico")
+            .compile()
+            .expect("无法嵌入 Ciel 图标");
+    }
     let revision = revision().unwrap_or_else(|| "unknown".into());
     println!("cargo::rustc-env=CIEL_GIT_REVISION={revision}");
 }

@@ -13,6 +13,8 @@ use serde_json::Value;
 pub use preferences::{Preferences, settings};
 
 const APP_ID: &str = "dev.ciel.desktop";
+#[cfg(windows)]
+const NOTIFICATION_SCHEME: &str = "ciel-desktop";
 const SAVE_DELAY: f64 = 0.6;
 
 #[derive(Default)]
@@ -50,6 +52,8 @@ fn writer_lock(path: &std::path::Path) -> std::io::Result<Option<std::fs::File>>
     }
 }
 pub fn claim() -> std::io::Result<Option<std::fs::File>> {
+    #[cfg(windows)]
+    rune::url_schemes([NOTIFICATION_SCHEME]);
     if !rune::single_instance(APP_ID) {
         return Ok(None);
     }
@@ -67,6 +71,44 @@ fn writer_lock_excludes_another_launch_until_drop() {
     std::fs::remove_file(path).unwrap();
 }
 
+pub fn wallpaper_arg(args: &[String]) -> Option<std::path::PathBuf> {
+    let arg = args.first()?;
+    #[cfg(windows)]
+    if arg
+        .split_once("://")
+        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case(NOTIFICATION_SCHEME))
+    {
+        return None;
+    }
+    Some(arg.into())
+}
+
+#[cfg(windows)]
+fn notification_url(s: &mut State, url: &str, tx: &mut Tx) {
+    let Some(click) = rune_notify::click_from_url_with_scheme(url, NOTIFICATION_SCHEME) else {
+        return;
+    };
+    let Some(thread) = click
+        .get("threadId")
+        .filter(|id| !id.trim().is_empty() && !id.chars().any(char::is_control))
+    else {
+        return;
+    };
+    s.desktop.open = Some(thread.to_owned());
+    tx.request_poll();
+}
+
+#[cfg(windows)]
+fn notification_icon() -> std::io::Result<std::path::PathBuf> {
+    let path = crate::Appearance::file()?.with_file_name("ciel.png");
+    if std::fs::read(&path).as_deref().ok() != Some(crate::ui::LOGO) {
+        let temp = path.with_extension("png.tmp");
+        std::fs::write(&temp, crate::ui::LOGO)?;
+        std::fs::rename(temp, &path)?;
+    }
+    Ok(path)
+}
+
 pub fn app(mut app: App<State>) -> App<State> {
     if cfg!(test) || rune::is_headless() {
         return app;
@@ -79,7 +121,20 @@ pub fn app(mut app: App<State>) -> App<State> {
         app = app.window_placement(frame);
     }
     let handle = app.handle();
-    if let Err(error) = rune_notify::register(&Identity::new(APP_ID, "Ciel")) {
+    let identity = Identity::new(APP_ID, "Ciel");
+    #[cfg(windows)]
+    let identity = {
+        app = app.on_open_url(notification_url);
+        let identity = identity.activation(NOTIFICATION_SCHEME);
+        match notification_icon() {
+            Ok(path) => identity.icon(path),
+            Err(error) => {
+                handle.update(move |s, _| s.toast(format!("无法保存通知图标，{error}")));
+                identity
+            }
+        }
+    };
+    if let Err(error) = rune_notify::register(&identity) {
         handle.update(move |s, _| s.toast(format!("无法注册桌面通知，{error}")));
     }
     let reopen = handle.clone();
@@ -261,6 +316,37 @@ fn visible_chat(s: &State, focused: bool, minimized: bool) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_notification_links_open_the_requested_thread_and_preserve_wallpaper() {
+        let mut s = State::new();
+        let mut tx = Tx::default();
+        let url = "ciel-desktop://notification/ciel-1-Complete-thread?threadId=thread%2D1";
+        assert_eq!(wallpaper_arg(&[url.into()]), None);
+        assert_eq!(
+            wallpaper_arg(&["image.png".into()]),
+            Some("image.png".into())
+        );
+        for invalid in [
+            "other://notification/n?threadId=x",
+            "ciel-desktop://other/n?threadId=x",
+            "ciel-desktop://notification/n?threadId=",
+        ] {
+            notification_url(&mut s, invalid, &mut tx);
+        }
+        assert!(!tx.request_poll);
+        notification_url(&mut s, url, &mut tx);
+        assert!(tx.request_poll);
+        assert!(!open_clicked(&mut s));
+        s.rpc.ready = true;
+        s.rpc.threads.insert("thread-1".into(), 0);
+        assert!(open_clicked(&mut s));
+        assert_eq!(s.rpc.open.take(), Some((s.active, "thread-1".into())));
+        assert!(!open_clicked(&mut s));
+        notification_url(&mut s, url, &mut tx);
+        assert!(open_clicked(&mut s));
+    }
 
     #[test]
     fn a_click_supersedes_startup_restore_and_is_consumed_once() {

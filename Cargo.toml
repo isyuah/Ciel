@@ -34,3 +34,6 @@ rune-url = { path = "../Rune/crates/rune-url" }
 [target."cfg(windows)".dependencies]
 windows = { version = "0.62.2", features = ["Storage_FileProperties", "Storage_Streams"] }
 windows-threading = "0.2.1"
+
+[build-dependencies]
+winresource = { version = "0.1.34", default-features = false }
