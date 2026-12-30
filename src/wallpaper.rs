@@ -199,7 +199,7 @@ fn is_video_path(path: &Path) -> bool {
 struct PendingMedia {
     path: Option<PathBuf>,
     media: Media,
-    cached: bool,
+    cached: Option<PathBuf>,
     hot_swap: bool,
 }
 
@@ -208,7 +208,7 @@ pub struct Wallpaper {
     pub appearance: Appearance,
     pub paused: bool,
     current: Option<Media>,
-    playing_cached: bool,
+    playing_cached: Option<PathBuf>,
     pending: Option<PendingMedia>,
     hidden: bool,
     restoring: bool,
@@ -266,7 +266,7 @@ impl Wallpaper {
     pub fn clear(&mut self) {
         self.appearance.background = Background::Solid;
         self.current = None;
-        self.playing_cached = false;
+        self.playing_cached = None;
         self.pending = None;
         self.paused = false;
         #[cfg(windows)]
@@ -274,7 +274,7 @@ impl Wallpaper {
     }
 
     pub fn is_using_cache(&self) -> bool {
-        self.playing_cached && self.is_video()
+        self.playing_cached.is_some()
     }
 
     pub fn is_transcoding(&self) -> bool {
@@ -300,43 +300,58 @@ impl Wallpaper {
         if self.appearance.background != Background::Wallpaper {
             return;
         }
+        if let Some(pending) = &self.pending {
+            if !pending.hot_swap {
+                if let Some(source) = pending.path.clone().filter(|p| is_video_path(p)) {
+                    self.select_video(source, waker);
+                }
+                return;
+            }
+            // Keep an in-flight original when recovering a failed cached player.
+            if self.current.is_none() {
+                return;
+            }
+            self.pending = None;
+        }
         let Some(orig) = self.appearance.path.clone().filter(|p| is_video_path(p)) else {
             return;
         };
-        if enabled {
-            if let Some(Media::Video(video)) = &self.current {
-                video.set_max_output_size(Some((1920, 1080)));
+        if let Some(Media::Video(video)) = &self.current {
+            video.set_max_output_size(enabled.then_some((1920, 1080)));
+        }
+        if enabled && self.playing_cached.is_none() {
+            #[cfg(windows)]
+            if let Some(hit) = self.cache.select(&orig, waker) {
+                self.queue_video(orig, Some(hit), true, waker);
             }
-            if !self.playing_cached && self.pending.is_none() {
-                #[cfg(windows)]
-                if let Some(cached) = cache::lookup(&orig) {
-                    self.start_video_swap(orig, cached, true, waker);
-                } else {
-                    self.cache.request(&orig, waker);
-                }
-            }
-        } else {
-            if let Some(Media::Video(video)) = &self.current {
-                video.set_max_output_size(None);
-            }
-            if self.playing_cached || self.pending.as_ref().is_some_and(|p| p.cached) {
-                self.start_video_swap(orig.clone(), orig, false, waker);
-            }
+        } else if !enabled && self.playing_cached.is_some() {
+            self.queue_video(orig, None, true, waker);
         }
     }
 
-    fn start_video_swap(
+    fn select_video(&mut self, source: PathBuf, waker: &Waker) {
+        #[cfg(windows)]
+        let cached = if self.appearance.hardware_cache {
+            self.cache.select(&source, waker)
+        } else {
+            self.cache.cancel();
+            None
+        };
+        #[cfg(not(windows))]
+        let cached = None;
+        self.queue_video(source, cached, false, waker);
+    }
+
+    fn queue_video(
         &mut self,
         source: PathBuf,
-        playback_file: PathBuf,
-        cached: bool,
+        cached: Option<PathBuf>,
+        hot_swap: bool,
         waker: &Waker,
     ) {
-        if !playback_file.is_file() {
-            return;
-        }
+        let playback_file = cached.as_ref().unwrap_or(&source).clone();
         let start_time = match &self.current {
-            Some(Media::Video(player)) => {
+            Some(Media::Video(player)) if hot_swap => {
                 let t = player.time();
                 (t.is_finite() && t > 0.25).then_some(t)
             }
@@ -344,23 +359,23 @@ impl Wallpaper {
         };
         let video = Player::wallpaper(playback_file);
         video.set_waker(waker.clone());
-        if !cached && self.appearance.hardware_cache {
+        if cached.is_none() && self.appearance.hardware_cache {
             video.set_max_output_size(Some((1920, 1080)));
         }
         if let Some(t) = start_time {
             video.seek_fast(t);
         }
-        if !self.hidden && !self.paused {
+        if !self.hidden {
             video.preload();
-            video.play();
-        } else {
-            video.preload();
+            if !hot_swap || !self.paused {
+                video.play();
+            }
         }
         self.pending = Some(PendingMedia {
             path: Some(source),
             media: Media::Video(video),
             cached,
-            hot_swap: true,
+            hot_swap,
         });
     }
 
@@ -386,9 +401,6 @@ impl Wallpaper {
         cache: &ImageCache,
         waker: &Waker,
     ) -> Result<(), String> {
-        #[cfg(windows)]
-        self.cache.cancel();
-        let mut cached = false;
         let media = if let Some(file) = &path {
             if !file.is_file() {
                 return Err(format!("找不到壁纸 {}", file.display()));
@@ -399,31 +411,8 @@ impl Wallpaper {
                 .to_string_lossy()
                 .to_lowercase();
             if VIDEOS.contains(&ext.as_str()) {
-                #[cfg(windows)]
-                let playback_file = if self.appearance.hardware_cache {
-                    if let Some(hit) = cache::lookup(file) {
-                        cached = true;
-                        hit
-                    } else {
-                        self.cache.request(file, waker);
-                        file.clone()
-                    }
-                } else {
-                    file.clone()
-                };
-                #[cfg(not(windows))]
-                let playback_file = file.clone();
-
-                let video = Player::wallpaper(playback_file);
-                video.set_waker(waker.clone());
-                if !cached && self.appearance.hardware_cache {
-                    video.set_max_output_size(Some((1920, 1080)));
-                }
-                if !self.hidden {
-                    video.preload();
-                    video.play();
-                }
-                Media::Video(video)
+                self.select_video(file.clone(), waker);
+                return Ok(());
             } else if PICTURES.contains(&ext.as_str()) {
                 Media::Picture(cache.file_scaled(file, 4096.0, 1.0))
             } else {
@@ -437,11 +426,13 @@ impl Wallpaper {
         {
             image.wait().map_err(|e| e.to_string())?;
         }
+        #[cfg(windows)]
+        self.cache.cancel();
         // Keep showing the previous wallpaper until the replacement is decoded.
         self.pending = Some(PendingMedia {
             path,
             media,
-            cached,
+            cached: None,
             hot_swap: false,
         });
         Ok(())
@@ -453,17 +444,17 @@ impl Wallpaper {
         }
         let mut cache_changed = false;
         #[cfg(windows)]
-        if let Some(outcome) = self.cache.poll() {
+        if self.pending.is_none()
+            && let Some(outcome) = self.cache.poll()
+        {
             cache_changed = true;
             if let cache::Outcome::Ready { source, cached } = outcome
                 && self.appearance.hardware_cache
                 && self.appearance.background == Background::Wallpaper
                 && self.appearance.path.as_deref() == Some(source.as_path())
-                && !self.playing_cached
-                && self.pending.is_none()
-                && let Some(waker) = waker
+                && self.playing_cached.is_none()
             {
-                self.start_video_swap(source, cached, true, waker);
+                self.queue_video(source, Some(cached), true, waker.unwrap());
             }
         }
         if let Some(pending) = &self.pending {
@@ -492,10 +483,22 @@ impl Wallpaper {
                 }
                 Err(e) => {
                     let pending = self.pending.take().unwrap();
-                    if pending.hot_swap {
-                        // Hot-swap to cached file failed; keep playing current original video.
+                    #[cfg(windows)]
+                    if let Some(cached) = pending.cached {
+                        let waker = waker.unwrap();
+                        let source = pending.path.unwrap();
+                        drop(pending.media);
+                        self.cache.repair(&source, cached, waker);
+                        if !pending.hot_swap {
+                            self.queue_video(source, None, false, waker);
+                        }
                         return Ok(true);
                     }
+                    if pending.hot_swap {
+                        return Err(e);
+                    }
+                    #[cfg(windows)]
+                    self.cache.cancel();
                     if let Some(path) = pending.path {
                         self.forget(&path);
                     }
@@ -507,8 +510,19 @@ impl Wallpaper {
         if let Some(Media::Video(video)) = &self.current
             && let PlayerState::Failed(e) = video.state()
         {
+            #[cfg(windows)]
+            if let Some(cached) = self.playing_cached.take() {
+                let waker = waker.unwrap();
+                let source = self.appearance.path.clone().unwrap();
+                self.queue_video(source.clone(), None, true, waker);
+                self.current = None;
+                if self.appearance.hardware_cache {
+                    self.cache.repair(&source, cached, waker);
+                }
+                return Ok(true);
+            }
             self.current = None;
-            self.playing_cached = false;
+            self.playing_cached = None;
             self.appearance.path = None;
             return Err(e);
         }
