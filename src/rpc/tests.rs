@@ -162,9 +162,9 @@ fn scrolling_past_large_pages_releases_them_and_restores_the_server_cursor() {
     crate::rail::Rail::observe(&mut state, ChatId(0), 0..2);
     assert!(!state.trim_memory(&mut tx));
     crate::rail::Rail::observe(&mut state, ChatId(0), 1..3);
-    state.search.finding = true;
+    state.search.local.finding = true;
     assert!(!state.trim_memory(&mut tx));
-    state.search.finding = false;
+    state.search.local.finding = false;
     assert!(state.trim_memory(&mut tx));
     assert!(!state.current().history.turns.contains_key("old"));
     assert_eq!(state.current().history.items[0].body, "middle");

@@ -78,7 +78,7 @@ fn escape(s: &mut State, tx: &mut Tx) -> bool {
         s.toggle_settings();
         return true;
     }
-    if s.search.finding {
+    if s.search.local.finding {
         search::close(s, tx);
         return true;
     }
@@ -193,7 +193,7 @@ fn editor<'a>(s: &'a mut State, key: &str) -> Option<&'a mut TextEdit> {
     match key {
         "settings-search" => Some(&mut s.panel.search),
         "search-threads" => Some(&mut s.nav.query),
-        "find-text" => Some(&mut s.search.local),
+        "find-text" => Some(&mut s.search.local.query),
         "prompt" => Some(&mut s.sessions.current_mut().input.draft.text),
         _ => None,
     }

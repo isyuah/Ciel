@@ -124,7 +124,7 @@ impl State {
         let chat = &self.sessions[id];
         if !self.stress
             && !self.settings
-            && !self.search.finding
+            && !self.search.local.finding
             && self.menu.is_none()
             && chat.can_release_history()
             && chat.history.can_trim()

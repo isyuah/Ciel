@@ -248,7 +248,7 @@ fn ime_preedit_precedes_ask_and_global_shortcuts() {
         rt.key(k.into());
     }
     rt.frame(0.06);
-    assert!(rt.state.menu.is_none() && !rt.state.search.finding);
+    assert!(rt.state.menu.is_none() && !rt.state.search.local.finding);
     assert!(!current(&rt.state).unwrap().collapsed);
     assert_eq!(rt.presented_focus_key(), Some("ask-input"));
 }

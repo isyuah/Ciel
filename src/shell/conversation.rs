@@ -138,7 +138,7 @@ pub(super) fn conversation(s: &State, width: f32, height: f32, scale: f32) -> El
                 .child(composer::view(s, height, scale)),
         );
     let mut main = surface(s).items_center().child(header).child(body);
-    if s.search.finding {
+    if s.search.local.finding {
         main = main.child(crate::search::bar(s));
     }
     if !s.stress && !c.history.prompts.is_empty() {
