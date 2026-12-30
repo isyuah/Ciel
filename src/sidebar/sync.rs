@@ -344,6 +344,9 @@ fn deleted(s: &mut State, id: usize) {
     c.deleted = true;
     c.retry = None;
     c.sending = None;
+    c.pending_echo = None;
+    c.failed_send = None;
+    c.sending_echoed = false;
     c.paused = true;
     let thread = c.thread.as_ref().unwrap();
     let pinned = s.prefs.pinned.remove(thread);

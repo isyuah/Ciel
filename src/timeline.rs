@@ -1100,6 +1100,7 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
                     (
                         s.prefs.compact,
                         s.prefs.accent,
+                        ui::is_solid(),
                         (item.kind == Kind::User).then(|| chrono::Local::now().date_naive()),
                     ),
                     c.can_change_history(),
@@ -1272,14 +1273,153 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
             .child(crate::output::view(s, id, i)),
     }
 }
+fn optimistic_version(c: &crate::chat::Chat) -> (u8, u64, usize) {
+    if let Some(msg) = &c.sending {
+        (1, msg.id, 0)
+    } else if let Some(echo) = &c.pending_echo {
+        (2, echo.id, 0)
+    } else if let Some(failed) = &c.failed_send {
+        (3, failed.message.id, failed.error.len())
+    } else {
+        (0, 0, 0)
+    }
+}
+
+fn optimistic_bubble(s: &State) -> El {
+    let c = s.current();
+    let (id, draft, sending, failed_error) = if let Some(msg) = &c.sending {
+        (msg.id, &msg.draft, true, None)
+    } else if let Some(echo) = &c.pending_echo {
+        (echo.id, &echo.draft, false, None)
+    } else if let Some(failed) = &c.failed_send {
+        (
+            failed.message.id,
+            &failed.message.draft,
+            false,
+            Some(failed.error.as_str()),
+        )
+    } else {
+        return el();
+    };
+    let user_parts = draft.user_parts();
+    let body = draft.display_text();
+    let font = s.prefs.font_size;
+    let code = s.prefs.code_size;
+    let kit = kit(true);
+    let style = MarkdownStyle::from_kit(kit)
+        .body_font(TextStyle::new(font, 450.0).lh(font * 1.64))
+        .code_block_font(TextStyle::new(code, 450.).mono().lh(code + 8.))
+        .inline_code_font(code / font, 480.)
+        .text(Color::WHITE)
+        .muted(ui::muted())
+        .inline_code_bg(Color::WHITE.alpha(0.12))
+        .code_block(Color::TRANSPARENT, Color::TRANSPARENT);
+    let mut stack = col()
+        .key(format!("optimistic-send-{id}"))
+        .w_full()
+        .py(if s.prefs.compact { 6. } else { 12. })
+        .gap(5.);
+    if !user_parts.is_empty() {
+        stack = stack.child(
+            row().w_full().justify_end().child(
+                col()
+                    .w_full()
+                    .max_w(550.)
+                    .child(parts(s, &user_parts, &format!("pending-{id}"), true)),
+            ),
+        );
+    }
+    let indicator = if sending {
+        Some(
+            el().key("sending-spinner")
+                .size(28., 28.)
+                .center()
+                .help("正在发送…")
+                .child(
+                    rune::icon(&ui::SPINNER, 15.)
+                        .color(ui::muted())
+                        .looping(rune::LoopSpec::rotation(0.9)),
+                ),
+        )
+    } else if let Some(err) = failed_error {
+        let (bg, stroke, ink) = ui::Tone::Danger.colors();
+        Some(
+            el().key("retry-failed-send")
+                .size(28., 28.)
+                .radius(14.)
+                .center()
+                .fill(bg)
+                .border(0.9, stroke)
+                .hover_fill(Color::srgba(0xf05d6838))
+                .role("button")
+                .focusable(true)
+                .label("重试发送")
+                .help(format!("发送失败：{err}\n点击重试"))
+                .press_scale(0.92)
+                .motion(rune::tok::motion::SNAPPY)
+                .child(rune::icon(&ic::REFRESH, 14.).color(ink))
+                .on_press(State::retry_failed_send),
+        )
+    } else {
+        None
+    };
+    let mut bubble_row = row().w_full().justify_end().center_y().gap(8.);
+    if let Some(slot) = indicator {
+        bubble_row = bubble_row.child(slot);
+    }
+    if !body.trim().is_empty() {
+        let content = Markdown::borrowed()
+            .selectable(true)
+            .wrap_anywhere(true)
+            .render_str(&style, &body);
+        let mut bubble = ui::bubble_surface()
+            .key("optimistic-bubble")
+            .max_w(550.)
+            .shrink()
+            .px(17.)
+            .py(if s.prefs.compact { 6. } else { 10. })
+            .child(content);
+        if failed_error.is_some() {
+            bubble = bubble.border(1., ui::Tone::Danger.colors().1);
+        }
+        bubble_row = bubble_row.child(bubble);
+    } else if let Some(err) = failed_error {
+        bubble_row = bubble_row.child(
+            ui::label(err, 12.5, 500.)
+                .color(ui::Tone::Danger.ink())
+                .max_w(420.)
+                .truncate(),
+        );
+    }
+    stack = stack.child(bubble_row);
+    if let Some(err) = failed_error {
+        let short = err.lines().next().unwrap_or(err);
+        stack = stack.child(
+            row().w_full().justify_end().pr(4.).child(
+                ui::label(format!("发送失败：{short}"), 11.5, 480.)
+                    .color(ui::Tone::Danger.ink())
+                    .max_w(540.)
+                    .truncate()
+                    .help(err.to_owned()),
+            ),
+        );
+    }
+    stack
+}
+
 pub fn view(s: &State, width: f32, scale: f32) -> El {
     s.inline_images.set_width(width * scale);
-    let h = &s.current().history;
+    let c = s.current();
+    let h = &c.history;
     let id = s.active;
+    let has_optimistic = !s.stress && c.has_optimistic_message();
+    let opt_ver = optimistic_version(c);
     let rows = if s.stress {
         col()
             .key("stress-rows")
             .w_full()
+            .max_w(width + 60.)
+            .px(30.)
             .growth(GrowthSpec::default())
             .virtual_rows(
                 STRESS_ROWS,
@@ -1291,6 +1431,7 @@ pub fn view(s: &State, width: f32, scale: f32) -> El {
                         format!("stress-msg-{i}"),
                         (
                             &copies,
+                            ui::is_solid(),
                             if i + 1 == STRESS_ROWS {
                                 s.timeline
                                     .viewport
@@ -1307,8 +1448,7 @@ pub fn view(s: &State, width: f32, scale: f32) -> El {
                 s.timeline.viewport.observe(Page::Stress, range.end)
             })
             .virtual_rows_version(STRESS_ROWS)
-    } else if h.rows.is_empty() {
-        let c = s.current();
+    } else if h.rows.is_empty() && !has_optimistic {
         let title = if c.loading {
             "正在加载对话…"
         } else if c.busy() {
@@ -1319,6 +1459,9 @@ pub fn view(s: &State, width: f32, scale: f32) -> El {
             "今天想做点什么？"
         };
         let mut welcome = col()
+            .w_full()
+            .max_w(width + 60.)
+            .px(30.)
             .grow(1.)
             .center()
             .gap(15.)
@@ -1369,22 +1512,32 @@ pub fn view(s: &State, width: f32, scale: f32) -> El {
         }
         return welcome;
     } else {
+        let base_len = h.rows.len();
+        let total = base_len + usize::from(has_optimistic);
         col()
             .key(format!("rows-{id}"))
             .w_full()
+            .max_w(width + 60.)
+            .px(30.)
             .whole_rows()
             .growth(GrowthSpec::default())
             .virtual_rows(
-                h.rows.len(),
+                total,
                 110.,
                 move |s: &State, i| {
                     let h = &s.chats[id].history;
-                    h.rows[i].key(h).into()
+                    if let Some(row) = h.rows.get(i) {
+                        row.key(h).into()
+                    } else {
+                        format!("optimistic-row-{}", optimistic_version(&s.chats[id]).1).into()
+                    }
                 },
                 move |s: &State, i| {
-                    let row = s.chats[id].history.rows[i];
-                    let mut element = work(s, id, row, width);
                     let c = &s.chats[id];
+                    let Some(&row) = c.history.rows.get(i) else {
+                        return optimistic_bubble(s);
+                    };
+                    let mut element = work(s, id, row, width);
                     if let Some(i) = c
                         .history_edit
                         .as_ref()
@@ -1405,10 +1558,12 @@ pub fn view(s: &State, width: f32, scale: f32) -> El {
                 },
             )
             .on_visible_rows(move |s: &mut State, range| {
-                let refresh = s.timeline.viewport.observe(Page::Chat(id), range.end);
-                crate::rail::Rail::observe(s, id, range) || refresh
+                let end = range.end.min(s.chats[id].history.rows.len());
+                let start = range.start.min(end);
+                let refresh = s.timeline.viewport.observe(Page::Chat(id), end);
+                crate::rail::Rail::observe(s, id, start..end) || refresh
             })
-            .virtual_rows_version(h.layout_version)
+            .virtual_rows_version((h.layout_version, opt_ver))
             .virtual_sticky_header_levels(h.headers.iter().copied())
     };
     col()
@@ -1427,6 +1582,7 @@ fn scroller(s: &State, rows: El) -> El {
         .grow(1.)
         .shrink()
         .min_h(0.)
+        .items_center()
         .scroll(ScrollSpec { stick_bottom: true })
         .maintain_visible_content_position(rune::MaintainVisibleContentPosition::follow_bottom(12.))
         .clip_fade(0., 3., 0., BOTTOM_FADE)
@@ -1443,7 +1599,7 @@ fn scroller(s: &State, rows: El) -> El {
 }
 fn navigation(s: &State) -> El {
     let mut controls = row()
-        .pin(None, None, Some(12.), Some(8.))
+        .pin(None, None, Some(22.), Some(10.))
         .gap(6.)
         .center_y();
     if s.stress {
@@ -2011,4 +2167,93 @@ fn short_attachment_rows_align_right_and_overflow_keeps_first_card_reachable() {
     assert_eq!(rt.scroll_offset_f64("parts-both").unwrap().0, max);
     let (last, _) = rt.find("audio-both-1").unwrap();
     assert!((last + 174. - 550.).abs() < 1., "{last}");
+}
+
+#[test]
+fn gutter_wheel_scrolls_centered_timeline() {
+    use serde_json::json;
+    let mut rt = crate::app().headless_runtime((1440., 800.), rune::Env::new(true, 1.));
+    rt.state.prefs.reading_width = 0;
+    for i in 0..24 {
+        let user = json!({"id":format!("u{i}"),"type":"userMessage","content":[{"type":"text","text":format!("问题 {i}")}]});
+        let reply = json!({"id":format!("a{i}"),"type":"agentMessage","text":format!("回复内容 {i}\n\n{}", "详细说明。".repeat(24))});
+        rt.state.chats[0]
+            .history
+            .snapshot(Item::parse(&format!("t{i}"), &user, false).unwrap());
+        rt.state.chats[0]
+            .history
+            .snapshot(Item::parse(&format!("t{i}"), &reply, false).unwrap());
+    }
+    rt.frame(0.);
+    rt.update(|_, tx| tx.scroll_to_bottom_instant("timeline"));
+    rt.frame(0.);
+    let timeline_rect = rt.presented("timeline").unwrap().0;
+    let rows_rect = rt.presented("rows-0").unwrap().0;
+    assert!(
+        timeline_rect[2] > rows_rect[2] + 150.,
+        "expected wide scroller gutter: timeline={timeline_rect:?} rows={rows_rect:?}"
+    );
+    let before = rt.scroll_offset_f64("timeline").unwrap().1;
+    assert!(before > 200., "{before}");
+    // Wheel in the right blank gutter outside the centered reading column.
+    let right_gutter_x = rows_rect[0] + rows_rect[2] + 40.;
+    let mid_y = timeline_rect[1] + timeline_rect[3] / 2.;
+    rt.wheel(right_gutter_x, mid_y, 240.);
+    rt.frame(1. / 60.);
+    let after_right = rt.scroll_offset_f64("timeline").unwrap().1;
+    assert!(
+        after_right < before - 50.,
+        "right gutter wheel did not scroll: before={before} after={after_right}"
+    );
+    // Wheel in the left blank gutter (avoiding the 28px rail on the far left).
+    let left_gutter_x = rows_rect[0] - 40.;
+    rt.wheel(left_gutter_x, mid_y, 240.);
+    rt.frame(1. / 60.);
+    let after_left = rt.scroll_offset_f64("timeline").unwrap().1;
+    assert!(
+        after_left < after_right - 50.,
+        "left gutter wheel did not scroll: before={after_right} after={after_left}"
+    );
+}
+
+#[test]
+fn optimistic_message_shows_spinner_and_in_place_retry() {
+    let mut rt = crate::app().headless_runtime((1200., 800.), rune::Env::new(true, 1.));
+    let (server, requests) = crate::codex::Server::in_memory();
+    rt.state.rpc.server = Some(server);
+    rt.state.rpc.ready = true;
+    rt.state.chats[0].thread = Some("t".into());
+    rt.state.rpc.threads.insert("t".into(), 0);
+    rt.state.chats[0].resumed = true;
+    rt.state.chats[0].generative = Some(rt.state.prefs.generative);
+    rt.state.chats[0].draft.text.insert("帮我看看这段代码");
+    rt.state.submit(false, &mut Tx::default());
+    let first = requests.try_recv().unwrap();
+    rt.frame(0.);
+    assert!(rt.find("sending-spinner").is_some());
+    assert!(rt.find("retry-failed-send").is_none());
+    // Simulate send failure: spinner becomes an in-place retry button.
+    rt.update(|s, _| s.chats[0].fail_send("network timeout"));
+    rt.frame(0.);
+    assert!(rt.find("sending-spinner").is_none());
+    assert!(rt.find("retry-failed-send").is_some());
+    // Drain any background health probe before clicking retry.
+    while requests.try_recv().is_ok() {}
+    // Click retry in place: re-sends and restores the spinner without creating a second bubble.
+    rt.click("retry-failed-send");
+    rt.frame(0.);
+    let retry = std::iter::from_fn(|| requests.try_recv().ok())
+        .find(|req| req["method"] == "turn/start")
+        .expect("expected turn/start on retry");
+    assert_eq!(retry["params"]["input"][0]["text"], first["params"]["input"][0]["text"]);
+    assert!(rt.find("sending-spinner").is_some());
+    assert!(rt.find("retry-failed-send").is_none());
+    assert_eq!(
+        rt.elements()
+            .iter()
+            .filter(|e| e.key.as_deref() == Some("optimistic-bubble"))
+            .count(),
+        1
+    );
+    assert!(rt.state.chats[0].history.items.is_empty());
 }

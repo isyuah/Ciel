@@ -21,6 +21,9 @@ impl Chat {
             self.options = edit.options;
         }
         self.history_edit = None;
+        self.failed_send = None;
+        self.pending_echo = None;
+        self.sending_echoed = false;
         self.draft = Draft::default();
         self.queue.clear();
     }
@@ -506,7 +509,11 @@ impl State {
             return;
         }
         let draft = c.saved_draft();
-        let update = if draft.empty() && c.queue.is_empty() && c.sending.is_none() {
+        let update = if draft.empty()
+            && c.queue.is_empty()
+            && c.sending.is_none()
+            && c.failed_send.is_none()
+        {
             Update::Remove(key, previous)
         } else {
             Update::Save(Snapshot {
@@ -516,7 +523,14 @@ impl State {
                 references: marks(&draft.text),
                 quotes: draft.quotes.clone(),
                 files: full.then(|| draft.files.clone()),
-                queue: full.then(|| c.sending.iter().chain(&c.queue).map(Queued::from).collect()),
+                queue: full.then(|| {
+                    c.sending
+                        .iter()
+                        .chain(c.failed_send.as_ref().map(|f| &f.message))
+                        .chain(&c.queue)
+                        .map(Queued::from)
+                        .collect()
+                }),
                 paused: c.paused,
             })
         };

@@ -38,6 +38,12 @@ pub const TITLEBAR_HEIGHT: f32 = 39.0;
 pub const SIDEBAR_WIDTH: f32 = 268.0;
 pub const LOGO: &[u8] = include_bytes!("../assets/ciel.png");
 
+pub static SPINNER: Icon = Icon {
+    name: "ciel-spinner",
+    view: 20.,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M10 3a7 7 0 1 1-7 7"/>"#,
+};
+
 pub fn brand(s: &State, size: f32) -> El {
     el().size(size, size)
         .pixels_fit(s.logo.as_ref().unwrap().pixels(), rune::SurfaceFit::Fit)
@@ -1023,18 +1029,23 @@ fn conversation(s: &State, width: f32, height: f32, scale: f32) -> El {
                 .on_press(|s: &mut State, tx: &mut Tx| sidebar::export(s, s.active, tx)),
         );
     }
-    let center = col()
+    let body = col()
         .w_full()
-        .max_w(width + 60.)
-        .px(30.)
         .grow(1.)
         .shrink()
         .min_h(0.)
-        .gap(8.)
-        .pb(11.)
+        .items_center()
         .child(timeline::view(s, width, scale))
-        .child(composer::view(s, height, scale));
-    let mut main = surface(s).items_center().child(header).child(center);
+        .child(
+            col()
+                .w_full()
+                .max_w(width + 60.)
+                .px(30.)
+                .pt(8.)
+                .pb(11.)
+                .child(composer::view(s, height, scale)),
+        );
+    let mut main = surface(s).items_center().child(header).child(body);
     if s.search.finding {
         main = main.child(crate::search::bar(s));
     }

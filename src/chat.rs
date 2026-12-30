@@ -36,6 +36,31 @@ impl Draft {
             self.text.text.trim().chars().take(160).collect()
         }
     }
+    pub fn display_text(&self) -> String {
+        let (mut text, _, _) = crate::references::input(&self.text, &self.quotes);
+        for f in &self.files {
+            if let Attachment::File(path) = f {
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push('@');
+                text.push_str(&path.display().to_string());
+            }
+        }
+        text
+    }
+    pub fn user_parts(&self) -> Vec<crate::items::UserPart> {
+        use crate::items::UserPart;
+        self.files
+            .iter()
+            .map(|f| match f {
+                Attachment::Image(p) => UserPart::Image(p.clone()),
+                Attachment::Clipboard { bytes, .. } => UserPart::ImageData(bytes.clone()),
+                Attachment::Audio(p) => UserPart::Audio(p.to_string_lossy().into_owned()),
+                Attachment::File(p) => UserPart::File(p.to_string_lossy().into_owned()),
+            })
+            .collect()
+    }
     fn input(&self, model: &Value) -> Vec<Value> {
         let (mut text, elements, mut input) = crate::references::input(&self.text, &self.quotes);
         for f in &self.files {
@@ -70,6 +95,14 @@ pub struct Outgoing {
     pub draft: Draft,
     pub options: Options,
     pub steer: bool,
+}
+pub struct FailedSend {
+    pub message: Outgoing,
+    pub error: String,
+}
+pub struct PendingEcho {
+    pub id: u64,
+    pub draft: Draft,
 }
 impl Outgoing {
     fn params(&self, c: &Chat, cfg: &Config) -> Value {
@@ -160,6 +193,9 @@ pub struct Chat {
     pub editing: Option<crate::queue::Edit>,
     pub next_message: u64,
     pub sending: Option<Outgoing>,
+    pub sending_echoed: bool,
+    pub pending_echo: Option<PendingEcho>,
+    pub failed_send: Option<FailedSend>,
     pub paused: bool,
 }
 impl Chat {
@@ -199,6 +235,23 @@ impl Chat {
     pub fn busy(&self) -> bool {
         self.turn.is_some() || self.sending.is_some()
     }
+    pub fn has_optimistic_message(&self) -> bool {
+        self.sending.is_some() || self.pending_echo.is_some() || self.failed_send.is_some()
+    }
+    pub fn fail_send(&mut self, error: impl Into<String>) {
+        self.pending_echo = None;
+        self.sending_echoed = false;
+        if let Some(mut msg) = self.sending.take() {
+            msg.steer = false;
+            self.failed_send = Some(FailedSend {
+                message: msg,
+                error: error.into(),
+            });
+        }
+        self.paused = true;
+        self.failed = true;
+        self.stopping = false;
+    }
     pub fn waiting(&self) -> bool {
         !self.approvals.is_empty()
             || self.status == "waitingOnApproval"
@@ -212,6 +265,8 @@ impl Chat {
             .to_owned();
     }
     pub fn restore(&mut self) {
+        self.pending_echo = None;
+        self.sending_echoed = false;
         if let Some(mut msg) = self.sending.take() {
             if self.editing.is_none() && self.draft.empty() {
                 self.draft = msg.draft;
@@ -327,6 +382,7 @@ impl State {
         }
         let steer = steer && c.busy() && !c.stopping;
         c.prompt_height = None;
+        c.failed_send = None;
         let draft = std::mem::take(&mut c.draft);
         c.draft.text.focused = draft.text.focused;
         tx.focus("prompt", false);
@@ -369,6 +425,9 @@ impl State {
             c.issue = None;
             c.retry = None;
         }
+        c.failed_send = None;
+        c.pending_echo = None;
+        c.sending_echoed = false;
         self.nav.activity_changed();
         c.sending = Some(msg);
         c.failed = false;
@@ -422,6 +481,24 @@ impl State {
             Request::Send(id)
         };
         self.request(request, params);
+    }
+    pub fn retry_failed_send(&mut self, tx: &mut Tx) {
+        let id = self.active;
+        let c = &mut self.chats[id];
+        if c.busy() || c.loading || c.archived || c.deleted {
+            return;
+        }
+        let Some(failed) = c.failed_send.take() else {
+            return;
+        };
+        c.paused = false;
+        c.failed = false;
+        c.issue = None;
+        c.queue.push_front(failed.message);
+        self.error = None;
+        self.save_draft(id);
+        tx.scroll_to_bottom_instant("timeline");
+        self.advance(id);
     }
     pub fn stop(&mut self) {
         self.stop_chat(self.active);
