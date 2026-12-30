@@ -623,13 +623,7 @@ pub fn view(s: &State, height: f32, scale: f32) -> El {
         }))
         .child(controls(s))
     };
-    let card = col()
-        .key("composer")
-        .w_full()
-        .radius(20.)
-        .continuous_corners()
-        .fill(Color::BLACK.alpha(0.54))
-        .child(body);
+    let card = composer_surface().key("composer").child(body);
     let mut stack = col().w_full().gap(8.).key("composer-stack");
     if !s.stress {
         stack = stack.children(crate::plan::tracker(s));

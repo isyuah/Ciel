@@ -111,11 +111,7 @@ pub fn broken(path: &Path, image: Image) -> El {
         "图片无法读取"
     };
     let file = path.to_owned();
-    col()
-        .center()
-        .gap(6.)
-        .radius(12.)
-        .fill(rune::Color::BLACK.alpha(0.23))
+    media_surface(col().center().gap(6.).radius(12.))
         .child(icon(&ic::OUTLINE_PHOTO, 20.).color(muted()))
         .child(label(title, 12., 520.).color(muted()))
         .child(
@@ -143,12 +139,12 @@ fn tile(
     s: &State,
     inline: Option<usize>,
 ) -> El {
-    let mut picture = el()
-        .size(size.0, size.1)
-        .radius(12.)
-        .clip_rounded(12.)
-        .fill(rune::Color::BLACK.alpha(0.28))
-        .center();
+    let mut picture = media_surface(
+        el().size(size.0, size.1)
+            .radius(12.)
+            .clip_rounded(12.)
+            .center(),
+    );
     let cache = s.cache.as_ref().unwrap();
     let side = size.0.max(size.1) * 2.;
     let load = || preview(&parts[index], cache, side).unwrap();

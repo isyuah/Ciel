@@ -1,6 +1,6 @@
 use crate::{State, ui};
 use rune::{
-    AppHandle, Color, El, Key, Tx, el, row,
+    AppHandle, El, Key, Tx, el, row,
     tray::{Tray, TrayEvent, TrayIcon, TrayItem, TraySpec},
 };
 
@@ -189,7 +189,7 @@ pub fn dialog(s: &State) -> Option<El> {
         el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
             .center()
             .hit()
-            .fill(Color::BLACK.alpha(0.4))
+            .fill(ui::modal_scrim(false))
             .child(panel),
     )
 }

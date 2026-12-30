@@ -65,26 +65,41 @@ pub fn segment_theme() -> rune_kit::Kit {
         gap: 2.,
     });
     theme.metrics.segmented_look = Some(rune_kit::SegmentedLook {
-        track_fill: Color::BLACK.alpha(0.26),
+        track_fill: if is_solid() {
+            Color::srgba(0x111111ff)
+        } else {
+            Color::BLACK.alpha(0.26)
+        },
         indicator_fill: Color::WHITE.alpha(0.91),
-        active_ink: Color::srgba(0x202020ff),
-        inactive_ink: Color::WHITE.alpha(0.82),
+        active_ink: Color::srgba(0x1a1a1aff),
+        inactive_ink: Color::WHITE.alpha(0.80),
         hover_fill: Color::WHITE.alpha(0.10),
         ..rune_kit::SegmentedLook::kit(&theme)
     });
     theme
 }
 
+pub fn segmented(control: rune_kit::SegmentedControl) -> El {
+    let built = control.build(&segment_theme());
+    if is_solid() {
+        built.border(1., Color::WHITE.alpha(0.10))
+    } else {
+        built.border(0.8, Color::WHITE.alpha(0.07))
+    }
+}
+
 #[derive(Clone, Copy)]
-struct GlassProfile {
+struct BackdropProfile {
+    solid: bool,
     glass: crate::wallpaper::Glass,
     frost: f32,
     shade: f32,
     saturation: f32,
 }
-impl Default for GlassProfile {
+impl Default for BackdropProfile {
     fn default() -> Self {
         Self {
+            solid: true,
             glass: crate::wallpaper::Glass::Soft,
             frost: 20.,
             shade: 12.,
@@ -93,8 +108,9 @@ impl Default for GlassProfile {
     }
 }
 thread_local! {
-    static GLASS_PROFILE: std::cell::Cell<GlassProfile> = const {
-        std::cell::Cell::new(GlassProfile {
+    static BACKDROP: std::cell::Cell<BackdropProfile> = const {
+        std::cell::Cell::new(BackdropProfile {
+            solid: true,
             glass: crate::wallpaper::Glass::Soft,
             frost: 20.,
             shade: 12.,
@@ -103,13 +119,29 @@ thread_local! {
     };
 }
 
+pub fn is_solid() -> bool {
+    BACKDROP.get().solid
+}
+
 pub fn frost(sigma: f32) -> rune::BackdropBlur {
     rune::BackdropBlur::new(sigma).saturate(0.18)
 }
 
 fn glass_surface(base: El, elevated: bool) -> El {
     use crate::wallpaper::Glass;
-    let p = GLASS_PROFILE.get();
+    let p = BACKDROP.get();
+    if p.solid {
+        let (fill, top_edge, bottom_edge) = if elevated {
+            (Color::srgba(0x212121ff), 0.16, 0.07)
+        } else {
+            (Color::srgba(0x1f1f1fff), 0.14, 0.06)
+        };
+        return base.fill(fill).border_gradient(
+            1.,
+            Color::WHITE.alpha(top_edge),
+            Color::WHITE.alpha(bottom_edge),
+        );
+    }
     let shade_bias = ((p.shade - 12.) / 100.).clamp(-0.08, 0.14);
     let sat_scale = (p.saturation / 100.).clamp(0.75, 1.5);
     let frost_ratio = (p.frost / 20.).clamp(0.55, 1.5);
@@ -162,8 +194,12 @@ fn glass_surface(base: El, elevated: bool) -> El {
         }
     };
     let panel = base
-        .fill(Color::srgba(0x0c0f16ff).alpha(alpha))
-        .border_gradient(1., Color::WHITE.alpha(top_edge), Color::WHITE.alpha(bottom_edge));
+        .fill(Color::srgba(0x101010ff).alpha(alpha))
+        .border_gradient(
+            1.,
+            Color::WHITE.alpha(top_edge),
+            Color::WHITE.alpha(bottom_edge),
+        );
     if let Some(blur) = blur {
         panel.backdrop_blur(blur)
     } else {
@@ -172,17 +208,100 @@ fn glass_surface(base: El, elevated: bool) -> El {
 }
 
 pub fn floating_panel() -> El {
+    let shadow = if is_solid() { 0.65 } else { 0.50 };
     glass_surface(col().radius(16.).continuous_corners(), true)
-        .shadow(16., 40., Color::BLACK.alpha(0.50))
+        .shadow(14., 36., Color::BLACK.alpha(shadow))
 }
 pub fn inline_panel() -> El {
-    glass_surface(col().w_full().radius(16.).continuous_corners(), false)
+    let panel = glass_surface(col().w_full().radius(16.).continuous_corners(), false);
+    if is_solid() {
+        panel.shadow(6., 18., Color::BLACK.alpha(0.38))
+    } else {
+        panel
+    }
 }
 pub fn inset(panel: El) -> El {
-    panel
-        .fill(Color::BLACK.alpha(0.22))
-        .border(0.8, Color::WHITE.alpha(0.09))
-        .radius(10.)
+    if is_solid() {
+        panel
+            .fill(Color::srgba(0x121212ff))
+            .border(1., Color::WHITE.alpha(0.095))
+            .radius(10.)
+    } else {
+        panel
+            .fill(Color::BLACK.alpha(0.22))
+            .border(0.8, Color::WHITE.alpha(0.09))
+            .radius(10.)
+    }
+}
+pub fn composer_surface() -> El {
+    let card = col().w_full().radius(20.).continuous_corners();
+    if is_solid() {
+        card.fill(Color::srgba(0x212121ff))
+            .border_gradient(1., Color::WHITE.alpha(0.16), Color::WHITE.alpha(0.07))
+            .shadow(8., 22., Color::BLACK.alpha(0.36))
+    } else {
+        card.fill(Color::BLACK.alpha(0.52))
+            .border_gradient(1., Color::WHITE.alpha(0.14), Color::WHITE.alpha(0.05))
+    }
+}
+pub fn bubble_surface() -> El {
+    let card = col().radius(18.).continuous_corners();
+    if is_solid() {
+        card.fill(Color::srgba(0x262626ff))
+            .border(1., Color::WHITE.alpha(0.095))
+    } else {
+        card.fill(Color::BLACK.alpha(0.41))
+            .border(0.8, Color::WHITE.alpha(0.08))
+    }
+}
+pub fn code_surface() -> El {
+    let card = col().w_full().radius(12.).continuous_corners();
+    if is_solid() {
+        card.fill(Color::srgba(0x111111ff))
+            .border(1., Color::WHITE.alpha(0.095))
+    } else {
+        card.fill(Color::BLACK.alpha(0.30))
+            .border(0.8, Color::WHITE.alpha(0.08))
+    }
+}
+pub fn media_surface(base: El) -> El {
+    if is_solid() {
+        base.fill(Color::srgba(0x202020ff))
+            .border(1., Color::WHITE.alpha(0.095))
+    } else {
+        base.fill(Color::BLACK.alpha(0.36))
+            .border(0.8, Color::WHITE.alpha(0.08))
+    }
+}
+pub fn settings_card() -> El {
+    let card = col()
+        .w_full()
+        .padding(20.)
+        .gap(13.)
+        .radius(18.)
+        .continuous_corners();
+    if is_solid() {
+        card.fill(Color::srgba(0x1e1e1eff))
+            .border_gradient(1., Color::WHITE.alpha(0.11), Color::WHITE.alpha(0.05))
+    } else {
+        card.fill(Color::srgba(0x10101044))
+            .border_gradient(1., Color::WHITE.alpha(0.14), Color::WHITE.alpha(0.04))
+    }
+}
+pub fn sidebar_surface(s: &State, pane: El) -> El {
+    if !s.wallpaper.has_wallpaper() {
+        pane.fill(Color::srgba(0x131313ff))
+            .border(1., Color::WHITE.alpha(0.075))
+    } else {
+        s.wallpaper.appearance.sidebar.paint(pane)
+    }
+}
+pub fn modal_scrim(light: bool) -> Color {
+    if is_solid() {
+        Color::BLACK.alpha(if light { 0.48 } else { 0.58 })
+    } else {
+        Color::BLACK.alpha(if light { 0.12 } else { 0.36 })
+    }
 }
 pub fn option_card(selected: bool) -> El {
     let card = row()
@@ -240,7 +359,7 @@ fn control(title: &str, weight: f32, ink: Color) -> El {
         .child(label(title, 13., weight).color(ink).shrink().truncate())
 }
 pub fn primary(title: &str) -> El {
-    control(title, 590., Color::srgba(0x121318ff))
+    control(title, 590., Color::srgba(0x141414ff))
         .fill(Color::WHITE.alpha(0.94))
         .hover_fill(Color::WHITE)
 }
@@ -529,7 +648,7 @@ pub fn editor(edit: &TextEdit, style: TextStyle) -> El {
     text_input(edit, style).on_key_preview(move |_: &mut State, _, _| composing)
 }
 pub fn search(input: &TextEdit, key: &str, placeholder: &str) -> El {
-    editor(input, TextStyle::new(14., 480.).lh(20.))
+    let field = editor(input, TextStyle::new(14., 480.).lh(20.))
         .key(key.to_owned())
         .label(placeholder.to_owned())
         .placeholder(placeholder.to_owned(), muted())
@@ -539,9 +658,16 @@ pub fn search(input: &TextEdit, key: &str, placeholder: &str) -> El {
         .h(36.)
         .py(8.)
         .px(10.)
-        .radius(10.)
-        .fill(Color::BLACK.alpha(0.20))
-        .border(0.8, Color::WHITE.alpha(0.10))
+        .radius(10.);
+    if is_solid() {
+        field
+            .fill(Color::srgba(0x121212ff))
+            .border(1., Color::WHITE.alpha(0.11))
+    } else {
+        field
+            .fill(Color::BLACK.alpha(0.20))
+            .border(0.8, Color::WHITE.alpha(0.10))
+    }
 }
 fn titlebar(s: &State, cx: &mut Cx<State>) -> El {
     let insets = cx.chrome_insets();
@@ -811,15 +937,19 @@ fn overlay(s: &State, m: Menu, reduce: bool, window_width: f32) -> El {
     }
 }
 pub fn surface(s: &State) -> El {
-    s.wallpaper.appearance.content.paint(
-        col()
-            .h_full()
-            .grow(1.)
-            .shrink()
-            .min_w(0.)
-            .radius(18.)
-            .continuous_corners(),
-    )
+    let base = col()
+        .h_full()
+        .grow(1.)
+        .shrink()
+        .min_w(0.)
+        .radius(18.)
+        .continuous_corners();
+    if !s.wallpaper.has_wallpaper() {
+        base.fill(Color::srgba(0x181818ff))
+            .border(1., Color::WHITE.alpha(0.08))
+    } else {
+        s.wallpaper.appearance.content.paint(base)
+    }
 }
 fn conversation(s: &State, width: f32, height: f32, scale: f32) -> El {
     let c = s.current();
@@ -917,7 +1047,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     cx.zoom(s.prefs.ui_size.clamp(70., 160.) / 100.);
     ACCENT.set(s.prefs.accent);
     let surface_pref = &s.wallpaper.appearance.sidebar;
-    GLASS_PROFILE.set(GlassProfile {
+    let solid = !s.wallpaper.has_wallpaper();
+    BACKDROP.set(BackdropProfile {
+        solid,
         glass: surface_pref.glass,
         frost: surface_pref.frost,
         shade: surface_pref.shade,
@@ -925,9 +1057,16 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     });
     cx.help_look(
         rune::HelpLook::system(true)
-            .fill(Color::srgba(0x0f131cd8))
+            .fill(if solid {
+                Color::srgba(0x2a2a2aff)
+            } else {
+                Color::srgba(0x141414e4)
+            })
             .ink(Color::WHITE)
-            .ring(0.8, Color::WHITE.alpha(0.16))
+            .ring(
+                if solid { 1. } else { 0.8 },
+                Color::WHITE.alpha(if solid { 0.18 } else { 0.16 }),
+            )
             .radius(9.)
             .padding(10., 6.)
             .fade(0.12, 0.08, 0.98),
@@ -962,7 +1101,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .h_full()
         .radius(radius)
         .clip_rounded(radius)
-        .fill(Color::BLACK)
+        .fill(if solid {
+            Color::srgba(0x0c0c0cff)
+        } else {
+            Color::BLACK
+        })
         .child(s.wallpaper.view(s.sidebar || s.settings))
         .child(titlebar(s, cx))
         .child(workspace);
@@ -1083,7 +1226,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             root = root.child(
                 el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
                     .hit()
-                    .fill(Color::BLACK.alpha(if menu == Menu::Palette { 0.10 } else { 0. }))
+                    .fill(if menu == Menu::Palette {
+                        modal_scrim(true)
+                    } else {
+                        Color::TRANSPARENT
+                    })
                     .on_press(|s: &mut State, tx: &mut Tx| {
                         if s.menu == Some(Menu::Palette) {
                             s.close_palette(tx);

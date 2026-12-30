@@ -503,16 +503,19 @@ pub fn highlight(s: &State, i: usize, body: &str) -> Option<El> {
 pub fn bar(s: &State) -> El {
     let q = &s.search;
     let n = q.matches.len();
-    row()
+    floating_panel()
         .pin(None, Some(47.), Some(16.), None)
-        .w(370.)
-        .center_y()
-        .padding(5.)
-        .radius(11.)
-        .fill(Color::srgba(0x25252af5))
+        .w(384.)
+        .padding(6.)
+        .radius(12.)
         .hit()
         .child(
-            search(&q.local, "find-text", "查找对话")
+            row()
+                .w_full()
+                .center_y()
+                .gap(4.)
+                .child(
+                    search(&q.local, "find-text", "查找对话")
                 .grow(1.)
                 .shrink()
                 .on_edit(|s: &mut State| &mut s.search.local)
@@ -553,7 +556,8 @@ pub fn bar(s: &State) -> El {
             icon_button(&ic::ARROW_DOWN_TO_LINE, "下一个")
                 .on_press(|s: &mut State, tx: &mut Tx| next(s, false, tx)),
         )
-        .child(icon_button(&ic::CLOSE, "关闭查找").on_press(close))
+                .child(icon_button(&ic::CLOSE, "关闭查找").on_press(close)),
+        )
 }
 #[test]
 fn unicode_case_and_offsets() {

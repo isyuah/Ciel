@@ -109,7 +109,7 @@ fn track(s: &State, at: usize, count: usize, reduce: bool) -> El {
         .clock(style > 0. && !reduce);
     let surface = el()
         .size(WIDTH, HEIGHT)
-        .fill(Color::srgba(0x14171fff))
+        .fill(Color::srgba(0x151515ff))
         .child(el().size(end, HEIGHT).fill(tint.alpha(0.55)))
         .shader(shader);
     let mut rail = el()
@@ -134,7 +134,7 @@ fn track(s: &State, at: usize, count: usize, reduce: bool) -> El {
                 el().key("effort-handle")
                     .size(6., height + 2.)
                     .radius(3.)
-                    .fill(Color::srgba(0x0b0d1273))
+                    .fill(Color::srgba(0x0d0d0d73))
                     .center()
                     .motion(motion::SNAPPY)
                     .child(el().size(4., height).radius(2.).fill(Color::WHITE)),

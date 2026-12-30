@@ -13,6 +13,13 @@ const DEFAULT: &[u8] = include_bytes!("../assets/twilight.png");
 pub const PICTURES: &[&str] = &["png", "jpg", "jpeg", "webp"];
 pub const VIDEOS: &[&str] = &["mp4", "m4v", "mov"];
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub enum Background {
+    #[default]
+    Solid,
+    Wallpaper,
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub enum Glass {
     Plain,
@@ -61,6 +68,7 @@ impl Surface {
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Appearance {
+    pub background: Background,
     pub dim: f32,
     pub blur: f32,
     #[serde(flatten)]
@@ -74,6 +82,7 @@ pub struct Appearance {
 impl Default for Appearance {
     fn default() -> Self {
         Self {
+            background: Background::Solid,
             dim: 43.0,
             blur: 0.0,
             sidebar: Surface::default(),
@@ -188,14 +197,50 @@ pub struct Wallpaper {
 
 impl Wallpaper {
     pub fn setup(&mut self, wallpaper: Option<PathBuf>, waker: &Waker) -> Result<(), String> {
-        let source = wallpaper.or(self.appearance.path.take());
+        if wallpaper.is_some() {
+            self.restoring = true;
+            self.replace(wallpaper, waker)?;
+            self.appearance.background = Background::Wallpaper;
+            return Ok(());
+        }
+        if self.appearance.background == Background::Solid {
+            self.current = None;
+            self.pending = None;
+            return Ok(());
+        }
+        let source = self.appearance.path.take();
         self.restoring = true;
         self.replace(source, waker)
     }
 
     pub fn load(&mut self, path: Option<PathBuf>, waker: &Waker) -> Result<(), String> {
         self.restoring = false;
-        self.replace(path, waker)
+        self.replace(path, waker)?;
+        self.appearance.background = Background::Wallpaper;
+        Ok(())
+    }
+
+    pub fn enable_wallpaper(&mut self, waker: &Waker) -> Result<(), String> {
+        let path = self.appearance.path.clone();
+        self.restoring = true;
+        self.replace(path, waker)?;
+        self.appearance.background = Background::Wallpaper;
+        Ok(())
+    }
+
+    pub fn clear(&mut self) {
+        self.appearance.background = Background::Solid;
+        self.current = None;
+        self.pending = None;
+        self.paused = false;
+    }
+
+    pub fn has_wallpaper(&self) -> bool {
+        self.appearance.background == Background::Wallpaper && self.current.is_some()
+    }
+
+    pub fn is_custom(&self) -> bool {
+        self.appearance.path.is_some()
     }
     fn replace(&mut self, path: Option<PathBuf>, waker: &Waker) -> Result<(), String> {
         let images = || {
@@ -367,6 +412,15 @@ impl Wallpaper {
                 .video(video, SurfaceFit::Fill)
                 .layer_isolated(!cfg!(windows))
         };
+        if !self.has_wallpaper() {
+            // Rune decodes video on demand. Mount a pending video even while still showing solid UI.
+            if !self.hidden
+                && let Some((_, Media::Video(video))) = &self.pending
+            {
+                return layer().child(video_layer(video));
+            }
+            return el();
+        }
         let mut background = layer();
         if let Some(current) = &self.current {
             background = background.child(match current {
@@ -428,6 +482,11 @@ fn recent_wallpapers_prune_invalid_entries_and_preserve_manual_pause() {
 #[test]
 fn recent_wallpaper_switch_and_removal_leave_selected_background_visible() {
     let mut rt = crate::app().headless_runtime((1080., 800.), rune::Env::new(true, 1.));
+    let (server, _rx) = crate::codex::Server::in_memory();
+    rt.state.rpc.server = Some(server);
+    rt.state.rpc.ready = true;
+    assert_eq!(rt.state.wallpaper.appearance.background, Background::Solid);
+    assert!(!rt.state.wallpaper.has_wallpaper());
     let file = PathBuf::from("assets/twilight.png");
     rt.state.settings = true;
     rt.state.wallpaper.appearance.remember(file.clone());
@@ -439,8 +498,17 @@ fn recent_wallpaper_switch_and_removal_leave_selected_background_visible() {
     };
     image.wait().unwrap();
     rt.frame(0.1);
+    assert_eq!(
+        rt.state.wallpaper.appearance.background,
+        Background::Wallpaper
+    );
+    assert!(rt.state.wallpaper.has_wallpaper());
     assert_eq!(rt.state.wallpaper.appearance.path.as_ref(), Some(&file));
     rt.click("remove-wallpaper-0");
     assert!(rt.state.wallpaper.appearance.recent.is_empty());
     assert_eq!(rt.state.wallpaper.appearance.path, Some(file));
+    rt.click("bg-solid");
+    rt.frame(0.05);
+    assert_eq!(rt.state.wallpaper.appearance.background, Background::Solid);
+    assert!(!rt.state.wallpaper.has_wallpaper());
 }

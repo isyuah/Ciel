@@ -33,7 +33,7 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4f {
     let elapsed = rune_param(2u);
     let white = vec3f(255.0);
     let grid = matrix(p - vec2f(6.0), vec2f(10.0), 0.65);
-    var rgb = mix(vec3f(20.0, 23.0, 31.0), white, grid * 0.03);
+    var rgb = mix(vec3f(22.0, 22.0, 22.0), white, grid * 0.03);
     if (p.x < end) {
         if (level < 1.0) {
             rgb = mix(vec3f(37.0, 48.0, 69.0), vec3f(148.0, 163.0, 184.0), grid * 0.22);

@@ -307,8 +307,16 @@ pub fn card(s: &State, i: usize, body: El, copies: &crate::blocks::Copies) -> El
         .gap(12.)
         .radius(16.)
         .continuous_corners()
-        .fill(Color::srgba(0x131620cc))
-        .border_gradient(1., Color::srgba(0x8eb0ff38), Color::WHITE.alpha(0.05));
+        .fill(if is_solid() {
+            Color::srgba(0x1f1f1fff)
+        } else {
+            Color::srgba(0x141414cc)
+        })
+        .border_gradient(
+            1.,
+            Color::WHITE.alpha(if is_solid() { 0.14 } else { 0.16 }),
+            Color::WHITE.alpha(0.05),
+        );
     let head = row()
         .w_full()
         .center_y()

@@ -25,7 +25,7 @@ impl Theme {
         Color::srgba(if self.light { 0xfce8e5ff } else { 0x512b34ff })
     }
     fn paper(self) -> Color {
-        Color::srgba(if self.light { 0xfbfbfcff } else { 0x17191fee })
+        Color::srgba(if self.light { 0xfbfbfcff } else { 0x151515f5 })
     }
     fn look(self, size: f32) -> DiffLook {
         DiffLook::from_kit(kit(!self.light))
@@ -392,10 +392,7 @@ fn patch(s: &State, chat: usize, item: usize, index: usize, copies: &Copies) -> 
             .first()
             .map_or_else(|| change.source.clone(), FileDiff::patch)
     });
-    col()
-        .w_full()
-        .radius(12.)
-        .fill(Color::BLACK.alpha(0.34))
+    ui::code_surface()
         .child(header.child(rune::el().grow(1.)).child(copy.size(28., 28.)))
         .child(body)
 }
@@ -649,11 +646,7 @@ fn result(s: &State, chat: usize, index: usize, copies: &Copies) -> El {
                 .size(27., 27.),
         );
     }
-    let mut panel = col()
-        .w_full()
-        .radius(12.)
-        .continuous_corners()
-        .fill(Color::BLACK.alpha(0.31))
+    let mut panel = ui::code_surface()
         .px(13.)
         .pt(6.)
         .pb(12.)

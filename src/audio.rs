@@ -294,18 +294,19 @@ pub fn card(s: &State, id: &str, key: &str, draft: bool) -> El {
         }
     });
     let time = format!("{} / {total}", clock(position));
-    row()
-        .key(key.to_owned())
-        .size(
-            if draft { 312. } else { 348. },
-            if draft { 72. } else { 68. },
-        )
-        .center_y()
-        .pl(12.)
-        .pr(if draft { 28. } else { 12. })
-        .gap(10.)
-        .radius(16.)
-        .fill(Color::BLACK.alpha(0.41))
+    ui::media_surface(
+        row()
+            .key(key.to_owned())
+            .size(
+                if draft { 312. } else { 348. },
+                if draft { 72. } else { 68. },
+            )
+            .center_y()
+            .pl(12.)
+            .pr(if draft { 28. } else { 12. })
+            .gap(10.)
+            .radius(16.),
+    )
         .help(if id.starts_with("data:") { name } else { id })
         .child(button)
         .child(info)

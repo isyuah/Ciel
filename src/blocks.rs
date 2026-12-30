@@ -207,13 +207,21 @@ pub fn wire(
                     })
                     .child(content);
                 let preview = svg.clone();
-                let controls = row()
+                let controls_bar = row()
                     .pin(Some(8.), None, None, Some(8.))
                     .center_y()
                     .gap(2.)
-                    .radius(10.)
-                    .fill(Color::BLACK.alpha(0.62))
-                    .backdrop_blur(ui::frost(12.))
+                    .radius(10.);
+                let controls = if ui::is_solid() {
+                    controls_bar
+                        .fill(Color::srgba(0x222222ff))
+                        .border(1., Color::WHITE.alpha(0.14))
+                } else {
+                    controls_bar
+                        .fill(Color::BLACK.alpha(0.62))
+                        .border(0.8, Color::WHITE.alpha(0.12))
+                        .backdrop_blur(ui::frost(12.))
+                }
                     .child(ui::button("−").on_press(move |s: &mut State, tx: &mut Tx| {
                         minus(s).borrow_mut().zoom_by(0.8, tx)
                     }))
@@ -347,11 +355,8 @@ fn with_copy(card: El, language: &str, source: &str, copies: &Copies, part: Part
         }
     }
     let header = header.child(copy);
-    col()
-        .w_full()
+    ui::code_surface()
         .radius(13.)
-        .continuous_corners()
-        .fill(Color::BLACK.alpha(0.26))
         .child(header)
         .child(content)
 }

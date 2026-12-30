@@ -117,7 +117,11 @@ fn scroll(key: &str) -> El {
 fn segments(control: rune_kit::SegmentedControl) -> El {
     let mut theme = ui::segment_theme();
     let look = theme.metrics.segmented_look.as_mut().unwrap();
-    look.track_fill = Color::BLACK.alpha(0.28);
+    look.track_fill = if ui::is_solid() {
+        Color::srgba(0x111111ff)
+    } else {
+        Color::BLACK.alpha(0.28)
+    };
     look.inactive_ink = subdued();
     control.build(&theme).border(1., Color::WHITE.alpha(0.10))
 }
@@ -253,16 +257,17 @@ fn review(s: &State, width: f32) -> El {
                 .on_edit(|s: &mut State| &mut s.git.drawer.review.commit),
         ),
         Target::Custom => form.child(
-            crate::ui::editor(&draft.instructions, TextStyle::new(14., 480.).lh(20.))
-                .key("review-instructions")
-                .placeholder("说明需要审查的内容和规则", subdued())
-                .padding(9.)
-                .h(108.)
-                .w_full()
-                .radius(9.)
-                .fill(Color::BLACK.alpha(0.2))
-                .color(Color::WHITE)
-                .on_edit(|s: &mut State| &mut s.git.drawer.review.instructions),
+            ui::inset(
+                crate::ui::editor(&draft.instructions, TextStyle::new(14., 480.).lh(20.))
+                    .key("review-instructions")
+                    .placeholder("说明需要审查的内容和规则", subdued())
+                    .padding(9.)
+                    .h(108.)
+                    .w_full()
+                    .color(Color::WHITE)
+                    .on_edit(|s: &mut State| &mut s.git.drawer.review.instructions),
+            )
+            .radius(9.),
         ),
     };
     form = form.child(ui::divider()).child(heading("审查会话"));

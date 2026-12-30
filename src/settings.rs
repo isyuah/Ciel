@@ -4,7 +4,7 @@ use crate::{
     preferences::{Generative, Shortcut},
     sidebar,
     ui::*,
-    wallpaper::{self, Appearance, Glass},
+    wallpaper::{self, Appearance, Background, Glass},
 };
 use rune::{
     Align, Color, El, FileDialogOptions, ScrollSpec, Side, TextEdit, TextStyle, Tx, col, row,
@@ -351,24 +351,25 @@ fn shared(s: &State, i: usize) -> El {
         let names = std::iter::once("默认")
             .chain(names.iter().copied())
             .collect::<Vec<_>>();
-        segments(
-            &anchor,
-            &names,
-            selected,
-            if names.len() > 3 { 264. } else { 206. },
+        segmented(
+            segments(
+                &anchor,
+                &names,
+                selected,
+                if names.len() > 3 { 264. } else { 206. },
+            )
+            .segment_key(0, format!("default-{key}"))
+            .on_pick(move |s: &mut State, pick, _| {
+                let next = if pick == 0 {
+                    Value::Null
+                } else if matches!(kind, Control::Toggle) {
+                    json!(pick == 2)
+                } else {
+                    json!(ids[pick - 1])
+                };
+                s.write_setting(i, next);
+            }),
         )
-        .segment_key(0, format!("default-{key}"))
-        .on_pick(move |s: &mut State, pick, _| {
-            let next = if pick == 0 {
-                Value::Null
-            } else if matches!(kind, Control::Toggle) {
-                json!(pick == 2)
-            } else {
-                json!(ids[pick - 1])
-            };
-            s.write_setting(i, next);
-        })
-        .build(&segment_theme())
     } else if matches!(kind, Control::Text | Control::Number) {
         editor(value, &anchor, Menu::EditSetting(i))
     } else {
@@ -437,21 +438,22 @@ fn keyboard(s: &State, ctrl: bool) -> El {
         s.prefs.enter
     };
     let values = [Shortcut::Queue, Shortcut::Steer, Shortcut::Newline];
-    let buttons = segments(
-        if ctrl { "ctrl-enter" } else { "enter" },
-        &values.map(Shortcut::label),
-        values.iter().position(|v| *v == selected).unwrap(),
-        216.,
-    )
-    .on_pick(move |s: &mut State, i, _| {
-        if ctrl {
-            s.prefs.ctrl_enter = values[i];
-        } else {
-            s.prefs.enter = values[i];
-        }
-        s.save_prefs();
-    })
-    .build(&segment_theme());
+    let buttons = segmented(
+        segments(
+            if ctrl { "ctrl-enter" } else { "enter" },
+            &values.map(Shortcut::label),
+            values.iter().position(|v| *v == selected).unwrap(),
+            216.,
+        )
+        .on_pick(move |s: &mut State, i, _| {
+            if ctrl {
+                s.prefs.ctrl_enter = values[i];
+            } else {
+                s.prefs.enter = values[i];
+            }
+            s.save_prefs();
+        }),
+    );
     field(if ctrl { "Ctrl + Enter" } else { "Enter" }, buttons)
 }
 fn surface_controls(a: &Appearance, sidebar: bool) -> El {
@@ -463,18 +465,19 @@ fn surface_controls(a: &Appearance, sidebar: bool) -> El {
         |a| &mut a.content
     };
     let modes = [Glass::Plain, Glass::Soft, Glass::Frosted, Glass::Liquid];
-    let control = segments(
-        &format!("{key}-glass"),
-        &["平面", "柔和", "磨砂", "液态"],
-        modes.iter().position(|m| *m == area.glass).unwrap(),
-        255.,
-    )
-    .segment_key(0, format!("{key}-plain"))
-    .segment_key(1, format!("{key}-soft"))
-    .segment_key(2, format!("{key}-frosted"))
-    .segment_key(3, format!("{key}-liquid"))
-    .on_pick(move |s: &mut State, i, _| select(&mut s.wallpaper.appearance).glass = modes[i])
-    .build(&segment_theme());
+    let control = segmented(
+        segments(
+            &format!("{key}-glass"),
+            &["平面", "柔和", "磨砂", "液态"],
+            modes.iter().position(|m| *m == area.glass).unwrap(),
+            255.,
+        )
+        .segment_key(0, format!("{key}-plain"))
+        .segment_key(1, format!("{key}-soft"))
+        .segment_key(2, format!("{key}-frosted"))
+        .segment_key(3, format!("{key}-liquid"))
+        .on_pick(move |s: &mut State, i, _| select(&mut s.wallpaper.appearance).glass = modes[i]),
+    );
     let mut panel = col()
         .key(format!("{key}-surface"))
         .w_full()
@@ -533,17 +536,72 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
     let a = &s.wallpaper.appearance;
     match tab {
         Tab::Appearance => {
-            if matches("背景 壁纸 图片 视频 动态 最近使用的壁纸") {
-                rows.push(field(
-                    &a.name(),
-                    action(&ic::OPEN_FILE, "选择图片或视频", false)
-                        .key("choose")
-                        .on_press(choose_wallpaper),
-                ));
+            let use_wallpaper = a.background == Background::Wallpaper;
+            if matches("背景 纯色 深色 壁纸 图片 视频 动态 最近使用的壁纸") {
+                let mode = segmented(
+                    segments(
+                        "background-mode",
+                        &["纯色", "壁纸"],
+                        usize::from(use_wallpaper),
+                        156.,
+                    )
+                    .segment_key(0, "bg-solid")
+                    .segment_key(1, "bg-wallpaper")
+                    .on_pick(|s: &mut State, i, _| {
+                        if i == 0 {
+                            s.clear_wallpaper();
+                        } else {
+                            s.enable_wallpaper();
+                        }
+                    }),
+                );
+                rows.push(field("背景模式", mode).key("appearance-bg-mode"));
+                if use_wallpaper {
+                    let mut picker = row().center_y().gap(6.);
+                    if s.wallpaper.is_custom() {
+                        picker = picker.child(
+                            secondary("内置壁纸")
+                                .h(30.)
+                                .px(10.)
+                                .key("default-wallpaper")
+                                .on_press(|s: &mut State| s.load(None)),
+                        );
+                    }
+                    picker = picker.child(
+                        secondary("选择图片或视频")
+                            .h(30.)
+                            .px(11.)
+                            .key("choose")
+                            .on_press(choose_wallpaper),
+                    );
+                    rows.push(field(&a.name(), picker).key("appearance-wallpaper-source"));
+                } else {
+                    rows.push(
+                        row()
+                            .key("appearance-solid-hint")
+                            .w_full()
+                            .center_y()
+                            .gap(12.)
+                            .child(
+                                label("纯色深灰界面，无背景模糊开销", 12.5, 460.)
+                                    .color(Color::WHITE.alpha(0.62))
+                                    .grow(1.)
+                                    .shrink()
+                                    .wrap_anywhere(),
+                            )
+                            .child(
+                                secondary("选择图片或视频")
+                                    .h(30.)
+                                    .px(11.)
+                                    .key("choose")
+                                    .on_press(choose_wallpaper),
+                            ),
+                    );
+                }
                 if !a.recent.is_empty() {
                     rows.push(recent_wallpapers(s));
                 }
-                if s.wallpaper.is_video() {
+                if use_wallpaper && s.wallpaper.is_video() {
                     rows.push(
                         action(
                             &ic::OUTLINE_VIDEO,
@@ -561,19 +619,24 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
                     );
                 }
             }
-            if matches("背景暗度 暗色") {
-                rows.push(slider("背景暗度", a.dim, 95., "%", |a, v| a.dim = v));
+            if use_wallpaper && matches("背景暗度 暗色") {
+                rows.push(
+                    slider("背景暗度", a.dim, 95., "%", |a, v| a.dim = v).key("appearance-dim"),
+                );
             }
-            if matches("背景模糊") {
-                rows.push(slider("背景模糊", a.blur, 32., " px", |a, v| {
-                    a.blur = v
-                }));
+            if use_wallpaper && matches("背景模糊") {
+                rows.push(
+                    slider("背景模糊", a.blur, 32., " px", |a, v| a.blur = v)
+                        .key("appearance-blur"),
+                );
             }
-            for (sidebar, name) in [(true, "侧栏 侧边栏"), (false, "主内容区")] {
-                if matches(&format!(
-                    "{name}材质 平面 柔和玻璃 磨砂玻璃 液态玻璃 暗度 背景模糊强度 饱和度"
-                )) {
-                    rows.push(surface_controls(a, sidebar));
+            if use_wallpaper {
+                for (sidebar, name) in [(true, "侧栏 侧边栏"), (false, "主内容区")] {
+                    if matches(&format!(
+                        "{name}材质 平面 柔和玻璃 磨砂玻璃 液态玻璃 暗度 背景模糊强度 饱和度"
+                    )) {
+                        rows.push(surface_controls(a, sidebar));
+                    }
                 }
             }
             if matches("恢复默认外观") {
@@ -584,44 +647,52 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
                             let recent = std::mem::take(&mut s.wallpaper.appearance.recent);
                             s.wallpaper.appearance = Appearance::default();
                             s.wallpaper.appearance.recent = recent;
-                            s.load(None);
+                            s.clear_wallpaper();
                         }),
                 );
             }
             if matches("阅读宽度 对话") {
-                rows.push(field(
-                    "阅读宽度",
-                    segments(
-                        "reading-width",
-                        &["适中", "较宽", "铺满"],
-                        s.prefs.reading_width,
-                        226.,
+                rows.push(
+                    field(
+                        "阅读宽度",
+                        segmented(
+                            segments(
+                                "reading-width",
+                                &["适中", "较宽", "铺满"],
+                                s.prefs.reading_width,
+                                226.,
+                            )
+                            .on_pick(|s: &mut State, i, _| {
+                                s.prefs.reading_width = i;
+                                s.save_prefs();
+                            }),
+                        ),
                     )
-                    .on_pick(|s: &mut State, i, _| {
-                        s.prefs.reading_width = i;
-                        s.save_prefs();
-                    })
-                    .build(&segment_theme()),
-                ));
+                    .key("appearance-reading-width"),
+                );
             }
             if matches("外部编辑器 VS Code Cursor Zed") {
-                rows.push(field(
-                    "文件链接",
-                    segments(
-                        "file-editor",
-                        &["系统", "Code", "Cursor", "Zed"],
-                        ["", "code", "cursor", "zed"]
-                            .iter()
-                            .position(|v| *v == s.prefs.editor)
-                            .unwrap_or(0),
-                        258.,
+                rows.push(
+                    field(
+                        "文件链接",
+                        segmented(
+                            segments(
+                                "file-editor",
+                                &["系统", "Code", "Cursor", "Zed"],
+                                ["", "code", "cursor", "zed"]
+                                    .iter()
+                                    .position(|v| *v == s.prefs.editor)
+                                    .unwrap_or(0),
+                                258.,
+                            )
+                            .on_pick(|s: &mut State, i, _| {
+                                s.prefs.editor = ["", "code", "cursor", "zed"][i].into();
+                                s.save_prefs();
+                            }),
+                        ),
                     )
-                    .on_pick(|s: &mut State, i, _| {
-                        s.prefs.editor = ["", "code", "cursor", "zed"][i].into();
-                        s.save_prefs();
-                    })
-                    .build(&segment_theme()),
-                ));
+                    .key("appearance-file-editor"),
+                );
             }
             if let Some(preferences) = crate::config::preference_rows(s, query) {
                 rows.push(preferences.key("appearance-preferences"));
@@ -792,20 +863,21 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
             if tab == Tab::Agent && matches("生成式界面 Generative UI Ciel Codex Rune Parts 可视化")
             {
                 let modes = [Generative::Off, Generative::Codex, Generative::Ciel];
-                let control = segments(
-                    "generative",
-                    &["关闭", "Codex", "Ciel"],
-                    modes.iter().position(|m| *m == s.prefs.generative).unwrap(),
-                    229.,
-                )
-                .segment_key(0, "gen-off")
-                .segment_key(1, "gen-codex")
-                .segment_key(2, "gen-ciel")
-                .on_pick(move |s: &mut State, i, _| {
-                    s.prefs.generative = modes[i];
-                    s.save_prefs();
-                })
-                .build(&segment_theme());
+                let control = segmented(
+                    segments(
+                        "generative",
+                        &["关闭", "Codex", "Ciel"],
+                        modes.iter().position(|m| *m == s.prefs.generative).unwrap(),
+                        229.,
+                    )
+                    .segment_key(0, "gen-off")
+                    .segment_key(1, "gen-codex")
+                    .segment_key(2, "gen-ciel")
+                    .on_pick(move |s: &mut State, i, _| {
+                        s.prefs.generative = modes[i];
+                        s.save_prefs();
+                    }),
+                );
                 let description = match s.prefs.generative {
                     Generative::Off => "使用 Markdown 与 Mermaid",
                     Generative::Codex => "使用 Codex 桌面端可视化格式",
@@ -869,14 +941,7 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
     if rows.is_empty() {
         return None;
     }
-    let mut card = col()
-        .w_full()
-        .padding(20.)
-        .gap(13.)
-        .radius(18.)
-        .continuous_corners()
-        .fill(Color::srgba(0x0c0f1644))
-        .border_gradient(1., Color::WHITE.alpha(0.14), Color::WHITE.alpha(0.04));
+    let mut card = settings_card();
     if !query.is_empty() {
         card = card.child(label(tab.title(), 17., 610.).color(accent()));
     }

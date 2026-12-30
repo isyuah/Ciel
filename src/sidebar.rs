@@ -169,11 +169,14 @@ pub fn frame(s: &State) -> El {
         .clip_x()
         .radius(18.)
         .continuous_corners();
-    s.wallpaper.appearance.sidebar.paint(if s.nav.resizing {
-        pane
-    } else {
-        pane.frame_motion(motion::SNAPPY)
-    })
+    sidebar_surface(
+        s,
+        if s.nav.resizing {
+            pane
+        } else {
+            pane.frame_motion(motion::SNAPPY)
+        },
+    )
 }
 fn draft_tag() -> El {
     el().h(19.)

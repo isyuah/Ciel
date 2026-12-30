@@ -1,5 +1,5 @@
 use crate::{preferences::Generative, ui};
-use rune::{Color, El, col};
+use rune::{Color, El};
 use rune_parts::{
     BudgetProfile, check_outline, parse_outline,
     view::{PartsTheme, Plain, outline},
@@ -49,7 +49,11 @@ pub fn render(source: &str, width: f32, fallback: El) -> El {
         muted: ui::muted(),
         faint: ui::muted().alpha(0.75),
         ring: Color::WHITE.alpha(0.18),
-        bg: Color::BLACK.alpha(0.33),
+        bg: if ui::is_solid() {
+            Color::srgba(0x1b1b1bff)
+        } else {
+            Color::BLACK.alpha(0.33)
+        },
         bubble: Color::WHITE.alpha(0.12),
         done: Color::srgba(0x81ead0ff),
         risk: Color::srgba(0xff9ca8ff),
@@ -57,11 +61,9 @@ pub fn render(source: &str, width: f32, fallback: El) -> El {
         working: Color::srgba(0xb7b8ffff),
         accent: ui::accent(),
     };
-    col()
-        .w_full()
+    ui::code_surface()
         .padding(12.)
         .radius(15.)
-        .fill(Color::BLACK.alpha(0.29))
         .child(outline(&parse_outline(source), width - 24., &theme, &Plain))
 }
 #[test]

@@ -387,7 +387,7 @@ pub fn confirm(s: &State, i: usize) -> El {
             .child(confirm),
     );
     el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
-        .fill(Color::BLACK.alpha(0.23))
+        .fill(modal_scrim(false))
         .center()
         .child(appear(panel))
 }

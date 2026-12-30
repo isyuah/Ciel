@@ -413,7 +413,11 @@ fn start_controls(s: &State) -> El {
                         false
                     }
                 })
-                .fill(Color::BLACK.alpha(0.32))
+                .fill(if is_solid() {
+                    Color::srgba(0x121212ff)
+                } else {
+                    Color::BLACK.alpha(0.32)
+                })
                 .border(1., Color::WHITE.alpha(0.14))
                 .radius(9.)
                 .px(10.)
@@ -653,8 +657,12 @@ fn session_row(s: &State, active: bool, switching: bool, index: usize, session: 
             .px(10.)
             .py(6.)
             .radius(8.)
-            .fill(Color::BLACK.alpha(0.22))
-            .border(0.6, Color::WHITE.alpha(0.06))
+            .fill(if is_solid() {
+                Color::srgba(0x151515ff)
+            } else {
+                Color::BLACK.alpha(0.22)
+            })
+            .border(0.8, Color::WHITE.alpha(0.08))
             .child(label(name, 12.5, 520.).grow(1.).shrink().wrap_anywhere())
             .child(trailing);
         if enabled {
@@ -700,8 +708,12 @@ fn quota_window(title: &str, window: &super::quota::Window, now: i64) -> El {
         .w_full()
         .h(7.)
         .radius(3.5)
-        .fill(Color::BLACK.alpha(0.34))
-        .border(0.6, Color::WHITE.alpha(0.08))
+        .fill(if is_solid() {
+            Color::srgba(0x111111ff)
+        } else {
+            Color::BLACK.alpha(0.34)
+        })
+        .border(0.8, Color::WHITE.alpha(0.10))
         .child(el().grow(remaining as f32).h_full().radius(3.5).fill(tint))
         .child(el().grow((100. - remaining) as f32));
     let reset_relative = window
@@ -813,13 +825,7 @@ fn quota(s: &State) -> El {
                 id
             });
         let blocked = bucket.blocked();
-        let mut section = col()
-            .w_full()
-            .gap(10.)
-            .radius(10.)
-            .fill(Color::BLACK.alpha(0.22))
-            .border(0.8, Color::WHITE.alpha(0.07))
-            .padding(11.)
+        let mut section = inset(col().w_full().gap(10.).padding(11.))
             .child(
                 row()
                     .w_full()
@@ -1115,6 +1121,8 @@ fn messages(s: &State) -> El {
                 .radius(10.)
                 .fill(if is_headline {
                     Tone::Accent.colors().0
+                } else if is_solid() {
+                    Color::srgba(0x151515ff)
                 } else {
                     Color::BLACK.alpha(0.22)
                 })

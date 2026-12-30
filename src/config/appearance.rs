@@ -1,8 +1,5 @@
 use super::column;
-use crate::{
-    State,
-    ui::{self, button},
-};
+use crate::{State, ui};
 use rune::El;
 use rune_kit::Slider;
 use rune_theme_opencode::kit;
@@ -58,42 +55,54 @@ pub fn preference_rows(s: &State, query: &str) -> Option<El> {
     }
     let p = &s.prefs;
     let densities = ["舒适", "紧凑"];
-    let density = ui::segments(
-        "preference-density",
-        &densities,
-        usize::from(p.compact),
-        160.,
-    )
-    .on_pick(|s: &mut State, index, tx| {
-        s.prefs.compact = index == 1;
-        save(s, tx);
-    })
-    .build(&ui::segment_theme());
+    let density = ui::segmented(
+        ui::segments(
+            "preference-density",
+            &densities,
+            usize::from(p.compact),
+            160.,
+        )
+        .on_pick(|s: &mut State, index, tx| {
+            s.prefs.compact = index == 1;
+            save(s, tx);
+        }),
+    );
     let panel = column()
         .child(field(
             "强调色",
-            ui::search(
-                &s.config.accent_input,
-                "preference-accent",
-                "十六进制颜色，例如 #8b7dff",
-            )
-            .on_edit(|s: &mut State| &mut s.config.accent_input)
-            .on_submit(|s: &mut State, tx: &mut rune::Tx| {
-                if !s.config.accent_input.is_composing() {
-                    save(s, tx)
-                }
-            }),
+            rune::row()
+                .center_y()
+                .gap(8.)
+                .child(
+                    ui::search(
+                        &s.config.accent_input,
+                        "preference-accent",
+                        "十六进制颜色，例如 #8b7dff",
+                    )
+                    .w(220.)
+                    .on_edit(|s: &mut State| &mut s.config.accent_input)
+                    .on_submit(|s: &mut State, tx: &mut rune::Tx| {
+                        if !s.config.accent_input.is_composing()
+                            && let Some(color) = parse_color(&s.config.accent_input.text)
+                        {
+                            s.prefs.accent = color;
+                            save(s, tx);
+                        }
+                    }),
+                )
+                .child(
+                    ui::secondary("应用")
+                        .h(36.)
+                        .px(13.)
+                        .disabled(parse_color(&s.config.accent_input.text).is_none())
+                        .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                            if let Some(color) = parse_color(&s.config.accent_input.text) {
+                                s.prefs.accent = color;
+                                save(s, tx);
+                            }
+                        }),
+                ),
         ))
-        .child(
-            button("应用强调色")
-                .disabled(parse_color(&s.config.accent_input.text).is_none())
-                .on_press(|s: &mut State, tx: &mut rune::Tx| {
-                    if let Some(color) = parse_color(&s.config.accent_input.text) {
-                        s.prefs.accent = color;
-                        save(s, tx);
-                    }
-                }),
-        )
         .child(scale(s, "全局界面缩放", p.ui_size, 160., "ui"))
         .child(scale(s, "正文字号", p.font_size * 100. / 15., 173., "body"))
         .child(scale(s, "代码字号", p.code_size * 100. / 13., 200., "code"))

@@ -162,7 +162,9 @@ impl State {
     }
 
     fn setup(&mut self, waker: Waker) {
-        let wallpaper = desktop::wallpaper_arg(rune::extra_args());
+        let wallpaper = (!cfg!(test))
+            .then(|| desktop::wallpaper_arg(rune::extra_args()))
+            .flatten();
         if !cfg!(test) && !rune::is_headless() && wallpaper.is_none() {
             match Appearance::read() {
                 Ok(settings) => self.wallpaper.appearance = settings,
@@ -201,8 +203,28 @@ impl State {
                 self.connect();
             }
         }
-        if self.wallpaper.empty() {
+        if self.wallpaper.appearance.background == wallpaper::Background::Wallpaper
+            && self.wallpaper.empty()
+            && self.error.is_none()
+        {
             self.load(None);
+        }
+    }
+
+    fn clear_wallpaper(&mut self) {
+        self.wallpaper.clear();
+        self.save_after_load = false;
+        self.save();
+    }
+
+    fn enable_wallpaper(&mut self) {
+        if let Err(e) = self
+            .wallpaper
+            .enable_wallpaper(self.waker.as_ref().unwrap())
+        {
+            self.error = Some(e);
+        } else if self.settings {
+            self.save_after_load = true;
         }
     }
 
@@ -276,8 +298,10 @@ impl State {
             Ok(changed) => changed,
             Err(e) => {
                 self.error = Some(format!("壁纸加载失败，{e}"));
-                if self.wallpaper.empty() {
-                    self.load(None);
+                if self.wallpaper.appearance.background == wallpaper::Background::Wallpaper
+                    && self.wallpaper.empty()
+                {
+                    self.wallpaper.clear();
                 }
                 true
             }

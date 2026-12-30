@@ -598,11 +598,20 @@ fn render_message(
     let font = s.prefs.font_size;
     let code = s.prefs.code_size;
     let kit = kit(true);
+    let solid = ui::is_solid();
     let style = MarkdownStyle::from_kit(kit)
         .body_font(TextStyle::new(font, 450.0).lh(font * 1.64))
         .code_block_font(TextStyle::new(code, 450.).mono().lh(code + 8.))
         .inline_code_font(code / font, 480.)
-        .table_body(Color::BLACK.alpha(0.23), 9., &[])
+        .table_body(
+            if solid {
+                Color::srgba(0x131313ff)
+            } else {
+                Color::BLACK.alpha(0.23)
+            },
+            9.,
+            &[],
+        )
         .table_cell_padding(11., 7.)
         .table_header_pad(11., 8.)
         .table_font(TextStyle::new(font, 450.).lh(font + 8.))
@@ -610,21 +619,33 @@ fn render_message(
         .heading_font(2, TextStyle::new(font + 5., 620.0).lh(font + 15.))
         .heading_font(3, TextStyle::new(font + 2., 600.0).lh(font + 11.))
         .table_full_width(true)
-        .table_header_fill(Color::WHITE.alpha(0.12))
+        .table_header_fill(Color::WHITE.alpha(0.10))
         .table_header_text(Color::WHITE)
-        .table_rules(Color::WHITE.alpha(0.16))
+        .table_rules(Color::WHITE.alpha(0.14))
         .text(Color::WHITE)
         .muted(ui::muted())
-        .inline_code_bg(Color::WHITE.alpha(0.14))
+        .inline_code_bg(Color::WHITE.alpha(0.12))
         .code_block(Color::TRANSPARENT, Color::TRANSPARENT)
         .diagram_surface(
-            Color::srgba(0x48484869),
-            Color::TRANSPARENT,
+            if solid {
+                Color::srgba(0x141414ff)
+            } else {
+                Color::srgba(0x48484869)
+            },
+            if solid {
+                Color::WHITE.alpha(0.09)
+            } else {
+                Color::TRANSPARENT
+            },
             Color::WHITE.alpha(0.14),
         )
         .diagram(
-            Color::srgba(0x404040e5),
-            Color::WHITE.alpha(0.52),
+            if solid {
+                Color::srgba(0x282828ff)
+            } else {
+                Color::srgba(0x404040e5)
+            },
+            Color::WHITE.alpha(0.45),
             ui::accent(),
         )
         .diagram_hover(ui::accent(), true)
@@ -684,11 +705,9 @@ fn render_message(
         if !body.trim().is_empty() {
             message = message.child(
                 row().w_full().justify_end().child(
-                    col()
+                    ui::bubble_surface()
                         .max_w(550.)
                         .shrink()
-                        .radius(18.)
-                        .fill(Color::BLACK.alpha(0.41))
                         .px(17.)
                         .py(if s.prefs.compact { 6. } else { 10. })
                         .child(match page {
@@ -1326,7 +1345,7 @@ pub fn view(s: &State, width: f32, scale: f32) -> El {
                     .child(rune::icon(&ic::BRANCH, 14.).color(ui::muted()))
                     .child(ui::label(&c.branch, 13., 530.).color(ui::muted()));
             }
-            let mut starts = row().center_y().gap(6.);
+            let mut starts = row().center_y().gap(8.);
             for (name, prompt) in [
                 ("了解项目", "请介绍这个项目的结构、入口和主要模块。"),
                 (
@@ -1335,7 +1354,7 @@ pub fn view(s: &State, width: f32, scale: f32) -> El {
                 ),
                 ("规划任务", "请帮我拟定实施计划，目标是"),
             ] {
-                starts = starts.child(ui::button(name).focusable(true).on_press(
+                starts = starts.child(ui::secondary(name).h(32.).px(13.).focusable(true).on_press(
                     move |s: &mut State, tx: &mut Tx| {
                         let draft = &mut s.chats[s.active].draft;
                         if draft.text.text.is_empty() {
@@ -1431,17 +1450,22 @@ fn navigation(s: &State) -> El {
         return controls;
     }
     if s.timeline.distance > 160. {
-        controls = controls.child(ui::appear(
-            ui::icon_button(&ic::ARROW_DOWN_TO_LINE, "回到底部")
-                .key("back-to-bottom")
-                .size(36., 36.)
-                .radius(18.)
-                .fill(Color::srgba(0x28282eef))
-                .on_press(|s: &mut State, tx: &mut Tx| {
-                    s.timeline.reveal_epoch += 1;
-                    tx.scroll_to_bottom("timeline");
-                }),
-        ));
+        let back = ui::icon_button(&ic::ARROW_DOWN_TO_LINE, "回到底部")
+            .key("back-to-bottom")
+            .size(36., 36.)
+            .radius(18.)
+            .fill(if ui::is_solid() {
+                Color::srgba(0x262626ff)
+            } else {
+                Color::srgba(0x1c1c1ce8)
+            })
+            .border(1., Color::WHITE.alpha(0.14))
+            .shadow(6., 16., Color::BLACK.alpha(0.48))
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                s.timeline.reveal_epoch += 1;
+                tx.scroll_to_bottom("timeline");
+            });
+        controls = controls.child(ui::appear(back));
     }
     controls
 }

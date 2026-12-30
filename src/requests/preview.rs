@@ -60,11 +60,11 @@ impl Patch {
     fn line(&self, i: usize) -> El {
         let (kind, text) = &self.rows[i];
         let (bg, fg) = match kind {
-            Line::File => (0x35373eff, 0xffffffff),
+            Line::File => (0x2b2b2bff, 0xffffffff),
             Line::Hunk => (0x222c36ff, 0xa9cdffff),
             Line::Add => (0x15372cff, 0xacf2c8ff),
             Line::Delete => (0x42242aff, 0xffb8b8ff),
-            Line::Context => (0x1d1e23ff, 0xd7dae1ff),
+            Line::Context => (0x1a1a1aff, 0xd7dae1ff),
         };
         rune::text(text.clone())
             .font(TextStyle::new(12.5, 490.).mono().lh(20.))

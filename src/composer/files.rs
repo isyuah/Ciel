@@ -120,7 +120,7 @@ pub fn drop_target(s: &State, mut root: El, sidebar_width: f32, open: OpenProjec
                 .pin(Some(0.), Some(0.), Some(0.), Some(0.))
                 .center()
                 .backdrop_blur(frost(12.))
-                .fill(Color::BLACK.alpha(0.47))
+                .fill(modal_scrim(false))
                 .child(
                     floating_panel()
                         .center()
