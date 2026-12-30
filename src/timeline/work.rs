@@ -84,6 +84,8 @@ pub(super) fn work(s: &State, id: ChatId, r: Row, width: f32) -> El {
     match r {
         Row::Gallery(start, end) => message::gallery(s, start, end),
         Row::Message(i) => message::message_row(s, id, i, width),
+        Row::PlanHeader(i) => crate::plan::header(s, id, i),
+        Row::PlanFooter(i) => crate::plan::footer(s, i),
         Row::End(_) => rune::el().h(1.).sticky_top(0.),
         Row::Group(i, _) | Row::Detail(i) => section(s, id, r, i),
         Row::Agents(start, end) => {

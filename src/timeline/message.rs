@@ -80,7 +80,7 @@ pub(super) fn render_message(
         {
             return text;
         }
-        let md = crate::blocks::wire(markdown, !user && native, width, copies, s, &style)
+        let md = crate::blocks::wire(markdown, !user && native, width, copies, s, i, &style)
             .hard_breaks(user)
             .selectable(true)
             .wrap_anywhere(true)
@@ -171,13 +171,11 @@ pub(super) fn gallery(s: &State, start: usize, end: usize) -> El {
             if open { "▾" } else { "▸" },
             parts.len()
         );
-        panel = panel.child(
-            ui::button(text)
-                .focusable(true)
-                .on_press(move |s: &mut State| {
-                    s.sessions.current_mut().history.items[start].group_open = !open
-                }),
-        );
+        panel = panel.child(ui::button(text).focusable(true).on_press(
+            move |s: &mut State, tx: &mut Tx| {
+                toggle_row(s, s.sessions.active, Row::Gallery(start, end), tx);
+            },
+        ));
     }
     if (open || items.len() == 1) && !parts.is_empty() {
         panel = panel.child(crate::media::gallery(
@@ -307,16 +305,13 @@ pub(super) fn message_row(s: &State, id: ChatId, i: usize, width: f32) -> El {
             &copies,
         ),
         || {
-            if plan && item.expanded {
-                return el();
-            }
             math::collect(&key, || {
                 render_message(Page::Chat(id), i, s, width, &copies)
             })
         },
     );
     if plan {
-        return crate::plan::card(s, i, body, &copies);
+        return crate::plan::body(body);
     }
     // Playback updates separately from memoized Markdown and syntax layout.
     let mut message = col().w_full();

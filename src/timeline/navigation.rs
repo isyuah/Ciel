@@ -12,6 +12,7 @@ pub struct Navigation {
     scroll_offset: [f32; 2],
     near_top: bool,
     pub(super) reveal_epoch: u64,
+    pub(super) live_fold: Option<(usize, f64)>,
     requested: Option<(ChatId, String)>,
 }
 
@@ -32,6 +33,7 @@ pub fn history_changed(s: &mut State, id: ChatId) {
 pub fn reindexed(s: &mut State, id: ChatId) {
     if s.sessions.active == id {
         s.timeline.viewport = StreamViewport::default();
+        s.timeline.live_fold = None;
         s.rail = Default::default();
         s.tip = None;
         s.link_preview.dismiss();
@@ -55,6 +57,7 @@ pub fn select(s: &mut State, id: ChatId, tx: &mut Tx) {
         s.timeline.anchors.remove(&old);
     }
     s.timeline.viewport = StreamViewport::default();
+    s.timeline.live_fold = None;
     s.timeline.near_top = false;
     s.timeline.distance = 0.;
     s.timeline.reveal_epoch += 1;
@@ -108,7 +111,12 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         s.earlier();
         return true;
     }
-    math
+    let folded = s
+        .timeline
+        .live_fold
+        .take_if(|(_, until)| tx.clock() >= *until)
+        .is_some();
+    math || folded
 }
 
 pub(super) fn scrolled(s: &mut State, pos: rune::ScrollPos, tx: &mut Tx) {

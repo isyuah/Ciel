@@ -84,12 +84,8 @@ pub(super) fn result(s: &State, chat: ChatId, index: usize, copies: &Copies) -> 
                 "▸  输入参数"
             })
             .focusable(true)
-            .on_press(move |s: &mut State| {
-                if let Detail::Tool { show_input, .. } =
-                    &mut s.sessions[chat].history.items[index].detail
-                {
-                    *show_input = !*show_input;
-                }
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                crate::timeline::toggle_row(s, chat, crate::items::Row::Output(index), tx);
             }),
         );
         if *show_input {

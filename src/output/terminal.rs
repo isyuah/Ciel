@@ -58,15 +58,13 @@ pub(super) fn terminal(s: &State, chat: ChatId, index: usize, cmd: &Command) -> 
         let caption = if cmd.show_all {
             "收起输出".into()
         } else {
-            format!("展开全部 · {} 行", log.line_count())
+            format!("展开全部（{} 行）", log.line_count())
         };
-        let toggle = ui::button(caption)
-            .focusable(true)
-            .on_press(move |s: &mut State| {
-                if let Detail::Command(cmd) = &mut s.sessions[chat].history.items[index].detail {
-                    cmd.show_all = !cmd.show_all;
-                }
-            });
+        let toggle = ui::button(caption).focusable(true).on_press(
+            move |s: &mut State, tx: &mut rune::Tx| {
+                crate::timeline::toggle_row(s, chat, crate::items::Row::Output(index), tx);
+            },
+        );
         if cmd.show_all {
             let view = LogView::new(move |s: &State| self::log(s, chat, index))
                 .style(font)

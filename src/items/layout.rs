@@ -3,6 +3,8 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Row {
     Message(usize),
+    PlanHeader(usize),
+    PlanFooter(usize),
     Gallery(usize, usize),
     Group(usize, usize),
     Agents(usize, usize),
@@ -14,6 +16,8 @@ impl Row {
     pub fn first_item(self) -> usize {
         match self {
             Self::Message(i)
+            | Self::PlanHeader(i)
+            | Self::PlanFooter(i)
             | Self::Gallery(i, _)
             | Self::Group(i, _)
             | Self::Agents(i, _)
@@ -25,6 +29,8 @@ impl Row {
     pub fn key(self, history: &History) -> String {
         let (kind, i) = match self {
             Self::Message(i) => ("message", i),
+            Self::PlanHeader(i) => ("plan", i),
+            Self::PlanFooter(i) => ("plan-footer", i),
             Self::Gallery(i, _) => ("gallery", i),
             Self::Group(i, _) => ("group", i),
             Self::Agents(i, _) => ("agents", i),
@@ -71,11 +77,9 @@ impl History {
     // Folding only changes presentation. Keep prompt and agent indexes intact.
     pub(super) fn rebuild_from(&mut self, first: usize) {
         self.first_visible = None;
-        let row = self
-            .rows
-            .iter()
-            .rposition(|r| matches!(r,Row::Group(start,_) if *start==first))
-            .unwrap();
+        // The boundary is always a section start, so its entire predecessor
+        // (including an End pointing back to its own header) precedes first.
+        let row = self.rows.partition_point(|r| r.first_item() < first);
         self.rows.truncate(row);
         self.headers
             .truncate(self.headers.partition_point(|&(i, _)| i < row));
@@ -99,6 +103,20 @@ impl History {
     pub(super) fn append_row(&mut self, i: usize) {
         let item = &self.items[i];
         let same_turn = i > 0 && self.items[i - 1].turn() == item.turn();
+        if item.kind == Kind::Plan {
+            let header = self.rows.len();
+            self.rows.push(Row::PlanHeader(i));
+            if item.expanded {
+                self.headers.push((header, 0));
+                self.rows.push(Row::Message(i));
+            }
+            self.rows.push(Row::PlanFooter(i));
+            if item.expanded {
+                self.headers.push((self.rows.len(), 0));
+                self.rows.push(Row::End(i));
+            }
+            return;
+        }
         if item.kind == Kind::Gallery {
             if let Some(Row::Gallery(_, end)) = self.rows.last_mut()
                 && same_turn

@@ -1,5 +1,5 @@
 use super::*;
-use rune::ScrollSpec;
+use rune::{ScrollSpec, col};
 
 #[derive(Default)]
 pub(super) struct Progress {

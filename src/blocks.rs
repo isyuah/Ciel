@@ -104,6 +104,7 @@ pub fn wire(
     width: f32,
     copies: &Copies,
     s: &State,
+    message: usize,
     style: &rune_kit::MarkdownStyle,
 ) -> Markdown {
     let style = Rc::new(style.clone());
@@ -128,6 +129,7 @@ pub fn wire(
                 frame.source,
                 &code,
                 Part::Fence(frame.index),
+                message,
             )
         })
         .code_frame_key((native_ui, width.to_bits(), copies))
@@ -138,6 +140,7 @@ pub fn wire(
                 frame.source,
                 &diff,
                 Part::Diff(frame.index),
+                message,
             )
         })
         .diagram_frame(move |card, frame| {
@@ -152,12 +155,20 @@ pub fn wire(
                 frame.source,
                 &diagram,
                 Part::Fence(frame.index),
+                message,
             )
         })
         .diagram_frame_key(copies)
 }
 
-fn with_copy(card: El, language: &str, source: &str, copies: &Copies, part: Part) -> El {
+fn with_copy(
+    card: El,
+    language: &str,
+    source: &str,
+    copies: &Copies,
+    part: Part,
+    message: usize,
+) -> El {
     let code = source.to_owned();
     let copy = copies
         .button(part, "复制代码", move |_| code.clone())
@@ -176,6 +187,7 @@ fn with_copy(card: El, language: &str, source: &str, copies: &Copies, part: Part
                 .truncate(),
         );
     let mut content = card;
+    let mut surface = ui::code_surface().radius(13.);
     if let Part::Fence(index) = part
         && language != "Mermaid"
     {
@@ -196,12 +208,17 @@ fn with_copy(card: El, language: &str, source: &str, copies: &Copies, part: Part
         if source.lines().take(41).count() > 40 {
             let id = copies.id.clone();
             let folded = copies.folded.contains(&index);
+            let key = format!("fence-{id}-{index}");
+            surface = surface.key(key.clone());
             header = header.child(ui::button(if folded { "展开" } else { "收起" }).on_press(
-                move |s: &mut State| {
-                    let set = s.copies.folded.entry(id.clone()).or_default();
-                    if !set.remove(&index) {
-                        set.insert(index);
-                    }
+                move |s: &mut State, tx: &mut Tx| {
+                    let id = id.clone();
+                    crate::timeline::toggle_block(s, message, key.clone(), !folded, tx, move |s| {
+                        let set = s.copies.folded.entry(id).or_default();
+                        if !set.remove(&index) {
+                            set.insert(index);
+                        }
+                    });
                 },
             ));
             if folded {
@@ -210,7 +227,7 @@ fn with_copy(card: El, language: &str, source: &str, copies: &Copies, part: Part
         }
     }
     let header = header.child(copy);
-    ui::code_surface().radius(13.).child(header).child(content)
+    surface.child(header).child(content)
 }
 
 #[test]

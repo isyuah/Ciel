@@ -24,6 +24,7 @@ impl Item {
             }
             "plan" => {
                 item.kind = Kind::Plan;
+                item.expanded = true;
                 item.body = get("text").into();
             }
             "reasoning" => item.parse_reasoning(v),

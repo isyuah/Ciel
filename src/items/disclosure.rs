@@ -59,13 +59,12 @@ impl History {
     }
     pub fn set_message_expanded(&mut self, i: usize, expanded: bool) {
         self.items[i].expanded = expanded;
-        self.invalidate(i);
-        self.layout_version += 1;
-    }
-    pub fn toggle_plan(&mut self, i: usize) {
-        let item = &mut self.items[i];
-        item.expanded = !item.expanded;
-        item.invalidate();
+        if self.items[i].kind == Kind::Plan {
+            self.rebuild_from(i);
+        } else {
+            self.invalidate(i);
+            self.layout_version += 1;
+        }
     }
     pub fn reveal(&mut self, i: usize) -> Row {
         let row = match self.items[i].kind {
@@ -94,8 +93,10 @@ impl History {
                 Row::Message(i)
             }
             Kind::Plan => {
-                self.items[i].expanded = false;
-                Row::Message(i)
+                if !self.items[i].expanded {
+                    self.set_message_expanded(i, true);
+                }
+                Row::PlanHeader(i)
             }
             _ => Row::Message(i),
         };

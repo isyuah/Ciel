@@ -1,4 +1,5 @@
 mod disclosure;
+mod folds;
 mod messages;
 mod scroll;
 

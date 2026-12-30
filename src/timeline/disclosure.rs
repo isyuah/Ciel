@@ -54,27 +54,113 @@ fn reveal_row(
     });
 }
 
-pub(super) fn toggle_row(s: &mut State, id: ChatId, row: Row, tx: &mut Tx) {
-    let h = &mut s.sessions[id].history;
+impl Navigation {
+    pub(super) fn folding(&self, i: usize) -> bool {
+        self.live_fold.is_some_and(|(index, _)| index == i)
+    }
+}
+
+struct Disclosure {
+    anchor: String,
+    end: Option<String>,
+    inset: f32,
+    open: bool,
+    message: Option<usize>,
+}
+
+pub(crate) fn toggle_block(
+    s: &mut State,
+    i: usize,
+    anchor: String,
+    open: bool,
+    tx: &mut Tx,
+    toggle: impl FnOnce(&mut State) + 'static,
+) {
+    let inset = if !s.stress && s.current().history.items[i].kind == Kind::Plan {
+        crate::plan::HEADER_HEIGHT
+    } else {
+        0.
+    };
+    let block = Disclosure {
+        anchor,
+        end: None,
+        inset,
+        open,
+        message: (!s.stress).then_some(i),
+    };
+    toggle_at(s, tx, block, toggle);
+}
+
+pub(crate) fn toggle_row(s: &mut State, id: ChatId, row: Row, tx: &mut Tx) {
     let i = row.first_item();
-    let anchor = row.key(h);
+    let h = &s.sessions[id].history;
+    let mut anchor = row.key(h);
     let (open, end, inset) = match row {
         Row::Message(_) => (h.items[i].expanded, None, 0.),
+        Row::PlanHeader(_) => (h.items[i].expanded, Some(Row::End(i).key(h)), 0.),
+        Row::Gallery(..) => (h.items[i].group_open, None, 0.),
         Row::Group(..) => (h.items[i].group_open, Some(Row::End(i).key(h)), 0.),
         Row::Detail(_) => (h.items[i].expanded, Some(Row::Output(i).key(h)), 33.),
+        Row::Output(_) => {
+            let open = match &h.items[i].detail {
+                Detail::Command(cmd) => cmd.show_all,
+                Detail::Tool { show_input, .. } => *show_input,
+                _ => unreachable!(),
+            };
+            anchor = Row::Detail(i).key(h);
+            (open, Some(Row::Output(i).key(h)), 33.)
+        }
         _ => unreachable!(),
     };
+    let disclosure = Disclosure {
+        anchor,
+        end,
+        inset,
+        open,
+        message: matches!(row, Row::Message(_) | Row::PlanHeader(_)).then_some(i),
+    };
+    toggle_at(s, tx, disclosure, move |s| {
+        let history = &mut s.sessions[id].history;
+        match row {
+            Row::Message(_) | Row::PlanHeader(_) => history.set_message_expanded(i, !open),
+            Row::Gallery(..) => history.items[i].group_open = !open,
+            Row::Group(..) | Row::Detail(_) => {
+                history.toggle_work(i, matches!(row, Row::Group(..)))
+            }
+            Row::Output(_) => match &mut history.items[i].detail {
+                Detail::Command(cmd) => cmd.show_all = !open,
+                Detail::Tool { show_input, .. } => *show_input = !open,
+                _ => unreachable!(),
+            },
+            _ => unreachable!(),
+        }
+    });
+}
+
+fn toggle_at(
+    s: &mut State,
+    tx: &mut Tx,
+    disclosure: Disclosure,
+    toggle: impl FnOnce(&mut State) + 'static,
+) {
+    let Disclosure {
+        anchor,
+        open,
+        end,
+        inset,
+        message,
+    } = disclosure;
+    let live = message.filter(|&i| s.current().history.items[i].live());
+    if let Some(i) = live {
+        // New deltas can keep a growth track moving indefinitely. Restore the
+        // stream speed cap once the gesture's own duration has elapsed.
+        let until = tx.clock() + f64::from(FOLD.duration);
+        s.timeline.live_fold = Some((i, until));
+        tx.wake_at(until);
+    }
     s.timeline.reveal_epoch += 1;
     let epoch = s.timeline.reveal_epoch;
     tx.stop_scroll("timeline");
-    let toggle = move |s: &mut State| {
-        let history = &mut s.sessions[id].history;
-        if matches!(row, Row::Message(_)) {
-            history.set_message_expanded(i, !open);
-        } else {
-            history.toggle_work(i, matches!(row, Row::Group(..)));
-        }
-    };
     tx.read_elements(move |s: &mut State, els, tx| {
         let find = |key: &str| {
             els.iter()
@@ -86,10 +172,14 @@ pub(super) fn toggle_row(s: &mut State, id: ChatId, row: Row, tx: &mut Tx) {
             return;
         };
         let offset = header.rect[1] - view.rect[1];
-        if open && end.is_none() && offset < 0. {
-            // Rebase while the full row is mounted. Rune skips the part of a fold above the viewport.
-            tx.release_stick_bottom("timeline");
-            tx.scroll_key_to(&anchor, 0.);
+        let rebase = header.stuck > 0. || offset < inset;
+        if open && (rebase || live.is_some()) {
+            // Rune reads a removed row's glide from its last mounted frame and
+            // skips height above the viewport. Commit both before collapsing.
+            if rebase {
+                tx.release_stick_bottom("timeline");
+                tx.scroll_key_to(&anchor, inset);
+            }
             tx.read_presented(anchor.clone(), move |s: &mut State, rect, tx| {
                 if s.timeline.reveal_epoch == epoch && rect.is_some() {
                     tx.animated();
@@ -100,12 +190,6 @@ pub(super) fn toggle_row(s: &mut State, id: ChatId, row: Row, tx: &mut Tx) {
             return;
         }
         toggle(s);
-        if open && header.stuck > 0. {
-            // Rebase a stuck header before the virtual list drops the rows under it.
-            tx.instant();
-            tx.scroll_key_to(anchor, offset.max(inset));
-            return;
-        }
         tx.keep_on_screen(&anchor);
         if !open {
             reveal_row(anchor, end, offset, inset, epoch, tx);

@@ -1,15 +1,16 @@
+mod card;
 mod tracker;
+pub use card::{HEADER_HEIGHT, body, footer, header};
 pub use tracker::tracker;
 
 use crate::ChatId;
 use crate::{
     State,
     chat::{Draft, Options, Outgoing, Request},
-    items::Kind,
     preferences::Generative,
     ui::*,
 };
-use rune::{Color, El, FileDialogOptions, TextEdit, Tx, col, row};
+use rune::{Color, El, TextEdit, Tx, row};
 use rune_theme_opencode::icons as ic;
 use serde_json::{Value, json};
 
@@ -182,104 +183,4 @@ pub fn banner() -> El {
                 .child(keycap("Shift+Tab"))
                 .on_press(State::toggle_plan),
         )
-}
-pub fn card(s: &State, i: usize, body: El, copies: &crate::blocks::Copies) -> El {
-    let c = s.current();
-    let item = &c.history.items[i];
-    let mut panel = col()
-        .w_full()
-        .padding(14.)
-        .gap(12.)
-        .radius(16.)
-        .continuous_corners()
-        .fill(if is_solid() {
-            Color::srgba(0x1f1f1fff)
-        } else {
-            Color::srgba(0x141414cc)
-        })
-        .border_gradient(
-            1.,
-            Color::WHITE.alpha(if is_solid() { 0.14 } else { 0.16 }),
-            Color::WHITE.alpha(0.05),
-        );
-    let head = row()
-        .w_full()
-        .center_y()
-        .gap(7.)
-        .child(
-            rune::el()
-                .size(28., 28.)
-                .radius(9.)
-                .center()
-                .fill(Color::srgba(0x7899f52d))
-                .child(rune::icon(&ic::CHECKLIST, 17.).color(Color::srgba(0xb9ccffff))),
-        )
-        .child(label("实施计划", 15., 600.).grow(1.))
-        .child(
-            copies.button(crate::blocks::Part::Answer, "复制计划", move |s| {
-                s.current().history.items[i].body.clone()
-            }),
-        )
-        .child(icon_button(&ic::FILE_DOCUMENT, "导出计划").on_press(
-            move |s: &mut State, tx: &mut Tx| {
-                let text = s.current().history.items[i].body.clone();
-                tx.save_file(
-                    FileDialogOptions::new().filter("Markdown", &["md"]),
-                    move |s: &mut State, result, _| match result {
-                        Ok(Some(path)) => match std::fs::write(path, text) {
-                            Ok(()) => s.toast("已导出计划"),
-                            Err(e) => s.notices.report(e.to_string()),
-                        },
-                        Err(e) => s.notices.report(e.to_string()),
-                        _ => (),
-                    },
-                );
-            },
-        ));
-    let fold = if item.expanded {
-        &ic::CHEVRON_RIGHT
-    } else {
-        &ic::CHEVRON_DOWN
-    };
-    panel = panel.child(head.child(icon_button(fold, "展开或收起计划").on_press(
-        move |s: &mut State| {
-            s.sessions.current_mut().history.toggle_plan(i);
-        },
-    )));
-    if !item.expanded {
-        panel = panel.child(body);
-    }
-    if !item.live()
-        && !c.meta.archived
-        && c.can_change_history()
-        && !item.body.is_empty()
-        && !c.history.items[i + 1..]
-            .iter()
-            .any(|m| matches!(m.kind, Kind::User | Kind::Plan))
-    {
-        if c.turn_state.plan.creating.is_some() {
-            return panel.child(label("正在准备新会话…", 13., 500.));
-        }
-        panel = panel.child(divider()).child(
-            row()
-                .flex_wrap()
-                .w_full()
-                .gap(7.)
-                .child(
-                    primary("批准并开始实现")
-                        .on_press(move |s: &mut State| s.execute_plan(i, false)),
-                )
-                .child(
-                    secondary("在新会话中执行")
-                        .on_press(move |s: &mut State| s.execute_plan(i, true)),
-                )
-                .child(
-                    ghost("提出修改意见").on_press(|s: &mut State, tx: &mut Tx| {
-                        s.set_plan(s.sessions.active, true);
-                        tx.focus("prompt", false);
-                    }),
-                ),
-        );
-    }
-    panel
 }

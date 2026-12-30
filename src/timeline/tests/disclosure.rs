@@ -195,7 +195,7 @@ fn unpinned_disclosures_animate_after_the_previous_fold_has_settled() {
     animate(&mut rt, "detail-demo/6", "end-demo/2", true);
     animate(&mut rt, "detail-demo/5", "detail-demo/6", true);
 
-    // Collapsing a stuck step or group must reposition the rows in the same frame.
+    // Rebase a stuck section before its rows exit, keeping the anchor through the glide.
     for (header, removed) in [
         ("detail-demo/3", "output-demo/3"),
         ("group-demo/2", "detail-demo/3"),
@@ -204,8 +204,13 @@ fn unpinned_disclosures_animate_after_the_previous_fold_has_settled() {
         let (x, y) = rt.find(header).unwrap();
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
-        rt.frame(1. / 60.);
-        assert!((rt.find(header).unwrap().1 - y).abs() < 1.);
+        for _ in 0..54 {
+            rt.frame(1. / 60.);
+            assert!(
+                (rt.find(header).unwrap().1 - y).abs() < 1.,
+                "{header} jumped"
+            );
+        }
         assert!(rt.presented(removed).is_none(), "ghost of {removed}");
     }
     animate(&mut rt, "group-demo/2", "gallery-demo/7", true);

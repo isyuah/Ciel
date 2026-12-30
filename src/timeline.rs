@@ -29,7 +29,7 @@ use crate::{
     ui,
 };
 
-use disclosure::toggle_row;
+pub(crate) use disclosure::{toggle_block, toggle_row};
 use message::render_message;
 pub use navigation::{Navigation, history_changed, jump, poll, reindexed, select};
 use navigation::{navigation, scrolled};
@@ -98,11 +98,15 @@ pub fn view(s: &State, width: f32, scale: f32) -> El {
                             element = element.opacity(0.46);
                         }
                     }
-                    // Streaming messages use Rune's speed cap. Disclosures have a fixed duration.
-                    if matches!(row, Row::Message(i) if !c.history.items[i].long_prompt) {
-                        element
+                    if matches!(row, Row::Message(i) if c.history.items[i].live() && !s.timeline.folding(i)) {
+                        element.streaming(true)
                     } else {
-                        element.fold_glide(FOLD).fold_feather(8.)
+                        // Keep the retiring content painted until the folding edge reaches it.
+                        element.fold_glide(FOLD).fold_feather(8.).transition(
+                            rune::Transition::identity()
+                                .springs(rune::SpringPair::new(FOLD, FOLD))
+                                .fade_last(0.01),
+                        )
                     }
                 },
             )

@@ -101,6 +101,34 @@ pub fn inline_panel() -> El {
         panel
     }
 }
+fn plan_surface(edges: [f32; 4]) -> El {
+    let fill = if is_solid() {
+        Color::srgba(0x1f1f1fff)
+    } else {
+        Color::srgba(0x141414cc)
+    };
+    col()
+        .w_full()
+        .px(14.)
+        .continuous_corners()
+        .fill(fill)
+        .border_sides(edges, Color::WHITE.alpha(0.12))
+}
+pub fn plan_header() -> El {
+    let head = plan_surface([1.; 4]).corners([16., 16., 0., 0.]);
+    if is_solid() {
+        head
+    } else {
+        head.fill(Color::srgba(0x141414e6))
+            .backdrop_blur(frost(16.))
+    }
+}
+pub fn plan_body() -> El {
+    plan_surface([0., 1., 0., 1.])
+}
+pub fn plan_footer() -> El {
+    plan_surface([0., 1., 1., 1.]).corners([0., 0., 16., 16.])
+}
 pub fn inset(panel: El) -> El {
     if is_solid() {
         panel
