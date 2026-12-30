@@ -35,6 +35,14 @@ pub struct Prepared {
 }
 
 impl Prepared {
+    #[cfg(test)]
+    pub fn dummy() -> Self {
+        Self {
+            _file: tempfile::tempfile().unwrap(),
+            asset: VelopackAsset::default(),
+        }
+    }
+
     pub fn apply(&self) -> Result<()> {
         let manager = UpdateManager::new(NoneSource {}, None, None)?;
         manager.wait_exit_then_apply_updates(

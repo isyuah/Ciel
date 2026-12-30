@@ -481,3 +481,65 @@ fn multi_root_project_form_creates_and_updates_project_roots() {
         ])
     );
 }
+
+#[test]
+fn activity_view_shows_unread_and_keeps_viewed_chat_until_switched() {
+    use serde_json::json;
+    let mut rt = crate::app().headless_runtime((1180., 800.), rune::Env::new(true, 1.));
+    let (server, _requests) = crate::codex::Server::in_memory();
+    rt.update(|s, _| {
+        s.rpc.server = Some(server);
+        s.rpc.ready = true;
+        s.register(&json!({"id":"t-idle","cwd":"D:/Work","name":"Idle Chat","updatedAt":1}));
+        s.register(&json!({"id":"t-unread","cwd":"D:/Work","name":"Unread Chat","updatedAt":2}));
+        s.register(&json!({"id":"t-live","cwd":"D:/Work","name":"Live Chat","updatedAt":3}));
+        let unread_id = s.rpc.threads["t-unread"];
+        let live_id = s.rpc.threads["t-live"];
+        s.chats[unread_id].unread = true;
+        s.chats[live_id].turn = Some("turn-1".into());
+        s.active = live_id;
+    });
+    rt.frame(0.05);
+
+    let idle_id = rt.state.rpc.threads["t-idle"];
+    let unread_id = rt.state.rpc.threads["t-unread"];
+    let live_id = rt.state.rpc.threads["t-live"];
+
+    // Turn on Activity View while watching t-live.
+    rt.click("activity");
+    rt.frame(0.05);
+    assert!(rt.state.nav.activity);
+    assert!(rt.find(&format!("nav-{idle_id}")).is_none());
+    assert!(rt.find(&format!("nav-{unread_id}")).is_some());
+    assert!(rt.find(&format!("nav-{live_id}")).is_some());
+
+    // Live chat finishes while user is watching it -> must stay visible instead of vanishing!
+    rt.update(|s, _| {
+        s.chats[live_id].turn = None;
+        sync::notify(
+            s,
+            "turn/completed",
+            &json!({"threadId":"t-live","turn":{"id":"turn-1","status":"completed"}}),
+        );
+    });
+    rt.frame(0.05);
+    assert!(!rt.state.chats[live_id].unread);
+    assert!(rt.find(&format!("nav-{live_id}")).is_some());
+
+    // Click the unread chat -> marks read, yet stays visible while reading; previous t-live leaves.
+    rt.click(&format!("nav-{unread_id}"));
+    rt.frame(0.05);
+    assert_eq!(rt.state.active, unread_id);
+    // Simulate server confirming read state cleared.
+    rt.update(|s, _| {
+        sync::notify(
+            s,
+            "thread/readState/changed",
+            &json!({"threadId":"t-unread","readState":{"revision":"r2","firstUnread":null}}),
+        );
+    });
+    rt.frame(0.05);
+    assert!(!rt.state.chats[unread_id].unread);
+    assert!(rt.find(&format!("nav-{unread_id}")).is_some());
+    assert!(rt.find(&format!("nav-{live_id}")).is_none());
+}

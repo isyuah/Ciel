@@ -31,6 +31,7 @@ pub struct Navigation {
     rows: std::cell::OnceCell<rows::Listing>,
     rows_version: u64,
     activity: bool,
+    activity_keep: Option<usize>,
     archived: bool,
     sort: Sort,
     closed: HashSet<Group>,
@@ -229,6 +230,17 @@ impl Navigation {
             self.invalidate();
         }
     }
+    pub fn keep_active(&mut self, id: usize) {
+        if self.activity && self.activity_keep != Some(id) {
+            self.activity_keep = Some(id);
+            self.invalidate();
+        }
+    }
+    pub(super) fn clear_activity(&mut self) {
+        self.activity = false;
+        self.activity_keep = None;
+        self.invalidate();
+    }
     fn toggle(&mut self, path: &Group, tx: &mut Tx) {
         self.invalidate();
         let opening = self.closed.remove(path);
@@ -405,11 +417,17 @@ pub fn view(s: &State) -> El {
     }
     let nav = &s.nav;
 
-    let mut activity = icon_button(&ic::SLIDERS, "仅显示活动、待处理及出错的对话")
+    let mut activity = icon_button(&ic::SLIDERS, "仅显示活动、未读、待处理及出错的对话")
         .key("activity")
         .on_press(|s: &mut State, tx: &mut Tx| {
             s.nav.invalidate();
-            s.nav.activity = !s.nav.activity;
+            if s.nav.activity {
+                s.nav.activity = false;
+                s.nav.activity_keep = None;
+            } else {
+                s.nav.activity = true;
+                s.nav.activity_keep = rows::is_active(s.current()).then_some(s.active);
+            }
             s.nav.archived = false;
             tx.scroll_to_y("history", 0.);
         });
@@ -502,12 +520,13 @@ pub fn view(s: &State) -> El {
                 ),
         );
     if nav.activity {
-        content = content.child(action(&ic::SLIDERS, "活动 · 查看全部对话", true).on_press(
-            |s: &mut State| {
-                s.nav.invalidate();
-                s.nav.activity = false;
-            },
-        ));
+        content = content.child(
+            action(&ic::SLIDERS, "返回全部对话", true)
+                .key("activity-exit")
+                .child(el().grow(1.))
+                .child(badge("活动", Tone::Accent).h(19.).px(6.))
+                .on_press(|s: &mut State| s.nav.clear_activity()),
+        );
     }
     let list = rows::view(s);
     let mut avatar = el()

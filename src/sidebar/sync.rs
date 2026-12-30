@@ -81,6 +81,7 @@ pub fn disconnect(s: &mut State) {
     s.nav.exports.clear();
     s.nav.undo = None;
     s.nav.open_dir = None;
+    s.nav.activity_keep = None;
 }
 pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let mut changed = false;
@@ -133,7 +134,11 @@ fn apply_receipt(s: &mut State, thread: &str, state: &Value) {
     ) && !s.chats[id].deleted
     {
         s.nav.sessions.revisions.insert(id, revision.to_owned());
-        s.chats[id].unread = !first.is_null();
+        let unread = !first.is_null();
+        if s.chats[id].unread != unread {
+            s.chats[id].unread = unread;
+            s.nav.activity_changed();
+        }
     }
 }
 pub fn selected(s: &mut State, id: usize) {
@@ -144,6 +149,13 @@ pub fn selected(s: &mut State, id: usize) {
     } else if !c.archived && s.nav.archived {
         s.nav.invalidate();
         s.nav.archived = false;
+    }
+    if s.nav.activity {
+        let keep = (rows::is_active(&s.chats[id]) || s.nav.activity_keep == Some(id)).then_some(id);
+        if s.nav.activity_keep != keep {
+            s.nav.activity_keep = keep;
+            s.nav.invalidate();
+        }
     }
     let unread = {
         let c = &s.chats[id];
@@ -209,6 +221,7 @@ fn read_response(s: &mut State, id: usize, unread: Option<bool>, r: &Value) {
             mark(s, id, unread);
         } else if s.active == id && !unread {
             s.chats[id].unread = false;
+            s.nav.activity_changed();
         } else {
             s.toast("此对话暂不支持同步已读状态");
         }
@@ -253,9 +266,8 @@ fn assigned(s: &mut State, id: usize, project: &Value) {
 }
 
 pub(super) fn toggle_archives(s: &mut State, tx: &mut Tx) {
-    s.nav.invalidate();
+    s.nav.clear_activity();
     s.nav.archived = !s.nav.archived;
-    s.nav.activity = false;
     tx.scroll_to_y("history", 0.);
     if s.nav.archived {
         archives(s, true);
@@ -365,6 +377,9 @@ fn deleted(s: &mut State, id: usize) {
         s.save_prefs();
     }
     s.recent.retain(|&i| i != id);
+    if s.nav.activity_keep == Some(id) {
+        s.nav.activity_keep = None;
+    }
     s.nav.exports.remove(&id);
     s.nav.sessions.revisions.remove(&id);
     if s.nav.undo.is_some_and(|(target, _)| target == id) {
@@ -484,6 +499,11 @@ pub fn notify(s: &mut State, method: &str, p: &Value) {
         "thread/closed" => closed(s, id),
         "thread/reverted" => reverted(s, id),
         "thread/readState/changed" => apply_receipt(s, thread, &p["readState"]),
+        "turn/started" => {
+            if id == s.active {
+                s.nav.keep_active(id);
+            }
+        }
         "turn/completed" if p["turn"]["status"] == "completed" => {
             let c = &mut s.chats[id];
             if let Some(time) = p["turn"]["completedAt"].as_i64() {

@@ -102,3 +102,62 @@ fn title_opens_dismissible_update_and_preserves_download_state() {
     rt.state.chats[0].turn = Some("active".into());
     assert!(blocked(&rt.state));
 }
+
+#[test]
+fn deferred_restart_waits_for_busy_and_queued_turns_then_triggers_after_idle_delay() {
+    let mut rt = app().headless_runtime((840., 590.), rune::Env::new(true, 1.));
+    let mut expired = manifest();
+    expired["expires"] = json!(0);
+    let release: Release = serde_json::from_value(expired).unwrap();
+
+    rt.update(|s, _| {
+        s.updater.installed = Some(Version::new(1, 2, 2));
+        s.updater.phase = Phase::Update(
+            Box::new(release),
+            Install::Ready(Box::new(Prepared::dummy())),
+        );
+        s.chats[0].turn = Some("running".into());
+        s.updater.open = true;
+    });
+    rt.frame(0.1);
+    // While busy, clicking the primary button arms auto-restart instead of restarting immediately.
+    rt.click("update-action");
+    rt.frame(0.1);
+    assert!(rt.state.updater.restart_when_idle);
+    assert!(matches!(
+        rt.state.updater.phase,
+        Phase::Update(_, Install::Ready(_))
+    ));
+
+    // Still busy -> poll must not start idle countdown.
+    let mut tx = Tx::default();
+    assert!(!poll(&mut rt.state, 10.0, &mut tx));
+    assert!(rt.state.updater.idle_since.is_none());
+
+    // Compacting or unpaused queue must also keep blocking.
+    rt.state.chats[0].turn = None;
+    rt.state.chats[0].compacting = true;
+    assert!(blocked(&rt.state));
+    assert!(!poll(&mut rt.state, 11.0, &mut tx));
+    assert!(rt.state.updater.idle_since.is_none());
+
+    // All tasks finish -> starts idle debounce and schedules wake.
+    rt.state.chats[0].compacting = false;
+    assert!(!blocked(&rt.state));
+    assert!(!poll(&mut rt.state, 12.0, &mut tx));
+    assert_eq!(rt.state.updater.idle_since, Some(12.0));
+    assert!(tx.wakes.iter().any(|d| d.as_secs_f64() > 0.));
+
+    // New turn during debounce resets idle_since and prevents premature restart.
+    rt.state.chats[0].turn = Some("next".into());
+    assert!(!poll(&mut rt.state, 13.0, &mut tx));
+    assert!(rt.state.updater.idle_since.is_none());
+
+    // Idle again and holds past IDLE_RESTART_DELAY -> invokes restart (expired release proves invocation without spawning).
+    rt.state.chats[0].turn = None;
+    assert!(!poll(&mut rt.state, 20.0, &mut tx));
+    assert_eq!(rt.state.updater.idle_since, Some(20.0));
+    assert!(poll(&mut rt.state, 20.0 + IDLE_RESTART_DELAY, &mut tx));
+    assert!(!rt.state.updater.restart_when_idle);
+    assert!(matches!(rt.state.updater.phase, Phase::Failed(_)));
+}

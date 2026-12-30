@@ -473,6 +473,9 @@ impl State {
         c.pending_echo = None;
         c.sending_echoed = false;
         self.nav.activity_changed();
+        if id == self.active {
+            self.nav.keep_active(id);
+        }
         c.sending = Some(msg);
         c.failed = false;
         let config = c.sending.as_ref().unwrap().options.controls.config();

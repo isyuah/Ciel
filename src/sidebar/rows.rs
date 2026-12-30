@@ -40,8 +40,13 @@ struct Bucket<'a> {
     chats: Vec<usize>,
     draft: Option<usize>,
 }
-fn active(c: &Chat) -> bool {
-    c.busy() || c.waiting() || c.failed || matches!(c.status.as_str(), "active" | "systemError")
+pub(super) fn is_active(c: &Chat) -> bool {
+    c.busy()
+        || c.waiting()
+        || c.compacting
+        || c.unread
+        || c.failed
+        || matches!(c.status.as_str(), "active" | "systemError")
 }
 fn matches(c: &Chat, query: &str, group: &str) -> bool {
     query.is_empty()
@@ -198,7 +203,10 @@ fn build(s: &State) -> Listing {
     let mut visible = vec![false; s.chats.len()];
     if filtered {
         for (id, c) in s.chats.iter().enumerate() {
-            if c.deleted || nav.archived != c.archived || (nav.activity && !active(c)) {
+            if c.deleted
+                || nav.archived != c.archived
+                || (nav.activity && !is_active(c) && nav.activity_keep != Some(id))
+            {
                 continue;
             }
             let group = c
@@ -340,7 +348,7 @@ fn build(s: &State) -> Listing {
         rows.push(Entry::More);
     } else if rows.is_empty() {
         rows.push(Entry::Heading(if nav.activity {
-            "暂无活动"
+            "暂无活动或未读对话"
         } else if filtered {
             "没有匹配的对话"
         } else if nav.archived {
@@ -513,7 +521,7 @@ pub(super) fn begin_rename(s: &mut State, id: usize, tx: &mut Tx) {
     s.nav.name = TextEdit::new(s.chats[id].title());
     s.nav.name.set_selection(0, s.nav.name.text.len());
     s.nav.archived = s.chats[id].archived;
-    s.nav.activity = false;
+    s.nav.clear_activity();
     s.nav.query = TextEdit::default();
     let mut current = id;
     loop {

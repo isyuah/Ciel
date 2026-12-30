@@ -44,6 +44,8 @@ pub struct Updater {
     installed: Option<Version>,
     editor: TextEdit,
     next_check: Option<f64>,
+    restart_when_idle: bool,
+    idle_since: Option<f64>,
     phase: Phase,
     events: Option<Receiver<Event>>,
 }
@@ -85,7 +87,13 @@ impl Updater {
         self.next_check = (prefs.automatic && self.installed.is_some()).then_some(at);
     }
 
+    fn clear_auto_restart(&mut self) {
+        self.restart_when_idle = false;
+        self.idle_since = None;
+    }
+
     fn fail(&mut self, error: String) {
+        self.clear_auto_restart();
         match &mut self.phase {
             Phase::Update(release, state) if release.fresh().is_ok() => {
                 *state = Install::Failed(error)
@@ -130,11 +138,13 @@ fn check(s: &mut State) {
     if s.updater.events.is_some() {
         return;
     }
+    s.updater.clear_auto_restart();
     s.updater.phase = Phase::Checking;
     start(s, None);
 }
 
 fn download(s: &mut State) {
+    s.updater.clear_auto_restart();
     let Phase::Update(release, install) = &mut s.updater.phase else {
         return;
     };
@@ -143,19 +153,43 @@ fn download(s: &mut State) {
     start(s, Some(release));
 }
 
+const IDLE_RESTART_DELAY: f64 = 1.5;
+
 fn blocked(s: &State) -> bool {
-    s.chats
-        .iter()
-        .any(|c| c.busy() || c.waiting() || c.status == "active")
-        || s.config.writing
+    s.chats.iter().any(|c| {
+        c.busy()
+            || c.waiting()
+            || c.compacting
+            || c.status == "active"
+            || (!c.paused && !c.queue.is_empty())
+    }) || s.config.writing
         || s.git.writing()
         || s.desktop.tray.dialog_open()
+}
+
+fn toggle_auto_restart(s: &mut State, tx: &mut Tx) {
+    if s.updater.restart_when_idle {
+        s.updater.clear_auto_restart();
+        s.toast("已取消任务结束后自动重启");
+        return;
+    }
+    if !matches!(s.updater.phase, Phase::Update(_, Install::Ready(_))) {
+        return;
+    }
+    if !blocked(s) {
+        restart(s, tx);
+        return;
+    }
+    s.updater.restart_when_idle = true;
+    s.updater.idle_since = None;
+    s.toast("所有进行中任务完成后将自动重启更新");
 }
 
 fn restart(s: &mut State, tx: &mut Tx) {
     if blocked(s) {
         return;
     }
+    s.updater.clear_auto_restart();
     if let Phase::Update(release, Install::Ready(package)) = &s.updater.phase {
         match release.fresh().and_then(|_| package.apply()) {
             Ok(()) => tx.close_window(),
@@ -211,6 +245,23 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
         event(s, message);
         changed = true;
+    }
+    if s.updater.restart_when_idle {
+        if !matches!(s.updater.phase, Phase::Update(_, Install::Ready(_))) {
+            s.updater.clear_auto_restart();
+            changed = true;
+        } else if blocked(s) {
+            s.updater.idle_since = None;
+        } else {
+            let since = *s.updater.idle_since.get_or_insert(now);
+            let due = since + IDLE_RESTART_DELAY;
+            if now >= due {
+                restart(s, tx);
+                changed = true;
+            } else {
+                tx.wake_at(due);
+            }
+        }
     }
     changed
 }

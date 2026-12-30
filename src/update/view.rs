@@ -1,4 +1,7 @@
-use super::{Install, Phase, Preferences, Progress, blocked, check, download, feed, restart};
+use super::{
+    Install, Phase, Preferences, Progress, blocked, check, download, feed, restart,
+    toggle_auto_restart,
+};
 use crate::{State, ui};
 use rune::{Color, El, ScrollSpec, Tx, col, el, icon, row, tok::motion};
 use rune_kit::{Markdown, MarkdownStyle};
@@ -31,6 +34,9 @@ pub fn title(s: &State) -> Option<El> {
             (format!("下载 {p}%"), ui::Tone::Accent, true, &ic::DOWNLOAD)
         }
         Install::Downloading(_) => ("准备更新".into(), ui::Tone::Accent, true, &ic::DOWNLOAD),
+        Install::Ready(_) if s.updater.restart_when_idle => {
+            ("等待重启".into(), ui::Tone::Warning, true, &ic::REFRESH)
+        }
         Install::Ready(_) => ("重启更新".into(), ui::Tone::Success, false, &ic::REFRESH),
         Install::Failed(_) => ("更新失败".into(), ui::Tone::Danger, false, &ic::WARNING),
         Install::Available => ("发现更新".into(), ui::Tone::Accent, false, &ic::DOWNLOAD),
@@ -243,20 +249,34 @@ pub fn dialog(s: &State, size: (f32, f32)) -> El {
                     }
                     Install::Ready(_) => {
                         let busy = blocked(s);
-                        if busy {
+                        let armed = s.updater.restart_when_idle;
+                        if armed {
                             content = content.child(notice_banner(
-                                "当前有正在运行的任务，任务结束后即可重启并应用更新。",
+                                "已预约自动重启：所有进行中任务完成后将自动重启并应用更新。",
                                 ui::Tone::Warning,
                             ));
+                            footer = footer.child(
+                                ui::secondary("取消自动重启")
+                                    .key("update-action")
+                                    .on_press(toggle_auto_restart),
+                            );
+                            ("等待重启".to_owned(), ui::Tone::Warning)
+                        } else if busy {
+                            content = content.child(notice_banner(
+                                "当前有正在运行的任务，可预约在全部任务结束后自动重启并应用更新。",
+                                ui::Tone::Warning,
+                            ));
+                            footer = footer
+                                .child(action("任务结束后重启").on_press(toggle_auto_restart));
+                            ("等待空闲".to_owned(), ui::Tone::Warning)
                         } else {
                             content = content.child(notice_banner(
                                 "更新包已下载并校验完成，重启应用即可生效。",
                                 ui::Tone::Success,
                             ));
+                            footer = footer.child(action("重启并更新").on_press(restart));
+                            ("准备就绪".to_owned(), ui::Tone::Success)
                         }
-                        footer =
-                            footer.child(action("重启并更新").disabled(busy).on_press(restart));
-                        ("准备就绪".to_owned(), ui::Tone::Success)
                     }
                 }
             };
