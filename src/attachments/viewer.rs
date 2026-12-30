@@ -1,0 +1,277 @@
+use super::*;
+
+mod canvas;
+impl State {
+    pub(super) fn open_image(&mut self, index: usize) {
+        self.viewer = Some(Viewer::new(
+            &self.current().input.draft.files[index],
+            Some(index),
+        ));
+    }
+    pub fn close_viewer(&mut self, tx: &mut Tx) {
+        self.viewer = None;
+        tx.request_cold_trim();
+    }
+    pub fn next_image(&mut self, forward: bool) {
+        let viewer = self.viewer.as_mut().unwrap();
+        let Some(index) = viewer.draft_index else {
+            viewer.step(forward);
+            return;
+        };
+        let files = &self.current().input.draft.files;
+        for offset in 1..files.len() {
+            let next = (index
+                + if forward {
+                    offset
+                } else {
+                    files.len() - offset
+                })
+                % files.len();
+            if matches!(
+                files[next],
+                Attachment::Image(_) | Attachment::Clipboard { .. }
+            ) {
+                self.open_image(next);
+                break;
+            }
+        }
+    }
+}
+
+enum Pictures {
+    Gallery(Rc<Vec<UserPart>>),
+    Rendered(ImageLoad),
+    Mermaid {
+        source: String,
+        style: rune_kit::MarkdownStyle,
+        width: f32,
+        svg: Rc<String>,
+    },
+}
+
+// Retain the previous image only while the next zoom level is decoding.
+struct Raster {
+    target: [u32; 2],
+    requested: ImageLoad,
+    previous: Option<Image>,
+}
+
+pub struct Viewer {
+    draft_index: Option<usize>,
+    name: String,
+    zoom: rune_kit::ZoomPan,
+    pictures: Pictures,
+    index: usize,
+    raster: RefCell<Option<Raster>>,
+}
+
+impl Viewer {
+    pub fn image(name: String, image: Image) -> Self {
+        Self::open(name, Pictures::Rendered(ImageLoad::new(image)), 0)
+    }
+    pub fn mermaid(
+        source: String,
+        style: rune_kit::MarkdownStyle,
+        width: f32,
+        svg: Rc<String>,
+    ) -> Self {
+        Self::open(
+            "Mermaid".into(),
+            Pictures::Mermaid {
+                source,
+                style,
+                width,
+                svg,
+            },
+            0,
+        )
+    }
+    pub fn new(file: &Attachment, draft_index: Option<usize>) -> Self {
+        let part = file.image_part();
+        let mut viewer = Self::open(file.name(), Pictures::Gallery(Rc::new(vec![part])), 0);
+        viewer.draft_index = draft_index;
+        viewer
+    }
+    pub fn from_parts(parts: Rc<Vec<UserPart>>, index: usize) -> Self {
+        Self::open(
+            crate::media::name(&parts[index]),
+            Pictures::Gallery(parts),
+            index,
+        )
+    }
+    fn open(name: String, pictures: Pictures, index: usize) -> Self {
+        Self {
+            draft_index: None,
+            name,
+            zoom: rune_kit::ZoomPan::new(),
+            pictures,
+            index,
+            raster: RefCell::default(),
+        }
+    }
+    pub(super) fn step(&mut self, forward: bool) {
+        let Pictures::Gallery(parts) = &self.pictures else {
+            return;
+        };
+        let count = parts.len();
+        if count > 1 {
+            let index = (self.index + if forward { 1 } else { count - 1 }) % count;
+            *self = Self::from_parts(parts.clone(), index);
+        }
+    }
+    pub fn poll(&mut self) -> bool {
+        match &mut self.pictures {
+            Pictures::Rendered(load) => load.poll(),
+            Pictures::Gallery(_) => self
+                .raster
+                .get_mut()
+                .as_mut()
+                .is_some_and(|r| r.requested.poll()),
+            Pictures::Mermaid { .. } => false,
+        }
+    }
+    pub(super) fn display(&self, cache: &ImageCache, viewport: [f32; 2], scale: f32) -> Image {
+        let parts = match &self.pictures {
+            Pictures::Rendered(load) => return load.handle.clone(),
+            Pictures::Gallery(parts) => parts,
+            Pictures::Mermaid { .. } => unreachable!("mermaid viewer renders vector canvas"),
+        };
+        let mut raster = self.raster.borrow_mut();
+        let mut size = viewport;
+        if !self.zoom.fitted()
+            && let Some(current) = raster.as_ref()
+            && let Some(original) = current
+                .requested
+                .handle
+                .intrinsic_size()
+                .or_else(|| current.previous.as_ref()?.intrinsic_size())
+        {
+            size = original.map(|side| side * self.zoom.scale());
+        }
+        let target =
+            size.map(|side| ((side * scale / 128.).ceil() * 128.).clamp(128., 4096.) as u32);
+        if raster.as_ref().is_none_or(|r| r.target != target) {
+            let pixels = target.map(|v| v as f32);
+            let limits = cache.default_limits().with_first_frame_only(false);
+            let requested = match &parts[self.index] {
+                UserPart::Image(path) => {
+                    cache.file_resized_with_limits(path, pixels, 1., SurfaceFit::Fit, limits)
+                }
+                UserPart::ImageData(bytes) => cache.load_resized_with_limits(
+                    bytes.clone(),
+                    pixels,
+                    1.,
+                    SurfaceFit::Fit,
+                    limits,
+                ),
+                UserPart::ImageUrl(url) => cache.url(url, pixels[0].max(pixels[1]), 1.),
+                _ => unreachable!("viewer requires an image"),
+            };
+            let previous = raster.take().and_then(|r| {
+                if r.requested.handle.is_ready() {
+                    Some(r.requested.handle)
+                } else {
+                    r.previous
+                }
+            });
+            *raster = Some(Raster {
+                target,
+                requested: ImageLoad::new(requested),
+                previous,
+            });
+        }
+        let current = raster.as_mut().unwrap();
+        if crate::media::image_settled(&current.requested.handle) {
+            current.previous = None;
+        }
+        current
+            .previous
+            .as_ref()
+            .unwrap_or(&current.requested.handle)
+            .clone()
+    }
+    pub(super) fn export(&self, cache: &ImageCache) -> Image {
+        match &self.pictures {
+            Pictures::Gallery(parts) => crate::media::export(&parts[self.index], cache),
+            Pictures::Rendered(load) => load.handle.clone(),
+            Pictures::Mermaid { .. } => unreachable!("mermaid viewer exports via SVG/PNG actions"),
+        }
+    }
+}
+
+pub fn viewer(v: &Viewer, cache: &ImageCache, window: (f32, f32), scale: f32) -> El {
+    let size = [
+        (window.0 - 40.).max(1.),
+        (window.1 - TITLEBAR_HEIGHT - 82.).max(1.),
+    ];
+    let (picture, mermaid_svg) = canvas::picture(v, cache, size, scale);
+    let zoom = v.zoom.scale();
+    let count = match &v.pictures {
+        Pictures::Gallery(parts) => parts.len(),
+        Pictures::Rendered(_) | Pictures::Mermaid { .. } => 1,
+    };
+    let multiple = v.draft_index.is_some() || count > 1;
+    let mut bar = row()
+        .center_y()
+        .gap(8.)
+        .child(label(&v.name, 14., 550.).truncate().max_w(360.))
+        .children((count > 1).then(|| {
+            label(format!("{} / {count}", v.index + 1), 13., 500.).color(crate::ui::muted())
+        }))
+        .children(multiple.then(|| {
+            icon_button(&ic::CHEVRON_LEFT, "上一张").on_press(|s: &mut State| s.next_image(false))
+        }))
+        .children(multiple.then(|| {
+            icon_button(&ic::CHEVRON_RIGHT, "下一张").on_press(|s: &mut State| s.next_image(true))
+        }))
+        .child(
+            icon_button(&ic::MINUS, "缩小").on_press(|s: &mut State, tx: &mut Tx| {
+                s.viewer.as_mut().unwrap().zoom.zoom_by(0.8, tx)
+            }),
+        )
+        .child(
+            button(if zoom == 1. {
+                "适应窗口".into()
+            } else {
+                format!("{:.0}%", 100. * zoom)
+            })
+            .on_press(|s: &mut State, tx: &mut Tx| s.viewer.as_mut().unwrap().zoom.fit(tx)),
+        )
+        .child(
+            icon_button(&ic::PLUS, "放大").on_press(|s: &mut State, tx: &mut Tx| {
+                s.viewer.as_mut().unwrap().zoom.zoom_by(1.25, tx)
+            }),
+        );
+    if let Some(svg) = mermaid_svg {
+        bar = bar
+            .child(button("SVG").on_press(move |_: &mut State, tx: &mut Tx| {
+                crate::media::save("Mermaid", "svg", svg.as_bytes().to_vec(), tx)
+            }))
+            .child(button("PNG").on_press(|_: &mut State, tx: &mut Tx| {
+                tx.capture_subtree(
+                    "mermaid-fullscreen",
+                    |s: &mut State, result, tx| match result {
+                        Ok(pixels) => crate::media::save_png(s, "Mermaid", &pixels, tx),
+                        Err(e) => s.notices.report(e),
+                    },
+                )
+            }));
+    }
+    let bar = bar.child(
+        icon_button(&ic::CLOSE, "关闭预览")
+            .key("close-image")
+            .on_press(State::close_viewer),
+    );
+    appear(
+        col()
+            .key("lightbox")
+            .pin(Some(0.), Some(TITLEBAR_HEIGHT), Some(0.), Some(0.))
+            .padding(20.)
+            .fill(Color::BLACK.alpha(0.91))
+            .hit()
+            .items_center()
+            .gap(10.)
+            .child(picture)
+            .child(bar),
+    )
+}
