@@ -1,8 +1,11 @@
 use crate::{Menu, shell::open_folder};
 mod catalog;
 mod export;
+mod listing;
 mod menu;
+mod rename;
 mod rows;
+
 mod sync;
 #[cfg(test)]
 mod tests;
@@ -31,7 +34,7 @@ use std::{
 #[derive(Default)]
 pub struct Navigation {
     pub query: TextEdit,
-    rows: std::cell::OnceCell<rows::Listing>,
+    rows: std::cell::OnceCell<listing::Listing>,
     rows_version: u64,
     activity: bool,
     activity_keep: Option<usize>,
@@ -415,7 +418,7 @@ pub fn view(s: &State) -> El {
         return frame(s);
     }
     let mut new_chat = action(&ic::NEW_SESSION, "新聊天", false);
-    if rows::listing(s).loose_draft {
+    if listing::listing(s).loose_draft {
         new_chat = new_chat.child(el().grow(1.)).child(draft_tag());
     }
     let nav = &s.nav;
@@ -429,7 +432,7 @@ pub fn view(s: &State) -> El {
                 s.nav.activity_keep = None;
             } else {
                 s.nav.activity = true;
-                s.nav.activity_keep = rows::is_active(s.current()).then_some(s.active);
+                s.nav.activity_keep = listing::is_active(s.current()).then_some(s.active);
             }
             s.nav.archived = false;
             tx.scroll_to_y("history", 0.);

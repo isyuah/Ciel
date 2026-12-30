@@ -14,7 +14,7 @@ use std::{
     collections::HashMap,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-pub use view::{menu_header, summary, view};
+pub use view::{menu_header, view};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Op {

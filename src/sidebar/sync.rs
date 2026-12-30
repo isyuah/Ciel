@@ -1,4 +1,4 @@
-use super::{Group, catalog, export, rows, send};
+use super::{Group, catalog, export, listing, send};
 use crate::{Menu, State};
 use rune::Tx;
 use serde_json::{Value, json};
@@ -90,7 +90,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if let Some(id) = s.nav.sessions.fallback.take()
         && s.active == id
     {
-        if let Some(dest) = rows::neighbor(s, id) {
+        if let Some(dest) = listing::neighbor(s, id) {
             s.select(dest, tx);
         } else {
             s.new_chat(tx);
@@ -174,7 +174,8 @@ pub fn selected(s: &mut State, id: usize) {
         s.nav.archived = false;
     }
     if s.nav.activity {
-        let keep = (rows::is_active(&s.chats[id]) || s.nav.activity_keep == Some(id)).then_some(id);
+        let keep =
+            (listing::is_active(&s.chats[id]) || s.nav.activity_keep == Some(id)).then_some(id);
         if s.nav.activity_keep != keep {
             s.nav.activity_keep = keep;
             s.nav.invalidate();
@@ -406,7 +407,7 @@ fn deleted(s: &mut State, id: usize) {
     if s.chats[id].deleted {
         return;
     }
-    let next = (s.active == id).then(|| rows::neighbor(s, id)).flatten();
+    let next = (s.active == id).then(|| listing::neighbor(s, id)).flatten();
     closed(s, id);
     s.remove_drafts(id);
     s.discard_history(id);

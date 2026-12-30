@@ -211,29 +211,23 @@ fn branch_filter_changed(s: &mut State, tx: &mut Tx) {
 
 fn branch_filter_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     let matches = filtered_branches(s);
-    let mut moved = None;
-    let mut picked = None;
-    let handled = type_filter::handle_key(
-        &mut s.git.drawer.branch_filter,
-        key,
-        matches.len(),
-        |idx| moved = Some(idx),
-        |idx| picked = Some(idx),
-    );
-    if let Some(idx) = moved {
-        tx.scroll_key_to(format!("git-branch-{idx}"), 0.5);
-    }
-    if let Some(idx) = picked {
-        let branch = matches[idx].clone();
-        let is_current = repository(s).is_some_and(|r| r.location.current.branch == branch);
-        if !is_current {
-            write(s, move |location| {
-                repo::switch(&location.current.path, &branch)?;
-                Ok(Outcome::Done(format!("已切换至 {branch}")))
-            });
+    match s.git.drawer.branch_filter.handle_key(key, matches.len()) {
+        type_filter::FilterAction::Move(idx) => {
+            tx.scroll_key_to(format!("git-branch-{idx}"), 0.5);
         }
+        type_filter::FilterAction::Pick(idx) => {
+            let branch = matches[idx].clone();
+            let is_current = repository(s).is_some_and(|r| r.location.current.branch == branch);
+            if !is_current {
+                write(s, move |location| {
+                    repo::switch(&location.current.path, &branch)?;
+                    Ok(Outcome::Done(format!("已切换至 {branch}")))
+                });
+            }
+        }
+        type_filter::FilterAction::Unhandled => return false,
     }
-    handled
+    true
 }
 
 fn branches(s: &State) -> El {

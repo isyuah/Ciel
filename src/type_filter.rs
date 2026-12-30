@@ -54,38 +54,24 @@ impl TypeFilter {
     pub fn highlighted(&self, len: usize) -> Option<usize> {
         (self.active() && len > 0).then(|| self.cursor.min(len - 1))
     }
-}
-
-pub fn handle_key(
-    filter: &mut TypeFilter,
-    key: &KeyEvent,
-    len: usize,
-    on_move: impl FnOnce(usize),
-    on_pick: impl FnOnce(usize),
-) -> bool {
-    if filter.is_composing() || !filter.active() || len == 0 {
-        return false;
-    }
-    match key.key {
-        Key::Down => {
-            filter.step(1, len);
-            on_move(filter.cursor);
-            true
+    pub fn handle_key(&mut self, key: &KeyEvent, len: usize) -> FilterAction {
+        if self.is_composing() || !self.active() || len == 0 {
+            return FilterAction::Unhandled;
         }
-        Key::Up => {
-            filter.step(-1, len);
-            on_move(filter.cursor);
-            true
+        match key.key {
+            Key::Down => self.step(1, len),
+            Key::Up => self.step(-1, len),
+            Key::Enter => return FilterAction::Pick(self.cursor.min(len - 1)),
+            _ => return FilterAction::Unhandled,
         }
-        Key::Enter => {
-            let idx = filter.cursor.min(len - 1);
-            on_pick(idx);
-            true
-        }
-        _ => false,
+        FilterAction::Move(self.cursor)
     }
 }
-
+pub enum FilterAction {
+    Move(usize),
+    Pick(usize),
+    Unhandled,
+}
 #[allow(clippy::too_many_arguments)]
 pub fn bar(
     filter: &TypeFilter,

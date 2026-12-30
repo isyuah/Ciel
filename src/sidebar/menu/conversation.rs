@@ -1,0 +1,89 @@
+use super::*;
+
+pub(super) fn conversation(s: &State, id: usize) -> El {
+    let c = &s.chats[id];
+    let mut list = col().key("chat-actions");
+    if id != s.active {
+        list = list.child(command(&ic::SPEECH_BUBBLE, "打开对话", move |s, tx| {
+            s.select(id, tx)
+        }));
+    }
+    if !c.project.as_os_str().is_empty() {
+        list = directory(list, c.project.clone());
+    }
+    if c.thread.is_none() {
+        if !c.busy() && s.has_draft(c) {
+            list = list.child(remove("清除草稿", Removal::Draft(id)));
+        }
+        return list;
+    };
+    let pinned = catalog::pinned(s, id);
+    let unread = c.unread;
+    let archived = c.archived;
+    let running = c.busy() || c.waiting() || c.status == "active";
+    if running && !c.stopping {
+        list = list.child(command(&ic::STOP, "停止生成", move |s, _| {
+            sync::stop(s, id)
+        }));
+    }
+    if !archived {
+        list = list.child(command(
+            &ic::STATUS,
+            if pinned {
+                "取消置顶"
+            } else {
+                "置顶对话"
+            },
+            move |s, _| catalog::toggle_pin(s, id),
+        ));
+    }
+    list = list
+        .child(command(&ic::PENCIL_LINE, "重命名", move |s, tx| {
+            rename::begin_rename(s, id, tx)
+        }))
+        .child(command(
+            &ic::SPEECH_BUBBLE,
+            if unread {
+                "标为已读"
+            } else {
+                "标为未读"
+            },
+            move |s, _| sync::mark(s, id, !unread),
+        ))
+        .child(
+            command(&ic::FOLDER, "移动到项目…", move |s, tx| {
+                show(s, Page::Projects(id));
+                tx.focus(FILTER_KEY, false);
+            })
+            .key("move-to-project"),
+        )
+        .child(command(
+            &ic::BULLET_LIST,
+            "移动到分组…",
+            move |s, tx| {
+                show(s, Page::Sections(id));
+                tx.focus(FILTER_KEY, false);
+            },
+        ))
+        .child(command(&ic::COPY, "复制会话 ID", move |s, tx| {
+            tx.copy(s.chats[id].thread.clone().unwrap());
+            s.toast("已复制会话 ID");
+        }))
+        .child(command(&ic::DOWNLOAD, "导出 Markdown", move |s, tx| {
+            export(s, id, tx)
+        }));
+    if !running {
+        list = list
+            .child(command(
+                &ic::ARCHIVE,
+                if archived {
+                    "取消归档"
+                } else {
+                    "归档对话"
+                },
+                move |s, _| sync::archive(s, id, !archived),
+            ))
+            .child(remove("删除对话", Removal::Chat(id)));
+    }
+    list
+}

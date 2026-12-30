@@ -69,7 +69,7 @@ fn readiness_loads_profile_limits_usage_and_workspace_messages() {
         &json!({"featureEnabled":true,"gateway":null,"messages":[{"messageId":"old","messageType":"headline","messageBody":"archived","createdAt":7,"archivedAt":8},{"messageId":"new","messageType":"announcement","messageBody":"read only notice","createdAt":9,"archivedAt":null}]}),
     );
     assert_eq!(s.account.messages.as_ref().unwrap().messages.len(), 1);
-    assert!(summary(&s).contains("safe@example.com"));
+    assert!(view::account_summary(&s).who.contains("safe@example.com"));
 }
 
 #[test]
@@ -329,7 +329,7 @@ fn logout_and_account_updates_clear_cached_workspace_data() {
         &json!({"account":null,"requiresOpenaiAuth":true}),
     );
     assert!(!s.account.busy());
-    assert!(!summary(&s).contains("safe@example.com"));
+    assert!(!view::account_summary(&s).who.contains("safe@example.com"));
 }
 
 #[test]
@@ -419,6 +419,6 @@ fn external_provider_with_active_local_session_loads_quota_and_usage() {
     take(&requests, "account/usage/read");
     take(&requests, "account/workspaceMessages/read");
     reply(&mut s, Op::Limits, &quota());
-    assert!(summary(&s).contains("isyuah@gmail.com"));
-    assert!(summary(&s).contains("Plus"));
+    assert!(view::account_summary(&s).who.contains("isyuah@gmail.com"));
+    assert!(view::account_summary(&s).plan.unwrap().0.contains("Plus"));
 }

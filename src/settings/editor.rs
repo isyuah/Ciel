@@ -83,26 +83,20 @@ fn setting_filter_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
         .into_iter()
         .filter(|name| s.panel.setting_filter.matches(&[name.as_str()]))
         .collect();
-    let mut moved = None;
-    let mut picked = None;
-    let handled = type_filter::handle_key(
-        &mut s.panel.setting_filter,
-        key,
-        matches.len(),
-        |idx| moved = Some(idx),
-        |idx| picked = Some(idx),
-    );
-    if let Some(idx) = moved {
-        tx.scroll_key_to(format!("setting-choice-{idx}"), 0.5);
-    }
-    if let Some(idx) = picked {
-        let name = &matches[idx];
-        if s.config.permits(field.key, name) {
-            let value = setting_choice_value(i, name);
-            s.write_setting(i, value);
+    match s.panel.setting_filter.handle_key(key, matches.len()) {
+        type_filter::FilterAction::Move(idx) => {
+            tx.scroll_key_to(format!("setting-choice-{idx}"), 0.5);
         }
+        type_filter::FilterAction::Pick(idx) => {
+            let name = &matches[idx];
+            if s.config.permits(field.key, name) {
+                let value = setting_choice_value(i, name);
+                s.write_setting(i, value);
+            }
+        }
+        type_filter::FilterAction::Unhandled => return false,
     }
-    handled
+    true
 }
 
 pub fn menu(s: &State, m: Menu) -> El {

@@ -33,3 +33,14 @@ pub use input::*;
 pub use popup::*;
 pub use surface::*;
 pub use theme::*;
+pub fn number(n: u64) -> String {
+    let text = n.to_string();
+    let mut output = String::with_capacity(text.len() + text.len() / 3);
+    for (i, ch) in text.chars().enumerate() {
+        if i > 0 && (text.len() - i).is_multiple_of(3) {
+            output.push(',');
+        }
+        output.push(ch);
+    }
+    output
+}

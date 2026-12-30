@@ -27,11 +27,11 @@ fn subagents_are_nested_under_known_parents_and_orphans_stay_hidden() {
     state.rpc.threads.insert("child".into(), child_index);
     state.nav.expanded.insert(parent_index);
 
-    let rows = rows::entries(&state);
+    let rows = listing::entries(&state);
     let chat_rows = rows
         .iter()
         .filter_map(|entry| match entry {
-            rows::Entry::Chat(id, depth, ..) => Some((*id, *depth)),
+            listing::Entry::Chat(id, depth, ..) => Some((*id, *depth)),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -48,10 +48,10 @@ fn filtered_descendants_remain_nested_when_their_parents_arrive_late() {
     s.register(&serde_json::json!({"id":"review","source":{"subAgent":"review"}}));
     s.prefs.pinned.insert("leaf".into());
     let tree = |s: &State| {
-        rows::entries(s)
+        listing::entries(s)
             .iter()
             .filter_map(|row| match row {
-                rows::Entry::Chat(id, d, ..) => Some((*id, *d)),
+                listing::Entry::Chat(id, d, ..) => Some((*id, *d)),
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -142,9 +142,9 @@ fn historical_project_resolves_after_catalog_load_and_respects_explicit_moves() 
     .unwrap();
     assert_eq!(project_name(&s, 1), "Inner");
     assert!(
-        rows::entries(&s)
+        listing::entries(&s)
             .iter()
-            .any(|e| matches!(e, rows::Entry::Chat(1, 1, ..)))
+            .any(|e| matches!(e, listing::Entry::Chat(1, 1, ..)))
     );
     s.register(&json!({"id":"sibling","cwd":"D:/app2"}));
     assert!(s.chats[2].loose);
@@ -179,9 +179,9 @@ fn built_in_pins_use_server_membership_and_cannot_be_edited() {
     catalog::response(&mut s, Request::MoveThread(1), &json!({})).unwrap();
     assert!(pinned(&s, 1));
     assert!(
-        !rows::entries(&s)
+        !listing::entries(&s)
             .iter()
-            .any(|r| matches!(r, rows::Entry::Heading("置顶")))
+            .any(|r| matches!(r, listing::Entry::Heading("置顶")))
     );
     toggle_pin(&mut s, 1);
     assert!(
@@ -198,13 +198,16 @@ fn streaming_reuses_sidebar_until_metadata_changes() {
     for i in 0..1000 {
         s.register(&json!({"id":i.to_string(),"name":"old"}));
     }
-    let original = rows::entries(&s).clone();
+    let original = listing::entries(&s).clone();
     for _ in 0..256 {
         notify(&mut s, "item/agentMessage/delta", &json!({"threadId":"1"}));
-        assert!(std::rc::Rc::ptr_eq(&original, rows::entries(&s)));
+        assert!(std::rc::Rc::ptr_eq(&original, listing::entries(&s)));
     }
     s.register(&json!({"id":"1","name":"new","updatedAt":42}));
-    assert!(matches!(rows::entries(&s)[1], rows::Entry::Chat(2, ..)));
+    assert!(matches!(
+        listing::entries(&s)[1],
+        listing::Entry::Chat(2, ..)
+    ));
 }
 
 #[test]
@@ -213,18 +216,18 @@ fn typing_and_selection_only_change_rows_when_draft_presence_changes() {
     let mut tx = Tx::default();
     s.new_chat(&mut tx);
     let id = s.active;
-    assert!(!rows::listing(&s).loose_draft);
+    assert!(!listing::listing(&s).loose_draft);
     s.chats[id].draft.text.insert("写");
     s.draft_edited(&mut tx);
-    assert!(rows::listing(&s).loose_draft);
-    let entries = rows::entries(&s).clone();
+    assert!(listing::listing(&s).loose_draft);
+    let entries = listing::entries(&s).clone();
     s.chats[id].draft.text.insert("下一条消息");
     s.draft_edited(&mut tx);
     selected(&mut s, id);
-    assert!(std::rc::Rc::ptr_eq(&entries, rows::entries(&s)));
+    assert!(std::rc::Rc::ptr_eq(&entries, listing::entries(&s)));
     s.chats[id].draft = Default::default();
     s.draft_edited(&mut tx);
-    assert!(!rows::listing(&s).loose_draft);
+    assert!(!listing::listing(&s).loose_draft);
 }
 
 #[test]

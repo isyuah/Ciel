@@ -1,0 +1,74 @@
+use super::{
+    Group,
+    listing::{Entry, entries},
+    sync,
+};
+use crate::{State, ui::search};
+use rune::{El, Key, TextEdit, Tx};
+
+pub(super) fn begin_rename(s: &mut State, id: usize, tx: &mut Tx) {
+    s.menu = None;
+    s.tip = None;
+    s.sidebar = true;
+    s.nav.rename = Some(id);
+    s.nav.name = TextEdit::new(s.chats[id].title());
+    s.nav.name.set_selection(0, s.nav.name.text.len());
+    s.nav.archived = s.chats[id].archived;
+    s.nav.clear_activity();
+    s.nav.query = TextEdit::default();
+    let mut current = id;
+    loop {
+        let chat = &s.chats[current];
+        if let Some(project) = &chat.project_id {
+            s.nav.closed.remove(&Group::Project(project.clone()));
+        }
+        if let Some(section) = chat.section["id"].as_str() {
+            s.nav.closed.remove(&Group::Section(section.into()));
+        }
+        let Some(&parent) = chat.parent.as_ref().and_then(|p| s.rpc.threads.get(p)) else {
+            break;
+        };
+        if !s.nav.expanded.insert(parent) {
+            break;
+        }
+        current = parent;
+    }
+    s.nav.folds.clear();
+    super::persist_closed(s);
+    s.nav.invalidate();
+    let y = entries(s)
+        .iter()
+        .take_while(|e| !matches!(e,Entry::Chat(i,..) if *i==id))
+        .map(Entry::height)
+        .sum::<f32>();
+    tx.scroll_to_instant("history", 0., (y - 60.).max(0.));
+    tx.focus("nav-rename", false);
+}
+fn finish_rename(s: &mut State, id: usize) {
+    if s.nav.rename != Some(id) || s.nav.name.is_composing() {
+        return;
+    }
+    s.nav.rename = None;
+    let name = s.nav.name.text.trim();
+    if !name.is_empty() && name != s.chats[id].title() {
+        sync::rename(s, id, name.to_owned());
+    }
+}
+pub(super) fn rename(s: &State, id: usize) -> El {
+    search(&s.nav.name, "nav-rename", "对话标题")
+        .h(33.)
+        .on_edit(|s: &mut State| &mut s.nav.name)
+        .on_submit(move |s: &mut State, _: &mut Tx| finish_rename(s, id))
+        .on_focus_change(move |s: &mut State, focused, _| {
+            if !focused {
+                finish_rename(s, id);
+            }
+        })
+        .on_input_key(|s: &mut State, key, _| {
+            if key.key == Key::Escape && !s.nav.name.is_composing() {
+                s.nav.rename = None;
+                return true;
+            }
+            false
+        })
+}

@@ -182,17 +182,6 @@ pub fn context(s: &State) -> Context {
         total_reasoning: total["reasoningOutputTokens"].as_u64().unwrap_or_default(),
     }
 }
-fn number(n: u64) -> String {
-    let text = n.to_string();
-    let mut value = String::new();
-    for (i, c) in text.chars().enumerate() {
-        if i > 0 && (text.len() - i).is_multiple_of(3) {
-            value.push(',');
-        }
-        value.push(c);
-    }
-    value
-}
 impl Context {
     fn maximum(&self) -> Option<u64> {
         if self.compact { self.limit } else { self.full }
