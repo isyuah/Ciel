@@ -594,13 +594,16 @@ pub(super) fn failed(s: &mut State, req: Request) {
 
 #[test]
 fn matching_project_names_only_use_shortest_unique_parent() {
-    let mut c = Catalog::default();
-    c.projects = serde_json::from_value(json!([
+    let projects = serde_json::from_value(json!([
         {"id":"a","name":"web","roots":[{"path":"D:/demo/web"}]},
         {"id":"b","name":"web","roots":[{"path":"E:/work/web"}]},
         {"id":"c","name":"api","roots":[{"path":"E:/work/api"}]}
     ]))
     .unwrap();
+    let mut c = Catalog {
+        projects,
+        ..Default::default()
+    };
     c.disambiguate();
     assert_eq!(c.qualifiers["a"], "demo/");
     assert_eq!(c.qualifiers["b"], "work/");

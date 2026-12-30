@@ -2,8 +2,10 @@ use super::*;
 
 #[test]
 fn markdown_quotes_precede_the_prompt_and_shift_reference_byte_offsets() {
-    let mut draft = Draft::default();
-    draft.quotes = vec!["你好\n\nWorld".into(), "下一段".into()];
+    let mut draft = Draft {
+        quotes: vec!["你好\n\nWorld".into(), "下一段".into()],
+        ..Default::default()
+    };
     assert!(!draft.empty());
     crate::references::Reference::file(std::path::Path::new("abc.rs"))
         .insert(&mut draft.text, 0..0);

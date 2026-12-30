@@ -172,10 +172,11 @@ impl History {
                     .collect::<Vec<_>>()
                     .join("\n");
                 let i = self.snapshot(item);
-                if auto_expand && method == "hook/started" {
-                    if matches!(self.items[i].kind, Kind::Work(_)) {
-                        self.follow(Some(i));
-                    }
+                if auto_expand
+                    && method == "hook/started"
+                    && matches!(self.items[i].kind, Kind::Work(_))
+                {
+                    self.follow(Some(i));
                 }
             }
             "item/commandExecution/terminalInteraction" | "item/reasoning/textDelta" => {

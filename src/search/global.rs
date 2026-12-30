@@ -89,10 +89,7 @@ pub fn failed(s: &mut State, req: Request, error: &Value) {
             s.search.global.stream = None
         }
         Request::Occurrences(id, v)
-            if s.sessions.active == id && s.search.local.generation == v =>
-        {
-            ()
-        }
+            if s.sessions.active == id && s.search.local.generation == v => {}
         _ => return,
     }
     s.notices

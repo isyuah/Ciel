@@ -294,12 +294,18 @@ fn detail(s: &State) -> El {
         .child(note(string(&v["description"])));
     let mut body = scroll("hub-skill-detail").child(header);
     if let Some(text) = &p.body {
-        body = body.child(heading("SKILL.md")).child(
-            ui::inset(col())
-                .w_full()
-                .padding(11.)
-                .child(note(if text.is_empty() { "文件为空" } else { text })),
-        );
+        body = body
+            .child(heading("SKILL.md"))
+            .child(
+                ui::inset(col())
+                    .w_full()
+                    .padding(11.)
+                    .child(note(if text.is_empty() {
+                        "文件为空"
+                    } else {
+                        text
+                    })),
+            );
     } else if s.hub.pending.contains_key(&Op::File) {
         body = body.child(note("正在读取正文…"));
     } else {

@@ -551,8 +551,10 @@ mod tests {
     fn a_disabled_wait_prompt_does_not_hide_completion_or_clear_the_taskbar() {
         let mut chat = Chat::default();
         let mut activity = Activity::default();
-        let mut prefs = Preferences::default();
-        prefs.notify_approval = false;
+        let mut prefs = Preferences {
+            notify_approval: false,
+            ..Default::default()
+        };
         activity.event(
             &chat,
             "turn/completed",

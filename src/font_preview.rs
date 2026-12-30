@@ -144,7 +144,7 @@ fn preview_worker_rasterizes_only_the_requested_fonts() {
         .recv_timeout(std::time::Duration::from_secs(5))
         .unwrap();
     assert_eq!(name, "Microsoft YaHei UI");
-    assert!(pixels.chunks_exact(4).any(|px| px[3] > 0));
+    assert!(pixels.as_chunks::<4>().0.iter().any(|px| px[3] > 0));
     previews.show(&[]);
     assert!(previews.images.is_empty());
 }

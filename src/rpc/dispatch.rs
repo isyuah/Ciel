@@ -105,6 +105,6 @@ impl State {
                 self.park_history(id);
             }
         }
-        return Ok(true);
+        Ok(true)
     }
 }

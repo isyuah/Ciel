@@ -164,13 +164,9 @@ fn new_chat_workspace_picker_filters_switches_and_carries_unsent_draft() {
         PathBuf::from("D:/Alpha")
     );
     assert_eq!(rt.state.current().input.draft.text.text, "Alpha 原有草稿");
-    assert!(
-        rt.state
-            .sessions
-            .iter()
-            .any(|c| c.workspace.project == PathBuf::from("D:/Beta/web")
-                && c.input.draft.text.text == "帮我检查路由配置")
-    );
+    assert!(rt.state.sessions.iter().any(|c| c.workspace.project
+        == std::path::Path::new("D:/Beta/web")
+        && c.input.draft.text.text == "帮我检查路由配置"));
 }
 
 #[test]

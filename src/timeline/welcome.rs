@@ -34,7 +34,7 @@ pub(super) fn view(s: &State, width: f32) -> El {
             .h(34.)
             .px(12.)
             .gap(7.)
-            .max_w((width - 24.).max(260.).min(480.))
+            .max_w((width - 24.).clamp(260., 480.))
             .center_y()
             .radius(10.)
             .role("button")

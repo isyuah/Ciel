@@ -99,11 +99,8 @@ impl Servers {
         let status = &self.records[key].status;
         if let Some(tools) = status["tools"].as_object() {
             for (name, tool) in tools {
-                self.inventory.push((
-                    "工具",
-                    name.clone(),
-                    string(&tool["description"]).into(),
-                ));
+                self.inventory
+                    .push(("工具", name.clone(), string(&tool["description"]).into()));
             }
         }
         for (field, kind, uri) in [
@@ -385,19 +382,15 @@ fn detail(s: &State, id: &Id) -> El {
         _ => ("认证状态未知", ui::Tone::Neutral),
     };
     let state = server.state();
-    let mut header = card()
-        .child(
-            bar()
-                .flex_wrap()
-                .gap(7.)
-                .child(heading(&id.name))
-                .child(ui::badge(state, state_tone(state)))
-                .child(ui::badge(auth, auth_tone)),
-        );
-    for (field_label, value) in [
-        ("插件", &v["pluginId"]),
-        ("服务地址", &v["httpOrigin"]),
-    ] {
+    let mut header = card().child(
+        bar()
+            .flex_wrap()
+            .gap(7.)
+            .child(heading(&id.name))
+            .child(ui::badge(state, state_tone(state)))
+            .child(ui::badge(auth, auth_tone)),
+    );
+    for (field_label, value) in [("插件", &v["pluginId"]), ("服务地址", &v["httpOrigin"])] {
         if let Some(text) = value.as_str() {
             header = header.child(ui::kv_text(field_label, text));
         }

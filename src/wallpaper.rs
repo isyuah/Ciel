@@ -470,7 +470,7 @@ fn recent_wallpapers_prune_invalid_entries_and_preserve_manual_pause() {
     wall.appearance.remember(file.clone());
     let restored: Appearance =
         serde_json::from_slice(&serde_json::to_vec(&wall.appearance).unwrap()).unwrap();
-    assert_eq!(restored.recent, [file.clone()]);
+    assert_eq!(restored.recent, std::slice::from_ref(&file));
     wall.forget(&file);
     assert!(wall.appearance.recent.is_empty());
     wall.toggle();

@@ -77,6 +77,23 @@ pub fn jump(s: &mut State, i: usize, tx: &mut Tx) {
     tx.scroll_key_to(row.key(h), inset);
 }
 
+fn earlier_cursor(s: &State) -> Option<&str> {
+    if s.stress || s.settings || s.menu.is_some() || !s.timeline.near_top || !s.rpc.ready {
+        return None;
+    }
+    let c = s.current();
+    if !c.history.loaded || c.history.loading || c.turn_state.failed {
+        return None;
+    }
+    let cursor = c.history.cursor.as_deref()?;
+    let requested = s
+        .timeline
+        .requested
+        .as_ref()
+        .is_some_and(|(id, last)| *id == s.sessions.active && last == cursor);
+    (!requested).then_some(cursor)
+}
+
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     s.timeline.timers.poll(tx);
     if !s.timeline.wake_attached
@@ -86,27 +103,10 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         s.timeline.wake_attached = true;
     }
     let math = s.timeline.math.changed();
-    let c = s.current();
-    if !s.stress
-        && !s.settings
-        && s.menu.is_none()
-        && s.timeline.near_top
-        && s.rpc.ready
-        && !c.history.loading
-        && !c.turn_state.failed
-        && c.history.loaded
-        && let Some(cursor) = &c.history.cursor
-    {
-        if !s
-            .timeline
-            .requested
-            .as_ref()
-            .is_some_and(|(id, last)| *id == s.sessions.active && last == cursor)
-        {
-            s.timeline.requested = Some((s.sessions.active, cursor.clone()));
-            s.earlier();
-            return true;
-        }
+    if let Some(cursor) = earlier_cursor(s) {
+        s.timeline.requested = Some((s.sessions.active, cursor.to_owned()));
+        s.earlier();
+        return true;
     }
     math
 }
