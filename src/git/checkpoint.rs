@@ -61,9 +61,17 @@ pub(super) struct Plan {
 }
 fn relative(root: &Path, project: &Path, name: &str) -> Result<String> {
     let path = project.join(name);
-    let rel = path
-        .strip_prefix(root)
-        .map_err(|_| format!("补丁路径超出仓库，{name}"))?;
+    let rel = if let Ok(rel) = path.strip_prefix(root) {
+        rel.to_path_buf()
+    } else {
+        // Git can expand a Windows short path or drop its verbatim prefix.
+        // Resolve only the directories: a deleted file may no longer exist.
+        let outside = |_| format!("补丁路径超出仓库，{name}");
+        let suffix = path.strip_prefix(project).map_err(outside)?;
+        let root = root.canonicalize().map_err(|e| e.to_string())?;
+        let project = project.canonicalize().map_err(|e| e.to_string())?;
+        project.strip_prefix(root).map_err(outside)?.join(suffix)
+    };
     if rel.as_os_str().is_empty()
         || rel.components().any(|p| {
             !matches!(p, Component::Normal(_)) || p.as_os_str().eq_ignore_ascii_case(".git")
@@ -745,6 +753,20 @@ mod tests {
             "base\n"
         );
         assert!(!root.join("new.txt").exists());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn checkpoint_resolves_deleted_paths_across_windows_directory_aliases() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let project = root.join("子目录");
+        fs::create_dir(&project).unwrap();
+        let project = project.canonicalize().unwrap();
+        let deleted = project.join("gone.txt");
+        for name in ["gone.txt", deleted.to_str().unwrap()] {
+            assert_eq!(relative(root, &project, name).unwrap(), "子目录/gone.txt");
+        }
+        assert!(relative(root, &project, "../../outside.txt").is_err());
     }
     #[test]
     fn recorded_changes_resolve_project_paths_and_restore_moves_and_deletions() {
