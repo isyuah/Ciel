@@ -84,7 +84,11 @@ fn main() -> std::io::Result<()> {
                 window
             }
         });
-        let window = spec.with_state(case == "text").transparent(true);
+        let window = spec
+            .with_state(case == "text")
+            .pipeline_cache_app_id(desktop::APP_ID);
+        #[cfg(not(windows))]
+        let window = window.transparent(true);
         #[cfg(feature = "memory-profile")]
         let window = window
             .on_ready(memory_profile::attach)

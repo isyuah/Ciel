@@ -196,10 +196,15 @@ pub struct Wallpaper {
 }
 
 impl Wallpaper {
-    pub fn setup(&mut self, wallpaper: Option<PathBuf>, waker: &Waker) -> Result<(), String> {
+    pub fn setup(
+        &mut self,
+        wallpaper: Option<PathBuf>,
+        cache: &ImageCache,
+        waker: &Waker,
+    ) -> Result<(), String> {
         if wallpaper.is_some() {
             self.restoring = true;
-            self.replace(wallpaper, waker)?;
+            self.replace(wallpaper, cache, waker)?;
             self.appearance.background = Background::Wallpaper;
             return Ok(());
         }
@@ -210,20 +215,25 @@ impl Wallpaper {
         }
         let source = self.appearance.path.take();
         self.restoring = true;
-        self.replace(source, waker)
+        self.replace(source, cache, waker)
     }
 
-    pub fn load(&mut self, path: Option<PathBuf>, waker: &Waker) -> Result<(), String> {
+    pub fn load(
+        &mut self,
+        path: Option<PathBuf>,
+        cache: &ImageCache,
+        waker: &Waker,
+    ) -> Result<(), String> {
         self.restoring = false;
-        self.replace(path, waker)?;
+        self.replace(path, cache, waker)?;
         self.appearance.background = Background::Wallpaper;
         Ok(())
     }
 
-    pub fn enable_wallpaper(&mut self, waker: &Waker) -> Result<(), String> {
+    pub fn enable_wallpaper(&mut self, cache: &ImageCache, waker: &Waker) -> Result<(), String> {
         let path = self.appearance.path.clone();
         self.restoring = true;
-        self.replace(path, waker)?;
+        self.replace(path, cache, waker)?;
         self.appearance.background = Background::Wallpaper;
         Ok(())
     }
@@ -235,6 +245,15 @@ impl Wallpaper {
         self.paused = false;
     }
 
+    pub fn trim_memory(&mut self, keep_posters: bool) {
+        if !keep_posters {
+            #[cfg(windows)]
+            self.thumbnails.get_mut().clear_ready();
+            #[cfg(not(windows))]
+            self.thumbnails.get_mut().clear();
+        }
+    }
+
     pub fn has_wallpaper(&self) -> bool {
         self.appearance.background == Background::Wallpaper && self.current.is_some()
     }
@@ -242,11 +261,12 @@ impl Wallpaper {
     pub fn is_custom(&self) -> bool {
         self.appearance.path.is_some()
     }
-    fn replace(&mut self, path: Option<PathBuf>, waker: &Waker) -> Result<(), String> {
-        let images = || {
-            let limits = rune::ImageLimits::new().with_gpu_only(!rune::is_headless());
-            ImageCache::new(waker.clone()).with_default_limits(limits)
-        };
+    fn replace(
+        &mut self,
+        path: Option<PathBuf>,
+        cache: &ImageCache,
+        waker: &Waker,
+    ) -> Result<(), String> {
         let media = if let Some(file) = &path {
             if !file.is_file() {
                 return Err(format!("找不到壁纸 {}", file.display()));
@@ -265,12 +285,12 @@ impl Wallpaper {
                 }
                 Media::Video(video)
             } else if PICTURES.contains(&ext.as_str()) {
-                Media::Picture(images().file_scaled(file, 4096.0, 1.0))
+                Media::Picture(cache.file_scaled(file, 4096.0, 1.0))
             } else {
                 return Err("请选择 PNG、JPEG、WebP 或 MP4、M4V、MOV 文件".into());
             }
         } else {
-            Media::Picture(images().load(DEFAULT))
+            Media::Picture(cache.load_scaled(DEFAULT, 2560.0, 1.0))
         };
         if rune::is_headless()
             && let Media::Picture(image) = &media

@@ -119,6 +119,7 @@ impl State {
         for id in ready {
             self.park_history(id);
         }
+        self.wallpaper.trim_memory(self.settings && tx.window_visible());
         self.trim_cold(if tx.window_visible() { COLD_BYTES } else { 0 });
         let id = self.sessions.active;
         let chat = &self.sessions[id];

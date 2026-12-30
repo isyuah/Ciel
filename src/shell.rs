@@ -19,7 +19,12 @@ use titlebar::titlebar;
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     crate::ui::begin_frame(s, cx);
     let solid = is_solid();
-    let radius = if cx.is_maximized() { 0. } else { 11. };
+    // On Windows 11, own_frame(true) provides native DWM rounded corners on an opaque swapchain.
+    let radius = if cfg!(windows) || cx.is_maximized() {
+        0.
+    } else {
+        11.
+    };
     let mut workspace = row()
         .w_full()
         .grow(1.)
