@@ -46,6 +46,7 @@ pub struct Preferences {
     pub ui_size: f32,
     pub compact: bool,
     pub link_preview_local: bool,
+    pub link_preview_web: bool,
     pub follow_latest: bool,
     pub double_esc: bool,
     pub editor: String,
@@ -77,6 +78,7 @@ impl Default for Preferences {
             ui_size: 100.,
             compact: false,
             link_preview_local: true,
+            link_preview_web: false,
             follow_latest: true,
             double_esc: true,
             editor: String::new(),
@@ -143,6 +145,8 @@ mod tests {
             serde_json::from_str(r#"{"color_scheme":1,"font_size":19.0,"compact":true}"#).unwrap();
         assert_eq!(prefs.font_size, 19.);
         assert!(prefs.compact);
+        assert!(prefs.link_preview_local);
+        assert!(!prefs.link_preview_web);
         assert!(
             serde_json::to_value(prefs)
                 .unwrap()

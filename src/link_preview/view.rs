@@ -93,6 +93,23 @@ pub(super) fn card(s: &State, h: &Hover) -> Option<El> {
             .child(heading(&ic::LINK, &h.address)),
         Phase::Ready(Some(card)) => {
             match &card.content {
+                Content::Web(page) => {
+                    panel = panel
+                        .child(heading(&ic::GLOBE, &page.site))
+                        .child(detail(&page.url));
+                    if !page.title.is_empty() {
+                        panel =
+                            panel.child(ui::label(&page.title, 15., 620.).w_full().wrap_anywhere());
+                    }
+                    if !page.description.is_empty() {
+                        panel = panel.child(
+                            ui::label(&page.description, 13., 460.)
+                                .w_full()
+                                .wrap_anywhere()
+                                .color(ui::muted()),
+                        );
+                    }
+                }
                 Content::File(file) => {
                     let symbol = if file.directory {
                         &ic::FOLDER

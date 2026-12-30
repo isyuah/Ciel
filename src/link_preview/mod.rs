@@ -1,5 +1,6 @@
 pub(crate) mod local;
 mod view;
+mod web;
 
 use crate::{
     State,
@@ -17,6 +18,7 @@ const WORKERS: usize = 2;
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Route {
     Thread(String),
+    Web(rune_url::Url),
     File(PathBuf, Option<local::Location>),
 }
 impl Route {
@@ -25,6 +27,10 @@ impl Route {
             return Some(Self::Thread(thread.into()));
         }
         match Target::resolve(address, &s.current().project).ok()? {
+            Target::Web(address) if s.prefs.link_preview_web => {
+                let url = rune_url::Url::parse(&address).ok()?;
+                matches!(url.scheme(), "http" | "https").then_some(Self::Web(url))
+            }
             Target::Local(path) if s.prefs.link_preview_local => {
                 Some(Self::File(path, local::split_location(address).1))
             }
@@ -33,6 +39,7 @@ impl Route {
     }
     fn fetch(&self) -> Option<Fetched> {
         match self {
+            Self::Web(url) => web::fetch(url),
             Self::File(path, loc) => local::fetch(path, *loc),
             Self::Thread(_) => unreachable!("thread previews use the session RPC"),
         }
@@ -40,9 +47,11 @@ impl Route {
 }
 enum Content {
     File(local::FileInfo),
+    Web(web::Page),
 }
 enum Source {
     File(PathBuf),
+    Bytes(Vec<u8>),
 }
 struct Fetched {
     content: Content,
@@ -55,6 +64,7 @@ struct Card {
 impl Fetched {
     fn decode(self, cache: &rune::ImageCache) -> Rc<Card> {
         let image = self.image.map(|source| match source {
+            Source::Bytes(bytes) => cache.load_scaled(bytes, 512., 1.),
             Source::File(path) => cache.file_scaled(path, 512., 1.),
         });
         Rc::new(Card {
@@ -327,6 +337,16 @@ mod tests {
         ] {
             assert!(Route::resolve(&s, url).is_none());
         }
+        s.prefs.link_preview_web = true;
+        assert!(matches!(
+            Route::resolve(&s, "https://example.com/a.png"),
+            Some(Route::Web(_))
+        ));
+        assert!(Route::resolve(&s, "mailto:a@b").is_none());
+        enter(&mut s, "https://example.com");
+        hover(&mut s, None, None, &mut Tx::default());
+        assert!(!poll(&mut s, 1., &mut Tx::default()));
+        assert!(s.link_preview.running.is_empty());
         assert_eq!(
             Route::resolve(&s, "codex://threads/abc"),
             Some(Route::Thread("abc".into()))

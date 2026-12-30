@@ -1,0 +1,418 @@
+use super::{Content, Fetched, Source, local};
+use encoding_rs::{Encoding, UTF_8};
+use html5gum::{DefaultEmitter, IoReader, Token, Tokenizer};
+use rune_url::{Host, Url};
+use std::{
+    io::Read,
+    net::IpAddr,
+    time::{Duration, Instant},
+};
+use ureq::{
+    Agent, Body,
+    config::Config,
+    http::{Response, Uri},
+    tls::{TlsConfig, TlsProvider},
+    unversioned::{
+        resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver},
+        transport::{DefaultConnector, NextTimeout},
+    },
+};
+
+const HEAD_LIMIT: u64 = 128 * 1024;
+const IMAGE_LIMIT: u64 = 5 * 1024 * 1024;
+const TIMEOUT: Duration = Duration::from_secs(5);
+const REDIRECTS: usize = 3;
+
+fn public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            !ip.is_loopback()
+                && !ip.is_private()
+                && !ip.is_link_local()
+                && !ip.is_documentation()
+                && !matches!(
+                    ip.octets(),
+                    [0 | 224..=255, ..]
+                        | [100, 64..=127, ..]
+                        | [192, 0, 0, _]
+                        | [192, 88, 99, _]
+                        | [198, 18..=19, ..]
+                )
+        }
+        // Only globally routed unicast, excluding transition and documentation networks.
+        IpAddr::V6(ip) => {
+            let [first, second, ..] = ip.segments();
+            (0x2000..=0x3fff).contains(&first)
+                && !matches!(
+                    (first, second),
+                    (0x2001, 0..=0x1ff | 0xdb8) | (0x2002, _) | (0x3fff, 0..=0xfff)
+                )
+        }
+    }
+}
+fn allowed(url: &Url) -> bool {
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port() == Some(0)
+    {
+        return false;
+    }
+    match url.host() {
+        Some(Host::Domain(name)) => {
+            let host = name.trim_end_matches('.');
+            !host.is_empty()
+                && host != "localhost"
+                && !host.ends_with(".localhost")
+                && !host.ends_with(".local")
+        }
+        Some(Host::Ipv4(ip)) => public(ip.into()),
+        Some(Host::Ipv6(ip)) => public(ip.into()),
+        None => false,
+    }
+}
+// Filter the actual socket candidates, so the connector cannot perform a second DNS lookup.
+#[derive(Debug)]
+struct PublicResolver;
+impl Resolver for PublicResolver {
+    fn resolve(
+        &self,
+        uri: &Uri,
+        config: &Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let addresses = DefaultResolver::default().resolve(uri, config, timeout)?;
+        if addresses.iter().any(|addr| !public(addr.ip())) {
+            return Err(ureq::Error::HostNotFound);
+        }
+        Ok(addresses)
+    }
+}
+fn redirect(base: &Url, location: &str, followed: usize) -> Option<Url> {
+    if followed >= REDIRECTS {
+        return None;
+    }
+    let next = base.join(location).ok()?;
+    allowed(&next).then_some(next)
+}
+fn header<'a>(response: &'a Response<Body>, name: &str) -> Option<&'a str> {
+    response.headers().get(name)?.to_str().ok()
+}
+fn get(mut url: Url, accept: &str, deadline: Instant) -> Option<(Url, Response<Body>)> {
+    if !allowed(&url) {
+        return None;
+    }
+    for followed in 0..=REDIRECTS {
+        let remaining = deadline.checked_duration_since(Instant::now())?;
+        url.set_fragment(None);
+        let config = Agent::config_builder()
+            .tls_config(
+                TlsConfig::builder()
+                    .provider(TlsProvider::NativeTls)
+                    .build(),
+            )
+            .proxy(None)
+            .max_redirects(0)
+            .timeout_global(Some(remaining))
+            .timeout_resolve(Some(Duration::from_secs(3)))
+            .timeout_connect(Some(Duration::from_secs(3)))
+            .build();
+        let agent = Agent::with_parts(config, DefaultConnector::default(), PublicResolver);
+        let response = agent
+            .get(url.as_str())
+            .header(
+                "User-Agent",
+                concat!("Ciel/", env!("CARGO_PKG_VERSION"), " (Link Preview)"),
+            )
+            .header("Accept", accept)
+            .header("Accept-Encoding", "identity")
+            .call()
+            .ok()?;
+        if response.status().is_success() {
+            return Some((url, response));
+        }
+        if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+            return None;
+        }
+        url = redirect(&url, header(&response, "location")?, followed)?;
+    }
+    None
+}
+fn length(response: &Response<Body>) -> Option<u64> {
+    header(response, "content-length")?.parse().ok()
+}
+fn mime(response: &Response<Body>) -> String {
+    header(response, "content-type")
+        .unwrap_or("application/octet-stream")
+        .split(';')
+        .next()
+        .unwrap()
+        .trim()
+        .to_ascii_lowercase()
+}
+fn bounded(reader: impl Read, length: Option<u64>, limit: u64) -> Option<Vec<u8>> {
+    if length.is_some_and(|n| n > limit) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    reader.take(limit + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= limit && !bytes.is_empty()).then_some(bytes)
+}
+fn image(response: Response<Body>) -> Option<Vec<u8>> {
+    if !mime(&response).starts_with("image/") {
+        return None;
+    }
+    let len = length(&response);
+    bounded(response.into_body().into_reader(), len, IMAGE_LIMIT)
+}
+fn charset(content_type: &str) -> Option<&'static Encoding> {
+    content_type.split(';').skip(1).find_map(|param| {
+        let (key, value) = param.split_once('=')?;
+        if !key.trim().eq_ignore_ascii_case("charset") {
+            return None;
+        }
+        Encoding::for_label(value.trim().trim_matches(['\'', '"']).as_bytes())
+    })
+}
+#[derive(Default)]
+struct Head {
+    titles: [String; 3],
+    descriptions: [String; 3],
+    site: String,
+    cover: String,
+    encoding: Option<&'static Encoding>,
+}
+fn parse_head(reader: impl Read) -> Option<Head> {
+    let mut emitter = DefaultEmitter::default();
+    emitter.naively_switch_states(true);
+    let mut head = Head::default();
+    let mut in_title = false;
+    let input = IoReader::new_with_buffer_size::<2048>(reader);
+    for token in Tokenizer::new_with_emitter(input, emitter) {
+        match token.ok()? {
+            Token::EndTag(tag) if tag.name == b"head" => break,
+            Token::StartTag(tag) if tag.name == b"body" => break,
+            Token::StartTag(tag) if tag.name == b"title" => in_title = head.titles[2].is_empty(),
+            Token::EndTag(tag) if tag.name == b"title" => in_title = false,
+            Token::String(bytes) if in_title => {
+                head.titles[2].push_str(&String::from_utf8_lossy(&bytes))
+            }
+            Token::StartTag(tag) if tag.name == b"meta" => {
+                let attr = |key: &[u8]| tag.attributes.get(key).map(|v| String::from_utf8_lossy(v));
+                if head.encoding.is_none() {
+                    head.encoding = attr(b"charset")
+                        .and_then(|name| Encoding::for_label(name.as_bytes()))
+                        .or_else(|| charset(&attr(b"content")?));
+                }
+                let Some(key) = attr(b"property").or_else(|| attr(b"name")) else {
+                    continue;
+                };
+                let Some(value) = attr(b"content") else {
+                    continue;
+                };
+                let field = match key.trim().to_ascii_lowercase().as_str() {
+                    "og:title" => &mut head.titles[0],
+                    "twitter:title" => &mut head.titles[1],
+                    "og:description" => &mut head.descriptions[0],
+                    "twitter:description" => &mut head.descriptions[1],
+                    "description" => &mut head.descriptions[2],
+                    "og:site_name" => &mut head.site,
+                    "og:image" => &mut head.cover,
+                    _ => continue,
+                };
+                if field.is_empty() {
+                    *field = value.trim().into()
+                }
+            }
+            _ => (),
+        }
+    }
+    Some(head)
+}
+// Keep the bounded prefix for a second pass only when a page declares a legacy charset.
+struct Prefix<R> {
+    reader: R,
+    bytes: Vec<u8>,
+}
+impl<R: Read> Read for Prefix<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.reader.read(buf)?;
+        self.bytes.extend_from_slice(&buf[..n]);
+        Ok(n)
+    }
+}
+fn head(reader: impl Read, content_type: &str) -> Option<Head> {
+    let mut prefix = Prefix {
+        reader: reader.take(HEAD_LIMIT),
+        bytes: Vec::new(),
+    };
+    let head = parse_head(&mut prefix)?;
+    let encoding = Encoding::for_bom(&prefix.bytes)
+        .map(|(enc, _)| enc)
+        .or_else(|| charset(content_type))
+        .or(head.encoding)
+        .unwrap_or(UTF_8);
+    if encoding == UTF_8 {
+        return Some(head);
+    }
+    let (text, _, _) = encoding.decode(&prefix.bytes);
+    parse_head(text.as_bytes())
+}
+pub(super) fn shorten(s: &str, limit: usize) -> String {
+    let mut text = s
+        .split_whitespace()
+        .take(limit)
+        .collect::<Vec<_>>()
+        .join(" ");
+    if let Some((at, _)) = text.char_indices().nth(limit) {
+        text.truncate(at);
+        text.push('…');
+    }
+    text
+}
+fn first(values: [String; 3], limit: usize) -> String {
+    values
+        .iter()
+        .find(|v| !v.trim().is_empty())
+        .map(|v| shorten(v, limit))
+        .unwrap_or_default()
+}
+pub(super) struct Page {
+    pub site: String,
+    pub title: String,
+    pub description: String,
+    pub url: String,
+}
+pub(super) fn fetch(url: &Url) -> Option<Fetched> {
+    let deadline = Instant::now() + TIMEOUT;
+    let (url, response) = get(
+        url.clone(),
+        "text/html,application/xhtml+xml,image/*;q=0.9,*/*;q=0.5",
+        deadline,
+    )?;
+    let kind = mime(&response);
+    let mut site = url.host_str()?.to_owned();
+    let mut picture = None;
+    let title;
+    let description;
+    if matches!(kind.as_str(), "text/html" | "application/xhtml+xml") {
+        let content_type = header(&response, "content-type")?.to_owned();
+        let head = head(response.into_body().into_reader(), &content_type)?;
+        title = first(head.titles, 150);
+        description = first(head.descriptions, 200);
+        if !head.site.is_empty() {
+            site = shorten(&head.site, 64);
+        }
+        if !head.cover.is_empty()
+            && let Ok(cover) = url.join(&head.cover)
+            && let Some((_, response)) = get(cover, "image/*", deadline)
+        {
+            picture = image(response);
+        }
+    } else {
+        let mut len = length(&response);
+        if kind.starts_with("image/") {
+            picture = image(response);
+            if let Some(bytes) = &picture {
+                len = Some(bytes.len() as u64);
+            }
+        }
+        title = url.path().rsplit('/').next().unwrap().to_owned();
+        description = match len {
+            Some(n) => format!("{kind} · {}", local::size(n)),
+            None => kind,
+        };
+    }
+    Some(Fetched {
+        content: Content::Web(Page {
+            site,
+            title,
+            description,
+            url: url.to_string(),
+        }),
+        image: picture.map(Source::Bytes),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_public_http_destinations_and_redirects() {
+        let base = Url::parse("https://example.com/a/b").unwrap();
+        assert!(allowed(&base));
+        assert_eq!(
+            redirect(&base, "../next", 2).unwrap().as_str(),
+            "https://example.com/next"
+        );
+        assert!(redirect(&base, "/fourth", 3).is_none());
+        for url in [
+            "file:///tmp/a",
+            "ftp://example.com/x",
+            "javascript:bad",
+            "https://user@example.com",
+            "http://localhost./",
+            "http://abc.localhost",
+            "http://127.10.0.1",
+            "http://127.1",
+            "http://2130706433",
+            "http://0x7f000001",
+            "http://0.0.0.0",
+            "http://10.1.2.3",
+            "http://172.31.0.1",
+            "http://192.168.1.1",
+            "http://169.254.169.254",
+            "http://100.64.0.1",
+            "http://[::1]",
+            "http://[::ffff:127.0.0.1]",
+            "http://[fd00::42]",
+            "http://[fe80::1]",
+        ] {
+            assert!(!allowed(&Url::parse(url).unwrap()), "{url}");
+            assert!(redirect(&base, url, 0).is_none(), "{url}");
+        }
+        assert!(redirect(&base, "//127.0.0.1/x", 1).is_none());
+        assert!(public("2606:4700:4700::1111".parse().unwrap()));
+        assert!(public("8.8.8.8".parse().unwrap()));
+    }
+    #[test]
+    fn head_stream_priorities_entities_and_early_stop() {
+        let html=r#"<HEAD><title>fallback</title><!-- <meta property=og:title content=wrong> -->
+            <script>let test = '</head>';</script>
+            <META name=twitter:title content=twitter><meta name='description' content='last'>
+            <meta content='A &amp; B &#x1f600;' property='og:title'><meta name=twitter:description content='second'>
+            <meta property=og:description content='&quot;first&quot; &copy;'>
+            <meta property='og:site_name' content='Site'><meta property='og:image' content='../a.png'>
+            </HeAd>"#.to_owned()+&"x".repeat(200000);
+        let mut stream = html.as_bytes();
+        let h = head(&mut stream, "text/html").unwrap();
+        assert_eq!(first(h.titles, 100), "A & B 😀");
+        assert_eq!(first(h.descriptions, 100), "\"first\" ©");
+        assert_eq!(h.site, "Site");
+        assert_eq!(h.cover, "../a.png");
+        assert!(html.len() - stream.len() <= 2048);
+    }
+    #[test]
+    fn head_limits_and_fallbacks() {
+        let data = "<title>Hi &lt;x&gt;</title><meta name=description content=ok>".to_owned()
+            + &" ".repeat(200000)
+            + "<meta property=og:title content=late>";
+        let mut stream = data.as_bytes();
+        let h = head(&mut stream, "").unwrap();
+        assert_eq!(data.len() - stream.len(), HEAD_LIMIT as usize);
+        assert_eq!(first(h.titles, 100), "Hi <x>");
+        assert_eq!(first(h.descriptions, 100), "ok");
+        let h=head(&b"<meta charset=windows-1252><meta name=twitter:title content='caf\xe9 &amp; tea'><meta name=twitter:description content=second>"[..],"").unwrap();
+        assert_eq!(first(h.titles, 100), "café & tea");
+        assert_eq!(first(h.descriptions, 100), "second");
+    }
+    #[test]
+    fn rejects_oversize_streams_even_without_a_length() {
+        let mut body = &b"123456789"[..];
+        assert!(bounded(&mut body, Some(9), 5).is_none());
+        assert_eq!(body.len(), 9);
+        assert!(bounded(&mut body, None, 5).is_none());
+        assert_eq!(body, b"789");
+        assert_eq!(bounded(body, None, 3).unwrap(), b"789");
+    }
+}
