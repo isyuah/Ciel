@@ -9,6 +9,7 @@ pub enum Tip {
     Thread(usize),
     Prompt(usize, usize),
     Context,
+    Model,
 }
 pub fn thread_panel(s: &State, id: usize, panel: El) -> El {
     let c = &s.chats[id];
@@ -43,7 +44,7 @@ impl Tip {
     pub fn bind(self, element: El) -> El {
         let delay = match self {
             Self::Prompt(..) => 0,
-            Self::Context => 160,
+            Self::Context | Self::Model => 160,
             _ => 320,
         };
         element
@@ -59,6 +60,7 @@ impl Tip {
     pub fn card(&self, s: &State) -> Option<El> {
         let (anchor, body) = match self {
             Self::Context => return Some(context(s).panel()),
+            Self::Model => return Some(model_panel(s)),
             Self::Project(path) => {
                 let name = path
                     .file_name()
@@ -149,10 +151,19 @@ pub struct Context {
     cached: u64,
     input: u64,
     output: u64,
+    reasoning: u64,
+    total_input: u64,
+    total_cached: u64,
+    total_output: u64,
+    total_reasoning: u64,
+}
+pub fn cache_hit_rate(cached: u64, input: u64) -> Option<f64> {
+    (input > 0).then(|| cached.min(input) as f64 * 100. / input as f64)
 }
 pub fn context(s: &State) -> Context {
     let usage = &s.current().usage;
     let last = &usage["last"];
+    let total = &usage["total"];
     let full = s.config.context_window(s.model_name(), usage);
     let limit = s.config.auto_compact_limit(s.model_name(), usage);
     Context {
@@ -163,6 +174,11 @@ pub fn context(s: &State) -> Context {
         cached: last["cachedInputTokens"].as_u64().unwrap_or_default(),
         input: last["inputTokens"].as_u64().unwrap_or_default(),
         output: last["outputTokens"].as_u64().unwrap_or_default(),
+        reasoning: last["reasoningOutputTokens"].as_u64().unwrap_or_default(),
+        total_input: total["inputTokens"].as_u64().unwrap_or_default(),
+        total_cached: total["cachedInputTokens"].as_u64().unwrap_or_default(),
+        total_output: total["outputTokens"].as_u64().unwrap_or_default(),
+        total_reasoning: total["reasoningOutputTokens"].as_u64().unwrap_or_default(),
     }
 }
 fn number(n: u64) -> String {
@@ -286,8 +302,56 @@ impl Context {
                         .child(label(number(value), 13., 540.)),
                 );
             }
+            if self.reasoning > 0 {
+                panel = panel.child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .pl(11.)
+                        .child(label("其中思考输出", 12., 460.).color(muted()).grow(1.))
+                        .child(label(number(self.reasoning), 12., 510.).color(muted())),
+                );
+            }
         } else {
             panel = panel.child(description("等待模型返回用量", 32));
+        }
+        let total_cache_rate = cache_hit_rate(self.total_cached, self.total_input);
+        if total_cache_rate.is_some() || self.total_reasoning > 0 || self.total_output > 0 {
+            panel = panel.child(rule());
+            if let Some(rate) = total_cache_rate {
+                panel = panel.child(
+                    row()
+                        .w_full()
+                        .child(label("累计缓存命中率", 12., 480.).color(muted()).grow(1.))
+                        .child(
+                            label(format!("{rate:.1}%"), 12., 560.).color(Color::srgba(0x72dbceff)),
+                        ),
+                );
+            }
+            if self.total_reasoning > 0 {
+                panel = panel.child(
+                    row()
+                        .w_full()
+                        .child(label("累计思考输出", 12., 480.).color(muted()).grow(1.))
+                        .child(label(number(self.total_reasoning), 12., 530.)),
+                );
+            }
+            if self.total_input > 0 {
+                panel = panel.child(
+                    row()
+                        .w_full()
+                        .child(label("累计输入", 12., 480.).color(muted()).grow(1.))
+                        .child(label(number(self.total_input), 12., 530.)),
+                );
+            }
+            if self.total_output > 0 {
+                panel = panel.child(
+                    row()
+                        .w_full()
+                        .child(label("累计输出", 12., 480.).color(muted()).grow(1.))
+                        .child(label(number(self.total_output), 12., 530.)),
+                );
+            }
         }
         panel = panel.child(rule());
         for (name, value, missing) in [
@@ -306,5 +370,139 @@ impl Context {
             );
         }
         panel
+    }
+}
+
+fn last_turn_duration_ms(s: &State) -> Option<u64> {
+    let c = s.current();
+    if let Some(ms) = c.metrics.last_duration_ms {
+        return Some(ms);
+    }
+    let answer = c
+        .history
+        .items
+        .iter()
+        .rev()
+        .find(|item| item.kind == crate::items::Kind::Reply)?;
+    c.history
+        .turns
+        .get(answer.turn())?
+        .duration_ms(Some(answer))
+}
+
+fn stat_row(name: &str, value: String, ink: Option<Color>) -> El {
+    let mut val = label(value, 12.5, 550.);
+    if let Some(color) = ink {
+        val = val.color(color);
+    }
+    row()
+        .w_full()
+        .center_y()
+        .child(label(name, 12., 480.).color(muted()).grow(1.))
+        .child(val)
+}
+
+fn model_panel(s: &State) -> El {
+    let summary = crate::picker::current_summary(s);
+    let c = s.current();
+    let last = &c.usage["last"];
+    let last_cache_rate = cache_hit_rate(
+        last["cachedInputTokens"].as_u64().unwrap_or_default(),
+        last["inputTokens"].as_u64().unwrap_or_default(),
+    );
+    let tps = c.metrics.last_tps;
+    let duration_ms = last_turn_duration_ms(s);
+
+    let mut header = row()
+        .w_full()
+        .center_y()
+        .gap(6.)
+        .child(icon(&ic::MODELS, 15.).color(accent()))
+        .child(
+            label(&summary.display, 14., 620.)
+                .grow(1.)
+                .shrink()
+                .truncate(),
+        );
+    if !summary.effort.is_empty() {
+        header = header.child(badge(&summary.effort, Tone::Neutral).h(20.).px(7.));
+    }
+    if !summary.speed.is_empty() {
+        header = header.child(badge(&summary.speed, Tone::Success).h(20.).px(7.));
+    }
+    let mut panel = reveal(card().key("model-info-card"), Side::Top)
+        .anchored_fit("model", Side::Top, Align::Center, 12.)
+        .child(header);
+    if !summary.id.is_empty() && summary.id != summary.display {
+        panel = panel.child(
+            label(&summary.id, 12., 460.)
+                .color(muted())
+                .w_full()
+                .truncate(),
+        );
+    }
+    if tps.is_some() || last_cache_rate.is_some() || duration_ms.is_some() {
+        panel = panel.child(rule());
+        if let Some(rate) = tps {
+            panel = panel.child(stat_row(
+                "实时速率",
+                format!("{rate:.1} tok/s"),
+                Some(accent()),
+            ));
+        }
+        if let Some(rate) = last_cache_rate {
+            panel = panel.child(stat_row(
+                "上轮缓存命中率",
+                format!("{rate:.1}%"),
+                Some(Color::srgba(0x72dbceff)),
+            ));
+        }
+        if let Some(ms) = duration_ms {
+            panel = panel.child(stat_row(
+                "上轮用时",
+                crate::timing::format_duration(ms),
+                None,
+            ));
+        }
+    } else {
+        panel = panel
+            .child(rule())
+            .child(description("暂无本轮运行统计", 32));
+    }
+    panel
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn cache_hit_rate_handles_zero_and_clamps_overflow() {
+        assert_eq!(cache_hit_rate(0, 0), None);
+        assert_eq!(cache_hit_rate(150_000, 200_000), Some(75.0));
+        assert_eq!(cache_hit_rate(250_000, 200_000), Some(100.0));
+    }
+
+    #[test]
+    fn stream_metrics_excludes_tool_execution_time_from_tps() {
+        let mut metrics = crate::chat::StreamMetrics::default();
+        let t0 = Instant::now();
+        metrics.on_turn_start(t0);
+        // 0.5s of reasoning streaming
+        metrics.on_delta(t0);
+        metrics.on_delta(t0 + Duration::from_millis(500));
+        // Tool starts -> closes burst; 10s tool execution produces no deltas
+        metrics.close_burst();
+        // 0.5s of final answer streaming
+        metrics.on_delta(t0 + Duration::from_secs(11));
+        metrics.on_delta(t0 + Duration::from_millis(11_500));
+        metrics.on_usage(&json!({"last": {"outputTokens": 120}}));
+        metrics.on_turn_end(t0 + Duration::from_secs(12));
+
+        let tps = metrics.last_tps.expect("should compute streaming tps");
+        assert!((tps - 120.0).abs() < 1.0, "expected ~120 tok/s, got {tps}");
+        assert_eq!(metrics.last_duration_ms, Some(12_000));
     }
 }

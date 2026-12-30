@@ -238,6 +238,7 @@ impl State {
             }
             c.resumed = false;
             c.usage_loaded = false;
+            c.metrics.clear_live();
             c.compacting = false;
             c.loading = false;
             c.approvals.clear();
@@ -770,6 +771,7 @@ impl State {
                 let c = &mut self.chats[id];
                 c.generative = None;
                 c.usage = Value::Null;
+                c.metrics = Default::default();
                 c.usage_loaded = false;
                 c.preview = string(&r["thread"]["preview"]).unwrap_or_default();
                 c.cursor = string(&r["turnsBackwardsCursor"]);
@@ -954,6 +956,7 @@ impl State {
             "thread/tokenUsage/updated" => {
                 c.usage = p["tokenUsage"].clone();
                 c.usage_loaded = true;
+                c.metrics.on_usage(&c.usage);
             }
             "serverRequest/resolved" => c.approvals.retain(|pending| pending.id != p["requestId"]),
             "error" if c.turn.as_deref() == Some(turn) => {
@@ -963,6 +966,7 @@ impl State {
             "turn/plan/updated" if c.turn.as_deref() == Some(turn) => c.plan.update(p),
             "turn/started" => {
                 c.plan.finish();
+                c.metrics.on_turn_start(std::time::Instant::now());
                 let interrupt = c.stopping && c.turn.is_none();
                 c.turn = string(&p["turn"]["id"]);
                 c.updated = std::time::SystemTime::now()
@@ -982,6 +986,7 @@ impl State {
                     c.history.finish_turn(turn);
                 }
                 c.plan.finish();
+                c.metrics.on_turn_end(std::time::Instant::now());
                 c.completed_turn = c.turn.take();
                 c.pending_echo = None;
                 c.stopping = false;
@@ -999,6 +1004,16 @@ impl State {
             }
             "item/started" | "item/completed" => {
                 if let Some(item) = Item::parse(turn, &p["item"], method == "item/started") {
+                    if method == "item/completed"
+                        || !matches!(
+                            item.kind,
+                            crate::items::Kind::Reply
+                                | crate::items::Kind::Plan
+                                | crate::items::Kind::Work(crate::items::Activity::Think)
+                        )
+                    {
+                        c.metrics.close_burst();
+                    }
                     if method == "item/completed"
                         && matches!(item.detail, crate::items::Detail::Compaction)
                     {
@@ -1021,14 +1036,23 @@ impl State {
             "item/reasoning/summaryPartAdded"
             | "item/reasoning/summaryTextDelta"
             | "item/mcpToolCall/progress" => {
+                if method == "item/reasoning/summaryTextDelta" {
+                    c.metrics.on_delta(std::time::Instant::now());
+                }
                 if let Some(item) = p["itemId"].as_str() {
                     c.history.progress(turn, item, p);
                 }
+            }
+            "item/reasoning/textDelta" => {
+                c.metrics.on_delta(std::time::Instant::now());
             }
             "item/agentMessage/delta"
             | "item/commandExecution/outputDelta"
             | "item/plan/delta"
             | "item/fileChange/outputDelta" => {
+                if matches!(method, "item/agentMessage/delta" | "item/plan/delta") {
+                    c.metrics.on_delta(std::time::Instant::now());
+                }
                 if let (Some(item), Some(text)) = (p["itemId"].as_str(), p["delta"].as_str()) {
                     c.history.delta(turn, item, text);
                 }

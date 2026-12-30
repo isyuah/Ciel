@@ -1,7 +1,60 @@
 use crate::{State, attachments::Attachment, config::Config, items::History, rpc::Request};
 use rune::{TextEdit, Tx};
 use serde_json::{Value, json};
-use std::{collections::VecDeque, path::PathBuf};
+use std::{collections::VecDeque, path::PathBuf, time::Instant};
+
+#[derive(Default, Clone)]
+pub struct StreamMetrics {
+    burst_start: Option<Instant>,
+    burst_end: Option<Instant>,
+    active_secs: f64,
+    turn_start: Option<Instant>,
+    pub last_tps: Option<f64>,
+    pub last_duration_ms: Option<u64>,
+}
+impl StreamMetrics {
+    pub fn on_turn_start(&mut self, now: Instant) {
+        self.burst_start = None;
+        self.burst_end = None;
+        self.active_secs = 0.0;
+        self.turn_start = Some(now);
+    }
+    pub fn on_delta(&mut self, now: Instant) {
+        if self.burst_start.is_none() {
+            self.burst_start = Some(now);
+        }
+        self.burst_end = Some(now);
+    }
+    pub fn close_burst(&mut self) {
+        if let (Some(start), Some(end)) = (self.burst_start.take(), self.burst_end.take())
+            && end > start
+        {
+            self.active_secs += (end - start).as_secs_f64();
+        }
+    }
+    pub fn on_usage(&mut self, usage: &Value) {
+        self.close_burst();
+        let output = usage["last"]["outputTokens"].as_u64().unwrap_or_default();
+        let secs = std::mem::take(&mut self.active_secs);
+        if output > 0 && secs >= 0.05 {
+            self.last_tps = Some(output as f64 / secs);
+        }
+    }
+    pub fn on_turn_end(&mut self, now: Instant) {
+        self.close_burst();
+        if let Some(start) = self.turn_start.take()
+            && now >= start
+        {
+            self.last_duration_ms = Some((now - start).as_millis() as u64);
+        }
+    }
+    pub fn clear_live(&mut self) {
+        self.burst_start = None;
+        self.burst_end = None;
+        self.active_secs = 0.0;
+        self.turn_start = None;
+    }
+}
 
 #[derive(Clone)]
 pub struct Draft {
@@ -170,6 +223,7 @@ pub struct Chat {
     pub measured_prompt: f32,
     pub options: Options,
     pub usage: Value,
+    pub metrics: StreamMetrics,
     pub rollout_path: Option<PathBuf>,
     pub usage_loaded: bool,
     pub approvals: VecDeque<crate::requests::Pending>,

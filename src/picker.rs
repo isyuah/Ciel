@@ -102,6 +102,41 @@ fn badge(value: &str, ink: Color) -> El {
         .child(label(value, 11.5, 590.).color(ink))
 }
 
+pub struct ModelSummary {
+    pub id: String,
+    pub display: String,
+    pub effort: String,
+    pub speed: String,
+}
+
+pub fn current_summary(s: &State) -> ModelSummary {
+    let id = model_name(s).to_owned();
+    let display_name = display(s, &id);
+    let display_name = if display_name.is_empty() {
+        "默认模型".to_owned()
+    } else {
+        display_name.to_owned()
+    };
+    let effort_code = effort(s);
+    let effort_label = if effort_code.is_empty() {
+        String::new()
+    } else {
+        effort_name(effort_code).to_owned()
+    };
+    let tier = speed(s);
+    let speed_label = if tier == "default" {
+        String::new()
+    } else {
+        speed_name(tier).to_owned()
+    };
+    ModelSummary {
+        id,
+        display: display_name,
+        effort: effort_label,
+        speed: speed_label,
+    }
+}
+
 pub fn trigger(s: &State) -> El {
     let name = display(s, model_name(s));
     let name = if name.is_empty() {
@@ -115,7 +150,6 @@ pub fn trigger(s: &State) -> El {
         .key("model")
         .role("button")
         .label(format!("选择模型，{name}"))
-        .help(name.to_owned())
         .focusable(true)
         .center_y()
         .shrink()
@@ -134,12 +168,15 @@ pub fn trigger(s: &State) -> El {
     if tier != "default" {
         picker = picker.child(badge(speed_name(tier), Color::srgba(0x85e2c7ff)));
     }
-    picker
-        .child(icon(&ic::CHEVRON_DOWN, 13.).color(muted()))
-        .on_press(State::show_models)
+    crate::tooltip::Tip::Model.bind(
+        picker
+            .child(icon(&ic::CHEVRON_DOWN, 13.).color(muted()))
+            .on_press(State::show_models),
+    )
 }
 impl State {
     pub fn show_models(&mut self, tx: &mut Tx) {
+        self.tip = None;
         self.picker.motion = Default::default();
         self.picker.defaults = self.settings.then(|| Options {
             model: Some(self.config.default_model().to_owned()),

@@ -21,19 +21,24 @@ impl TurnTime {
             self.first = Some(self.first.map_or(ms, |first| first.min(ms)));
         }
     }
-    pub fn elapsed(&self, answer: &Item) -> Option<String> {
+    pub fn duration_ms(&self, answer: Option<&Item>) -> Option<u64> {
         let span = answer
-            .completed_ms
+            .and_then(|item| item.completed_ms)
             .zip(self.first)
             .and_then(|(end, start)| end.checked_sub(start));
-        let ms = span
-            .or(self.duration)
-            .or_else(|| self.end?.checked_sub(self.start?))?;
-        Some(if ms < 60_000 {
-            format!("用时 {:.1}s", ms as f64 / 1000.)
-        } else {
-            format!("用时 {}m {:02}s", ms / 60000, ms / 1000 % 60)
-        })
+        span.or(self.duration)
+            .or_else(|| self.end?.checked_sub(self.start?))
+    }
+    pub fn elapsed(&self, answer: &Item) -> Option<String> {
+        let ms = self.duration_ms(Some(answer))?;
+        Some(format!("用时 {}", format_duration(ms)))
+    }
+}
+pub fn format_duration(ms: u64) -> String {
+    if ms < 60_000 {
+        format!("{:.1}s", ms as f64 / 1000.)
+    } else {
+        format!("{}m {:02}s", ms / 60000, ms / 1000 % 60)
     }
 }
 fn pattern(day: NaiveDate, today: NaiveDate) -> &'static str {
