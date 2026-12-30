@@ -155,7 +155,7 @@ pub struct Chat {
     pub stopping: bool,
     pub failed: bool,
     pub issue: Option<crate::turn_error::Problem>,
-    pub retry: Option<Outgoing>,
+    pub retry: Option<Options>,
     pub queue: VecDeque<Outgoing>,
     pub editing: Option<crate::queue::Edit>,
     pub next_message: u64,

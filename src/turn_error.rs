@@ -122,7 +122,8 @@ impl Problem {
             );
         if !self.retrying && !c.busy() && !c.loading && c.retry.is_some() {
             header = header.child(
-                button("重新发送")
+                button("继续")
+                    .help("发送“继续”，接着处理上一轮任务")
                     .key("retry")
                     .fill(tint.alpha(0.12))
                     .on_press(State::retry),
@@ -171,8 +172,16 @@ impl State {
     pub fn retry(&mut self, tx: &mut Tx) {
         let id = self.active;
         let c = &mut self.chats[id];
-        if let Some(message) = c.retry.take() {
-            c.queue.push_front(message);
+        if let Some(options) = c.retry.take() {
+            c.next_message += 1;
+            let mut draft = crate::chat::Draft::default();
+            draft.text.insert("继续");
+            c.queue.push_front(crate::chat::Outgoing {
+                id: c.next_message,
+                draft,
+                options,
+                steer: false,
+            });
             c.paused = false;
             self.advance(id);
             tx.scroll_to_bottom_instant("timeline");
@@ -187,14 +196,7 @@ pub fn demo(s: &mut State) {
     c.paused = true;
     let problem = serde_json::json!({"message":"HTTP 503 Service Unavailable","additionalDetails":"The upstream service is temporarily unavailable. Please try again later."});
     c.issue = Some(Problem::new(&problem, false));
-    let mut draft = crate::chat::Draft::default();
-    draft.text.insert("继续检查渲染耗时");
-    c.retry = Some(crate::chat::Outgoing {
-        id: 0,
-        draft,
-        options: Default::default(),
-        steer: false,
-    });
+    c.retry = Some(c.options.clone());
 }
 #[test]
 fn retry_counts_are_visible_only_while_retrying() {

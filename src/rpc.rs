@@ -753,7 +753,7 @@ impl State {
                         .applied
                         .clone_from(&c.sending.as_ref().unwrap().options.controls);
                 }
-                c.retry = c.sending.take();
+                c.retry = c.sending.take().map(|message| message.options);
                 self.save_draft(id);
                 let c = &mut self.chats[id];
                 // Completion may precede the response to turn/start on a fast local server.
@@ -1459,15 +1459,18 @@ mod tests {
         assert!(requests.try_recv().is_err());
     }
     #[test]
-    fn automatic_retries_hold_queue_and_manual_retry_preserves_input() {
+    fn automatic_retries_hold_queue_and_continue_sends_only_new_text() {
         let (mut state, requests) = connected();
         state.chats[0]
             .draft
             .files
             .push(Attachment::File("example.txt".into()));
+        state.chats[0].draft.quotes.push("quote".into());
+        state.chats[0].options.model = Some("simple".into());
         send(&mut state, "first", false);
         let first = requests.try_recv().unwrap();
         accept(&mut state, &first, "one");
+        state.chats[0].options.model = Some("voice".into());
         send(&mut state, "queued", false);
         state.chats[0].draft.text.insert("new draft");
         state.notification(0,"error",&json!({"turnId":"one","willRetry":true,"error":{"message":"Gateway error","codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":502}}}}));
@@ -1480,7 +1483,15 @@ mod tests {
         assert!(!issue.retrying && state.current().paused && requests.try_recv().is_err());
         state.retry(&mut Tx::default());
         let retry = requests.try_recv().unwrap();
-        assert_eq!(retry["params"], first["params"]);
+        assert_eq!(retry["method"], "turn/start");
+        assert_eq!(retry["params"]["threadId"], "thread");
+        assert_eq!(retry["params"]["model"], "simple");
+        assert_eq!(
+            retry["params"]["input"],
+            json!([{"type":"text","text":"继续"}])
+        );
+        state.retry(&mut Tx::default());
+        assert!(requests.try_recv().is_err());
         accept(&mut state, &retry, "two");
         state.notification(
             0,
