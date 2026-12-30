@@ -182,9 +182,9 @@ impl State {
                 id: c.next_message,
                 draft,
                 options,
-                steer: false,
+                mode: crate::chat::SendMode::Queue,
             });
-            c.paused = false;
+            c.queue_state.resume();
             self.advance(id);
             tx.scroll_to_bottom_instant("timeline");
         }
@@ -195,7 +195,7 @@ pub fn demo(s: &mut State) {
     crate::timeline::demo(s);
     let c = &mut s.chats[0];
     c.failed = true;
-    c.paused = true;
+    c.queue_state.pause();
     let problem = serde_json::json!({"message":"HTTP 503 Service Unavailable","additionalDetails":"The upstream service is temporarily unavailable. Please try again later."});
     c.issue = Some(Problem::new(&problem, false));
     c.retry = Some(c.options.clone());

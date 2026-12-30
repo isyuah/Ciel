@@ -77,9 +77,9 @@ impl State {
                 ..Default::default()
             },
             options: c.options.clone(),
-            steer: false,
+            mode: crate::chat::SendMode::Queue,
         });
-        c.paused = false;
+        c.queue_state.resume();
         self.save_draft(id);
         self.advance(id);
     }

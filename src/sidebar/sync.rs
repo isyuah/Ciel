@@ -375,7 +375,7 @@ fn archived(s: &mut State, id: usize, archived: bool) {
     s.chats[id].archived = archived;
     if archived {
         s.chats[id].resumed = false;
-        s.chats[id].paused = true;
+        s.chats[id].queue_state.pause();
     } else if s.nav.undo.is_some_and(|(target, _)| target == id) {
         s.nav.undo = None;
     }
@@ -394,12 +394,12 @@ fn closed(s: &mut State, id: usize) {
     c.status = "notLoaded".into();
     c.clear_retry_notice();
     c.approvals.clear();
-    c.stopping = false;
+    c.queue_state.finish_stop();
     if let Some(turn) = c.turn.take() {
         c.history.finish_turn(&turn);
     }
     if !c.queue.is_empty() {
-        c.paused = true;
+        c.queue_state.pause();
     }
 }
 fn deleted(s: &mut State, id: usize) {
@@ -414,11 +414,8 @@ fn deleted(s: &mut State, id: usize) {
     let c = &mut s.chats[id];
     c.deleted = true;
     c.retry = None;
-    c.sending = None;
-    c.pending_echo = None;
-    c.failed_send = None;
-    c.sending_echoed = false;
-    c.paused = true;
+c.delivery=Default::default();
+    c.queue_state.pause();
     let thread = c.thread.as_ref().unwrap();
     let pinned = s.prefs.pinned.remove(thread);
     let plan = s.prefs.plan_threads.remove(thread);

@@ -138,7 +138,7 @@ impl State {
             id: c.next_message,
             draft,
             options: c.options.clone(),
-            steer: false,
+            mode: crate::chat::SendMode::Queue,
         };
         c.after_revert = Some(Resend { message, edited });
         self.change_history(i, false);

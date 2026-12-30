@@ -219,7 +219,7 @@ impl State {
         self.config.writing = false;
         self.rpc.loading = false;
         for id in 0..self.chats.len() {
-            if self.chats[id].sending.is_some() {
+            if self.chats[id].delivery.sending().is_some() {
                 self.chats[id].fail_send(format!("Codex 连接中断，{error}"));
                 self.save_draft(id);
             } else if self.chats[id].busy() {
@@ -231,8 +231,7 @@ impl State {
                 self.save_draft(id);
             }
             let c = &mut self.chats[id];
-            c.pending_echo = None;
-            c.sending_echoed = false;
+            c.delivery.clear_echo();
             if let Some(turn) = c.turn.take() {
                 c.history.finish_turn(&turn);
             }
@@ -264,7 +263,7 @@ impl State {
             | Request::Send(id)
             | Request::Steer(id) => {
                 let c = &mut self.chats[id];
-                if c.sending.is_some() {
+                if c.delivery.sending().is_some() {
                     let message = error["message"]
                         .as_str()
                         .filter(|s| !s.is_empty())
@@ -284,7 +283,7 @@ impl State {
                 c.loading = false;
                 c.failed = true;
                 if !c.queue.is_empty() {
-                    c.paused = true;
+                    c.queue_state.pause();
                 }
                 self.park_history(id);
             }
@@ -299,7 +298,7 @@ impl State {
                 self.chats[id].abort_revert();
                 self.advance(id);
             }
-            Request::Stop(id) => self.chats[id].stopping = false,
+            Request::Stop(id) => self.chats[id].queue_state.finish_stop(),
             Request::Threads => self.rpc.loading = false,
             Request::Read(token) => {
                 let open = self
@@ -687,7 +686,7 @@ impl State {
             Request::Settings(rpc) => crate::config::response(self, rpc, r),
             Request::Project(id) => {
                 let c = &self.chats[id];
-                if c.stopping {
+                if c.queue_state.stopping() {
                     let c = &mut self.chats[id];
                     c.restore();
                     c.failed = false;
@@ -700,8 +699,8 @@ impl State {
                 self.chats[id].generative = Some(self.prefs.generative);
                 let mut params = json!({"cwd":self.chats[id].project,"projectId":self.chats[id].project_id,"developerInstructions":crate::parts::instructions(existing,self.prefs.generative)});
                 let config = self.chats[id]
-                    .sending
-                    .as_ref()
+                    .delivery
+                    .sending()
                     .unwrap()
                     .options
                     .controls
@@ -779,9 +778,7 @@ impl State {
                 c.preview = string(&r["thread"]["preview"]).unwrap_or_default();
                 c.cursor = string(&r["turnsBackwardsCursor"]);
                 c.completed_turn = None;
-                c.pending_echo = None;
-                c.sending_echoed = false;
-                c.failed_send = None;
+                c.delivery = Default::default();
                 c.issue = None;
                 c.retry = None;
                 if id == self.active {
@@ -791,7 +788,7 @@ impl State {
                 if let Some(resend) = self.chats[id].after_revert.take() {
                     let c = &mut self.chats[id];
                     c.queue.push_front(resend.message);
-                    c.paused = false;
+                    c.queue_state.resume();
                     self.save_draft(id);
                 }
                 self.load_turns(id);
@@ -814,7 +811,7 @@ impl State {
                 }
                 let cursor = if c.read { c.cursor.take() } else { None };
                 c.history.prepend_page(items, cursor);
-                c.pending_echo = None;
+                c.delivery.clear_echo();
                 c.loading = false;
                 c.read = true;
                 c.failed = c.issue.as_ref().is_some_and(|issue| !issue.retrying);
@@ -851,11 +848,11 @@ impl State {
                 {
                     c.model_provider = Some(provider);
                 }
-                c.thread_config = c.sending.as_ref().unwrap().options.controls.config();
+                c.thread_config = c.delivery.sending().unwrap().options.controls.config();
                 c.read = true;
                 c.branch = string(&r["thread"]["gitInfo"]["branch"]).unwrap_or_default();
                 if c.preview.is_empty() {
-                    c.preview = c.sending.as_ref().unwrap().draft.summary();
+                    c.preview = c.delivery.sending().unwrap().draft.summary();
                 }
                 self.rpc.threads.insert(thread.clone(), id);
                 crate::sidebar::resolve_project(self, id, string(&r["thread"]["projectId"]));
@@ -868,25 +865,14 @@ impl State {
                 if let Some(policy) = &mut c.policy {
                     policy
                         .applied
-                        .clone_from(&c.sending.as_ref().unwrap().options.controls);
+                        .clone_from(&c.delivery.sending().unwrap().options.controls);
                 }
-                let sent = c.sending.take();
-                c.retry = sent.as_ref().map(|message| message.options.clone());
-                let echoed = std::mem::take(&mut c.sending_echoed);
-                if !echoed
-                    && c.completed_turn.as_ref() != Some(&turn)
-                    && let Some(message) = sent
-                {
-                    c.pending_echo = Some(crate::chat::PendingEcho {
-                        id: message.id,
-                        draft: message.draft,
-                    });
-                }
+                c.retry = c.delivery.acknowledge();
                 self.save_draft(id);
                 let c = &mut self.chats[id];
                 // Completion may precede the response to turn/start on a fast local server.
                 if c.completed_turn.as_ref() == Some(&turn) {
-                    c.pending_echo = None;
+                    c.delivery.clear_echo();
                     if !c.failed {
                         c.retry = None;
                     }
@@ -894,7 +880,7 @@ impl State {
                     self.park_history(id);
                     return Ok(());
                 }
-                let interrupt = c.stopping && c.turn.is_none();
+                let interrupt = c.queue_state.stopping() && c.turn.is_none();
                 c.turn = Some(turn);
                 if interrupt {
                     self.interrupt(id);
@@ -904,14 +890,7 @@ impl State {
             }
             Request::Steer(id) => {
                 let c = &mut self.chats[id];
-                let sent = c.sending.take();
-                let echoed = std::mem::take(&mut c.sending_echoed);
-                if !echoed && let Some(message) = sent {
-                    c.pending_echo = Some(crate::chat::PendingEcho {
-                        id: message.id,
-                        draft: message.draft,
-                    });
-                }
+                c.delivery.acknowledge();
                 self.save_draft(id);
                 self.advance(id);
                 self.park_history(id);
@@ -965,10 +944,7 @@ impl State {
                 c.compacting = false;
             }
             if item.kind == crate::items::Kind::User {
-                c.pending_echo = None;
-                if c.sending.is_some() {
-                    c.sending_echoed = true;
-                }
+                c.delivery.observe_echo();
             }
         }
         if method == "item/completed" {
@@ -994,7 +970,7 @@ impl State {
             "turn/started" => {
                 c.plan.finish();
                 c.metrics.on_turn_start(std::time::Instant::now());
-                let interrupt = c.stopping && c.turn.is_none();
+                let interrupt = c.queue_state.stopping() && c.turn.is_none();
                 c.turn = string(&p["turn"]["id"]);
                 c.updated = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -1018,12 +994,12 @@ impl State {
                     self.magpie.request_final_sync(id);
                 }
                 c.completed_turn = c.turn.take();
-                c.pending_echo = None;
-                c.stopping = false;
+                c.delivery.clear_echo();
+                c.queue_state.finish_stop();
                 c.approvals.clear();
                 c.failed = p["turn"]["status"] == "failed";
                 if c.failed {
-                    c.paused = true;
+                    c.queue_state.pause();
                     c.issue = Some(Problem::finish(&p["turn"]["error"], c.issue.take()));
                 } else {
                     c.issue = None;
@@ -1137,7 +1113,14 @@ mod tests {
 
     fn send(state: &mut State, msg: &str, steer: bool) {
         state.chats[0].draft.text.insert(msg);
-        state.submit(steer, &mut Tx::default());
+        state.submit(
+            if steer {
+                crate::chat::SendMode::Steer
+            } else {
+                crate::chat::SendMode::Queue
+            },
+            &mut Tx::default(),
+        );
     }
     fn accept(state: &mut State, request: &Value, turn: &str) {
         state
@@ -1146,6 +1129,28 @@ mod tests {
     }
     fn complete(state: &mut State, turn: &str) {
         state.receive(json!({"method":"turn/completed","params":{"threadId":"thread","turn":{"id":turn,"status":"completed"}}})).unwrap();
+    }
+    #[test]
+    fn echo_before_or_after_response_leaves_one_user_message() {
+        for echo_first in [true, false] {
+            let (mut state, requests) = connected();
+            send(&mut state, "question", false);
+            let request = requests.try_recv().unwrap();
+            let echo = |state: &mut State| {
+                state.receive(json!({"method":"item/started","params":{"threadId":"thread","turnId":"a","item":{"id":"q","type":"userMessage","content":[{"type":"text","text":"question"}]}}})).unwrap();
+            };
+            if echo_first {
+                echo(&mut state);
+            }
+            accept(&mut state, &request, "a");
+            if !echo_first {
+                assert!(state.current().has_optimistic_message());
+                echo(&mut state);
+            }
+            assert!(!state.current().has_optimistic_message());
+            assert_eq!(state.current().history.items.len(), 1);
+            assert_eq!(state.current().history.items[0].body, "question");
+        }
     }
     #[test]
     fn reset_after_queued_turn_restores_the_session_policy_on_the_server() {
@@ -1367,7 +1372,7 @@ mod tests {
         }
         .insert(edit, edit.focus..edit.focus);
         draft.files.push(Attachment::Image("sample.png".into()));
-        state.submit(false, &mut Tx::default());
+        state.submit(crate::chat::SendMode::Queue, &mut Tx::default());
         let input = &requests.try_recv().unwrap()["params"]["input"];
         let text = input[0]["text"].as_str().unwrap();
         assert_eq!(text, "请看@D:/项目/文 档.md，用$review");
@@ -1517,13 +1522,19 @@ mod tests {
             .receive(json!({"id":first["id"],"error":{"message":"unavailable"}}))
             .unwrap();
         assert_eq!(state.current().draft.text.text, "unsent draft");
-        let failed = state.current().failed_send.as_ref().unwrap();
+        let failed = match &state.current().delivery {
+            crate::chat::Delivery::Failed(f) => f,
+            _ => panic!("expected failed send"),
+        };
         assert_eq!(failed.message.draft.files[0].name(), "report.pdf");
         assert_eq!(failed.error, "unavailable");
-        assert!(state.current().paused);
+        assert!(state.current().queue_state.paused());
         // Retrying re-sends the failed message in place without duplicating or touching draft.
         state.retry_failed_send(&mut Tx::default());
-        assert!(state.current().failed_send.is_none());
+        assert!(!matches!(
+            state.current().delivery,
+            crate::chat::Delivery::Failed(_)
+        ));
         let retry = requests.try_recv().unwrap();
         assert_eq!(retry["params"]["input"][1]["type"], "mention");
         assert_eq!(state.current().draft.text.text, "unsent draft");
@@ -1531,20 +1542,32 @@ mod tests {
         state
             .receive(json!({"id":retry["id"],"error":{"message":"still down"}}))
             .unwrap();
-        assert!(state.current().failed_send.is_some());
-        state.submit(false, &mut Tx::default());
-        assert!(state.current().failed_send.is_none());
+        assert!(matches!(
+            state.current().delivery,
+            crate::chat::Delivery::Failed(_)
+        ));
+        state.submit(crate::chat::SendMode::Queue, &mut Tx::default());
+        assert!(!matches!(
+            state.current().delivery,
+            crate::chat::Delivery::Failed(_)
+        ));
         let replacement = requests.try_recv().unwrap();
         assert_eq!(replacement["params"]["input"][0]["text"], "unsent draft");
         // Receiving server userMessage clears pending echo cleanly without double bubbles.
         accept(&mut state, &replacement, "t1");
-        assert!(state.current().pending_echo.is_some());
+        assert!(matches!(
+            state.current().delivery,
+            crate::chat::Delivery::AwaitingEcho(_)
+        ));
         state.notification(
             0,
             "item/started",
             &json!({"turnId":"t1","item":{"id":"u1","type":"userMessage","content":[{"type":"text","text":"unsent draft"}]}}),
         );
-        assert!(state.current().pending_echo.is_none());
+        assert!(matches!(
+            state.current().delivery,
+            crate::chat::Delivery::Idle
+        ));
         assert_eq!(state.current().history.items.len(), 1);
     }
     #[test]
@@ -1594,7 +1617,7 @@ mod tests {
             .unwrap();
         assert_eq!(s.current().draft.text.text, "old edited");
         assert!(s.current().history_edit.is_some());
-        s.submit(false, &mut tx);
+        s.submit(crate::chat::SendMode::Queue, &mut tx);
         let revert = requests.try_recv().unwrap();
         assert_eq!(revert["params"]["beforeTurnId"], "a");
         assert!(requests.try_recv().is_err());
@@ -1774,7 +1797,9 @@ mod tests {
         state.notification(0,"turn/completed",&json!({"turn":{"id":"one","status":"failed","error":{"message":"HTTP 503 Service Unavailable"}}}));
         let issue = state.current().issue.as_ref().unwrap();
         assert_eq!(issue.code, Some(503));
-        assert!(!issue.retrying && state.current().paused && requests.try_recv().is_err());
+        assert!(
+            !issue.retrying && state.current().queue_state.paused() && requests.try_recv().is_err()
+        );
         state.retry(&mut Tx::default());
         let retry = requests.try_recv().unwrap();
         assert_eq!(retry["method"], "turn/start");

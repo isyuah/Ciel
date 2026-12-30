@@ -21,9 +21,8 @@ impl Chat {
             self.options = edit.options;
         }
         self.history_edit = None;
-        self.failed_send = None;
-        self.pending_echo = None;
-        self.sending_echoed = false;
+        self.delivery.clear_failed();
+        self.delivery.clear_echo();
         self.draft = Draft::default();
         self.queue.clear();
     }
@@ -132,7 +131,7 @@ impl From<&Outgoing> for Queued {
             quotes: message.draft.quotes.clone(),
             files: message.draft.files.clone(),
             options: message.options.clone(),
-            steer: message.steer,
+            steer: message.mode == crate::chat::SendMode::Steer,
         }
     }
 }
@@ -383,7 +382,11 @@ impl Store {
                         quotes: decode(row, 5)?,
                     },
                     options: decode(row, 3)?,
-                    steer: row.get(4)?,
+                    mode: if row.get(4)? {
+                        crate::chat::SendMode::Steer
+                    } else {
+                        crate::chat::SendMode::Queue
+                    },
                 });
             }
         }
@@ -442,7 +445,7 @@ impl State {
             if !queue.is_empty() {
                 c.next_message = queue.iter().map(|m| m.id).max().unwrap();
                 c.queue = queue;
-                c.paused = true;
+                c.queue_state.pause();
             }
         }
         Ok(())
@@ -509,11 +512,7 @@ impl State {
             return;
         }
         let draft = c.saved_draft();
-        let update = if draft.empty()
-            && c.queue.is_empty()
-            && c.sending.is_none()
-            && c.failed_send.is_none()
-        {
+        let update = if draft.empty() && c.queue.is_empty() && c.delivery.unsaved().is_none() {
             Update::Remove(key, previous)
         } else {
             Update::Save(Snapshot {
@@ -524,14 +523,14 @@ impl State {
                 quotes: draft.quotes.clone(),
                 files: full.then(|| draft.files.clone()),
                 queue: full.then(|| {
-                    c.sending
-                        .iter()
-                        .chain(c.failed_send.as_ref().map(|f| &f.message))
+                    c.delivery
+                        .unsaved()
+                        .into_iter()
                         .chain(&c.queue)
                         .map(Queued::from)
                         .collect()
                 }),
-                paused: c.paused,
+                paused: c.queue_state.paused(),
             })
         };
         if let Err(error) = store.send(update) {
@@ -609,7 +608,7 @@ fn independent_drafts_follow_new_threads_and_restore_attachments() {
             ..Default::default()
         },
         options: Options::default(),
-        steer: false,
+        mode: crate::chat::SendMode::Queue,
     });
     s.save_draft(project);
     let edit = &mut s.chats[project].draft.text;

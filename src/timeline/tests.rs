@@ -479,7 +479,7 @@ fn optimistic_message_shows_spinner_and_in_place_retry() {
     rt.state.chats[0].resumed = true;
     rt.state.chats[0].generative = Some(rt.state.prefs.generative);
     rt.state.chats[0].draft.text.insert("帮我看看这段代码");
-    rt.state.submit(false, &mut Tx::default());
+    rt.state.submit(crate::chat::SendMode::Queue, &mut Tx::default());
     let first = requests.try_recv().unwrap();
     rt.frame(0.);
     assert!(rt.find("sending-spinner").is_some());

@@ -1,32 +1,26 @@
 use super::*;
+use crate::chat::Delivery;
 
 pub(super) fn optimistic_version(c: &crate::chat::Chat) -> (u8, u64, usize) {
-    if let Some(msg) = &c.sending {
-        (1, msg.id, 0)
-    } else if let Some(echo) = &c.pending_echo {
-        (2, echo.id, 0)
-    } else if let Some(failed) = &c.failed_send {
-        (3, failed.message.id, failed.error.len())
-    } else {
-        (0, 0, 0)
+    match &c.delivery {
+        Delivery::Sending { message, .. } => (1, message.id, 0),
+        Delivery::AwaitingEcho(echo) => (2, echo.id, 0),
+        Delivery::Failed(f) => (3, f.message.id, f.error.len()),
+        Delivery::Idle => (0, 0, 0),
     }
 }
-
 pub(super) fn optimistic_bubble(s: &State) -> El {
     let c = s.current();
-    let (id, draft, sending, failed_error) = if let Some(msg) = &c.sending {
-        (msg.id, &msg.draft, true, None)
-    } else if let Some(echo) = &c.pending_echo {
-        (echo.id, &echo.draft, false, None)
-    } else if let Some(failed) = &c.failed_send {
-        (
-            failed.message.id,
-            &failed.message.draft,
+    let (id, draft, sending, failed_error) = match &c.delivery {
+        Delivery::Sending { message, .. } => (message.id, &message.draft, true, None),
+        Delivery::AwaitingEcho(echo) => (echo.id, &echo.draft, false, None),
+        Delivery::Failed(f) => (
+            f.message.id,
+            &f.message.draft,
             false,
-            Some(failed.error.as_str()),
-        )
-    } else {
-        return el();
+            Some(f.error.as_str()),
+        ),
+        Delivery::Idle => return el(),
     };
     let user_parts = draft.user_parts();
     let body = draft.display_text();

@@ -279,6 +279,6 @@ fn composing_prompt_cannot_approve_or_interrupt() {
             &mut Tx::default()
         ));
     }
-    assert!(!current(&s).unwrap().collapsed && !s.current().stopping);
+    assert!(!current(&s).unwrap().collapsed && !s.current().queue_state.stopping());
     assert!(rx.try_recv().is_err());
 }

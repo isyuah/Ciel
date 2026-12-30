@@ -21,7 +21,7 @@ pub(super) fn conversation(s: &State, id: usize) -> El {
     let unread = c.unread;
     let archived = c.archived;
     let running = c.busy() || c.waiting() || c.status == "active";
-    if running && !c.stopping {
+    if running && !c.queue_state.stopping() {
         list = list.child(command(&ic::STOP, "停止生成", move |s, _| {
             sync::stop(s, id)
         }));

@@ -1,3 +1,4 @@
+use crate::chat::SendMode;
 use crate::{
     State,
     attachments::{Attachment, Viewer},
@@ -23,7 +24,8 @@ pub struct Removed {
 }
 pub fn expire(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let n = s.notices.removed.len();
-    s.notices.removed
+    s.notices
+        .removed
         .retain(|v| v.until > now && !s.chats[v.chat].deleted);
     if let Some(first) = s.notices.removed.first() {
         tx.wake_at(first.until);
@@ -36,12 +38,12 @@ pub fn undo(s: &mut State) {
     };
     let id = removed.chat;
     let queue = &mut s.chats[id].queue;
-    let boundary = queue.partition_point(|m| m.steer);
+    let boundary = queue.partition_point(|m| m.mode == SendMode::Steer);
     let position = removed
         .before
         .and_then(|next| queue.iter().position(|m| m.id == next))
         .unwrap_or(removed.position.min(queue.len()));
-    let at = if removed.message.steer {
+    let at = if removed.message.mode == SendMode::Steer {
         position.min(boundary)
     } else {
         position.max(boundary)
@@ -68,8 +70,10 @@ impl Chat {
     }
     fn promote(&mut self, index: usize) {
         let mut message = self.queue.remove(index).unwrap();
-        message.steer = true;
-        let first_waiting = self.queue.partition_point(|item| item.steer);
+        message.mode = SendMode::Steer;
+        let first_waiting = self
+            .queue
+            .partition_point(|item| item.mode == SendMode::Steer);
         self.queue.insert(first_waiting, message);
     }
 }
@@ -85,7 +89,7 @@ impl State {
         self.advance(self.active);
     }
     fn resume_queue(&mut self) {
-        self.chats[self.active].paused = false;
+        self.chats[self.active].queue_state.resume();
         self.queue_changed();
     }
     fn clear_queue(&mut self, tx: &mut Tx) {
@@ -110,7 +114,7 @@ impl State {
         if from == to {
             return;
         }
-        if chat.queue[from].steer != chat.queue[to].steer {
+        if chat.queue[from].mode != chat.queue[to].mode {
             self.toast("插队消息优先发送，可先取消插队再调整顺序");
             return;
         }
@@ -121,10 +125,14 @@ impl State {
     }
     fn cancel_steer(&mut self, id: u64) {
         let chat = &mut self.chats[self.active];
-        if let Some(index) = chat.queue.iter().position(|m| m.id == id && m.steer) {
+        if let Some(index) = chat
+            .queue
+            .iter()
+            .position(|m| m.id == id && m.mode == SendMode::Steer)
+        {
             let mut message = chat.queue.remove(index).unwrap();
-            message.steer = false;
-            let first_waiting = chat.queue.partition_point(|m| m.steer);
+            message.mode = SendMode::Queue;
+            let first_waiting = chat.queue.partition_point(|m| m.mode == SendMode::Steer);
             chat.queue.insert(first_waiting, message);
             self.queue_changed();
         }
@@ -155,7 +163,10 @@ impl State {
             let index = chat.queue.iter().position(|m| m.id == edit.id).unwrap();
             chat.queue[index].draft = draft;
             chat.queue[index].options = options;
-            if matches!(action, EditAction::Steer) && chat.busy() && !chat.paused && !chat.stopping
+            if matches!(action, EditAction::Steer)
+                && chat.busy()
+                && !chat.queue_state.paused()
+                && !chat.queue_state.stopping()
             {
                 chat.promote(index);
             }
@@ -166,10 +177,14 @@ impl State {
     }
     pub fn steer_pending(&mut self, id: u64) {
         let chat = &mut self.chats[self.active];
-        if !chat.busy() || chat.stopping || chat.paused {
+        if !chat.busy() || chat.queue_state.stopping() || chat.queue_state.paused() {
             return;
         }
-        if let Some(index) = chat.queue.iter().position(|m| m.id == id && !m.steer) {
+        if let Some(index) = chat
+            .queue
+            .iter()
+            .position(|m| m.id == id && m.mode != SendMode::Steer)
+        {
             chat.promote(index);
             self.queue_changed();
         }
@@ -263,7 +278,7 @@ fn pending(s: &State, index: usize) -> El {
         .motion(motion::SNAPPY)
         .child(
             icon(
-                if message.steer {
+                if message.mode == SendMode::Steer {
                     &ic::OUTLINE_STEER
                 } else {
                     &ic::OUTLINE_LIST_CHANGELOG
@@ -275,7 +290,7 @@ fn pending(s: &State, index: usize) -> El {
             .drag_payload(drag)
             .drag_preview_label(caption.clone())
             .mr(4.)
-            .help(if message.steer {
+            .help(if message.mode == SendMode::Steer {
                 "等待插队，拖动调整顺序"
             } else {
                 "待发送，拖动调整顺序"
@@ -306,7 +321,7 @@ fn pending(s: &State, index: usize) -> El {
     ] {
         if let Some(other) = target
             .and_then(|i| chat.queue.get(i))
-            .filter(|other| other.steer == message.steer)
+            .filter(|other| other.mode == message.mode)
         {
             let target = other.id;
             line = line.child(
@@ -317,14 +332,14 @@ fn pending(s: &State, index: usize) -> El {
             );
         }
     }
-    if message.steer {
+    if message.mode == SendMode::Steer {
         line = line.child(
             button("取消插队")
                 .focusable(true)
                 .key(format!("unsteer-{id}"))
                 .on_press(move |s: &mut State| s.cancel_steer(id)),
         );
-    } else if chat.busy() && !chat.stopping && !chat.paused {
+    } else if chat.busy() && !chat.queue_state.stopping() && !chat.queue_state.paused() {
         line = line.child(
             row()
                 .h(27.)
@@ -372,7 +387,7 @@ pub fn view(s: &State) -> El {
         .child(label("待发送", 12.5, 560.).color(muted()))
         .child(badge(count.to_string(), Tone::Neutral).h(19.).px(6.))
         .child(rune::el().grow(1.));
-    if s.current().paused && !s.current().stopping {
+    if s.current().queue_state.paused() && !s.current().queue_state.stopping() {
         header = header.child(
             primary("继续发送队列")
                 .key("queue-resume")
@@ -430,7 +445,7 @@ fn undo_restores_original_chat_order_options_and_attachments() {
         c.draft
             .files
             .push(Attachment::Audio(format!("{n}.wav").into()));
-        s.submit(false, &mut tx);
+        s.submit(crate::chat::SendMode::Queue, &mut tx);
     }
     s.remove_pending(2, &mut tx);
     s.chats.push(Chat::default());

@@ -161,7 +161,7 @@ fn blocked(s: &State) -> bool {
             || c.waiting()
             || c.compacting
             || c.status == "active"
-            || (!c.paused && !c.queue.is_empty())
+            || (!c.queue_state.paused() && !c.queue.is_empty())
     }) || s.config.writing
         || s.git.writing()
         || s.desktop.tray.dialog_open()

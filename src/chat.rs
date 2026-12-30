@@ -1,4 +1,7 @@
+mod delivery;
 use crate::{State, attachments::Attachment, config::Config, items::History, rpc::Request};
+use delivery::FailedSend;
+pub use delivery::{Delivery, Outgoing, QueueState, SendMode};
 use rune::{TextEdit, Tx};
 use serde_json::{Value, json};
 use std::{collections::VecDeque, path::PathBuf, time::Instant};
@@ -143,58 +146,6 @@ pub struct Options {
     pub effort: Option<String>,
     pub speed: Option<String>,
 }
-pub struct Outgoing {
-    pub id: u64,
-    pub draft: Draft,
-    pub options: Options,
-    pub steer: bool,
-}
-pub struct FailedSend {
-    pub message: Outgoing,
-    pub error: String,
-}
-pub struct PendingEcho {
-    pub id: u64,
-    pub draft: Draft,
-}
-impl Outgoing {
-    fn params(&self, c: &Chat, cfg: &Config) -> Value {
-        let model = if self.steer {
-            c.turn_model.as_deref()
-        } else {
-            self.options
-                .model
-                .as_deref()
-                .or(c.resolved_model.as_deref())
-        }
-        .unwrap_or_else(|| cfg.default_model());
-        let mut params = json!({"threadId":c.thread,"input":self.draft.input(cfg.model(model))});
-        if self.steer {
-            params["expectedTurnId"] = json!(c.turn);
-            return params;
-        }
-        if let Some(m) = &self.options.model {
-            params["model"] = json!(m);
-        }
-        if let Some(e) = &self.options.effort {
-            params["effort"] = json!(e);
-        }
-        if let Some(speed) = &self.options.speed {
-            params["serviceTierForTurn"] = json!(speed);
-        }
-        crate::controls::apply(&mut params, &self.options, c.policy.as_deref(), cfg);
-        if !model.is_empty() && (cfg.collaboration || self.options.plan) {
-            let mode = if self.options.plan { "plan" } else { "default" };
-            let effort = self
-                .options
-                .effort
-                .as_deref()
-                .or_else(|| cfg.values["model_reasoning_effort"].as_str());
-            params["collaborationMode"] = json!({"mode":mode,"settings":{"model":model,"reasoning_effort":effort,"developer_instructions":null}});
-        }
-        params
-    }
-}
 #[derive(Default)]
 pub struct Chat {
     pub project: PathBuf,
@@ -245,19 +196,15 @@ pub struct Chat {
     pub turn_model: Option<String>,
     pub resolved_model: Option<String>,
     pub completed_turn: Option<String>,
-    pub stopping: bool,
     pub failed: bool,
     pub issue: Option<crate::turn_error::Problem>,
     pub retry: Option<Options>,
     pub queue: VecDeque<Outgoing>,
     pub editing: Option<crate::queue::Edit>,
     pub next_message: u64,
-    pub sending: Option<Outgoing>,
-    pub sending_echoed: bool,
-    pub pending_echo: Option<PendingEcho>,
-    pub failed_send: Option<FailedSend>,
+    pub delivery: Delivery,
+    pub queue_state: QueueState,
     pub compacting: bool,
-    pub paused: bool,
 }
 impl Chat {
     pub fn new(project: PathBuf, loose: bool) -> Self {
@@ -294,24 +241,22 @@ impl Chat {
         self.issue.take_if(|issue| issue.retrying);
     }
     pub fn busy(&self) -> bool {
-        self.turn.is_some() || self.sending.is_some()
+        self.turn.is_some() || self.delivery.sending().is_some()
     }
     pub fn has_optimistic_message(&self) -> bool {
-        self.sending.is_some() || self.pending_echo.is_some() || self.failed_send.is_some()
+        !matches!(self.delivery, Delivery::Idle)
     }
     pub fn fail_send(&mut self, error: impl Into<String>) {
-        self.pending_echo = None;
-        self.sending_echoed = false;
-        if let Some(mut msg) = self.sending.take() {
-            msg.steer = false;
-            self.failed_send = Some(FailedSend {
+        if let Some(mut msg) = self.delivery.cancel() {
+            msg.mode = SendMode::Queue;
+            self.delivery = Delivery::Failed(FailedSend {
                 message: msg,
                 error: error.into(),
             });
         }
-        self.paused = true;
+        self.queue_state.pause();
         self.failed = true;
-        self.stopping = false;
+        self.queue_state.finish_stop();
     }
     pub fn waiting(&self) -> bool {
         !self.approvals.is_empty()
@@ -326,20 +271,18 @@ impl Chat {
             .to_owned();
     }
     pub fn restore(&mut self) {
-        self.pending_echo = None;
-        self.sending_echoed = false;
-        if let Some(mut msg) = self.sending.take() {
+        if let Some(mut msg) = self.delivery.cancel() {
             if self.editing.is_none() && self.draft.empty() {
                 self.draft = msg.draft;
                 self.options = msg.options;
             } else {
-                msg.steer = false;
+                msg.mode = SendMode::Queue;
                 self.queue.push_front(msg);
             }
         }
-        self.paused = true;
+        self.queue_state.pause();
         self.failed = true;
-        self.stopping = false;
+        self.queue_state.finish_stop();
     }
 }
 impl State {
@@ -456,7 +399,7 @@ impl State {
         let generation = c.history.generation();
         self.request(Request::Turns(id, generation), params);
     }
-    pub fn submit(&mut self, steer: bool, tx: &mut Tx) {
+    pub fn submit(&mut self, mode: SendMode, tx: &mut Tx) {
         let id = self.active;
         let c = &mut self.chats[id];
         if c.archived || c.deleted {
@@ -473,7 +416,7 @@ impl State {
         if c.editing.is_some() {
             use crate::queue::EditAction;
             self.finish_edit(
-                if steer {
+                if mode == SendMode::Steer {
                     EditAction::Steer
                 } else {
                     EditAction::Save
@@ -482,9 +425,13 @@ impl State {
             );
             return;
         }
-        let steer = steer && c.busy() && !c.stopping;
+        let mode = if c.busy() && !c.queue_state.stopping() {
+            mode
+        } else {
+            SendMode::Queue
+        };
         c.prompt_height = None;
-        c.failed_send = None;
+        c.delivery.clear_failed();
         let draft = std::mem::take(&mut c.draft);
         c.draft.text.focused = draft.text.focused;
         tx.focus("prompt", false);
@@ -493,15 +440,15 @@ impl State {
             id: c.next_message,
             draft,
             options: c.options.clone(),
-            steer,
+            mode,
         };
-        if steer {
-            let pos = c.queue.partition_point(|m| m.steer);
+        if mode == SendMode::Steer {
+            let pos = c.queue.partition_point(|m| m.mode == SendMode::Steer);
             c.queue.insert(pos, message);
         } else {
             c.queue.push_back(message);
         }
-        c.paused = false;
+        c.queue_state.resume();
         self.menu = None;
         self.notices.clear_error();
         if c.unread && c.thread.is_some() {
@@ -514,32 +461,36 @@ impl State {
     }
     pub fn advance(&mut self, id: usize) {
         let c = &mut self.chats[id];
-        if c.paused || c.stopping || c.sending.is_some() || c.queue.is_empty() || c.loading {
+        if c.queue_state.paused()
+            || c.queue_state.stopping()
+            || c.delivery.sending().is_some()
+            || c.queue.is_empty()
+            || c.loading
+        {
             return;
         }
         if c.editing
             .as_ref()
             .is_some_and(|edit| edit.id == c.queue[0].id)
-            || c.turn.is_some() && !c.queue[0].steer
+            || c.turn.is_some() && c.queue[0].mode != SendMode::Steer
         {
             return;
         }
         let mut msg = c.queue.pop_front().unwrap();
-        msg.steer &= c.turn.is_some();
-        if !msg.steer {
+        if c.turn.is_none() {
+            msg.mode = SendMode::Queue;
+        }
+        if msg.mode != SendMode::Steer {
             c.issue = None;
             c.retry = None;
         }
-        c.failed_send = None;
-        c.pending_echo = None;
-        c.sending_echoed = false;
         self.nav.activity_changed();
         if id == self.active {
             self.nav.keep_active(id);
         }
-        c.sending = Some(msg);
+        c.delivery.begin(msg);
         c.failed = false;
-        let config = c.sending.as_ref().unwrap().options.controls.config();
+        let config = c.delivery.sending().unwrap().options.controls.config();
         let reconfigure = c.turn.is_none()
             && config != c.thread_config
             && (c.thread_config.is_object() || config != json!({}));
@@ -560,7 +511,7 @@ impl State {
     }
     pub fn dispatch(&mut self, id: usize) {
         let c = &mut self.chats[id];
-        if c.stopping && c.turn.is_none() {
+        if c.queue_state.stopping() && c.turn.is_none() {
             c.restore();
             c.failed = false;
             self.save_draft(id);
@@ -573,9 +524,9 @@ impl State {
             self.request(Request::Mode(id, mode), params);
             return;
         }
-        let message = c.sending.as_ref().unwrap();
+        let message = c.delivery.sending().unwrap();
         let params = message.params(c, &self.config);
-        let request = if message.steer {
+        let request = if message.mode == SendMode::Steer {
             Request::Steer(id)
         } else {
             c.turn_model = Some(
@@ -596,10 +547,10 @@ impl State {
         if c.busy() || c.loading || c.archived || c.deleted {
             return;
         }
-        let Some(failed) = c.failed_send.take() else {
+        let Some(failed) = c.delivery.take_failed() else {
             return;
         };
-        c.paused = false;
+        c.queue_state.resume();
         c.failed = false;
         c.issue = None;
         c.queue.push_front(failed.message);
@@ -612,11 +563,10 @@ impl State {
         self.stop_chat(self.active);
     }
     pub fn stop_chat(&mut self, id: usize) {
-        if self.chats[id].stopping {
+        if self.chats[id].queue_state.stopping() {
             return;
         }
-        self.chats[id].stopping = true;
-        self.chats[id].paused = true;
+        self.chats[id].queue_state.stop();
         self.save_draft(id);
         if self.chats[id].turn.is_some() {
             self.interrupt(id);
@@ -630,18 +580,22 @@ impl State {
         );
     }
 }
-#[test]
-fn markdown_quotes_precede_the_prompt_and_shift_reference_byte_offsets() {
-    let mut draft = Draft::default();
-    draft.quotes = vec!["你好\n\nWorld".into(), "下一段".into()];
-    assert!(!draft.empty());
-    crate::references::Reference::file(std::path::Path::new("abc.rs"))
-        .insert(&mut draft.text, 0..0);
-    let input = draft.input(&Value::Null);
-    let text = input[0]["text"].as_str().unwrap();
-    assert_eq!(text, "> 你好\n> \n> World\n\n> 下一段\n\n@abc.rs");
-    assert_eq!(
-        input[0]["text_elements"][0]["byteRange"]["start"],
-        text.find('@').unwrap()
-    );
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn markdown_quotes_precede_the_prompt_and_shift_reference_byte_offsets() {
+        let mut draft = Draft::default();
+        draft.quotes = vec!["你好\n\nWorld".into(), "下一段".into()];
+        assert!(!draft.empty());
+        crate::references::Reference::file(std::path::Path::new("abc.rs"))
+            .insert(&mut draft.text, 0..0);
+        let input = draft.input(&Value::Null);
+        let text = input[0]["text"].as_str().unwrap();
+        assert_eq!(text, "> 你好\n> \n> World\n\n> 下一段\n\n@abc.rs");
+        assert_eq!(
+            input[0]["text_elements"][0]["byteRange"]["start"],
+            text.find('@').unwrap()
+        );
+    }
 }

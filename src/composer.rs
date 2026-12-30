@@ -238,13 +238,13 @@ impl State {
         self.suggest.pending = None;
         focus_prompt(self, tx);
     }
-    fn submit_prompt(&mut self, steer: bool, tx: &mut Tx) {
+    fn submit_prompt(&mut self, mode: crate::chat::SendMode, tx: &mut Tx) {
         if self.suggest.pending.is_some() {
             self.toast("引用仍在加载，可先取消引用");
             return;
         }
         self.suggest.recall = None;
-        self.submit(steer, tx);
+        self.submit(mode, tx);
     }
     fn input_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         if self.current().draft.text.is_composing() {
@@ -295,7 +295,14 @@ impl State {
             self.draft_edited(tx);
             self.menu = None;
         } else {
-            self.submit_prompt(behavior == Shortcut::Steer, tx);
+            self.submit_prompt(
+                if behavior == Shortcut::Steer {
+                    crate::chat::SendMode::Steer
+                } else {
+                    crate::chat::SendMode::Queue
+                },
+                tx,
+            );
         }
         true
     }
@@ -336,7 +343,9 @@ fn send_button(key: &'static str, title: &'static str, active: bool) -> El {
             .press_scale(0.92)
             .focusable(true)
             .child(icon(&ic::ARROW_UP, 18.).color(Color::BLACK))
-            .on_press(|s: &mut State, tx: &mut Tx| s.submit_prompt(false, tx))
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                s.submit_prompt(crate::chat::SendMode::Queue, tx)
+            })
     } else {
         button
             .fill(Color::WHITE.alpha(0.12))
@@ -392,14 +401,16 @@ fn controls(s: &State) -> El {
                 }),
         );
     }
-    if active && c.busy() && !c.stopping && !c.paused {
+    if active && c.busy() && !c.queue_state.stopping() && !c.queue_state.paused() {
         bar = bar.child(
             icon_button(
                 &ic::OUTLINE_STEER,
                 if editing { "保存并插队" } else { "插队" },
             )
             .key(if editing { "steer-edit" } else { "steer" })
-            .on_press(|s: &mut State, tx: &mut Tx| s.submit_prompt(true, tx)),
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                s.submit_prompt(crate::chat::SendMode::Steer, tx)
+            }),
         );
     }
     if editing {
@@ -414,9 +425,9 @@ fn controls(s: &State) -> El {
             .fill(Color::WHITE.alpha(if active { 1. } else { 0.12 }))
             .child(icon(&ic::CHECK, 17.).color(if active { Color::BLACK } else { muted() }));
         if active {
-            save = save
-                .focusable(true)
-                .on_press(|s: &mut State, tx: &mut Tx| s.submit_prompt(false, tx));
+            save = save.focusable(true).on_press(|s: &mut State, tx: &mut Tx| {
+                s.submit_prompt(crate::chat::SendMode::Queue, tx)
+            });
         }
         bar = bar.child(save);
     } else if c.busy() || !c.queue.is_empty() {
@@ -841,7 +852,8 @@ fn prompt_resize_tracks_top_edge_and_resets_after_send() {
     assert!(rt.state.current().prompt_height.unwrap() > old + 80.);
     rt.state.chats[0].turn = Some("running".into());
     rt.state.chats[0].draft.text.insert("test");
-    rt.state.submit(false, &mut Tx::default());
+    rt.state
+        .submit(crate::chat::SendMode::Queue, &mut Tx::default());
     assert!(rt.state.current().prompt_height.is_none());
 }
 #[test]
