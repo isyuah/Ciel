@@ -34,79 +34,10 @@ anyhow = "1.0.105"
 opt-level = 2
 
 [profile.release]
-opt-level = "s"
+opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
-
-[profile.release.build-override]
-opt-level = 0
-debug = 0
-
-[profile.release.package.rune]
-codegen-units = 16
-[profile.release.package.rune-runtime]
-codegen-units = 16
-[profile.release.package.rune-runtime-a11y]
-codegen-units = 16
-[profile.release.package.rune-runtime-paint]
-codegen-units = 16
-[profile.release.package.rune-host]
-codegen-units = 16
-[profile.release.package.rune-shell]
-codegen-units = 16
-[profile.release.package.rune-devtools]
-codegen-units = 16
-[profile.release.package.rune-highlights]
-codegen-units = 16
-[profile.release.package.rune-kit-core]
-codegen-units = 16
-[profile.release.package.rune-el]
-codegen-units = 8
-[profile.release.package.rune-text]
-codegen-units = 8
-[profile.release.package.rune-text-fonts]
-codegen-units = 8
-[profile.release.package.rune-text-raster]
-codegen-units = 8
-[profile.release.package.rune-render-core]
-codegen-units = 8
-[profile.release.package.rune-render-fx]
-codegen-units = 8
-[profile.release.package.rune-gpu]
-codegen-units = 8
-[profile.release.package.rune-media-av]
-codegen-units = 8
-[profile.release.package.rune-mermaid]
-codegen-units = 8
-[profile.release.package.rune-font]
-codegen-units = 8
-[profile.release.package.rune-motion]
-opt-level = 3
-codegen-units = 4
-[profile.release.package.rune-paint]
-opt-level = 3
-[profile.release.package.rune-layout]
-opt-level = 3
-codegen-units = 4
-[profile.release.package.rune-shape]
-opt-level = 3
-[profile.release.package.rune-svg]
-opt-level = 3
-codegen-units = 4
-[profile.release.package.rune-cpu-boot]
-opt-level = 3
-codegen-units = 4
-[profile.release.package.wasmi]
-opt-level = "z"
-[profile.release.package.wasmi_core]
-opt-level = "z"
-[profile.release.package.wasmi_ir]
-opt-level = "z"
-[profile.release.package.wasmi_collections]
-opt-level = "z"
-[profile.release.package.wasmparser]
-opt-level = "z"
 
 [target."cfg(windows)".dependencies]
 windows = { version = "=0.62.2", features = ["Media_MediaProperties", "Media_Transcoding", "Storage", "Storage_FileProperties", "Storage_Streams"] }
