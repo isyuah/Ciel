@@ -113,17 +113,18 @@ pub(super) fn item_with_badge(
     let mut header = row()
         .w_full()
         .center_y()
-        .gap(6.)
+        .gap(8.)
         .child(ui::label(title, 13.5, 570.).grow(1.).shrink().truncate());
     if let Some((text, tone)) = tag {
-        header = header.child(ui::badge(text, tone).h(19.).px(6.));
+        header = header.child(ui::badge(text, tone).h(20.).px(7.));
     }
     let mut line = col()
         .w_full()
-        .h(60.)
-        .center_y()
-        .gap(4.)
-        .px(11.)
+        .h(62.)
+        .justify_center()
+        .gap(5.)
+        .px(12.)
+        .py(9.)
         .radius(10.)
         .role("button")
         .label(title)
@@ -141,7 +142,7 @@ pub(super) fn item_with_badge(
     if selected {
         line = line
             .fill(Color::WHITE.alpha(0.13))
-            .border(0.8, Color::WHITE.alpha(0.16));
+            .border(0.8, Color::WHITE.alpha(0.18));
     }
     line
 }
@@ -157,7 +158,7 @@ pub(super) fn rows(
         .key(format!("{key}-rows"))
         .virtual_rows(
             count,
-            60.,
+            62.,
             move |_: &State, i| format!("{key}-{i}").into(),
             move |s: &State, i| {
                 memo(format!("{key}-row-{i}"), (revision, s.hub.busy()), || {

@@ -343,30 +343,34 @@ fn resource(s: &State, i: usize) -> El {
         "资源" => ui::Tone::Success,
         _ => ui::Tone::Warning,
     };
-    col()
-        .w_full()
-        .px(11.)
-        .py(8.)
-        .gap(4.)
-        .radius(9.)
-        .fill(Color::WHITE.alpha(0.03))
-        .border(0.6, Color::WHITE.alpha(0.06))
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(7.)
-                .child(ui::badge(*kind, tone).h(19.).px(6.))
-                .child(
-                    ui::label(name, 13., 560.)
-                        .font(rune::TextStyle::new(13., 560.).mono())
-                        .grow(1.)
-                        .shrink()
-                        .truncate()
-                        .selectable(true),
-                ),
-        )
-        .child(note(description))
+    col().w_full().h(62.).pb(6.).child(
+        col()
+            .w_full()
+            .grow(1.)
+            .justify_center()
+            .px(12.)
+            .py(8.)
+            .gap(4.)
+            .radius(10.)
+            .fill(Color::WHITE.alpha(0.035))
+            .border(0.7, Color::WHITE.alpha(0.08))
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .gap(8.)
+                    .child(ui::badge(*kind, tone).h(20.).px(7.))
+                    .child(
+                        ui::label(name, 13., 560.)
+                            .font(rune::TextStyle::new(13., 560.).mono())
+                            .grow(1.)
+                            .shrink()
+                            .truncate()
+                            .selectable(true),
+                    ),
+            )
+            .child(note(description)),
+    )
 }
 fn detail(s: &State, id: &Id) -> El {
     let h = &s.hub;
