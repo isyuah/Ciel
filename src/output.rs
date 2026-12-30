@@ -225,6 +225,11 @@ impl Change {
         self.view
             .get_or_init(|| Box::new(DiffState::new(self.file().into_iter().collect())))
     }
+
+    fn state_mut(&mut self) -> &mut DiffState {
+        let _ = self.state();
+        self.view.get_mut().unwrap()
+    }
 }
 
 // Unstructured Markdown patches may contain fragments with no file or hunk headers.
@@ -320,7 +325,7 @@ fn patch(s: &State, chat: usize, item: usize, index: usize, copies: &Copies) -> 
                 .h(26.)
                 .on_press(move |s: &mut State| {
                     let change = &mut s.chats[chat].history.items[item].changes[index];
-                    change.view.get_mut().unwrap().set_mode(if split {
+                    change.state_mut().set_mode(if split {
                         DiffMode::Unified
                     } else {
                         DiffMode::Split
@@ -343,12 +348,7 @@ fn patch(s: &State, chat: usize, item: usize, index: usize, copies: &Copies) -> 
         let height = height.clamp(36., 364.);
         DiffView::new(
             move |s: &State| s.chats[chat].history.items[item].changes[index].state(),
-            move |s: &mut State| {
-                s.chats[chat].history.items[item].changes[index]
-                    .view
-                    .get_mut()
-                    .unwrap()
-            },
+            move |s: &mut State| s.chats[chat].history.items[item].changes[index].state_mut(),
         )
         .key(format!("diff-{chat}-{}-{index}", message.key))
         .look(look)
@@ -785,4 +785,29 @@ fn long_patch_scrolls_to_its_last_line_inside_the_timeline() {
         visible(&rt.state)
     );
     assert_eq!(rt.find("detail-turn/patch").unwrap(), header);
+}
+
+#[test]
+fn patch_diff_view_rebuilds_state_after_release_or_snapshot_replacement() {
+    let mut rt = crate::app().headless_runtime((1040., 800.), rune::Env::new(true, 1.));
+    let data = serde_json::json!({"type":"fileChange","id":"patch", "changes":[
+        {"path":"test.txt","kind":{"type":"add"},"diff":"line\n".repeat(150)}
+    ]});
+    let mut item = crate::items::Item::parse("turn", &data, true).unwrap();
+    item.group_open = true;
+    item.expanded = true;
+    rt.state.chats[0].history.snapshot(item);
+    rt.frame(0.);
+    let (x, y) = rt.find("diff-0-turn/patch-0").unwrap();
+
+    // 模拟切换会话释放视图后，旧界面树在重绘前收到滚轮事件
+    rt.state.chats[0].history.release_views();
+    rt.wheel(x, y, -400.);
+    rt.frame(1. / 60.);
+
+    // 模拟完成快照整体替换 changes 后，在重绘前收到滚轮事件
+    let completed = crate::items::Item::parse("turn", &data, false).unwrap();
+    rt.state.chats[0].history.snapshot(completed);
+    rt.wheel(x, y, -400.);
+    rt.frame(2. / 60.);
 }
