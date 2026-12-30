@@ -287,8 +287,7 @@ pub(super) fn new_chat(s: &mut State, dir: PathBuf, tx: &mut Tx) {
         s.nav.closed.remove(&group);
         s.nav.folds.remove(&group);
     }
-    s.open_workspace(dir, false);
-    tx.request_poll();
+    s.new_in(dir, false, tx);
 }
 pub fn open(s: &mut State, dir: PathBuf, tx: &mut Tx) {
     s.menu = None;

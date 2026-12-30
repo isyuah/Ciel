@@ -383,6 +383,15 @@ fn group_menu(s: &State, key: &Group) -> El {
                 list = list.child(command(&ic::NEW_SESSION, "新建聊天", move |s, tx| {
                     catalog::new_chat(s, dir.clone(), tx)
                 }));
+                let dir = root.path.clone();
+                list = list.child(command(
+                    &ic::BRANCH,
+                    "新建 Worktree 对话",
+                    move |s, tx| {
+                        s.open_workspace(dir.clone(), false);
+                        tx.request_poll();
+                    },
+                ));
                 list = directory(list, root.path.clone());
             }
             if s.nav.sort == Sort::Position {

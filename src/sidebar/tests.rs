@@ -100,6 +100,32 @@ fn disclosures_toggle_nested_agents_without_selecting_a_conversation() {
 }
 
 #[test]
+fn new_project_chat_opens_the_draft_and_focuses_the_prompt() {
+    let mut rt = crate::app().headless_runtime((1080., 800.), rune::Env::new(true, 1.));
+    let dir = PathBuf::from("D:/app");
+    catalog::response(
+        &mut rt.state,
+        Request::Projects(0),
+        &serde_json::json!({"data":[{"id":"p","name":"App","roots":[{"path":dir}]}]}),
+    )
+    .unwrap();
+    let group = Group::Project("p".into());
+    rt.state.nav.closed.insert(group.clone());
+    rt.frame(0.);
+    rt.update(|s, tx| catalog::new_chat(s, dir.clone(), tx));
+    rt.frame(0.);
+    assert!(rt.state.menu.is_none());
+    assert!(!rt.state.nav.closed.contains(&group));
+    assert_eq!(rt.state.current().project, dir);
+    assert_eq!(rt.state.current().project_id.as_deref(), Some("p"));
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some("prompt") && e.focused)
+    );
+}
+
+#[test]
 fn historical_project_resolves_after_catalog_load_and_respects_explicit_moves() {
     use serde_json::json;
     let mut s = State::new();
