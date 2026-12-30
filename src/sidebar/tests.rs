@@ -496,6 +496,8 @@ fn activity_view_shows_unread_and_keeps_viewed_chat_until_switched() {
         let unread_id = s.rpc.threads["t-unread"];
         let live_id = s.rpc.threads["t-live"];
         s.chats[unread_id].unread = true;
+        s.chats[unread_id].read = true;
+        s.chats[live_id].read = true;
         s.chats[live_id].turn = Some("turn-1".into());
         s.active = live_id;
     });
@@ -542,4 +544,127 @@ fn activity_view_shows_unread_and_keeps_viewed_chat_until_switched() {
     assert!(!rt.state.chats[unread_id].unread);
     assert!(rt.find(&format!("nav-{unread_id}")).is_some());
     assert!(rt.find(&format!("nav-{live_id}")).is_none());
+}
+
+#[test]
+fn unread_only_clears_when_window_is_focused_and_loaded_and_startup_restore_preserves_unread() {
+    use serde_json::json;
+    let mut rt = crate::app().headless_runtime((1180., 800.), rune::Env::new(true, 1.));
+    let (server, requests) = crate::codex::Server::in_memory();
+    rt.update(|s, _| {
+        s.rpc.server = Some(server);
+        s.rpc.ready = true;
+        s.register(&json!({"id":"t-bg","cwd":"D:/Work","name":"Background Task","updatedAt":10}));
+        let id = s.rpc.threads["t-bg"];
+        s.chats[id].read = true;
+        s.chats[id].turn = Some("turn-1".into());
+        s.active = id;
+        // Simulate minimized / unfocused window when the turn completes.
+        s.desktop.focused = Some(false);
+        sync::receipt(
+            s,
+            &json!("t-bg"),
+            &json!({"revision":"r1","firstUnread":null}),
+        );
+    });
+    rt.frame(0.05);
+    let _ = requests.try_iter().count();
+
+    let id = rt.state.rpc.threads["t-bg"];
+    rt.update(|s, _| {
+        s.chats[id].turn = None;
+        sync::notify(
+            s,
+            "turn/completed",
+            &json!({"threadId":"t-bg","turn":{"id":"turn-1","status":"completed"}}),
+        );
+        sync::notify(
+            s,
+            "thread/readState/changed",
+            &json!({"threadId":"t-bg","readState":{"revision":"r2","firstUnread":{"type":"turn","turnId":"turn-1"}}}),
+        );
+    });
+    rt.frame(0.05);
+    assert!(rt.state.chats[id].unread);
+    assert!(
+        !requests
+            .try_iter()
+            .any(|r| r["method"] == "thread/readState/update"),
+        "unfocused window must not clear unread on the server"
+    );
+
+    // Regaining focus while loaded marks it read.
+    rt.update(|s, _| s.desktop.focused = Some(true));
+    rt.frame(0.05);
+    assert!(
+        requests.try_iter().any(|r| {
+            r["method"] == "thread/readState/update"
+                && r["params"]["operation"]["type"] == "read"
+                && r["params"]["expectedRevision"] == "r2"
+        }),
+        "regaining focus on a loaded unread chat should mark it read"
+    );
+
+    // Manual mark-unread while focused must NOT be auto-cleared on subsequent frames.
+    rt.update(|s, _| {
+        sync::mark(s, id, true);
+        sync::notify(
+            s,
+            "thread/readState/changed",
+            &json!({"threadId":"t-bg","readState":{"revision":"r3","firstUnread":{"type":"threadStart"}}}),
+        );
+    });
+    rt.frame(0.05);
+    let _ = requests.try_iter().count();
+    rt.frame(0.05);
+    assert!(rt.state.chats[id].unread);
+    assert!(
+        !requests
+            .try_iter()
+            .any(|r| r["method"] == "thread/readState/update"),
+        "manual unread must stay unread while focus does not change"
+    );
+
+    // Startup restore of an unread last_thread must NOT auto-clear unread even if window starts focused.
+    let mut restarted = crate::app().headless_runtime((1180., 800.), rune::Env::new(true, 1.));
+    let (server2, requests2) = crate::codex::Server::in_memory();
+    restarted.update(|s, _| {
+        s.rpc.server = Some(server2);
+        s.rpc.ready = true;
+        s.desktop.focused = Some(true);
+        s.register(&json!({"id":"t-restored","cwd":"D:/Work","name":"Finished Before Restart","updatedAt":20}));
+        sync::receipt(
+            s,
+            &json!("t-restored"),
+            &json!({"revision":"r9","firstUnread":{"type":"turn","turnId":"turn-9"}}),
+        );
+        s.open_thread("t-restored");
+        s.rpc.open_restoring = true;
+    });
+    restarted.frame(0.05);
+    let restored_id = restarted.state.rpc.threads["t-restored"];
+    assert_eq!(restarted.state.active, restored_id);
+    // Turns finish loading -> still must remain unread because it was an automatic startup restore!
+    restarted.update(|s, _| s.chats[restored_id].read = true);
+    restarted.frame(0.05);
+    assert!(restarted.state.chats[restored_id].unread);
+    assert!(
+        !requests2
+            .try_iter()
+            .any(|r| r["method"] == "thread/readState/update"),
+        "startup restore must keep unread visible for activity view"
+    );
+
+    // Explicitly clicking the chat in sidebar clears unread now that it's focused & loaded.
+    restarted.click("activity");
+    restarted.frame(0.05);
+    assert!(restarted.find(&format!("nav-{restored_id}")).is_some());
+    restarted.click(&format!("nav-{restored_id}"));
+    restarted.frame(0.05);
+    assert!(
+        requests2.try_iter().any(|r| {
+            r["method"] == "thread/readState/update" && r["params"]["operation"]["type"] == "read"
+        }),
+        "explicit user click on restored unread chat should mark it read"
+    );
 }

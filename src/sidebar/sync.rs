@@ -67,6 +67,8 @@ pub(super) struct Sessions {
     reload: HashMap<usize, u64>,
     lifecycle: HashSet<usize>,
     fallback: Option<usize>,
+    last_visible: Option<usize>,
+    pending_read: Option<usize>,
 }
 pub fn ready(s: &mut State) {
     catalog::projects(s);
@@ -110,6 +112,27 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     for id in reload {
         reverted(s, id);
         changed = true;
+    }
+    let visible = crate::desktop::visible_active_chat(s);
+    let became_visible = visible.is_some() && visible != s.nav.sessions.last_visible;
+    s.nav.sessions.last_visible = visible;
+    if let Some(id) = visible
+        && !s.chats[id].deleted
+        && s.chats[id].thread.is_some()
+        && s.chats[id].read
+    {
+        let should_read =
+            s.nav.sessions.pending_read == Some(id) || (became_visible && s.chats[id].unread);
+        if should_read {
+            s.nav.sessions.pending_read = None;
+            if s.chats[id].unread {
+                if s.nav.activity {
+                    s.nav.keep_active(id);
+                }
+                mark(s, id, false);
+                changed = true;
+            }
+        }
     }
     changed
 }
@@ -177,8 +200,22 @@ pub fn selected(s: &mut State, id: usize) {
         }
         unread
     };
-    if unread {
-        mark(s, id, false);
+    let visible = crate::desktop::visible_active_chat(s);
+    let restoring = s.rpc.restoring_select;
+    if restoring {
+        // Sync last_visible on automatic startup restore so a freshly relaunched
+        // focused window does not immediately clear unread before the user interacts.
+        s.nav.sessions.last_visible = visible;
+        s.nav.sessions.pending_read = None;
+    } else if unread {
+        if visible == Some(id) && s.chats[id].read {
+            s.nav.sessions.pending_read = None;
+            mark(s, id, false);
+        } else {
+            s.nav.sessions.pending_read = Some(id);
+        }
+    } else if s.nav.sessions.pending_read == Some(id) {
+        s.nav.sessions.pending_read = None;
     }
 }
 fn read(s: &mut State, id: usize, unread: Option<bool>) {
@@ -188,7 +225,18 @@ fn read(s: &mut State, id: usize, unread: Option<bool>) {
         json!({"threadId":s.chats[id].thread,"includeTurns":false}),
     );
 }
+pub fn mark_read(s: &mut State, id: usize) {
+    if s.nav.sessions.pending_read == Some(id) {
+        s.nav.sessions.pending_read = None;
+    }
+    if s.chats[id].unread && !s.chats[id].deleted && s.chats[id].thread.is_some() {
+        mark(s, id, false);
+    }
+}
 pub(super) fn mark(s: &mut State, id: usize, unread: bool) {
+    if unread && s.nav.sessions.pending_read == Some(id) {
+        s.nav.sessions.pending_read = None;
+    }
     if !s.nav.sessions.marking.insert(id) {
         return;
     }
@@ -505,15 +553,24 @@ pub fn notify(s: &mut State, method: &str, p: &Value) {
             }
         }
         "turn/completed" if p["turn"]["status"] == "completed" => {
-            let c = &mut s.chats[id];
             if let Some(time) = p["turn"]["completedAt"].as_i64() {
+                let c = &mut s.chats[id];
                 c.updated = c.updated.max(time);
             }
-            if id != s.active || s.settings {
-                c.unread = true;
+            let viewing = crate::desktop::visible_active_chat(s) == Some(id) && s.chats[id].read;
+            if !viewing {
+                s.chats[id].unread = true;
                 s.nav.sessions.revisions.remove(&id);
-            } else if c.unread {
+                if id == s.active {
+                    s.nav.sessions.pending_read = Some(id);
+                }
+            } else if s.chats[id].unread {
+                s.nav.sessions.pending_read = None;
                 mark(s, id, false);
+            } else {
+                // If thread/readState/changed arrives right after turn/completed,
+                // clear it on the next poll while the chat remains focused and visible.
+                s.nav.sessions.pending_read = Some(id);
             }
         }
         _ => (),

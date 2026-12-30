@@ -446,6 +446,9 @@ impl State {
         c.paused = false;
         self.menu = None;
         self.error = None;
+        if c.unread && c.thread.is_some() {
+            crate::sidebar::mark_read(self, id);
+        }
         self.save_draft(id);
         tx.follow_edge();
         tx.scroll_to_bottom_instant("timeline");

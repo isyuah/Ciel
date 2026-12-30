@@ -21,7 +21,7 @@ const SAVE_DELAY: f64 = 0.6;
 pub struct Desktop {
     pub tray: tray::Controller,
     window: Option<WindowHandle>,
-    focused: Option<bool>,
+    pub(crate) focused: Option<bool>,
     feedback: Feedback,
     open: Option<String>,
     workspace: Option<Workspace>,
@@ -310,7 +310,22 @@ fn open_clicked(s: &mut State) -> bool {
 }
 
 fn visible_chat(s: &State, focused: bool, minimized: bool) -> Option<usize> {
-    (focused && !minimized && !s.settings && s.viewer.is_none()).then_some(s.active)
+    (focused && !minimized && !s.settings && s.viewer.is_none() && s.desktop.tray.visible())
+        .then_some(s.active)
+}
+
+pub fn visible_active_chat(s: &State) -> Option<usize> {
+    let focused = match s.desktop.focused {
+        Some(focused) => focused,
+        None if s.desktop.window.is_some() => rune_notify::app_focused(),
+        None => true,
+    };
+    let minimized = s
+        .desktop
+        .window
+        .as_ref()
+        .is_some_and(|window| window.is_minimized() == Some(true));
+    visible_chat(s, focused, minimized)
 }
 
 #[cfg(test)]

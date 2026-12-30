@@ -88,6 +88,8 @@ pub struct Connection {
     probe: Option<SystemTime>,
     handshake: Option<SystemTime>,
     pub open: Option<(usize, String)>,
+    pub open_restoring: bool,
+    pub restoring_select: bool,
     reading: HashMap<String, usize>,
     pending: HashMap<u64, Request>,
     pub threads: HashMap<String, usize>,
@@ -111,6 +113,7 @@ impl State {
     pub fn open_thread(&mut self, thread: &str) {
         self.menu = None;
         self.rpc.open = Some((self.active, thread.into()));
+        self.rpc.open_restoring = false;
         self.preview_thread(thread);
     }
     pub fn preview_thread(&mut self, thread: &str) {
@@ -200,6 +203,8 @@ impl State {
         self.rpc.pending.clear();
         self.rpc.reading.clear();
         self.rpc.open = None;
+        self.rpc.open_restoring = false;
+        self.rpc.restoring_select = false;
         self.rpc.select_branch = None;
         self.rpc.usage_probe = None;
         crate::requests::disconnect(self);
@@ -411,8 +416,11 @@ impl State {
         if let Some((source, thread)) = &self.rpc.open
             && let Some(&id) = self.rpc.threads.get(thread)
         {
+            let restoring = std::mem::take(&mut self.rpc.open_restoring);
             if self.active == *source && !self.chats[id].deleted {
+                self.rpc.restoring_select = restoring;
                 self.select(id, tx);
+                self.rpc.restoring_select = false;
                 selected = true;
             }
             self.rpc.open = None;
@@ -581,6 +589,7 @@ impl State {
                 self.rpc.restore_done = true;
                 if let Some(t) = self.prefs.last_thread.clone() {
                     self.open_thread(&t);
+                    self.rpc.open_restoring = true;
                 }
             }
             return Ok(true);

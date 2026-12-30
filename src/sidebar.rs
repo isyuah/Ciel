@@ -12,7 +12,9 @@ pub use catalog::{
 };
 pub use export::export;
 pub use menu::{clear_menu_filter, context, menu, menu_filter_composing, pick_workspace};
-pub use sync::{Request, disconnect, failed, notify, ready, receipt, receipts, response, selected};
+pub use sync::{
+    Request, disconnect, failed, mark_read, notify, ready, receipt, receipts, response, selected,
+};
 
 use crate::{State, ui::*};
 use rune::{Color, Cursor, El, Phase, SurfaceFit, TextEdit, Tx, col, el, icon, row, tok::motion};
