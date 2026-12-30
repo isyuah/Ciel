@@ -96,8 +96,27 @@ impl Command {
 impl State {
     pub fn compact(&mut self) {
         self.menu = None;
-        if let Some(thread) = &self.current().thread {
-            self.request(Rpc::Compact, json!({"threadId":thread}));
+        let id = self.active;
+        let Some(thread) = self.chats[id].thread.clone() else {
+            self.toast("当前会话还没有可压缩的上下文");
+            return;
+        };
+        if self.chats[id].busy() || self.chats[id].waiting() || self.chats[id].status == "active" {
+            self.toast("请等当前回复完成后再压缩上下文");
+            return;
+        }
+        if self.chats[id].resumed {
+            self.start_compact(id);
+        } else {
+            self.request(
+                Rpc::BeforeCompact(id),
+                json!({"threadId": thread, "excludeTurns": true}),
+            );
+        }
+    }
+    pub fn start_compact(&mut self, id: usize) {
+        if let Some(thread) = &self.chats[id].thread {
+            self.request(Rpc::Compact, json!({"threadId": thread}));
         }
     }
     pub fn input_changed(&mut self, tx: &mut Tx) {

@@ -15,6 +15,7 @@ pub enum Request {
     Threads,
     Turns(usize, u64),
     Fork(usize),
+    BeforeCompact(usize),
     BeforeRevert(usize, usize),
     Revert(usize),
     Start(usize),
@@ -50,7 +51,7 @@ impl Request {
             Self::Mode(..) => "thread/inject_items",
             Self::Fork(_) => "thread/fork",
             Self::Revert(_) => "thread/revert",
-            Self::BeforeRevert(..) | Self::Resume(_) => "thread/resume",
+            Self::BeforeCompact(_) | Self::BeforeRevert(..) | Self::Resume(_) => "thread/resume",
             Self::Send(_) => "turn/start",
             Self::Steer(_) => "turn/steer",
             Self::Stop(_) => "turn/interrupt",
@@ -674,6 +675,10 @@ impl State {
                 self.rpc.select_branch = Some((id, branch));
                 self.advance(id);
             }
+            Request::BeforeCompact(id) => {
+                self.chats[id].resumed_from(r);
+                self.start_compact(id);
+            }
             Request::BeforeRevert(id, item) => {
                 self.chats[id].resumed_from(r);
                 self.revert(id, item);
@@ -807,9 +812,7 @@ impl State {
                 let c = &mut self.chats[id];
                 let sent = c.sending.take();
                 let echoed = std::mem::take(&mut c.sending_echoed);
-                if !echoed
-                    && let Some(message) = sent
-                {
+                if !echoed && let Some(message) = sent {
                     c.pending_echo = Some(crate::chat::PendingEcho {
                         id: message.id,
                         draft: message.draft,
@@ -1531,6 +1534,32 @@ mod tests {
         assert_eq!(state.current().history.items.len(), 1);
         assert_eq!(state.current().draft.text.text, "unrelated draft");
         assert!(requests.try_recv().is_err());
+    }
+    #[test]
+    fn compact_resumes_unloaded_thread_before_starting_compaction() {
+        let (mut state, requests) = connected();
+        state.chats[0].thread = Some("thread-compact".into());
+        state.chats[0].resumed = false;
+        state.compact();
+        let resume = requests.try_recv().unwrap();
+        assert_eq!(resume["method"], "thread/resume");
+        assert_eq!(resume["params"]["threadId"], "thread-compact");
+        assert_eq!(resume["params"]["excludeTurns"], true);
+        assert!(requests.try_recv().is_err());
+        state
+            .receive(json!({"id":resume["id"],"result":{"thread":{"id":"thread-compact"}}}))
+            .unwrap();
+        assert!(state.chats[0].resumed);
+        let compact = requests.try_recv().unwrap();
+        assert_eq!(compact["method"], "thread/compact/start");
+        assert_eq!(compact["params"]["threadId"], "thread-compact");
+        assert!(requests.try_recv().is_err());
+
+        // Already resumed thread sends compact directly.
+        state.compact();
+        let direct = requests.try_recv().unwrap();
+        assert_eq!(direct["method"], "thread/compact/start");
+        assert_eq!(direct["params"]["threadId"], "thread-compact");
     }
     #[test]
     fn automatic_retries_hold_queue_and_continue_sends_only_new_text() {
