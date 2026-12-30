@@ -218,10 +218,10 @@ impl Playback {
             self.last = None;
         }
         if !visible {
-            let active_key = self.active.as_ref().map(|(k, _)| k.clone());
+            let active_key = self.active.as_ref().map(|(k, _)| k.as_str());
             self.tracks
                 .get_mut()
-                .retain(|k, _| active_key.as_deref() == Some(k.as_str()));
+                .retain(|key, track| track.position > 0. || active_key == Some(key.as_str()));
         }
     }
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
@@ -508,9 +508,16 @@ fn local_clip_probes_seeks_and_pauses_when_another_card_plays() {
     let first = audio.player(id).unwrap().clone();
     assert!(first.is_playing(), "{:?}", first.state());
     assert!((first.time() - 0.5).abs() < 0.01);
+    audio.toggle(id, &wake);
+    audio.trim_memory(false);
+    audio.watch(id, &wake);
+    audio.toggle(id, &wake);
+    let resumed = audio.player(id).unwrap().clone();
+    assert!(resumed.is_playing());
+    assert!((resumed.time() - 0.5).abs() < 0.01);
     let other = rune_url::Url::from_file_path(&path).unwrap();
     audio.toggle(other.as_str(), &wake);
-    assert!(!first.is_playing());
+    assert!(!resumed.is_playing());
     assert!(audio.player(other.as_str()).unwrap().is_playing());
     audio.toggle(other.as_str(), &wake);
     assert!(!audio.player(other.as_str()).unwrap().is_playing());
