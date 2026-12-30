@@ -4,7 +4,7 @@
 
 ## 主分支集成验证 · 2026-12-29
 
-基于 Ciel `29de776` 移植，保留屏外流式回复暂停重排、问答记录、Git 回退、通知及草稿逻辑。集成版使用同级目录 `../Rune` 的 `ciel-memory` 分支。复现本轮结果需检出 Rune `f878fc0e9b`，构建配置见 [Cargo.toml](Cargo.toml)。
+基于 Ciel `29de776` 移植，保留屏外流式回复暂停重排、问答记录、Git 回退、通知及草稿逻辑。集成版使用 [Rune 定制分支](https://github.com/isyuah/rune/tree/ciel-memory)，本轮结果对应 Rune `f878fc0e9b`，构建配置见 [Cargo.toml](Cargo.toml)。
 
 Windows 11 普通 Release，1340×840 逻辑点，沿用本机外观、字体及原片。主分支对照版加入相同的基准启动隔离。脚本在临时目录运行原生窗口和示例会话，跳过单实例激活、托盘、草稿数据库及 Codex 服务连接。数据只包含 Ciel 主进程，真实长会话、子进程及额外窗口另计。
 
@@ -254,7 +254,7 @@ cargo build --release --locked
 ./tools/memory.ps1 -KeepVisible -Cases video-chat -Seconds 65 -Runs 2 -Output target/loop-rerun.jsonl
 ```
 
-在 Ciel 工作树根目录用 PowerShell 7 执行。Cargo 的本地路径依赖要求同级 `../Rune` 有上述提交。脚本从本机配置读取外观和字体，在临时目录运行独立实例。集成版基准跳过 Codex 服务连接。可用 `-Video` 指定本地 MP4、M4V 或 MOV。各轮向输出文件追加 JSONL。比较视频时检查 `pictures`、`last_pts` 和 `playbackObserved`，测量期间保持窗口可见。
+在 Ciel 工作树根目录用 PowerShell 7 执行。Cargo 自动拉取锁定的 Rune 提交。脚本从本机配置读取外观和字体，在临时目录运行独立实例。集成版基准跳过 Codex 服务连接。可用 `-Video` 指定本地 MP4、M4V 或 MOV。各轮向输出文件追加 JSONL。比较视频时检查 `pictures`、`last_pts` 和 `playbackObserved`，测量期间保持窗口可见。
 
 ```powershell
 cargo build --release --locked
