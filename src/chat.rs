@@ -345,6 +345,46 @@ impl State {
         }
         self.select(id, tx);
     }
+    pub fn switch_workspace(&mut self, project: PathBuf, loose: bool, tx: &mut Tx) {
+        let from = self.active;
+        let can_carry = {
+            let c = &self.chats[from];
+            if c.thread.is_none()
+                && c.loose == loose
+                && (loose || crate::sidebar::same_path(&c.project, &project))
+            {
+                tx.focus("prompt", false);
+                return;
+            }
+            c.thread.is_none()
+                && !c.busy()
+                && c.editing.is_none()
+                && c.queue.is_empty()
+                && !c.draft.empty()
+        };
+        if !loose {
+            crate::sidebar::reveal_project(self, &project);
+        }
+        self.new_in(project, loose, tx);
+        let dest = self.active;
+        if can_carry && dest != from {
+            let target_empty = self.chats[dest].draft.empty()
+                && self.chats[dest].queue.is_empty()
+                && !self.chats[dest].busy();
+            if target_empty {
+                let draft = std::mem::take(&mut self.chats[from].draft);
+                let height = self.chats[from].prompt_height.take();
+                let options = self.chats[from].options.clone();
+                self.chats[dest].draft = draft;
+                self.chats[dest].prompt_height = height;
+                self.chats[dest].options = options;
+                self.save_draft(from);
+                self.save_draft(dest);
+            } else {
+                self.toast("已切换项目，原草稿已保留");
+            }
+        }
+    }
     pub fn earlier(&mut self) {
         self.load_turns(self.active);
     }

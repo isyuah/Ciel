@@ -148,6 +148,9 @@ fn path_key(path: &Path) -> PathBuf {
     #[cfg(not(windows))]
     path.to_owned()
 }
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    path_key(a) == path_key(b)
+}
 impl Catalog {
     fn matching(&self, dir: &Path, exact: bool) -> Option<&Project> {
         let path = path_key(dir);
@@ -280,14 +283,17 @@ fn migrate(s: &mut State) {
         send(s, Request::Import, project_params(&dir, true));
     }
 }
-pub(super) fn new_chat(s: &mut State, dir: PathBuf, tx: &mut Tx) {
+pub fn reveal_project(s: &mut State, dir: &Path) {
     s.nav.invalidate();
-    if let Some(project) = project_id(s, &dir) {
+    if let Some(project) = project_id(s, dir) {
         let group = Group::Project(project);
         s.nav.closed.remove(&group);
         s.nav.folds.remove(&group);
         super::persist_closed(s);
     }
+}
+pub(super) fn new_chat(s: &mut State, dir: PathBuf, tx: &mut Tx) {
+    reveal_project(s, &dir);
     s.new_in(dir, false, tx);
 }
 pub fn open(s: &mut State, dir: PathBuf, tx: &mut Tx) {

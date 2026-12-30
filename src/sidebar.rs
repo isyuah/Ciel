@@ -7,10 +7,11 @@ mod sync;
 mod tests;
 
 pub use catalog::{
-    open, pinned, project_id, project_name, resolve_project, server_pins, toggle_pin,
+    open, pinned, project_id, project_name, resolve_project, reveal_project, same_path,
+    server_pins, toggle_pin,
 };
 pub use export::export;
-pub use menu::{clear_menu_filter, context, menu, menu_filter_composing};
+pub use menu::{clear_menu_filter, context, menu, menu_filter_composing, pick_workspace};
 pub use sync::{Request, disconnect, failed, notify, ready, receipt, receipts, response, selected};
 
 use crate::{State, ui::*};

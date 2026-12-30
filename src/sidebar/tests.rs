@@ -302,3 +302,71 @@ fn fold_all_toggles_projects_and_sections_without_touching_pinned_and_persists()
         HashSet::from([format!("section:{}", catalog::PINNED)])
     );
 }
+
+#[test]
+fn new_chat_workspace_picker_filters_switches_and_carries_unsent_draft() {
+    use serde_json::json;
+    let mut rt = crate::app().headless_runtime((1180., 800.), rune::Env::new(true, 1.));
+    rt.update(|s, tx| {
+        catalog::response(
+            s,
+            Request::Projects(0),
+            &json!({"data":[
+                {"id":"p-alpha","name":"Alpha","roots":[{"path":"D:/Alpha"}]},
+                {"id":"p-beta","name":"Beta","roots":[{"path":"D:/Beta/api"},{"path":"D:/Beta/web"}]}
+            ]}),
+        )
+        .unwrap();
+        s.new_chat(tx);
+        s.chats[s.active].draft.text.insert("帮我检查路由配置");
+    });
+    rt.frame(0.05);
+    assert!(rt.state.current().loose);
+    assert!(rt.find("welcome-project").is_some());
+    assert!(rt.find("chat-project").is_some());
+
+    // Open picker from welcome screen, type to filter multi-root project, press Enter.
+    rt.click("welcome-project");
+    rt.frame(0.05);
+    assert_eq!(rt.state.menu, Some(Menu::Sidebar));
+    assert!(rt.find("pick-workspace-p-alpha-0").is_some());
+    assert!(rt.find("pick-workspace-p-beta-0").is_some());
+    assert!(rt.find("pick-workspace-p-beta-1").is_some());
+    assert!(rt.find("pick-workspace-loose").is_some());
+    assert!(rt.find("pick-workspace-browse").is_some());
+
+    rt.paste("web");
+    rt.frame(0.05);
+    assert!(rt.find("pick-workspace-p-alpha-0").is_none());
+    assert!(rt.find("pick-workspace-p-beta-1").is_some());
+    rt.key(rune::Key::Enter.into());
+    rt.frame(0.05);
+
+    assert_eq!(rt.state.menu, None);
+    assert!(!rt.state.current().loose);
+    assert_eq!(rt.state.current().project, PathBuf::from("D:/Beta/web"));
+    assert_eq!(rt.state.current().project_id.as_deref(), Some("p-beta"));
+    // Unsent draft from the loose new chat was carried over to the empty project slot.
+    assert_eq!(rt.state.current().draft.text.text, "帮我检查路由配置");
+
+    // Pre-populate Alpha with its own draft, then switch via top-bar trigger: both drafts stay safe.
+    rt.update(|s, _| {
+        let mut alpha = crate::chat::Chat::new(PathBuf::from("D:/Alpha"), false);
+        alpha.project_id = Some("p-alpha".into());
+        alpha.draft.text.insert("Alpha 原有草稿");
+        s.chats.push(alpha);
+    });
+    rt.click("chat-project");
+    rt.frame(0.05);
+    rt.click("pick-workspace-p-alpha-0");
+    rt.frame(0.05);
+    assert_eq!(rt.state.current().project, PathBuf::from("D:/Alpha"));
+    assert_eq!(rt.state.current().draft.text.text, "Alpha 原有草稿");
+    assert!(
+        rt.state
+            .chats
+            .iter()
+            .any(|c| c.project == PathBuf::from("D:/Beta/web")
+                && c.draft.text.text == "帮我检查路由配置")
+    );
+}

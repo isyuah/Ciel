@@ -915,6 +915,15 @@ fn title_menu(s: &State) -> El {
                 );
         }
     }
+    if c.thread.is_none() {
+        menu = menu.child(
+            action(&ic::FOLDER, "切换项目目录…", false)
+                .key("switch-project")
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    sidebar::pick_workspace(s, "chat-title", tx)
+                }),
+        );
+    }
     menu.child(action(&ic::FOLDER_ADD_LEFT, "选择项目并新建对话", false).on_press(open_folder))
         .child(action(&ic::NEW_SESSION, "新建无项目对话", false).on_press(
             |s: &mut State, tx: &mut Tx| {
@@ -1009,7 +1018,47 @@ fn conversation(s: &State, width: f32, height: f32, scale: f32) -> El {
         );
     }
     let project = sidebar::project_name(s, s.active);
-    if !project.is_empty() {
+    if c.thread.is_none() && !s.stress {
+        let name = if !project.is_empty() {
+            project
+        } else if c.loose {
+            "选择项目".into()
+        } else {
+            c.project
+                .file_name()
+                .unwrap_or(c.project.as_os_str())
+                .to_string_lossy()
+                .into_owned()
+        };
+        header = header.child(
+            row()
+                .key("chat-project")
+                .h(28.)
+                .px(8.)
+                .gap(5.)
+                .max_w(185.)
+                .center_y()
+                .radius(8.)
+                .role("button")
+                .focusable(true)
+                .label("切换项目目录")
+                .help(c.project.to_string_lossy().into_owned())
+                .hover_fill(Color::WHITE.alpha(0.11))
+                .press_scale(0.97)
+                .motion(motion::SNAPPY)
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    sidebar::pick_workspace(s, "chat-project", tx);
+                })
+                .child(icon(&ic::FOLDER, 13.).color(if c.loose { muted() } else { accent() }))
+                .child(
+                    label(name, 12.5, 520.)
+                        .color(if c.loose { muted() } else { Color::WHITE })
+                        .shrink()
+                        .truncate(),
+                )
+                .child(icon(&ic::CHEVRON_DOWN, 11.).color(muted())),
+        );
+    } else if !project.is_empty() {
         header = header.child(
             label(project, 12., 500.)
                 .key("chat-project")

@@ -27,6 +27,7 @@ enum Page {
     Group(Group),
     Projects(usize),
     Sections(usize),
+    Workspace,
     Edit(Edit),
     Confirm(Removal),
 }
@@ -53,19 +54,31 @@ fn show(s: &mut State, page: Page) {
 
 pub fn menu_filter_composing(s: &State) -> bool {
     s.menu == Some(Menu::Sidebar)
-        && matches!(s.nav.menu.page, Page::Projects(_) | Page::Sections(_))
+        && matches!(
+            s.nav.menu.page,
+            Page::Projects(_) | Page::Sections(_) | Page::Workspace
+        )
         && s.nav.menu.filter.is_composing()
 }
 
 pub fn clear_menu_filter(s: &mut State, tx: &mut Tx) -> bool {
     if s.menu == Some(Menu::Sidebar)
-        && matches!(s.nav.menu.page, Page::Projects(_) | Page::Sections(_))
+        && matches!(
+            s.nav.menu.page,
+            Page::Projects(_) | Page::Sections(_) | Page::Workspace
+        )
         && s.nav.menu.filter.clear()
     {
         tx.focus(FILTER_KEY, false);
         return true;
     }
     false
+}
+
+pub fn pick_workspace(s: &mut State, anchor: &str, tx: &mut Tx) {
+    s.nav.menu.anchor = anchor.into();
+    show(s, Page::Workspace);
+    tx.focus(FILTER_KEY, false);
 }
 
 pub(super) fn chat(s: &mut State, id: usize) {
@@ -136,15 +149,24 @@ pub fn menu(s: &State, m: Menu) -> El {
         Page::Group(key) => group_menu(s, key),
         Page::Projects(id) => projects(s, *id),
         Page::Sections(id) => sections(s, *id),
+        Page::Workspace => workspaces(s),
         Page::Edit(edit) => editor(s, edit),
         Page::Confirm(target) => confirm(s, target),
     };
-    let side = if panel.anchor == "chat-title" {
-        Side::Bottom
-    } else {
-        Side::Right
+    let (side, align, width) = match panel.anchor.as_str() {
+        "welcome-project" => (Side::Bottom, Align::Center, 304.),
+        "chat-title" | "chat-project" => (
+            Side::Bottom,
+            Align::Start,
+            if matches!(panel.page, Page::Workspace) {
+                304.
+            } else {
+                254.
+            },
+        ),
+        _ => (Side::Right, Align::Start, 254.),
     };
-    let mut pop = popup(&panel.anchor, side, Align::Start, 254.);
+    let mut pop = popup(&panel.anchor, side, align, width);
     match &panel.page {
         Page::Projects(_) => {
             let total = s.nav.catalog.projects.len();
@@ -155,6 +177,21 @@ pub fn menu(s: &State, m: Menu) -> El {
                 "筛选项目",
                 matched,
                 total,
+                |s| &mut s.nav.menu.filter.query,
+                filter_changed,
+                filter_key,
+                clear_filter_click,
+            ));
+        }
+        Page::Workspace => {
+            let all = workspace_options(s);
+            let matched = filtered_workspaces(s, &all).len();
+            pop = pop.child(type_filter::bar(
+                &panel.filter,
+                FILTER_KEY,
+                "筛选项目或路径",
+                matched,
+                all.len(),
                 |s| &mut s.nav.menu.filter.query,
                 filter_changed,
                 filter_key,
@@ -184,7 +221,10 @@ pub fn menu(s: &State, m: Menu) -> El {
         }
         _ => {}
     }
-    let max_h = if matches!(panel.page, Page::Projects(_) | Page::Sections(_)) {
+    let max_h = if matches!(
+        panel.page,
+        Page::Projects(_) | Page::Sections(_) | Page::Workspace
+    ) {
         404.
     } else {
         444.
@@ -371,11 +411,69 @@ fn clear_filter_click(s: &mut State, tx: &mut Tx) {
     tx.focus(FILTER_KEY, false);
 }
 
+struct WorkspaceOption {
+    key: String,
+    name: String,
+    detail: Option<String>,
+    path: PathBuf,
+}
+
+fn workspace_options(s: &State) -> Vec<WorkspaceOption> {
+    let mut options = Vec::new();
+    for project in &s.nav.catalog.projects {
+        let multi = project.roots.len() > 1;
+        let qualifier = s.nav.catalog.qualifiers.get(&project.id);
+        for (idx, root) in project.roots.iter().enumerate() {
+            if root.path.as_os_str().is_empty() {
+                continue;
+            }
+            let detail = if multi {
+                Some(
+                    root.path
+                        .file_name()
+                        .unwrap_or(root.path.as_os_str())
+                        .to_string_lossy()
+                        .into_owned(),
+                )
+            } else {
+                qualifier.cloned()
+            };
+            options.push(WorkspaceOption {
+                key: format!("pick-workspace-{}-{idx}", project.id),
+                name: project.name.clone(),
+                detail,
+                path: root.path.clone(),
+            });
+        }
+    }
+    options
+}
+
+fn filtered_workspaces(s: &State, options: &[WorkspaceOption]) -> Vec<usize> {
+    let filter = &s.nav.menu.filter;
+    options
+        .iter()
+        .enumerate()
+        .filter(|(_, option)| {
+            let path = option.path.to_string_lossy();
+            let mut fields: Vec<&str> = Vec::with_capacity(3);
+            fields.push(&option.name);
+            if let Some(detail) = &option.detail {
+                fields.push(detail);
+            }
+            fields.push(&path);
+            filter.matches(&fields)
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
 fn filter_changed(s: &mut State, tx: &mut Tx) {
     s.nav.menu.filter.cursor = 0;
     let key = match s.nav.menu.page {
         Page::Projects(_) => "project-list",
         Page::Sections(_) => "section-list",
+        Page::Workspace => "workspace-list",
         _ => return,
     };
     tx.scroll_to_y(key, 0.);
@@ -433,8 +531,93 @@ fn filter_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
             }
             handled
         }
+        Page::Workspace => {
+            let options = workspace_options(s);
+            let matches = filtered_workspaces(s, &options);
+            let mut picked = None;
+            let mut moved = None;
+            let handled = type_filter::handle_key(
+                &mut s.nav.menu.filter,
+                key,
+                matches.len(),
+                |idx| moved = Some(idx),
+                |idx| picked = Some(idx),
+            );
+            if let Some(idx) = moved {
+                tx.scroll_key_to(options[matches[idx]].key.clone(), 0.5);
+            }
+            if let Some(idx) = picked {
+                let path = options[matches[idx]].path.clone();
+                s.menu = None;
+                s.switch_workspace(path, false, tx);
+            }
+            handled
+        }
         _ => false,
     }
+}
+
+fn workspaces(s: &State) -> El {
+    let c = s.current();
+    let active = s.nav.menu.filter.active();
+    let options = workspace_options(s);
+    let matches = filtered_workspaces(s, &options);
+    let highlighted = s.nav.menu.filter.highlighted(matches.len());
+    let mut list = col().key("workspace-list");
+    if matches.is_empty() {
+        if active {
+            return list.child(type_filter::empty("没有匹配的项目"));
+        }
+        list = list.child(
+            label("暂无已打开的项目", 12., 480.)
+                .color(muted())
+                .px(11.)
+                .py(7.),
+        );
+    } else {
+        for (pos, idx) in matches.into_iter().enumerate() {
+            let option = &options[idx];
+            let selected = !c.loose && catalog::same_path(&c.project, &option.path);
+            let path = option.path.clone();
+            let help = path.to_string_lossy().into_owned();
+            let mut item = action(&ic::FOLDER, &option.name, selected)
+                .key(option.key.clone())
+                .help(help)
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.menu = None;
+                    s.switch_workspace(path.clone(), false, tx);
+                });
+            if let Some(detail) = &option.detail {
+                item = item
+                    .child(rune::el().grow(1.))
+                    .child(label(detail, 11.5, 480.).color(muted()).shrink().truncate());
+            }
+            if highlighted == Some(pos) {
+                item = item.fill(accent().alpha(0.16));
+            }
+            list = list.child(item);
+        }
+    }
+    if !active {
+        list = list
+            .child(divider())
+            .child(
+                action(&ic::NEW_SESSION, "无项目（主目录）", c.loose)
+                    .key("pick-workspace-loose")
+                    .on_press(|s: &mut State, tx: &mut Tx| {
+                        s.menu = None;
+                        let home =
+                            std::env::home_dir().unwrap_or_else(|| s.current().project.clone());
+                        s.switch_workspace(home, true, tx);
+                    }),
+            )
+            .child(
+                action(&ic::FOLDER_ADD_LEFT, "选择其他文件夹…", false)
+                    .key("pick-workspace-browse")
+                    .on_press(open_folder),
+            );
+    }
+    list
 }
 
 fn projects(s: &State, id: usize) -> El {
