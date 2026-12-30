@@ -1,4 +1,5 @@
 use super::*;
+use crate::history_actions::HistoryAction;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Menu {
@@ -86,10 +87,9 @@ fn top_menu(s: &State, m: Menu) -> El {
             .into_iter()
             .enumerate()
             {
-                panel =
-                    panel.child(button(name).on_press(move |s: &mut State, tx: &mut Tx| {
-                        crate::app::shortcuts::edit(s, i, tx)
-                    }));
+                panel = panel.child(button(name).on_press(move |s: &mut State, tx: &mut Tx| {
+                    crate::app::shortcuts::edit(s, i, tx)
+                }));
             }
         }
         Menu::View => {
@@ -178,7 +178,9 @@ fn title_menu(s: &State) -> El {
                 .child(
                     action(&ic::BRANCH, "创建会话分支", false)
                         .key("fork-thread")
-                        .on_press(move |s: &mut State| s.change_history(last, true)),
+                        .on_press(move |s: &mut State| {
+                            s.change_history(HistoryAction::ForkAt(last))
+                        }),
                 )
                 .child(
                     action(&ic::RESET, "撤销上一轮…", false)

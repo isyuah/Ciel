@@ -1,4 +1,5 @@
 use super::*;
+use crate::history_actions::HistoryAction;
 
 #[derive(Clone, Copy)]
 pub(super) enum Command {
@@ -95,7 +96,7 @@ impl State {
             Command::Fork | Command::Undo => {
                 if let Some(&last) = self.current().history.prompts.last() {
                     if matches!(command, Command::Fork) {
-                        self.change_history(last, true);
+                        self.change_history(HistoryAction::ForkAt(last));
                     } else {
                         self.confirm_revert(last);
                     }

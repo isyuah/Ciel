@@ -1,4 +1,5 @@
 use super::*;
+use crate::history_actions::HistoryAction;
 
 #[test]
 fn early_thread_started_keeps_draft_and_history_after_binding() {
@@ -218,7 +219,7 @@ fn revert_restores_only_the_server_prefix_and_fork_includes_the_selected_turn() 
         .draft
         .text
         .insert("unrelated draft");
-    state.change_history(0, true);
+    state.change_history(HistoryAction::ForkAt(0));
     let fork = requests.try_recv().unwrap();
     assert_eq!(fork["params"]["lastTurnId"], "a");
     state
@@ -227,7 +228,7 @@ fn revert_restores_only_the_server_prefix_and_fork_includes_the_selected_turn() 
     assert_eq!(state.sessions.threads["copy"], ChatId(1));
     assert!(state.sessions[ChatId(1)].input.draft.empty());
     state.sessions[ChatId(0)].session.resumed = false;
-    state.change_history(1, false);
+    state.change_history(HistoryAction::RevertBefore(1));
     let load = requests.try_recv().unwrap();
     assert_eq!(load["method"], "thread/resume");
     state

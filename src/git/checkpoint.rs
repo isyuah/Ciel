@@ -4,6 +4,7 @@ use super::{
     run as spawn,
 };
 use crate::ChatId;
+use crate::history_actions::HistoryAction;
 use crate::{
     Menu, State,
     ui::{button, label, muted, secondary},
@@ -259,6 +260,6 @@ pub(super) fn prepared(s: &mut State, token: u64, plan: Plan) {
             return;
         }
         s.git.history.pending = Some((reading.id, plan));
-        s.change_history(reading.item, false);
+        s.change_history(HistoryAction::RevertBefore(reading.item));
     }
 }
