@@ -1042,7 +1042,10 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
                     let title = step.activity_text();
                     (title.to_owned(), progress(kind, title))
                 } else if end == h.items.len() && s.chats[id].turn.as_deref() == Some(item.turn()) {
-                    let title = "正在思考…";
+                    let title = steps
+                        .last()
+                        .and_then(Item::thought_title)
+                        .unwrap_or("正在思考…");
                     (title.into(), progress(Activity::Think, title))
                 } else {
                     summary(s, steps)
@@ -1455,6 +1458,41 @@ pub fn navigation_demo(s: &mut State) {
             chat.draft.text.insert("把测试结果整理成表格");
         }
         s.chats.push(chat);
+    }
+}
+
+#[test]
+fn active_group_keeps_the_completed_thought_until_the_next_step() {
+    use serde_json::json;
+    let mut rt = crate::app().headless_runtime((1040., 760.), rune::Env::new(true, 1.));
+    progress_demo(&mut rt.state);
+    let title = |rt: &rune::Runtime<State>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("group-demo/2") && !e.exiting)
+            .unwrap()
+            .label
+            .unwrap()
+    };
+    rt.frame(0.);
+    assert_eq!(title(&rt), "Designing image fallback");
+    for (item, expected) in [
+        (
+            json!({"type":"reasoning","id":"5"}),
+            "Designing image fallback",
+        ),
+        (
+            json!({"type":"commandExecution","id":"6","command":"git status"}),
+            "正在思考…",
+        ),
+    ] {
+        rt.update(move |s, _| {
+            s.chats[0]
+                .history
+                .snapshot(Item::parse("demo", &item, false).unwrap())
+        });
+        rt.frame(1. / 60.);
+        assert_eq!(title(&rt), expected);
     }
 }
 

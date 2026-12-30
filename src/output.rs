@@ -591,15 +591,13 @@ fn result(s: &State, chat: usize, index: usize, copies: &Copies) -> El {
                 .lh(s.prefs.code_size + 8.),
         )
         .text(ui::muted());
-    if let Detail::Reasoning { content, .. } = &item.detail {
+    if matches!(item.detail, Detail::Reasoning { .. }) {
         let mut panel = col().w_full().gap(7.);
-        if item.body.is_empty() && content.is_empty() {
+        let mut sections = item.reasoning_sections().peekable();
+        if sections.peek().is_none() {
             return empty(item);
         }
-        for value in [&item.body, content]
-            .into_iter()
-            .filter(|v| !v.trim().is_empty())
-        {
+        for value in sections {
             let text = crate::search::highlight(s, index, value).unwrap_or_else(|| {
                 crate::links::wire(Markdown::borrowed(), s, index)
                     .wrap_anywhere(true)
@@ -607,9 +605,6 @@ fn result(s: &State, chat: usize, index: usize, copies: &Copies) -> El {
                     .render_str(&style, value)
             });
             panel = panel.child(text);
-            if item.body == *content {
-                break;
-            }
         }
         return panel;
     }

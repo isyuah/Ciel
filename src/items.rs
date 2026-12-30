@@ -111,6 +111,7 @@ pub struct Command {
 pub enum Detail {
     Message,
     Reasoning {
+        summary_start: usize,
         content: String,
         last_index: Option<u64>,
     },
@@ -202,14 +203,36 @@ impl Row {
         format!("{kind}-{}", history.items[i].key)
     }
 }
-fn strings(value: &Value) -> String {
+fn strings(value: &Value) -> impl Iterator<Item = &str> {
     value
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-        .collect::<Vec<_>>()
-        .join("\n\n")
+}
+
+fn heading(text: &str) -> Option<&str> {
+    let line = text.trim_start().lines().next()?;
+    let line = line.trim_start_matches(['#', ' ', '*', '_']);
+    let title = line
+        .split_once("**")
+        .map_or(line, |(title, _)| title)
+        .trim_end_matches(['*', '_', ' ']);
+    (!title.is_empty()).then_some(title)
+}
+
+fn without_heading<'a>(text: &'a str, title: &str) -> &'a str {
+    let first = text.trim_start();
+    let (line, rest) = first.split_once('\n').unwrap_or((first, ""));
+    let plain = line
+        .trim()
+        .trim_start_matches(['#', ' ', '*', '_'])
+        .trim_end_matches(['*', '_', ' ']);
+    if plain == title {
+        rest.trim_start_matches(['\r', '\n'])
+    } else {
+        text
+    }
 }
 fn request_line_start(text: &str) -> Option<usize> {
     let mut offset = 0;
@@ -564,27 +587,42 @@ impl Item {
         if self.kind != Kind::Work(Activity::Think) {
             return &self.title;
         }
-        let start = match self.live {
-            Some(Progress::Summary { start, .. }) => start,
-            _ => 0,
-        };
-        let line = self.body[start..]
-            .trim_start()
-            .lines()
-            .next()
-            .unwrap_or_default();
-        let heading = line.trim_start_matches(['#', ' ', '*', '_']);
-        let heading = heading
-            .split_once("**")
-            .map_or(heading, |(title, _)| title)
-            .trim_end_matches(['*', '_', ' ']);
-        if !heading.is_empty() {
-            heading
-        } else if self.live() {
+        self.thought_title().unwrap_or(if self.live() {
             "正在思考…"
         } else {
             &self.title
-        }
+        })
+    }
+    pub fn thought_title(&self) -> Option<&str> {
+        let Detail::Reasoning {
+            summary_start,
+            content,
+            ..
+        } = &self.detail
+        else {
+            return None;
+        };
+        heading(&self.body[*summary_start..]).or_else(|| heading(content))
+    }
+    pub fn reasoning_sections(&self) -> impl Iterator<Item = &str> {
+        let Detail::Reasoning {
+            summary_start,
+            content,
+            ..
+        } = &self.detail
+        else {
+            unreachable!()
+        };
+        let (earlier, current) = self.body.split_at(*summary_start);
+        let title = self.activity_text();
+        let content = if *content == self.body { "" } else { content };
+        [
+            earlier,
+            without_heading(current, title),
+            without_heading(content, title),
+        ]
+        .into_iter()
+        .filter(|text| !text.trim().is_empty())
     }
     pub fn turn(&self) -> &str {
         self.key.split_once('/').unwrap().0
@@ -667,9 +705,19 @@ impl Item {
             "reasoning" => {
                 item.kind = Kind::Work(Activity::Think);
                 item.title = "思考摘要".into();
-                item.body = strings(&v["summary"]);
+                let mut summary_start = 0;
+                for (index, part) in strings(&v["summary"]).enumerate() {
+                    if index > 0 {
+                        item.body.push_str("\n\n");
+                    }
+                    if heading(part).is_some() {
+                        summary_start = item.body.len();
+                    }
+                    item.body.push_str(part);
+                }
                 item.detail = Detail::Reasoning {
-                    content: strings(&v["content"]),
+                    summary_start,
+                    content: strings(&v["content"]).collect::<Vec<_>>().join("\n\n"),
                     last_index: v["content"]
                         .as_array()
                         .and_then(|a| a.len().checked_sub(1))
@@ -948,7 +996,8 @@ impl History {
             item.manual_group = old.manual_group;
             item.manual_step = old.manual_step;
             item.long_prompt = old.long_prompt;
-            if item.body.is_empty() {
+            let reuse_body = item.body.is_empty();
+            if reuse_body {
                 item.body = std::mem::take(&mut old.body);
             }
             if item.changes.is_empty() {
@@ -974,11 +1023,24 @@ impl History {
             }
             match (&mut item.detail, &mut old.detail) {
                 (
-                    Detail::Reasoning { content, .. },
                     Detail::Reasoning {
-                        content: previous, ..
+                        summary_start,
+                        content,
+                        ..
                     },
-                ) if content.is_empty() => *content = std::mem::take(previous),
+                    Detail::Reasoning {
+                        summary_start: previous_start,
+                        content: previous,
+                        ..
+                    },
+                ) => {
+                    if reuse_body {
+                        *summary_start = *previous_start;
+                    }
+                    if content.is_empty() {
+                        *content = std::mem::take(previous);
+                    }
+                }
                 (Detail::Command(next), Detail::Command(previous)) => {
                     next.interactions = std::mem::take(&mut previous.interactions);
                     next.show_all = previous.show_all;
@@ -1074,6 +1136,14 @@ impl History {
             }
             if let Some(delta) = event["delta"].as_str() {
                 item.body.push_str(delta);
+                // Keep the previous section's title until the new one has visible text.
+                if let Progress::Summary { start, .. } = progress
+                    && let Detail::Reasoning { summary_start, .. } = &mut item.detail
+                    && *summary_start != *start
+                    && heading(&item.body[*start..]).is_some()
+                {
+                    *summary_start = *start;
+                }
             }
         }
     }
@@ -1153,11 +1223,8 @@ impl History {
                     .entry(turn.to_owned())
                     .or_default()
                     .observe(&self.items[i]);
-                if auto_expand
-                    && method == "item/started"
-                    && matches!(self.items[i].kind, Kind::Work(_))
-                {
-                    self.follow(Some(i));
+                if auto_expand && method == "item/started" {
+                    self.follow(matches!(self.items[i].kind, Kind::Work(_)).then_some(i));
                 }
             }
             "item/commandExecution/terminalInteraction" | "item/reasoning/textDelta" => {
@@ -1182,6 +1249,7 @@ impl History {
                     Detail::Reasoning {
                         content,
                         last_index,
+                        ..
                     } => {
                         let (Some(index), Some(text)) =
                             (p["contentIndex"].as_u64(), p["delta"].as_str())
@@ -1506,6 +1574,94 @@ fn embedded_image_replaces_its_manifest_entry() {
         [UserPart::ImageData(_)]
     ));
 }
+#[test]
+fn reasoning_titles_survive_empty_sections_and_sparse_completion() {
+    use serde_json::json;
+    let mut h = History::default();
+    let data = json!({"id":"r","type":"reasoning"});
+    h.snapshot(Item::parse("t", &data, true).unwrap());
+    assert_eq!(h.items[0].activity_text(), "正在思考…");
+    h.event(
+        "item/reasoning/textDelta",
+        &json!({"turnId":"t","itemId":"r","contentIndex":0,"delta":"# 检查请求\n原始内容"}),
+        false,
+    );
+    assert_eq!(h.items[0].activity_text(), "检查请求");
+    assert_eq!(
+        h.items[0].reasoning_sections().collect::<Vec<_>>(),
+        ["原始内容"]
+    );
+    h.progress(
+        "t",
+        "r",
+        &json!({"summaryIndex":0,"delta":"**分析请求**\n\n第一段正文"}),
+    );
+    h.progress("t", "r", &json!({"summaryIndex":1}));
+    assert_eq!(h.items[0].activity_text(), "分析请求");
+    h.progress("t", "r", &json!({"summaryIndex":1,"delta":"**"}));
+    assert_eq!(h.items[0].activity_text(), "分析请求");
+    h.progress(
+        "t",
+        "r",
+        &json!({"summaryIndex":1,"delta":"验证结果**\n第二段正文"}),
+    );
+    h.snapshot(Item::parse("t", &data, false).unwrap());
+    assert_eq!(h.items[0].activity_text(), "验证结果");
+    assert_eq!(
+        h.items[0]
+            .reasoning_sections()
+            .map(str::trim)
+            .collect::<Vec<_>>(),
+        [
+            "**分析请求**\n\n第一段正文",
+            "第二段正文",
+            "# 检查请求\n原始内容"
+        ]
+    );
+
+    let title_only = Item::parse(
+        "t",
+        &json!({"id":"r","type":"reasoning","summary":["**检查**"],"content":["**检查**"]}),
+        false,
+    )
+    .unwrap();
+    assert_eq!(title_only.reasoning_sections().count(), 0);
+    let inline = Item::parse(
+        "t",
+        &json!({"id":"r","type":"reasoning","summary":["**检查** 同行正文"]}),
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        inline.reasoning_sections().next(),
+        Some("**检查** 同行正文")
+    );
+}
+
+#[test]
+fn starts_of_replies_and_plans_fold_only_automatic_work() {
+    use serde_json::json;
+    for kind in ["agentMessage", "plan", "imageView"] {
+        for manual in [false, true] {
+            let mut h = History::default();
+            let work = json!({"turnId":"t","item":{"id":"work","type":"commandExecution"}});
+            h.snapshot(Item::parse("t", &work["item"], true).unwrap());
+            h.event("item/started", &work, true);
+            if manual {
+                h.expand(0);
+            }
+            h.snapshot(Item::parse("t", &work["item"], false).unwrap());
+            h.event("item/completed", &work, true);
+            assert!(h.items[0].expanded && h.items[0].group_open);
+            let next = json!({"turnId":"t","item":{"id":"next","type":kind,"path":"a.png"}});
+            h.snapshot(Item::parse("t", &next["item"], true).unwrap());
+            h.event("item/started", &next, true);
+            assert_eq!(h.items[0].group_open, manual);
+            assert_eq!(h.items[0].expanded, manual);
+        }
+    }
+}
+
 #[test]
 fn follow_tracks_new_work_without_overwriting_manual_choices() {
     use serde_json::json;
