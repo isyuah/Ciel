@@ -286,6 +286,7 @@ impl State {
         let slider = self.menu == Some(Menu::Model) && self.picker.motion.tick(tx);
         let draft_error = self.poll_drafts(now, tx);
         let config_file = config::poll_file(self, tx);
+        let catalog = config::poll_catalog(self);
         let audio = self.audio.poll(tx);
         let images = self.inline_images.poll(&mut self.chats, self.active);
         let viewer = self.viewer.as_mut().is_some_and(attachments::Viewer::poll);
@@ -321,6 +322,7 @@ impl State {
             || link_menu
             || audio
             || config_file
+            || catalog
     }
 }
 

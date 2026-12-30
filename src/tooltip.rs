@@ -181,9 +181,7 @@ pub fn context(s: &State) -> Context {
         .as_u64()
         .or(s.config.values["model_context_window"].as_u64())
         .filter(|&n| n > 0);
-    let limit = s.config.values["model_auto_compact_token_limit"]
-        .as_u64()
-        .filter(|&n| n > 0);
+    let limit = s.config.auto_compact_limit(s.model_name(), usage);
     Context {
         full,
         limit,
@@ -208,6 +206,13 @@ fn number(n: u64) -> String {
 impl Context {
     fn maximum(&self) -> Option<u64> {
         if self.compact { self.limit } else { self.full }
+    }
+    pub fn percent(&self) -> Option<f64> {
+        Some(self.used? as f64 * 100. / self.maximum()? as f64)
+    }
+    pub fn warning_ratio(&self) -> Option<f64> {
+        let threshold = self.full.into_iter().chain(self.limit).min()?;
+        Some(self.used? as f64 / threshold as f64)
     }
     fn colors(&self) -> [(Color, &'static str, u64); 3] {
         [
@@ -259,10 +264,10 @@ impl Context {
         )
     }
     pub fn panel(&self) -> El {
-        let percent = match (self.used, self.maximum()) {
-            (Some(n), Some(max)) => format!("{:.1}%", n as f64 * 100. / max as f64),
-            _ => String::new(),
-        };
+        let percent = self
+            .percent()
+            .map(|n| format!("{n:.1}%"))
+            .unwrap_or_default();
         let mut panel = reveal(card(), Side::Top)
             .anchored_fit("context", Side::Top, Align::Center, 12.)
             .child(heading(

@@ -53,11 +53,11 @@ impl Layer {
         let mut values = json!({"sandbox_workspace_write":config["sandbox_workspace_write"]});
         let mut origins = HashMap::new();
         let mut overrides = json!({});
-        for key in FIELDS
-            .iter()
-            .map(|f| f.2)
-            .chain(["model_provider", "default_permissions"])
-        {
+        for key in FIELDS.iter().map(|f| f.2).chain([
+            "model_provider",
+            "default_permissions",
+            "model_catalog_json",
+        ]) {
             values[key] = field(config, key).clone();
             if let Some(layer) = target {
                 overrides[key] = field(&layer["config"], key).clone();
@@ -109,18 +109,17 @@ impl Config {
                 .project_root
                 .as_ref()
                 .map(|p| p.join(".codex").join("config.toml")),
-            Scope::User => self
-                .user
-                .file
-                .clone()
-                .or_else(|| self.home.as_ref().map(|p| p.join("config.toml")))
-                .or_else(|| {
-                    std::env::var_os("CODEX_HOME")
-                        .map(std::path::PathBuf::from)
-                        .or_else(|| std::env::home_dir().map(|p| p.join(".codex")))
-                        .map(|p| p.join("config.toml"))
-                }),
+            Scope::User => self.user_file(),
         }
+    }
+    pub(super) fn user_file(&self) -> Option<std::path::PathBuf> {
+        self.user.file.clone().or_else(|| {
+            self.home
+                .clone()
+                .or_else(|| std::env::var_os("CODEX_HOME").map(std::path::PathBuf::from))
+                .or_else(|| std::env::home_dir().map(|p| p.join(".codex")))
+                .map(|p| p.join("config.toml"))
+        })
     }
     fn layer(&self) -> &Layer {
         match self.scope {
@@ -295,6 +294,9 @@ pub(super) fn received(s: &mut State, op: Op, r: &Value) -> Result<(), String> {
         }
         Op::UserRead => {
             s.config.read(r);
+            if let Some(waker) = &s.waker {
+                s.config.load_catalog(waker.clone());
+            }
             if s.menu == Some(crate::Menu::Model) {
                 s.refresh_models();
             }

@@ -276,23 +276,11 @@ impl State {
     }
 }
 fn meter(s: &State) -> El {
-    let bar = crate::tooltip::context(s).trigger();
-    let usage = &s.current().usage;
-    let Some(used) = usage["last"]["totalTokens"].as_u64() else {
+    let context = crate::tooltip::context(s);
+    let bar = context.trigger();
+    let (Some(percent), Some(ratio)) = (context.percent(), context.warning_ratio()) else {
         return bar;
     };
-    let full = usage["modelContextWindow"]
-        .as_u64()
-        .or(s.config.values["model_context_window"].as_u64())
-        .filter(|v| *v > 0);
-    let limit = s.config.values["model_auto_compact_token_limit"]
-        .as_u64()
-        .filter(|v| *v > 0);
-    let Some(max) = limit.filter(|_| s.prefs.compact_meter).or(full) else {
-        return bar;
-    };
-    let warning_at = full.into_iter().chain(limit).min().unwrap();
-    let ratio = used as f64 / warning_at as f64;
     let ink = if ratio >= 0.95 {
         Color::srgba(0xff968aff)
     } else if ratio >= 0.8 {
@@ -301,13 +289,9 @@ fn meter(s: &State) -> El {
         muted()
     };
     bar.child(
-        label(
-            format!("{:.0}%", used as f64 * 100. / max as f64),
-            11.5,
-            590.,
-        )
-        .ml(3.)
-        .color(ink),
+        label(format!("{percent:.0}%"), 11.5, 590.)
+            .ml(3.)
+            .color(ink),
     )
 }
 

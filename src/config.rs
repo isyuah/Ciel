@@ -11,7 +11,10 @@ mod windows;
 
 use crate::State;
 use serde_json::{Value, json};
-use std::{collections::VecDeque, path::PathBuf};
+use std::{
+    collections::{HashMap, VecDeque},
+    path::PathBuf,
+};
 
 pub use appearance::preference_rows;
 pub use diagnostics::diagnostics;
@@ -160,6 +163,8 @@ pub struct Config {
     pub home: Option<PathBuf>,
     pub opening: rune::Latest<std::io::Result<PathBuf>>,
     pub models: Vec<Value>,
+    compact_limits: CompactLimits,
+    catalog: Option<rune::Latest<std::io::Result<CompactLimits>>>,
     pub collaboration: bool,
     pub requirements: Value,
     pub writing: bool,
@@ -180,10 +185,86 @@ pub struct Config {
     pub accent_input: rune::TextEdit,
 }
 
+type CompactLimits = HashMap<String, u64>;
+
+fn read_limits(path: PathBuf) -> std::io::Result<CompactLimits> {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        models: Vec<Model>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Model {
+        slug: String,
+        auto_compact_token_limit: Option<u64>,
+    }
+    let catalog: Catalog = serde_json::from_slice(&std::fs::read(path)?)?;
+    Ok(catalog
+        .models
+        .into_iter()
+        .filter_map(|model| {
+            let limit = model.auto_compact_token_limit.filter(|&n| n > 0)?;
+            Some((model.slug, limit))
+        })
+        .collect())
+}
+
+pub fn poll_catalog(s: &mut State) -> bool {
+    let Some(job) = &s.config.catalog else {
+        return false;
+    };
+    let Some(result) = job.take() else {
+        return false;
+    };
+    s.config.catalog = None;
+    match result {
+        Ok(limits) => s.config.compact_limits = limits,
+        Err(error) => warnings::push(s, format!("无法读取模型目录，{error}")),
+    }
+    true
+}
+
 impl Config {
     pub fn read(&mut self, response: &Value) {
         self.user = layers::Layer::read(response, None);
         self.values = self.user.values.clone();
+    }
+
+    fn load_catalog(&mut self, waker: rune::Waker) {
+        self.catalog = None;
+        self.compact_limits.clear();
+        let Some(path) = self.values["model_catalog_json"]
+            .as_str()
+            .filter(|v| !v.is_empty())
+        else {
+            return;
+        };
+        let mut path = PathBuf::from(path);
+        if path.is_relative() {
+            let Some(file) = self.user_file() else { return };
+            path = file.with_file_name(path);
+        }
+        let job = rune::Latest::new(waker);
+        job.request(path, read_limits);
+        self.catalog = Some(job);
+    }
+
+    pub fn auto_compact_limit(&self, model: &str, usage: &Value) -> Option<u64> {
+        let positive = |value: &Value| value.as_u64().filter(|limit| *limit > 0);
+        positive(&self.values["model_auto_compact_token_limit"])
+            .or_else(|| positive(&usage["modelAutoCompactTokenLimit"]))
+            .or_else(|| positive(&usage["autoCompactTokenLimit"]))
+            .or_else(|| positive(&usage["model_auto_compact_token_limit"]))
+            .or_else(|| {
+                let metadata = self.model(model);
+                positive(&metadata["auto_compact_token_limit"])
+                    .or_else(|| positive(&metadata["autoCompactTokenLimit"]))
+                    .or_else(|| self.compact_limits.get(model).copied())
+                    .or_else(|| {
+                        self.compact_limits
+                            .get(metadata["model"].as_str()?)
+                            .copied()
+                    })
+            })
     }
 
     pub fn value(&self, key: &str) -> &Value {

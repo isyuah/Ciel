@@ -51,6 +51,109 @@ fn settings_requests_keep_the_protocol_method_mapping() {
 }
 
 #[test]
+fn automatic_compact_limit_uses_the_selected_model_catalog_and_precedence() {
+    let dir = std::env::temp_dir().join(format!(
+        "ciel-model-catalog-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_micros()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("models.json"),
+        serde_json::to_vec(&json!({"models":[
+            {"slug":"anzhiyu/gpt-6.3-astra","auto_compact_token_limit":272000},
+            {"slug":"ai-hub/gpt-6.3-astra","auto_compact_token_limit":500000}
+        ]}))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let mut state = State::new();
+    state.config.home = Some(dir.clone());
+    let (wake, ready) = std::sync::mpsc::channel();
+    state.waker = Some(std::sync::Arc::new(move || wake.send(()).unwrap()));
+    let refresh = |s: &mut State, path: Value| {
+        layers::received(
+            s,
+            Op::UserRead,
+            &json!({"config":{"model_catalog_json":path}}),
+        )
+        .unwrap();
+    };
+    refresh(&mut state, json!("models.json"));
+    ready
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    assert!(poll_catalog(&mut state));
+    assert!(!poll_catalog(&mut state));
+    state.prefs.compact_meter = true;
+    state.chats[0].usage = json!({"modelContextWindow":875900,"last":{"totalTokens":136000}});
+    state.chats[0].resolved_model = Some("anzhiyu/gpt-6.3-astra".into());
+    assert_eq!(crate::tooltip::context(&state).percent(), Some(50.));
+    state.chats[0].options.model = Some("ai-hub/gpt-6.3-astra".into());
+    assert_eq!(crate::tooltip::context(&state).percent(), Some(27.2));
+    state.prefs.compact_meter = false;
+    assert_eq!(
+        crate::tooltip::context(&state).percent(),
+        Some(13600000. / 875900.)
+    );
+    let config = &mut state.config;
+    assert_eq!(
+        config.auto_compact_limit("anzhiyu/gpt-6.3-astra", &Value::Null),
+        Some(272000)
+    );
+    assert_eq!(
+        config.auto_compact_limit("ai-hub/gpt-6.3-astra", &Value::Null),
+        Some(500000)
+    );
+    assert_eq!(config.auto_compact_limit("other/model", &Value::Null), None);
+
+    config.models =
+        vec![json!({"model":"anzhiyu/gpt-6.3-astra","auto_compact_token_limit":400000})];
+    assert_eq!(
+        config.auto_compact_limit(
+            "anzhiyu/gpt-6.3-astra",
+            &json!({"modelAutoCompactTokenLimit":420000})
+        ),
+        Some(420000)
+    );
+    assert_eq!(
+        config.auto_compact_limit("anzhiyu/gpt-6.3-astra", &Value::Null),
+        Some(400000)
+    );
+    config.values["model_auto_compact_token_limit"] = json!(450000);
+    assert_eq!(
+        config.auto_compact_limit(
+            "anzhiyu/gpt-6.3-astra",
+            &json!({"modelAutoCompactTokenLimit":420000})
+        ),
+        Some(450000)
+    );
+    std::fs::write(
+        dir.join("models.json"),
+        json!({"models":[
+            {"slug":"new","auto_compact_token_limit":12},
+            {"slug":"zero","auto_compact_token_limit":0}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    refresh(&mut state, json!(dir.join("models.json")));
+    ready
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    assert!(poll_catalog(&mut state));
+    assert_eq!(
+        state.config.auto_compact_limit("new", &Value::Null),
+        Some(12)
+    );
+    assert_eq!(state.config.auto_compact_limit("zero", &Value::Null), None);
+    refresh(&mut state, Value::Null);
+    assert_eq!(state.config.auto_compact_limit("new", &Value::Null), None);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn settings_open_the_selected_layer_file() {
     let mut rt = crate::app().headless_runtime((1080., 800.), rune::Env::new(true, 1.));
     rt.state.settings = true;
