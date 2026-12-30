@@ -90,6 +90,12 @@ impl State {
         }
     }
 
+    pub(crate) fn set_hardware_cache(&mut self, enabled: bool) {
+        self.wallpaper
+            .set_hardware_cache(enabled, self.waker.as_ref().unwrap());
+        self.save();
+    }
+
     pub(crate) fn save(&mut self) {
         if !cfg!(test)
             && !rune::is_headless()

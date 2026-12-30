@@ -48,7 +48,7 @@ impl State {
             self.apply_fonts = false;
         }
         let visible = tx.window_visible() && self.desktop.tray.visible();
-        let changed = match self.wallpaper.poll(visible) {
+        let changed = match self.wallpaper.poll(visible, self.waker.as_ref()) {
             Ok(changed) => changed,
             Err(e) => {
                 self.notices.report(format!("壁纸加载失败，{e}"));
