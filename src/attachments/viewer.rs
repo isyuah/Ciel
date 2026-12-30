@@ -38,15 +38,18 @@ impl State {
     }
 }
 
+#[derive(Clone)]
+pub struct Mermaid {
+    pub source: Rc<str>,
+    pub style: Rc<rune_kit::MarkdownStyle>,
+    pub width: f32,
+    pub svg: Rc<String>,
+}
+
 enum Pictures {
     Gallery(Rc<Vec<UserPart>>),
     Rendered(ImageLoad),
-    Mermaid {
-        source: String,
-        style: rune_kit::MarkdownStyle,
-        width: f32,
-        svg: Rc<String>,
-    },
+    Mermaid(Mermaid),
 }
 
 // Retain the previous image only while the next zoom level is decoding.
@@ -69,22 +72,8 @@ impl Viewer {
     pub fn image(name: String, image: Image) -> Self {
         Self::open(name, Pictures::Rendered(ImageLoad::new(image)), 0)
     }
-    pub fn mermaid(
-        source: String,
-        style: rune_kit::MarkdownStyle,
-        width: f32,
-        svg: Rc<String>,
-    ) -> Self {
-        Self::open(
-            "Mermaid".into(),
-            Pictures::Mermaid {
-                source,
-                style,
-                width,
-                svg,
-            },
-            0,
-        )
+    pub fn mermaid(diagram: Mermaid) -> Self {
+        Self::open("Mermaid".into(), Pictures::Mermaid(diagram), 0)
     }
     pub fn new(file: &Attachment, draft_index: Option<usize>) -> Self {
         let part = file.image_part();
@@ -127,14 +116,14 @@ impl Viewer {
                 .get_mut()
                 .as_mut()
                 .is_some_and(|r| r.requested.poll()),
-            Pictures::Mermaid { .. } => false,
+            Pictures::Mermaid(_) => false,
         }
     }
     pub(super) fn display(&self, cache: &ImageCache, viewport: [f32; 2], scale: f32) -> Image {
         let parts = match &self.pictures {
             Pictures::Rendered(load) => return load.handle.clone(),
             Pictures::Gallery(parts) => parts,
-            Pictures::Mermaid { .. } => unreachable!("mermaid viewer renders vector canvas"),
+            Pictures::Mermaid(_) => unreachable!("mermaid viewer renders vector canvas"),
         };
         let mut raster = self.raster.borrow_mut();
         let mut size = viewport;
@@ -194,7 +183,7 @@ impl Viewer {
         match &self.pictures {
             Pictures::Gallery(parts) => crate::media::export(&parts[self.index], cache),
             Pictures::Rendered(load) => load.handle.clone(),
-            Pictures::Mermaid { .. } => unreachable!("mermaid viewer exports via SVG/PNG actions"),
+            Pictures::Mermaid(_) => unreachable!("mermaid viewer exports via SVG/PNG actions"),
         }
     }
 }
@@ -208,7 +197,7 @@ pub fn viewer(v: &Viewer, cache: &ImageCache, window: (f32, f32), scale: f32) ->
     let zoom = v.zoom.scale();
     let count = match &v.pictures {
         Pictures::Gallery(parts) => parts.len(),
-        Pictures::Rendered(_) | Pictures::Mermaid { .. } => 1,
+        Pictures::Rendered(_) | Pictures::Mermaid(_) => 1,
     };
     let multiple = v.draft_index.is_some() || count > 1;
     let mut bar = row()

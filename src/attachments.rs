@@ -104,4 +104,4 @@ mod tests;
 mod viewer;
 
 pub use strip::strip;
-pub use viewer::{Viewer, viewer};
+pub use viewer::{Mermaid, Viewer, viewer};

@@ -1,12 +1,12 @@
+mod diagram;
+
 #[cfg(test)]
 use crate::ChatId;
 use crate::{State, ui};
-use rune::{Color, El, TextStyle, Tx, col, row, text};
-use rune_kit::ZoomPan;
-use rune_kit::{FenceContext, Markdown, MarkdownRenderers, mermaid};
+use rune::{El, Tx, col, row};
+use rune_kit::{Markdown, MarkdownRenderers, mermaid};
 use rune_theme_opencode::icons as ic;
 use std::{
-    cell::RefCell,
     collections::{BTreeSet, HashMap},
     rc::Rc,
 };
@@ -24,8 +24,7 @@ pub enum Part {
 pub struct Feedback {
     wrapped: HashMap<String, BTreeSet<usize>>,
     folded: HashMap<String, BTreeSet<usize>>,
-    charts: HashMap<(String, usize), Rc<RefCell<ZoomPan>>>,
-    versions: HashMap<String, u64>,
+    charts: HashMap<String, diagram::Charts>,
     active: Vec<(String, Part, f64)>,
 }
 
@@ -40,7 +39,7 @@ impl Feedback {
         Copies {
             wrapped: self.wrapped.get(&id).cloned().unwrap_or_default(),
             folded: self.folded.get(&id).cloned().unwrap_or_default(),
-            version: self.versions.get(&id).copied().unwrap_or_default(),
+            version: self.charts.get(&id).map_or(0, |charts| charts.version),
             id,
             checked,
         }
@@ -96,7 +95,7 @@ impl Copies {
 
 // Reuse the renderer identity so a delta doesn't invalidate settled Markdown blocks.
 thread_local! {
-    static RENDERERS: MarkdownRenderers = MarkdownRenderers::new().with_diagram(diagram);
+    static RENDERERS: MarkdownRenderers = MarkdownRenderers::new().with_diagram(diagram::fallback);
 }
 
 pub fn wire(
@@ -107,15 +106,9 @@ pub fn wire(
     s: &State,
     style: &rune_kit::MarkdownStyle,
 ) -> Markdown {
-    let style = style.clone();
+    let style = Rc::new(style.clone());
     let wrapped = copies.wrapped.clone();
-    let charts = s
-        .copies
-        .charts
-        .iter()
-        .filter(|((id, _), _)| *id == copies.id)
-        .map(|((_, i), v)| (*i, v.clone()))
-        .collect::<HashMap<_, _>>();
+    let charts = s.copies.charts.get(&copies.id).cloned().unwrap_or_default();
     let code = copies.clone();
     let diff = copies.clone();
     let diagram = copies.clone();
@@ -151,122 +144,7 @@ pub fn wire(
             if !frame.open
                 && let Some(drawing) = mermaid::drawing(frame.source, &style, width)
             {
-                let index = frame.index;
-                let id = diagram.id.clone();
-                let key = format!("chart-{id}-{index}");
-                let svg = Rc::new(drawing.to_svg());
-                let size = [width, drawing.size[1].clamp(200., 500.)];
-                let chart = charts
-                    .get(&index)
-                    .cloned()
-                    .unwrap_or_else(|| Rc::new(RefCell::new(ZoomPan::new())));
-                let zoom = chart.borrow();
-                let (scale, [x, y]) = zoom.measure(rune_kit::zoom_pan::ZoomPanGeom {
-                    content: drawing.size,
-                    viewport: size,
-                    padding: 10.,
-                    min_scale: 0.03,
-                    max_scale: 8.,
-                    grows: false,
-                    ..Default::default()
-                });
-                let content = drawing
-                    .el
-                    .key(key.clone())
-                    .absolute(x, y)
-                    .size(drawing.size[0], drawing.size[1])
-                    .origin(0., 0.)
-                    .scale(scale)
-                    .live_offset(zoom.pan_live_binding());
-                let lens = {
-                    let chart = chart.clone();
-                    move |s: &mut State| {
-                        *s.copies.versions.entry(id.clone()).or_default() += 1;
-                        s.copies
-                            .charts
-                            .entry((id.clone(), index))
-                            .or_insert_with(|| chart.clone())
-                            .clone()
-                    }
-                };
-                let drag = lens.clone();
-                let wheel = lens.clone();
-                let pinch = lens.clone();
-                let reset = lens.clone();
-                let minus = lens.clone();
-                let mut pane = rune::el()
-                    .w_full()
-                    .h(size[1])
-                    .clip_rounded(10.)
-                    .fill(drawing.surface)
-                    .cursor(rune::Cursor::Grab)
-                    .on_drag(move |s: &mut State, d, tx| drag(s).borrow_mut().handle_drag(d, tx))
-                    .on_wheel(move |s: &mut State, e, tx| {
-                        (e.mods.ctrl || e.mods.cmd) && wheel(s).borrow_mut().handle_wheel(e, tx)
-                    })
-                    .on_magnify(move |s: &mut State, e, tx| {
-                        pinch(s).borrow_mut().handle_magnify(e, tx)
-                    })
-                    .child(content);
-                let fs_source = frame.source.to_owned();
-                let fs_style = style.clone();
-                let fs_svg = svg.clone();
-                let controls_bar = row()
-                    .pin(Some(8.), None, None, Some(8.))
-                    .center_y()
-                    .gap(2.)
-                    .radius(10.);
-                let controls = if ui::is_solid() {
-                    controls_bar
-                        .fill(Color::srgba(0x222222ff))
-                        .border(1., Color::WHITE.alpha(0.14))
-                } else {
-                    controls_bar
-                        .fill(Color::BLACK.alpha(0.62))
-                        .border(0.8, Color::WHITE.alpha(0.12))
-                        .backdrop_blur(ui::frost(12.))
-                }
-                .child(ui::button("−").on_press(move |s: &mut State, tx: &mut Tx| {
-                    minus(s).borrow_mut().zoom_by(0.8, tx)
-                }))
-                .child(
-                    ui::button(format!("{:.0}%", scale * 100.))
-                        .help("适应画布")
-                        .on_press(move |s: &mut State, tx: &mut Tx| reset(s).borrow_mut().fit(tx)),
-                )
-                .child(ui::button("+").on_press(move |s: &mut State, tx: &mut Tx| {
-                    lens(s).borrow_mut().zoom_by(1.25, tx)
-                }))
-                .child(ui::button("全屏").on_press(move |s: &mut State| {
-                    s.viewer = Some(crate::attachments::Viewer::mermaid(
-                        fs_source.clone(),
-                        fs_style.clone(),
-                        width,
-                        fs_svg.clone(),
-                    ));
-                }))
-                .child(
-                    ui::button("SVG").on_press(move |_: &mut State, tx: &mut Tx| {
-                        crate::media::save("Mermaid", "svg", svg.as_bytes().to_vec(), tx)
-                    }),
-                )
-                .child(ui::button("PNG").on_press(
-                    move |_: &mut State, tx: &mut Tx| {
-                        tx.capture_subtree(key.clone(), |s: &mut State, result, tx| match result {
-                            Ok(pixels) => crate::media::save_png(s, "Mermaid", &pixels, tx),
-                            Err(e) => s.notices.report(e),
-                        })
-                    },
-                ));
-                pane = pane.child(controls).child(
-                    diagram
-                        .button(Part::Fence(index), "复制代码", {
-                            let src = frame.source.to_owned();
-                            move |_| src.clone()
-                        })
-                        .pin(None, Some(6.), Some(6.), None),
-                );
-                return pane;
+                return charts.canvas(drawing, &diagram, frame.index, frame.source, &style, width);
             }
             with_copy(
                 card,
@@ -277,27 +155,6 @@ pub fn wire(
             )
         })
         .diagram_frame_key(copies)
-}
-
-// Rune's automatic Mermaid fallback bypasses both the diagram and code frames.
-// Keep the fallback inside the diagram frame so it receives the same copy action.
-fn diagram(src: &str, ctx: &FenceContext<'_>) -> Option<El> {
-    let state = mermaid::FenceState::new(ctx.streaming, ctx.open);
-    if let Some(card) = mermaid::diagram(src, ctx.style, state, None) {
-        return Some(card);
-    }
-    if ctx.streaming && ctx.open && mermaid::may_draw(src) {
-        return Some(rune::el());
-    }
-    Some(
-        text(src.to_owned())
-            .font(TextStyle::new(14., 400.).mono().lh(22.))
-            .color(ui::muted())
-            .w_full()
-            .wrap_anywhere()
-            .selectable(true)
-            .padding(12.),
-    )
 }
 
 fn with_copy(card: El, language: &str, source: &str, copies: &Copies, part: Part) -> El {

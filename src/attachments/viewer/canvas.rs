@@ -7,12 +7,12 @@ pub(super) fn picture(
     scale: f32,
 ) -> (El, Option<Rc<String>>) {
     match &v.pictures {
-        Pictures::Mermaid {
+        Pictures::Mermaid(Mermaid {
             source,
             style,
             width,
             svg,
-        } => {
+        }) => {
             let canvas = if let Some(drawing) = rune_kit::mermaid::drawing(source, style, *width) {
                 let content = el()
                     .key("mermaid-fullscreen")
