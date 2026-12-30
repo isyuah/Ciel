@@ -1,0 +1,199 @@
+use super::*;
+
+fn activity(kind: Activity) -> (&'static rune::Icon, &'static str) {
+    match kind {
+        Activity::Edit => (&ic::PENCIL_LINE, "编辑"),
+        Activity::Read => (&ic::FILE_DOCUMENT, "读取"),
+        Activity::Command => (&ic::TERMINAL, "命令"),
+        Activity::Image => (&ic::OUTLINE_PHOTO, "图像"),
+        Activity::Search => (&ic::MAGNIFYING_GLASS, "搜索"),
+        Activity::Think => (&ic::OUTLINE_BRAIN, "思考"),
+        Activity::Agent => (&ic::BRANCH, "协作"),
+        Activity::Tool => (&ic::EXTENSIONS, "工具"),
+    }
+}
+
+pub(super) fn progress(kind: Activity, text: &str) -> El {
+    row()
+        .center_y()
+        .shrink()
+        .min_w(0.)
+        .gap(8.)
+        .child(rune::icon(activity(kind).0, 16.).color(ui::muted()))
+        .child(ui::label(text, 14., 540.).shrink().truncate())
+        .looping(rune::LoopSpec::opacity(1.85, 0., 0.64, 1.).fps(30.))
+}
+
+pub(super) fn summary(s: &State, items: &[Item]) -> (String, El) {
+    let mut counts = std::collections::BTreeMap::new();
+    for item in items {
+        if crate::hub::integrations::call(item).is_none()
+            && let Kind::Work(kind) = item.kind
+        {
+            *counts.entry(kind).or_insert(0usize) += 1;
+        }
+    }
+    let mut files = std::collections::HashSet::new();
+    let (mut added, mut removed) = (0, 0);
+    for change in items.iter().flat_map(|m| &m.changes) {
+        files.insert(&change.path);
+        let (a, d) = change.counts();
+        added += a;
+        removed += d;
+    }
+    let mut labels = Vec::with_capacity(counts.len());
+    let mut line = row().center_y().shrink().min_w(0.).gap(10.).scroll_x();
+    line = crate::hub::integrations::badges(s, items, &mut labels, line);
+    for (kind, count) in counts {
+        let (symbol, name) = activity(kind);
+        let value = if kind == Activity::Edit && !files.is_empty() {
+            let file = if files.len() == 1 {
+                files
+                    .iter()
+                    .next()
+                    .unwrap()
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .unwrap()
+                    .to_owned()
+            } else {
+                format!("{} 个文件", files.len())
+            };
+            format!("{file}  +{added} −{removed}")
+        } else {
+            count.to_string()
+        };
+        let label = format!("{name} {value}");
+        line = line.child(
+            row()
+                .h(27.)
+                .center_y()
+                .gap(5.)
+                .help(label.clone())
+                .help_delay(0.22)
+                .child(rune::icon(symbol, 16.).color(ui::muted()))
+                .child(ui::label(value, 13., 540.).color(ui::muted())),
+        );
+        labels.push(label);
+    }
+    (labels.join("，"), line)
+}
+
+pub(super) fn work(s: &State, id: usize, r: Row, width: f32) -> El {
+    match r {
+        Row::Gallery(start, end) => message::gallery(s, start, end),
+        Row::Message(i) => message::message_row(s, id, i, width),
+        Row::End(_) => rune::el().h(1.).sticky_top(0.),
+        Row::Group(i, _) | Row::Detail(i) => section(s, id, r, i),
+        Row::Agents(start, end) => crate::agents::panel(s, &s.chats[id].history.items[start..end]),
+        Row::Output(i) => col()
+            .w_full()
+            .key(format!("detail-{i}"))
+            .sticky_top_showing(0.)
+            .pl(46.)
+            .pr(8.)
+            .py(6.)
+            .child(crate::output::view(s, id, i)),
+    }
+}
+fn section(s: &State, id: usize, r: Row, i: usize) -> El {
+    let h = &s.chats[id].history;
+    let item = &h.items[i];
+    let group = matches!(r, Row::Group(..));
+    let open = if group {
+        item.group_open
+    } else {
+        item.expanded
+    };
+    let (name, content) = if let Row::Group(_, end) = r {
+        let steps = &h.items[i..end];
+        let current = steps
+            .iter()
+            .rev()
+            .find(|step| step.live() && s.chats[id].turn.as_deref() == Some(step.turn()));
+        if item.kind == Kind::Work(Activity::Agent) {
+            crate::agents::summary(s, steps)
+        } else if steps
+            .iter()
+            .any(|m| crate::hub::integrations::call(m).is_some())
+        {
+            summary(s, steps)
+        } else if let Some(step) = current
+            && let Kind::Work(kind) = step.kind
+        {
+            let title = step.activity_text();
+            (title.to_owned(), progress(kind, title))
+        } else if end == h.items.len() && s.chats[id].turn.as_deref() == Some(item.turn()) {
+            let title = steps
+                .last()
+                .and_then(Item::thought_title)
+                .unwrap_or("正在思考…");
+            (title.into(), progress(Activity::Think, title))
+        } else {
+            summary(s, steps)
+        }
+    } else {
+        let title = item.activity_text();
+        (
+            title.to_owned(),
+            ui::label(title, 13., 470.)
+                .color(Color::srgba(0xcacacaff))
+                .shrink()
+                .truncate(),
+        )
+    };
+    let symbol = if open {
+        &ic::CHEVRON_DOWN
+    } else {
+        &ic::CHEVRON_RIGHT
+    };
+    let color = if group {
+        ui::muted()
+    } else {
+        Color::srgba(0xcacacaff)
+    };
+    let mut caption = row()
+        .w_full()
+        .h(33.)
+        .center_y()
+        .gap(7.)
+        .pl(if group { 6. } else { 25. })
+        .child(rune::icon(symbol, 14.).color(color))
+        .child(content);
+    if let Row::Group(_, end) = r {
+        let steps = &h.items[i..end];
+        if steps.iter().any(Item::failed) {
+            caption = caption
+                .child(rune::icon(&ic::WARNING, 15.).color(Color::srgba(0xff9c94ff)))
+                .child(ui::label("失败", 12., 550.).color(Color::srgba(0xff9c94ff)));
+        }
+        let duration = steps
+            .iter()
+            .filter_map(|item| item.duration_ms)
+            .reduce(u64::saturating_add);
+        if let Some(ms) = duration {
+            caption = caption.child(
+                ui::label(crate::output::duration(ms), 12., 470.)
+                    .color(ui::muted())
+                    .help("步骤累计耗时"),
+            );
+        }
+    } else {
+        caption = caption.child(crate::output::badge(item));
+    }
+    let mut bar = rune::el()
+        .w_full()
+        .h(33.)
+        .role("button")
+        .label(name)
+        .focusable(true)
+        .hover_brightness(1.32)
+        .motion(rune::tok::motion::SNAPPY)
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            toggle_row(s, id, r, tx);
+        });
+    if !group || open {
+        bar = bar.sticky_top(0.);
+    }
+    bar.child(caption)
+}

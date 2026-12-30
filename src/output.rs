@@ -295,7 +295,7 @@ fn patch(s: &State, chat: usize, item: usize, index: usize, copies: &Copies) -> 
         _ => "修改",
     };
     let target = change.moved_to.as_deref().unwrap_or(&change.path);
-    let path_button = crate::timeline::link(
+    let path_button = crate::links::link(
         ui::label(&path, 13., 550.).shrink().truncate().help(path),
         target,
     );
@@ -527,7 +527,7 @@ fn sources(search: &crate::items::Search, item: &Item) -> El {
         );
     }
     if !search.url.is_empty() {
-        panel = panel.child(crate::timeline::link(ui::button(&search.url), &search.url));
+        panel = panel.child(crate::links::link(ui::button(&search.url), &search.url));
     }
     for result in &search.results {
         let url = result["url"].as_str().or_else(|| result.as_str());
@@ -552,7 +552,7 @@ fn sources(search: &crate::items::Search, item: &Item) -> El {
             if title != url {
                 card = card.child(ui::label(url, 12., 450.).color(ui::muted()).truncate());
             }
-            panel = panel.child(crate::timeline::link(card, url));
+            panel = panel.child(crate::links::link(card, url));
         } else {
             panel = panel.child(
                 ui::label(format!("{result:#}"), 13., 450.)
@@ -688,7 +688,7 @@ fn result(s: &State, chat: usize, index: usize, copies: &Copies) -> El {
         _ => (),
     }
     if !item.user_parts.is_empty() {
-        panel = panel.child(crate::timeline::parts(
+        panel = panel.child(crate::media::parts(
             s,
             &item.user_parts,
             &item.key,

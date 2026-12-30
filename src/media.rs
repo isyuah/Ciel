@@ -1,5 +1,5 @@
-use crate::{State, attachments::Viewer, items::UserPart, ui::*};
-use rune::{Cursor, El, Image, ImageCache, SurfaceFit, col, el, icon, row};
+use crate::{State, attachments::Viewer, items::UserPart, ui, ui::*};
+use rune::{Color, Cursor, El, Image, ImageCache, SurfaceFit, col, el, icon, row};
 use rune_theme_opencode::icons as ic;
 use std::path::Path;
 
@@ -257,4 +257,66 @@ pub fn gallery(s: &State, parts: &[UserPart], key: &str, placement: Gallery) -> 
         ));
     }
     strip(cards, matches!(placement, Gallery::User)).key(format!("media-{key}"))
+}
+
+pub fn parts(s: &State, parts: &[UserPart], key: &str, right: bool) -> El {
+    let mut body = col().w_full().gap(6.);
+    let mut list = row().gap(6.);
+    let mut images = vec![];
+    for (index, part) in parts.iter().enumerate() {
+        let (symbol, kind, address) = match part {
+            UserPart::Audio(address) => {
+                list = list.child(crate::audio::card(
+                    s,
+                    address,
+                    &format!("audio-{key}-{index}"),
+                    false,
+                ));
+                continue;
+            }
+            UserPart::File(address) => (&ic::FILE_DOCUMENT, "文件", address),
+            UserPart::Skill(address) => (&ic::EXTENSIONS, "Skill", address),
+            _ => {
+                images.push(part.clone());
+                continue;
+            }
+        };
+        let name = address.rsplit(['/', '\\']).next().unwrap_or(address);
+        let tile = part_tile(format!("part-{key}-{index}"), symbol, kind, Some(name))
+            .help(address.clone());
+        list = list.child(crate::links::link(tile, address));
+    }
+    if !images.is_empty() {
+        let placement = if right { Gallery::User } else { Gallery::Tool };
+        body = body.child(gallery(s, &images, key, placement));
+    }
+    if images.len() < parts.len() {
+        body = body.child(strip(list, right).key(format!("parts-{key}")));
+    }
+    body
+}
+
+fn part_tile(key: String, symbol: &'static rune::Icon, kind: &str, name: Option<&str>) -> El {
+    col()
+        .key(key)
+        .size(132., 68.)
+        .radius(10.)
+        .fill(Color::WHITE.alpha(0.10))
+        .px(9.)
+        .center_y()
+        .gap(4.)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(6.)
+                .child(rune::icon(symbol, 16.).color(ui::muted()))
+                .child(ui::label(kind, 11., 560.).color(ui::muted())),
+        )
+        .child(
+            ui::label(name.unwrap_or_default(), 12., 500.)
+                .w_full()
+                .shrink()
+                .truncate(),
+        )
 }

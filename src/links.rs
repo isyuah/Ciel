@@ -105,6 +105,17 @@ impl Target {
     }
 }
 
+pub fn link(tile: El, target: &str) -> El {
+    let address = target.to_owned();
+    let context = address.clone();
+    tile.focusable(true)
+        .role("link")
+        .label(target.to_owned())
+        .hover_brightness(1.2)
+        .on_press(move |s: &mut State, tx: &mut Tx| open(s, &address, tx))
+        .on_secondary_press(move |s: &mut State, p, tx| LinkMenu::show(s, &context, p, tx))
+}
+
 pub fn open(s: &mut State, address: &str, tx: &mut Tx) {
     s.link_preview.dismiss();
     if let Some(thread) = thread_id(address) {
