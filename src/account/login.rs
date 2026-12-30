@@ -49,7 +49,7 @@ impl Sessions {
 pub(super) enum Login {
     #[default]
     Idle,
-    Key(TextEdit),
+    Key(Box<TextEdit>),
     Starting {
         cancel: bool,
         completed: Vec<(String, bool)>,
@@ -76,7 +76,7 @@ pub(super) fn edit_key(s: &mut State, tx: &mut Tx) {
     }
     let mut secret = TextEdit::new("");
     secret.set_secure(true);
-    s.account.login = Login::Key(secret);
+    s.account.login = Login::Key(Box::new(secret));
     tx.focus_and_reveal("account-key", false);
 }
 pub(super) fn submit_key(s: &mut State) {

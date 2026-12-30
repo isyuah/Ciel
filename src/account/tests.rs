@@ -332,7 +332,7 @@ fn logout_and_account_updates_clear_cached_workspace_data() {
 fn key_is_discarded_on_submit_and_errors_are_redacted() {
     let (mut s, requests) = connected();
     let marker = format!("input-{}", s.account.now);
-    s.account.login = Login::Key(rune::TextEdit::new(marker.clone()).secure());
+    s.account.login = Login::Key(Box::new(rune::TextEdit::new(marker.clone()).secure()));
     login::submit_key(&mut s);
     assert!(matches!(s.account.login, Login::Idle));
     let sent = take(&requests, "account/login/start");

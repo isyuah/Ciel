@@ -16,7 +16,7 @@ pub(super) struct Field {
 }
 
 enum Control {
-    Edit(TextEdit),
+    Edit(Box<TextEdit>),
     Choices {
         options: Vec<(String, Value)>,
         selected: Vec<usize>,
@@ -96,7 +96,7 @@ impl Field {
                     || schema["writeOnly"] == true
                     || schema["isSecret"] == true,
             );
-            Control::Edit(edit)
+            Control::Edit(Box::new(edit))
         } else {
             Control::Unsupported
         };

@@ -23,51 +23,7 @@ pub(super) fn provider(s: &State) -> Option<El> {
 
 pub(super) fn start_controls(s: &State) -> El {
     match &s.account.login {
-        Login::Key(input) => {
-            let entry = crate::ui::editor(input, TextStyle::new(14., 470.))
-                .single_line()
-                .key("account-key")
-                .label("OpenAI API Key")
-                .placeholder("sk-… 输入 OpenAI API Key", muted())
-                .on_edit_opt(|s: &mut State| match &mut s.account.login {
-                    Login::Key(edit) => Some(edit),
-                    _ => None,
-                })
-                .on_input_key(|s: &mut State, event: &rune::KeyEvent, _| {
-                    if matches!(&s.account.login, Login::Key(edit) if edit.is_composing()) {
-                        return false;
-                    }
-                    if event.key == rune::Key::Enter {
-                        login::submit_key(s);
-                        true
-                    } else if event.key == rune::Key::Escape {
-                        s.account.login = Login::Idle;
-                        true
-                    } else {
-                        false
-                    }
-                })
-                .fill(if is_solid() {
-                    Color::srgba(0x121212ff)
-                } else {
-                    Color::BLACK.alpha(0.32)
-                })
-                .border(1., Color::WHITE.alpha(0.14))
-                .radius(9.)
-                .px(10.)
-                .h(34.);
-            row()
-                .w_full()
-                .center_y()
-                .gap(6.)
-                .child(entry.grow(1.).shrink())
-                .child(
-                    primary("登录")
-                        .key("account-key-submit")
-                        .on_press(|s: &mut State| login::submit_key(s)),
-                )
-                .child(ghost("取消").on_press(|s: &mut State| s.account.login = Login::Idle))
-        }
+        Login::Key(input) => key_entry(input),
         Login::Starting { cancel, .. } => row()
             .w_full()
             .center_y()
@@ -86,50 +42,7 @@ pub(super) fn start_controls(s: &State) -> El {
                 .grow(1.),
             )
             .child(secondary("取消").on_press(|s: &mut State| login::cancel(s))),
-        Login::Waiting { url, code, .. } => {
-            if s.account.pending.contains_key(&Op::Cancel) {
-                return detail("正在取消授权…");
-            }
-            if !login::official(url) {
-                return danger("重试取消无效授权").on_press(login::cancel);
-            }
-            let link = row()
-                .w_full()
-                .center_y()
-                .gap(8.)
-                .child(badge(
-                    if code.is_some() {
-                        "设备码"
-                    } else {
-                        "浏览器授权"
-                    },
-                    Tone::Accent,
-                ))
-                .child(
-                    detail(if code.is_some() {
-                        "官方设备码登录已准备就绪"
-                    } else {
-                        "官方 ChatGPT 授权页已准备就绪"
-                    })
-                    .grow(1.)
-                    .shrink(),
-                )
-                .child(
-                    primary("重新打开").on_press(|s: &mut State, tx: &mut Tx| login::open(s, tx)),
-                )
-                .child(ghost("取消授权").on_press(|s: &mut State| login::cancel(s)));
-            let mut flow = col().w_full().gap(8.).child(link);
-            if let Some(code) = code {
-                flow = flow.child(
-                    inset(row()).w_full().center().py(10.).child(
-                        label(code, 20., 660.)
-                            .font(TextStyle::new(20., 660.).mono())
-                            .selectable(true),
-                    ),
-                );
-            }
-            flow
-        }
+        Login::Waiting { url, code, .. } => authorization(s, url, code.as_deref()),
         Login::Idle if s.account.busy() => row()
             .w_full()
             .center_y()
@@ -140,45 +53,138 @@ pub(super) fn start_controls(s: &State) -> El {
             } else {
                 "正在登录…"
             })),
-        Login::Idle if logged(s) => {
-            let mut actions = row().w_full().flex_wrap().gap(7.).center_y();
-            if s.account
-                .sessions
-                .as_ref()
-                .is_some_and(|list| list.supports_chatgpt_account_switching)
-            {
-                actions = actions.child(secondary("添加账户").key("account-add").on_press(
-                    |s: &mut State| login::start(s, Op::Add, json!({"switchToAddedAccount":true})),
-                ));
-            }
-            actions.child(
-                danger("退出登录")
-                    .key("account-logout")
-                    .on_press(|s: &mut State| login::start(s, Op::Logout, Value::Null)),
-            )
-        }
-        Login::Idle => row()
-            .w_full()
-            .flex_wrap()
-            .gap(7.)
-            .child(
-                primary("ChatGPT 登录")
-                    .key("account-login-chatgpt")
-                    .on_press(|s: &mut State| {
-                        login::start(s, Op::Start, json!({"type":"chatgpt"}))
-                    }),
-            )
-            .child(
-                secondary("设备码登录")
-                    .key("account-login-device")
-                    .on_press(|s: &mut State| {
-                        login::start(s, Op::Start, json!({"type":"chatgptDeviceCode"}))
-                    }),
-            )
-            .child(
-                secondary("API Key 登录")
-                    .key("account-login-key")
-                    .on_press(login::edit_key),
-            ),
+        Login::Idle if logged(s) => account_actions(s),
+        Login::Idle => login_methods(),
     }
+}
+
+fn key_entry(input: &rune::TextEdit) -> El {
+    let entry = crate::ui::editor(input, TextStyle::new(14., 470.))
+        .single_line()
+        .key("account-key")
+        .label("OpenAI API Key")
+        .placeholder("sk-… 输入 OpenAI API Key", muted())
+        .on_edit_opt(|s: &mut State| match &mut s.account.login {
+            Login::Key(edit) => Some(edit),
+            _ => None,
+        })
+        .on_input_key(|s: &mut State, event: &rune::KeyEvent, _| {
+            if matches!(&s.account.login, Login::Key(edit) if edit.is_composing()) {
+                return false;
+            }
+            if event.key == rune::Key::Enter {
+                login::submit_key(s);
+                true
+            } else if event.key == rune::Key::Escape {
+                s.account.login = Login::Idle;
+                true
+            } else {
+                false
+            }
+        })
+        .fill(if is_solid() {
+            Color::srgba(0x121212ff)
+        } else {
+            Color::BLACK.alpha(0.32)
+        })
+        .border(1., Color::WHITE.alpha(0.14))
+        .radius(9.)
+        .px(10.)
+        .h(34.);
+    row()
+        .w_full()
+        .center_y()
+        .gap(6.)
+        .child(entry.grow(1.).shrink())
+        .child(
+            primary("登录")
+                .key("account-key-submit")
+                .on_press(|s: &mut State| login::submit_key(s)),
+        )
+        .child(ghost("取消").on_press(|s: &mut State| s.account.login = Login::Idle))
+}
+
+fn authorization(s: &State, url: &str, code: Option<&str>) -> El {
+    if s.account.pending.contains_key(&Op::Cancel) {
+        return detail("正在取消授权…");
+    }
+    if !login::official(url) {
+        return danger("重试取消无效授权").on_press(login::cancel);
+    }
+    let link = row()
+        .w_full()
+        .center_y()
+        .gap(8.)
+        .child(badge(
+            if code.is_some() {
+                "设备码"
+            } else {
+                "浏览器授权"
+            },
+            Tone::Accent,
+        ))
+        .child(
+            detail(if code.is_some() {
+                "官方设备码登录已准备就绪"
+            } else {
+                "官方 ChatGPT 授权页已准备就绪"
+            })
+            .grow(1.)
+            .shrink(),
+        )
+        .child(primary("重新打开").on_press(|s: &mut State, tx: &mut Tx| login::open(s, tx)))
+        .child(ghost("取消授权").on_press(|s: &mut State| login::cancel(s)));
+    let mut flow = col().w_full().gap(8.).child(link);
+    if let Some(code) = code {
+        flow = flow.child(
+            inset(row()).w_full().center().py(10.).child(
+                label(code, 20., 660.)
+                    .font(TextStyle::new(20., 660.).mono())
+                    .selectable(true),
+            ),
+        );
+    }
+    flow
+}
+
+fn account_actions(s: &State) -> El {
+    let mut actions = row().w_full().flex_wrap().gap(7.).center_y();
+    if s.account
+        .sessions
+        .as_ref()
+        .is_some_and(|list| list.supports_chatgpt_account_switching)
+    {
+        actions = actions.child(secondary("添加账户").key("account-add").on_press(
+            |s: &mut State| login::start(s, Op::Add, json!({"switchToAddedAccount":true})),
+        ));
+    }
+    actions.child(
+        danger("退出登录")
+            .key("account-logout")
+            .on_press(|s: &mut State| login::start(s, Op::Logout, Value::Null)),
+    )
+}
+
+fn login_methods() -> El {
+    row()
+        .w_full()
+        .flex_wrap()
+        .gap(7.)
+        .child(
+            primary("ChatGPT 登录")
+                .key("account-login-chatgpt")
+                .on_press(|s: &mut State| login::start(s, Op::Start, json!({"type":"chatgpt"}))),
+        )
+        .child(
+            secondary("设备码登录")
+                .key("account-login-device")
+                .on_press(|s: &mut State| {
+                    login::start(s, Op::Start, json!({"type":"chatgptDeviceCode"}))
+                }),
+        )
+        .child(
+            secondary("API Key 登录")
+                .key("account-login-key")
+                .on_press(login::edit_key),
+        )
 }
