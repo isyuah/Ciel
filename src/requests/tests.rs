@@ -275,7 +275,7 @@ fn composing_prompt_cannot_approve_or_interrupt() {
         Key::Command('k'),
         Key::Command('f'),
     ] {
-        assert!(!crate::shortcuts::handle(
+        assert!(!crate::app::shortcuts::handle(
             &mut s,
             &k.into(),
             &mut Tx::default()

@@ -706,7 +706,7 @@ fn edit_is_local_until_send_and_can_be_cancelled_or_retried() {
     s.edit_message(0, &mut tx);
     assert_eq!(s.current().input.draft.text.text, "old");
     assert_eq!(s.current().saved_draft().text.text, "unsent");
-    crate::shortcuts::handle(&mut s, &rune::Key::Escape.into(), &mut tx);
+    crate::app::shortcuts::handle(&mut s, &rune::Key::Escape.into(), &mut tx);
     assert_eq!(s.current().input.draft.quotes, ["quote"]);
     assert!(requests.try_recv().is_err());
     s.edit_message(0, &mut tx);

@@ -88,7 +88,7 @@ fn top_menu(s: &State, m: Menu) -> El {
             {
                 panel =
                     panel.child(button(name).on_press(move |s: &mut State, tx: &mut Tx| {
-                        crate::shortcuts::edit(s, i, tx)
+                        crate::app::shortcuts::edit(s, i, tx)
                     }));
             }
         }

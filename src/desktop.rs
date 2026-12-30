@@ -58,7 +58,7 @@ pub fn claim() -> std::io::Result<Option<std::fs::File>> {
     if !rune::single_instance(APP_ID) {
         return Ok(None);
     }
-    let path = crate::Appearance::file()?.with_file_name("instance.lock");
+    let path = crate::wallpaper::Appearance::file()?.with_file_name("instance.lock");
     std::fs::create_dir_all(path.parent().unwrap())?;
     writer_lock(&path)
 }
@@ -101,7 +101,7 @@ fn notification_url(s: &mut State, url: &str, tx: &mut Tx) {
 
 #[cfg(windows)]
 fn notification_icon() -> std::io::Result<std::path::PathBuf> {
-    let path = crate::Appearance::file()?.with_file_name("ciel.png");
+    let path = crate::wallpaper::Appearance::file()?.with_file_name("ciel.png");
     if std::fs::read(&path).as_deref().ok() != Some(crate::ui::LOGO) {
         let temp = path.with_extension("png.tmp");
         std::fs::write(&temp, crate::ui::LOGO)?;

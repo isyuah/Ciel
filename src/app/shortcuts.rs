@@ -243,3 +243,28 @@ fn changed(s: &mut State, key: &str, tx: &mut Tx) {
         _ => tx.scroll_to_y("settings-body", 0.),
     }
 }
+pub(super) fn capture(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
+    if crate::desktop::tray::captures(s, &key.key) {
+        return true;
+    }
+    if s.updater.open {
+        return false;
+    }
+    if key.key == Key::Escape && s.link_preview.dismiss() {
+        return true;
+    }
+    if s.link_menu.is_some() && key.key == Key::Escape {
+        s.link_menu = None;
+        return true;
+    }
+    if s.viewer.is_some() {
+        match key.key {
+            Key::Left => s.next_image(false),
+            Key::Right => s.next_image(true),
+            Key::Escape => s.close_viewer(tx),
+            _ => (),
+        }
+        return true;
+    }
+    handle(s, key, tx)
+}

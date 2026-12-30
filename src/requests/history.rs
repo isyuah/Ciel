@@ -1,8 +1,8 @@
 use super::*;
 use crate::ChatId;
 use crate::{
-    Appearance,
     items::{History, Item, Kind},
+    wallpaper::Appearance,
 };
 use rusqlite::{Connection, params};
 use std::{error::Error, fs};

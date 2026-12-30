@@ -1,0 +1,77 @@
+mod lifecycle;
+mod poll;
+mod state;
+#[cfg(test)]
+mod tests;
+
+pub(crate) mod shortcuts;
+#[cfg(feature = "memory-profile")]
+use crate::memory_profile;
+use crate::{attachments, desktop, picker, shell, timeline, turn_error, ui};
+use rune::{App, AppSpec};
+pub(crate) use state::State;
+use std::path::PathBuf;
+pub(crate) fn app() -> App<State> {
+    let spec = AppSpec {
+        min_size: Some((840.0, 590.0)),
+        families: ("Inter, Microsoft YaHei UI, sans-serif", "ui-monospace"),
+        setup: Some(State::setup),
+        poll: Some(State::poll),
+        scenes: &[
+            ("stress", |s| s.stress = true),
+            ("conversation", timeline::demo),
+            ("parts", timeline::parts_demo),
+            ("sticky", timeline::sticky_demo),
+            ("progress", timeline::progress_demo),
+            ("navigation", timeline::navigation_demo),
+            ("models", picker::demo),
+            ("error", turn_error::demo),
+            ("attachments", |s| {
+                timeline::demo(s);
+                s.sessions.current_mut().input.draft.files = vec![
+                    attachments::Attachment::screenshot(
+                        include_bytes!("../assets/twilight.png").as_slice().into(),
+                    ),
+                    PathBuf::from("meeting.wav").into(),
+                    PathBuf::from("Cargo.toml").into(),
+                ];
+            }),
+            ("appearance", |s| s.settings = true),
+        ],
+        ..AppSpec::new("Ciel", (1340.0, 840.0), State::new, shell::view)
+    };
+    let app = App::new(spec)
+        .on_key_capture(shortcuts::capture)
+        .titlebar(rune::Titlebar::new(ui::TITLEBAR_HEIGHT).own_frame(true))
+        .color_scheme(rune::ColorScheme::Dark)
+        .font_smoothing(rune::FontSmoothing::System)
+        .srgb_blend(true)
+        .transparent(true)
+        .on_active_trim(State::trim_memory)
+        .on_rest(State::trim_memory)
+        .on_visibility(|s, visible, _| s.wallpaper.visibility(visible))
+        .on_close(|s, _| {
+            #[cfg(feature = "memory-profile")]
+            memory_profile::report(Some(s));
+            s.close_drafts();
+            desktop::close(s);
+            if s.settings {
+                s.save();
+            }
+        });
+    if benchmarking() {
+        #[cfg(feature = "memory-profile")]
+        let app = app.on_ready(memory_profile::attach);
+        return app;
+    }
+    desktop::app(app.on_close_request(|s, tx| {
+        desktop::tray::close(s, tx);
+        rune::CloseResponse::Defer
+    }))
+}
+
+// Native benchmarks use a private config directory and scripted scenes. They
+// must never signal the primary instance, register a tray icon or launch Codex.
+pub(crate) fn benchmarking() -> bool {
+    std::env::var_os("CIEL_BENCH").is_some()
+}
