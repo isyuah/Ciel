@@ -1,4 +1,5 @@
 use super::*;
+use crate::Menu;
 
 #[test]
 fn new_project_chat_opens_the_draft_and_focuses_the_prompt() {

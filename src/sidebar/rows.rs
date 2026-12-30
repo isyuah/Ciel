@@ -1,8 +1,16 @@
-use super::{Group, ROW, catalog, draft_tag, listing::*, menu, now, rename::rename, scroll, sync};
+use super::{
+    Group, ROW, catalog,
+    listing::*,
+    menu, now,
+    rename::rename,
+    sync,
+    view::{draft_tag, scroll},
+};
 use crate::ChatId;
 use crate::{State, chat::Chat, tooltip::Tip, ui::*};
 use rune::{Color, El, ScrollSpec, Tx, col, el, icon, row, tok::motion};
 use rune_theme_opencode::icons as ic;
+
 pub(super) fn relative(updated: i64, now: i64) -> String {
     if updated <= 0 {
         return String::new();
@@ -68,6 +76,7 @@ fn group(s: &State, key: &Group, name: &str, count: usize, draft: Option<ChatId>
         .children(match key {
             Group::Project(id) => s.nav.catalog.qualifiers.get(id).map(|suffix| {
                 label(suffix, 11., 460.)
+                    .key("qualifier")
                     .shrink()
                     .truncate()
                     .color(muted().alpha(0.72))
@@ -114,6 +123,7 @@ fn group(s: &State, key: &Group, name: &str, count: usize, draft: Option<ChatId>
     }
     line = line.child(
         icon_button(&ic::OUTLINE_DOTS, "分组操作")
+            .key("group-menu")
             .size(25., 26.)
             .group_opacity(0., 1.)
             .on_press(move |s: &mut State| menu::group(s, more.clone())),
@@ -121,6 +131,7 @@ fn group(s: &State, key: &Group, name: &str, count: usize, draft: Option<ChatId>
     if let Some(dir) = dir {
         line = line.child(
             icon_button(&ic::PLUS_SMALL, "在项目中新建聊天")
+                .key("add-chat")
                 .size(25., 26.)
                 .on_press(move |s: &mut State, tx: &mut Tx| catalog::new_chat(s, dir.clone(), tx)),
         );
@@ -271,11 +282,7 @@ fn chat(s: &State, id: ChatId, depth: usize, base: usize, has_children: bool, he
             .on_press(move |s: &mut State, tx: &mut Tx| s.select(id, tx)),
     );
     if c.meta.thread.is_some() && s.has_draft(c) {
-        line = line.child(
-            draft_tag()
-                .key("draft")
-                .on_press(move |s: &mut State, tx: &mut Tx| s.select(id, tx)),
-        );
+        line = line.child(draft_tag().on_press(move |s: &mut State, tx: &mut Tx| s.select(id, tx)));
     }
     if crate::git::is_worktree(s, id) {
         line = line.child(

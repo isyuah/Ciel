@@ -1,4 +1,4 @@
-use super::{Group, Request, Sort, catalog, export, rename, scroll, send, sync};
+use super::{Group, Request, Sort, catalog, export, rename, send, sync, view::scroll};
 use crate::ChatId;
 use crate::{Menu, shell::open_folder};
 use crate::{

@@ -58,43 +58,19 @@ impl State {
     }
 }
 
-pub(super) fn view(s: &State, cx: &Cx<State>) -> Option<El> {
-    let notices = &s.notices;
-    let offline = !s.rpc.ready && s.rpc.server.is_none() && !rune::is_headless();
-    if !notices.has_error() && notices.toast.is_none() && !offline && notices.removed.is_empty() {
-        return None;
-    }
+fn headline(notices: &Notifications, offline: bool) -> El {
     let is_error = notices.has_error();
     let err_source = notices.error.as_ref().and_then(|error| error.source);
     let message = notices
         .error
         .as_ref()
         .map(|error| error.message.as_str())
-        .or_else(|| s.notices.toast.as_ref().map(|v| v.0.as_str()))
+        .or_else(|| notices.toast.as_ref().map(|v| v.0.as_str()))
         .unwrap_or(if offline {
             "Codex 已断开连接"
         } else {
             "已移出队列"
         });
-    let top = TITLEBAR_HEIGHT
-        + 9.
-        + if s.settings {
-            settings::HEADER_HEIGHT
-        } else {
-            0.
-        };
-    let mut panel = floating_panel()
-        .key("notifications")
-        .pin(None, Some(top), Some(16.), None)
-        .w(376.)
-        .max_w((cx.window_size().0 - 32.).max(1.))
-        .max_h((cx.window_size().1 - top - 11.).max(1.))
-        .padding(11.)
-        .gap(8.)
-        .hit();
-    if is_error {
-        panel = panel.border(1., Tone::Danger.colors().1);
-    }
     let mut headline = col().grow(1.).shrink().min_w(0.).gap(4.);
     if let Some(source) = err_source {
         headline = headline.child(
@@ -105,7 +81,7 @@ pub(super) fn view(s: &State, cx: &Cx<State>) -> Option<El> {
                 .child(badge(source, Tone::Danger).h(19.).px(7.)),
         );
     }
-    headline = headline.child(
+    headline.child(
         row()
             .center_y()
             .gap(6.)
@@ -128,34 +104,29 @@ pub(super) fn view(s: &State, cx: &Cx<State>) -> Option<El> {
                     .wrap_anywhere()
                     .max_lines(2),
             ),
-    );
+    )
+}
+
+fn undo_button() -> El {
+    secondary("撤销")
+        .h(28.)
+        .px(10.)
+        .key("undo-queued")
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            crate::queue::undo(s);
+            crate::composer::focus_prompt(s, tx)
+        })
+}
+
+fn actions(notices: &Notifications, offline: bool, inline_undo: bool) -> El {
     let mut bar = row()
         .key("notification-actions")
         .w_full()
         .center_y()
         .gap(6.)
-        .child(headline);
-    if !s.notices.removed.is_empty() {
-        let undo = secondary("撤销")
-            .h(28.)
-            .px(10.)
-            .key("undo-queued")
-            .on_press(|s: &mut State, tx: &mut Tx| {
-                crate::queue::undo(s);
-                crate::composer::focus_prompt(s, tx)
-            });
-        if offline || s.notices.toast.is_some() || is_error {
-            panel = panel.child(
-                row()
-                    .key("removed-queued-row")
-                    .center_y()
-                    .gap(8.)
-                    .child(label("已移出队列", 12.5, 510.).color(muted()).grow(1.))
-                    .child(undo),
-            );
-        } else {
-            bar = bar.child(undo);
-        }
+        .child(headline(notices, offline));
+    if inline_undo {
+        bar = bar.child(undo_button());
     }
     if offline {
         bar = bar.child(
@@ -166,9 +137,9 @@ pub(super) fn view(s: &State, cx: &Cx<State>) -> Option<El> {
                 .on_press(State::reconnect),
         );
     }
-    if is_error {
+    if notices.has_error() {
         bar = bar.child(
-            ghost(if s.notices.details_open {
+            ghost(if notices.details_open {
                 "收起"
             } else {
                 "详情"
@@ -179,63 +150,107 @@ pub(super) fn view(s: &State, cx: &Cx<State>) -> Option<El> {
             .on_press(|s: &mut State| s.notices.details_open = !s.notices.details_open),
         );
     }
-    panel = panel.child(
-        bar.child(
-            icon_button(&ic::CLOSE, "关闭提示")
-                .key("close-notification")
-                .on_press(|s: &mut State| {
-                    s.notices.clear_error();
-                    s.notices.toast = None;
-                    s.notices.removed.clear();
-                }),
-        ),
-    );
-    if s.notices.details_open && is_error {
-        let message = err_source.map_or_else(
-            || message.to_owned(),
-            |source| format!("{source}\n{message}"),
-        );
-        let raw_logs = s.rpc.logs();
-        let detail = if raw_logs.is_empty() {
-            message
+
+    bar.child(
+        icon_button(&ic::CLOSE, "关闭提示")
+            .key("close-notification")
+            .on_press(|s: &mut State| {
+                s.notices.clear_error();
+                s.notices.toast = None;
+                s.notices.removed.clear();
+            }),
+    )
+}
+
+fn with_details(panel: El, error: &AppError, raw_logs: &str) -> El {
+    let message = match error.source {
+        Some(source) => format!("{source}\n{}", error.message),
+        None => error.message.clone(),
+    };
+    let detail = if raw_logs.is_empty() {
+        message
+    } else {
+        format!("{message}\n{raw_logs}")
+    };
+    panel
+        .child(divider().key("error-divider"))
+        .child(
+            inset(col())
+                .key("error-detail-box")
+                .w_full()
+                .padding(6.)
+                .child(
+                    col()
+                        .w_full()
+                        .max_h(220.)
+                        .scroll(rune::ScrollSpec::default())
+                        .child(
+                            label(&detail, 12., 450.)
+                                .font(TextStyle::new(12., 450.).mono().lh(17.))
+                                .color(muted())
+                                .px(4.)
+                                .py(3.)
+                                .wrap_anywhere()
+                                .selectable(true),
+                        ),
+                ),
+        )
+        .child(
+            row()
+                .key("error-detail-actions")
+                .w_full()
+                .child(el().grow(1.))
+                .child(secondary("复制详情").h(28.).px(10.).on_press(
+                    move |s: &mut State, tx: &mut Tx| {
+                        tx.copy(detail.clone());
+                        s.toast("错误详情已复制");
+                    },
+                )),
+        )
+}
+
+pub(super) fn view(s: &State, cx: &Cx<State>) -> Option<El> {
+    let notices = &s.notices;
+    let offline = !s.rpc.ready && s.rpc.server.is_none() && !rune::is_headless();
+    if !notices.has_error() && notices.toast.is_none() && !offline && notices.removed.is_empty() {
+        return None;
+    }
+    let top = TITLEBAR_HEIGHT
+        + 9.
+        + if s.settings {
+            settings::HEADER_HEIGHT
         } else {
-            format!("{message}\n{raw_logs}")
+            0.
         };
-        panel = panel
-            .child(divider().key("error-divider"))
-            .child(
-                inset(col())
-                    .key("error-detail-box")
-                    .w_full()
-                    .padding(6.)
-                    .child(
-                        col()
-                            .w_full()
-                            .max_h(220.)
-                            .scroll(rune::ScrollSpec::default())
-                            .child(
-                                label(&detail, 12., 450.)
-                                    .font(TextStyle::new(12., 450.).mono().lh(17.))
-                                    .color(muted())
-                                    .px(4.)
-                                    .py(3.)
-                                    .wrap_anywhere()
-                                    .selectable(true),
-                            ),
-                    ),
-            )
-            .child(
-                row()
-                    .key("error-detail-actions")
-                    .w_full()
-                    .child(el().grow(1.))
-                    .child(secondary("复制详情").h(28.).px(10.).on_press(
-                        move |s: &mut State, tx: &mut Tx| {
-                            tx.copy(detail.clone());
-                            s.toast("错误详情已复制");
-                        },
-                    )),
-            );
+    let mut panel = floating_panel()
+        .key("notifications")
+        .pin(None, Some(top), Some(16.), None)
+        .w(376.)
+        .max_w((cx.window_size().0 - 32.).max(1.))
+        .max_h((cx.window_size().1 - top - 11.).max(1.))
+        .padding(11.)
+        .gap(8.)
+        .hit();
+    if notices.has_error() {
+        panel = panel.border(1., Tone::Danger.colors().1);
+    }
+    let removed = !notices.removed.is_empty();
+    let inline_undo = removed && !offline && notices.toast.is_none() && !notices.has_error();
+    if removed && !inline_undo {
+        panel = panel.child(
+            row()
+                .key("removed-queued-row")
+                .center_y()
+                .gap(8.)
+                .child(label("已移出队列", 12.5, 510.).color(muted()).grow(1.))
+                .child(undo_button()),
+        );
+    }
+    panel = panel.child(actions(notices, offline, inline_undo));
+    if notices.details_open
+        && let Some(error) = &notices.error
+    {
+        panel = with_details(panel, error, &s.rpc.logs());
     }
     Some(appear(panel))
 }
