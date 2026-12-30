@@ -67,38 +67,12 @@ pub fn select(s: &mut State, id: usize, tx: &mut Tx) {
 pub fn jump(s: &mut State, i: usize, tx: &mut Tx) {
     s.timeline.reveal_epoch += 1;
     let h = &mut s.chats[s.active].history;
-    let (row, inset) = match h.items[i].kind {
-        Kind::Work(Activity::Agent) => {
-            h.expand(i);
-            (Row::Agents(h.group_start(i), i + 1), 35.)
-        }
-        Kind::Work(_) => {
-            h.expand(i);
-            (Row::Output(i), 70.)
-        }
-        Kind::Gallery => {
-            let group = h
-                .rows
-                .iter()
-                .copied()
-                .find(|r| matches!(*r,Row::Gallery(start,end) if (start..end).contains(&i)))
-                .unwrap();
-            if let Row::Gallery(start, _) = group {
-                h.items[start].group_open = true;
-            }
-            (group, 8.)
-        }
-        Kind::User => {
-            h.items[i].expanded = true;
-            (Row::Message(i), 8.)
-        }
-        Kind::Plan => {
-            h.items[i].expanded = false;
-            (Row::Message(i), 8.)
-        }
-        _ => (Row::Message(i), 8.),
+    let row = h.reveal(i);
+    let inset = match row {
+        Row::Agents(..) => 35.,
+        Row::Output(_) => 70.,
+        _ => 8.,
     };
-    h.items[i].revision += 1;
     tx.scroll_key_to(row.key(h), inset);
 }
 

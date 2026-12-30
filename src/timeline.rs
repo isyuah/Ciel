@@ -47,29 +47,6 @@ enum Page {
     Stress,
     Chat(usize),
 }
-pub fn notify(s: &mut State, method: &str, p: &Value) {
-    let Some(&id) = p["threadId"].as_str().and_then(|t| s.rpc.threads.get(t)) else {
-        return;
-    };
-    let history = &mut s.chats[id].history;
-    history.event(method, p, s.prefs.follow_latest);
-    if method == "item/completed"
-        && let Some(thread) = p["item"]["agentThreadId"].as_str()
-    {
-        s.preview_thread(thread);
-    }
-    if method == "item/completed" && p["item"]["type"] == "collabAgentToolCall" {
-        for target in p["item"]["receiverThreadIds"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
-            s.preview_thread(target);
-        }
-    }
-}
-
 pub fn view(s: &State, width: f32, scale: f32) -> El {
     s.inline_images.set_width(width * scale);
     let c = s.current();
@@ -133,7 +110,7 @@ pub fn view(s: &State, width: f32, scale: f32) -> El {
                 let refresh = s.timeline.viewport.observe(Page::Chat(id), end);
                 crate::rail::Rail::observe(s, id, start..end) || refresh
             })
-            .virtual_rows_version((h.layout_version, opt_ver))
+            .virtual_rows_version((h.layout_version(), opt_ver))
             .virtual_sticky_header_levels(h.headers.iter().copied())
     };
     col()

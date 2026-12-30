@@ -151,7 +151,7 @@ fn tile(
     let image = if let Some(i) = inline {
         s.inline_images.request(
             s.active,
-            s.current().history.generation,
+            s.current().history.generation(),
             i,
             crate::links::InlineSource::Gallery(key.clone()),
             side as u32,

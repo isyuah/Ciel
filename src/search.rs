@@ -384,10 +384,10 @@ fn refresh(s: &mut State) {
     }
     for i in dirty {
         if let Some(item) = h.items.get_mut(i) {
-            item.revision += 1;
+            item.invalidate();
         }
     }
-    q.revision = h.generation;
+    q.revision = h.generation();
     q.pos = 0;
 }
 fn locate(s: &mut State, tx: &mut Tx) {
@@ -402,7 +402,7 @@ fn next(s: &mut State, back: bool, tx: &mut Tx) {
         return;
     }
     let old = s.search.matches[s.search.pos].0;
-    s.chats[s.active].history.items[old].revision += 1;
+    s.chats[s.active].history.invalidate(old);
     s.search.pos = (s.search.pos + if back { n - 1 } else { 1 }) % n;
     locate(s, tx);
 }
@@ -444,7 +444,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if !s.search.finding {
         return changed;
     }
-    if s.search.revision != s.current().history.generation {
+    if s.search.revision != s.current().history.generation() {
         refresh(s);
         changed = true;
     }

@@ -157,7 +157,7 @@ impl State {
     pub fn fetching_history(&self, id: usize) -> bool {
         self.rpc.pending.values().any(|req| {
             matches!(req, Request::Turns(chat, generation)
-            if *chat == id && *generation == self.chats[id].history.generation)
+            if *chat == id && *generation == self.chats[id].history.generation())
         })
     }
     pub fn request(&mut self, req: Request, params: Value) {
@@ -511,9 +511,6 @@ impl State {
                         && !retrying
                         && !crate::timeline::redraw_reply(self, p);
                     self.notification(id, method, p);
-                    if method == "item/reasoning/textDelta" {
-                        crate::timeline::notify(self, method, p);
-                    }
                     return Ok(!self.settings
                         && !defer_reply
                         && (id == self.active
@@ -533,7 +530,6 @@ impl State {
                 crate::hub::notify(self, method, p);
                 crate::git::notify(self, method, p);
                 crate::search::notify(self, method, p);
-                crate::timeline::notify(self, method, p);
                 crate::desktop::notify(self, method, p);
                 crate::account::notify(self, method, p);
                 crate::config::notify(self, method, p);
@@ -601,7 +597,7 @@ impl State {
             .and_then(|i| self.rpc.pending.remove(&i))
         {
             if let Request::Turns(id, generation) = request
-                && self.chats[id].history.generation != generation
+                && self.chats[id].history.generation() != generation
             {
                 return Ok(false);
             }
@@ -953,15 +949,33 @@ impl State {
         {
             c.clear_retry_notice();
         }
-        if matches!(method, "turn/started" | "turn/completed")
-            && let Some(key) = p["turn"]["id"].as_str()
-        {
-            c.history
-                .turns
-                .entry(key.into())
-                .or_default()
-                .update(&p["turn"]);
+        if let Some(item) = c.history.event(method, p, self.prefs.follow_latest) {
+            if method == "item/completed"
+                || !matches!(
+                    item.kind,
+                    crate::items::Kind::Reply
+                        | crate::items::Kind::Plan
+                        | crate::items::Kind::Work(crate::items::Activity::Think)
+                )
+            {
+                c.metrics.close_burst();
+            }
+            if method == "item/completed" && matches!(item.detail, crate::items::Detail::Compaction)
+            {
+                c.compacting = false;
+            }
+            if item.kind == crate::items::Kind::User {
+                c.pending_echo = None;
+                if c.sending.is_some() {
+                    c.sending_echoed = true;
+                }
+            }
         }
+        if method == "item/completed" {
+            self.preview_agents(p);
+            return;
+        }
+        let c = &mut self.chats[id];
         match method {
             "thread/status/changed" => c.update_status(&p["status"]),
             "thread/compacted" => c.compacting = false,
@@ -1018,62 +1032,26 @@ impl State {
                 }
                 self.save_draft(id);
             }
-            "item/started" | "item/completed" => {
-                if let Some(item) = Item::parse(turn, &p["item"], method == "item/started") {
-                    if method == "item/completed"
-                        || !matches!(
-                            item.kind,
-                            crate::items::Kind::Reply
-                                | crate::items::Kind::Plan
-                                | crate::items::Kind::Work(crate::items::Activity::Think)
-                        )
-                    {
-                        c.metrics.close_burst();
-                    }
-                    if method == "item/completed"
-                        && matches!(item.detail, crate::items::Detail::Compaction)
-                    {
-                        c.compacting = false;
-                    }
-                    if item.kind == crate::items::Kind::User {
-                        c.pending_echo = None;
-                        if c.sending.is_some() {
-                            c.sending_echoed = true;
-                        }
-                    }
-                    c.history.snapshot(item);
-                }
-            }
-            "item/fileChange/patchUpdated" => {
-                if let Some(item) = p["itemId"].as_str() {
-                    c.history.patch_updated(turn, item, &p["changes"]);
-                }
-            }
-            "item/reasoning/summaryPartAdded"
-            | "item/reasoning/summaryTextDelta"
-            | "item/mcpToolCall/progress" => {
-                if method == "item/reasoning/summaryTextDelta" {
-                    c.metrics.on_delta(std::time::Instant::now());
-                }
-                if let Some(item) = p["itemId"].as_str() {
-                    c.history.progress(turn, item, p);
-                }
-            }
-            "item/reasoning/textDelta" => {
-                c.metrics.on_delta(std::time::Instant::now());
-            }
-            "item/agentMessage/delta"
-            | "item/commandExecution/outputDelta"
-            | "item/plan/delta"
-            | "item/fileChange/outputDelta" => {
-                if matches!(method, "item/agentMessage/delta" | "item/plan/delta") {
-                    c.metrics.on_delta(std::time::Instant::now());
-                }
-                if let (Some(item), Some(text)) = (p["itemId"].as_str(), p["delta"].as_str()) {
-                    c.history.delta(turn, item, text);
-                }
-            }
+            "item/reasoning/summaryTextDelta"
+            | "item/reasoning/textDelta"
+            | "item/agentMessage/delta"
+            | "item/plan/delta" => c.metrics.on_delta(std::time::Instant::now()),
             _ => (),
+        }
+    }
+    fn preview_agents(&mut self, p: &Value) {
+        if let Some(thread) = p["item"]["agentThreadId"].as_str() {
+            self.preview_thread(thread);
+        }
+        if p["item"]["type"] == "collabAgentToolCall" {
+            for target in p["item"]["receiverThreadIds"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                self.preview_thread(target);
+            }
         }
     }
 }

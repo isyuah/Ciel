@@ -89,12 +89,11 @@ impl State {
         self.history_cache.remove(id);
         let mut previous = std::mem::take(&mut self.chats[old]);
         self.chats[old].deleted = true;
-        self.chats[old].history.generation = previous.history.generation + 1;
-        let chat = &mut self.chats[id];
-        previous.history.generation = chat.history.generation + 1;
-        previous.history.layout_version = chat.history.layout_version + 1;
-        chat.history = previous.history;
-        chat.cursor = previous.cursor;
+        let replacement=previous.history.take_for(&self.chats[id].history);
+ self.chats[old].history=previous.history;
+ let chat=&mut self.chats[id];
+ chat.history=replacement;
+ chat.cursor = previous.cursor;
         chat.has_diff = previous.has_diff;
         chat.approvals.append(&mut previous.approvals);
         git::move_history(self, old, id);

@@ -358,9 +358,7 @@ pub fn card(s: &State, i: usize, body: El, copies: &crate::blocks::Copies) -> El
     };
     panel = panel.child(head.child(icon_button(fold, "展开或收起计划").on_press(
         move |s: &mut State| {
-            let plan = &mut s.chats[s.active].history.items[i];
-            plan.expanded = !plan.expanded;
-            plan.revision += 1;
+            s.chats[s.active].history.toggle_plan(i);
         },
     )));
     if !item.expanded {

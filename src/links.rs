@@ -483,13 +483,13 @@ impl InlineImages {
         pending.retain(|request, image| {
             let row = &request.row;
             let h = &mut chats[row.chat].history;
-            if h.generation != row.generation {
+            if h.generation() != row.generation {
                 return false;
             }
             if row.chat == active && !image_settled(image) {
                 return true;
             }
-            h.items[row.index].revision += 1;
+            h.invalidate(row.index);
             changed = true;
             false
         });
@@ -502,8 +502,8 @@ impl InlineImages {
             } in self.waiting.borrow_mut().drain()
             {
                 let h = &mut chats[chat].history;
-                if h.generation == generation {
-                    h.items[index].revision += 1;
+                if h.generation() == generation {
+                    h.invalidate(index);
                     changed = true;
                 }
             }
@@ -563,7 +563,7 @@ pub fn wire(markdown: Markdown, s: &State, index: usize) -> Markdown {
     let cache = s.cache.as_ref().unwrap().clone();
     let project = s.current().project.clone();
     let chat = s.active;
-    let generation = s.current().history.generation;
+    let generation = s.current().history.generation();
     let images = s.inline_images.clone();
     let side = images.side();
     markdown

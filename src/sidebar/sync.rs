@@ -100,7 +100,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let mut reload = vec![];
     s.nav.sessions.reload.retain(|&id, generation| {
         let c = &s.chats[id];
-        if c.deleted || c.history.generation != *generation {
+        if c.deleted || c.history.generation() != *generation {
             return false;
         }
         if c.loading {
@@ -449,7 +449,7 @@ fn deleted(s: &mut State, id: usize) {
 fn reverted(s: &mut State, id: usize) {
     let c = &s.chats[id];
     if c.loading && !s.fetching_history(id) {
-        s.nav.sessions.reload.insert(id, c.history.generation);
+        s.nav.sessions.reload.insert(id, c.history.generation());
         return;
     }
     s.discard_history(id);

@@ -69,10 +69,8 @@ pub(super) fn toggle_row(s: &mut State, id: usize, row: Row, tx: &mut Tx) {
     let toggle = move |s: &mut State| {
         let history = &mut s.chats[id].history;
         if matches!(row, Row::Message(_)) {
-            history.items[i].expanded = !open;
-            history.items[i].revision += 1;
-            history.layout_version += 1;
-        } else {
+            history.set_message_expanded(i,!open);
+} else {
             history.toggle_work(i, matches!(row, Row::Group(..)));
         }
     };

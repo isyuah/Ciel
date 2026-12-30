@@ -1,7 +1,7 @@
 use crate::{
     State,
     blocks::{Copies, Part},
-    items::{Command, Detail, Item},
+    items::{Change, Command, Detail, Item},
     ui,
 };
 use rune::{Color, El, TextStyle, col, row, text};
@@ -10,8 +10,6 @@ use rune_kit::diff::{
 };
 use rune_kit::{AnsiLog, AnsiLogView, LogView, Markdown, MarkdownStyle, diff::DiffMode};
 use rune_theme_opencode::kit;
-use serde_json::Value;
-use std::cell::OnceCell;
 
 #[derive(Clone, Copy, Default)]
 struct Theme {
@@ -101,99 +99,7 @@ pub fn badge(item: &Item) -> El {
         ui::muted()
     })
 }
-pub struct Change {
-    pub path: String,
-    moved_to: Option<String>,
-    status: FileStatus,
-    pub source: String,
-    theme: Theme,
-    counts: OnceCell<(usize, usize)>,
-    // Keep collapsed history cheap. Build syntax and virtual rows on first expansion.
-    view: OnceCell<Box<DiffState>>,
-}
-
 impl Change {
-    pub fn heap_bytes(&self) -> usize {
-        self.path.capacity()
-            + self.source.capacity()
-            + self.moved_to.as_ref().map_or(0, String::capacity)
-    }
-    pub fn release_view(&mut self) {
-        self.view.take();
-    }
-
-    pub fn list(changes: &Value) -> Vec<Self> {
-        changes
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|change| {
-                let kind = &change["kind"];
-                let moved_to = kind["move_path"].as_str().map(str::to_owned);
-                let status = match kind["type"].as_str() {
-                    Some("add") => FileStatus::Added,
-                    Some("delete") => FileStatus::Deleted,
-                    _ if moved_to.is_some() => FileStatus::Renamed,
-                    _ => FileStatus::Modified,
-                };
-                Some(Self {
-                    path: change["path"].as_str()?.to_owned(),
-                    moved_to,
-                    status,
-                    source: change["diff"].as_str()?.to_owned(),
-                    theme: Theme::default(),
-                    counts: OnceCell::new(),
-                    view: OnceCell::new(),
-                })
-            })
-            .collect()
-    }
-
-    pub fn title(changes: &[Self]) -> String {
-        let Some(first) = changes.first() else {
-            return "正在修改文件…".into();
-        };
-        let action = match first.status {
-            FileStatus::Added if changes.len() == 1 => "新建",
-            FileStatus::Deleted if changes.len() == 1 => "删除",
-            _ => "修改",
-        };
-        let file = first
-            .moved_to
-            .as_ref()
-            .unwrap_or(&first.path)
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap();
-        let (added, removed) = changes
-            .iter()
-            .map(Self::counts)
-            .fold((0, 0), |(a, b), (x, y)| (a + x, b + y));
-        let suffix = if changes.len() > 1 {
-            format!(" 等 {} 个文件", changes.len())
-        } else {
-            String::new()
-        };
-        format!("{action} {file}{suffix} +{added} −{removed}")
-    }
-    pub fn counts(&self) -> (usize, usize) {
-        *self.counts.get_or_init(|| match self.status {
-            FileStatus::Added => (self.source.lines().count(), 0),
-            FileStatus::Deleted => (0, self.source.lines().count()),
-            _ => {
-                let mut counts = (0, 0);
-                for line in self.source.lines().skip_while(|l| !l.starts_with("@@")) {
-                    if line.starts_with('+') {
-                        counts.0 += 1;
-                    }
-                    if line.starts_with('-') {
-                        counts.1 += 1;
-                    }
-                }
-                counts
-            }
-        })
-    }
     fn file(&self) -> Option<FileDiff> {
         let src = &self.source;
         // Codex sends whole contents for additions/deletions and unified hunks for updates.
@@ -332,7 +238,10 @@ fn patch(s: &State, chat: usize, item: usize, index: usize, copies: &Copies) -> 
                     });
                 }),
         );
-        let look = change.theme.look(s.prefs.code_size);
+        let look = Theme {
+            light: change.light,
+        }
+        .look(s.prefs.code_size);
         let mut height = 0.0_f32;
         for row in 0..state.row_count() {
             height += match state.row_meta(row).unwrap().kind {
@@ -364,25 +273,27 @@ fn patch(s: &State, chat: usize, item: usize, index: usize, copies: &Copies) -> 
             DiffLabel::BinaryFile => Some("二进制文件".into()),
             _ => None,
         })
-        .build(s, kit(!change.theme.light))
+        .build(s, kit(!change.light))
         .w_full()
         .h(height)
         .clip_rounded(10.)
     } else {
-        fragment_with(&change.source, change.theme, s.prefs.code_size)
+        fragment_with(
+            &change.source,
+            Theme {
+                light: change.light,
+            },
+            s.prefs.code_size,
+        )
     };
     header = header.child(
-        ui::button(if change.theme.light {
-            "深色"
-        } else {
-            "浅色"
-        })
-        .h(26.)
-        .focusable(true)
-        .on_press(move |s: &mut State| {
-            let theme = &mut s.chats[chat].history.items[item].changes[index].theme;
-            theme.light = !theme.light;
-        }),
+        ui::button(if change.light { "深色" } else { "浅色" })
+            .h(26.)
+            .focusable(true)
+            .on_press(move |s: &mut State| {
+                let light = &mut s.chats[chat].history.items[item].changes[index].light;
+                *light = !*light;
+            }),
     );
     let copy = copies.button(Part::Patch(index), "复制更改", move |s| {
         let change = &s.chats[chat].history.items[item].changes[index];
@@ -646,11 +557,7 @@ fn result(s: &State, chat: usize, index: usize, copies: &Copies) -> El {
                 .size(27., 27.),
         );
     }
-    let mut panel = ui::code_surface()
-        .px(13.)
-        .pt(6.)
-        .pb(12.)
-        .gap(5.);
+    let mut panel = ui::code_surface().px(13.).pt(6.).pb(12.).gap(5.);
     if let Detail::Tool {
         arguments,
         show_input,
@@ -688,12 +595,7 @@ fn result(s: &State, chat: usize, index: usize, copies: &Copies) -> El {
         _ => (),
     }
     if !item.user_parts.is_empty() {
-        panel = panel.child(crate::media::parts(
-            s,
-            &item.user_parts,
-            &item.key,
-            false,
-        ));
+        panel = panel.child(crate::media::parts(s, &item.user_parts, &item.key, false));
     }
     if !item.body.trim().is_empty() {
         let value = crate::search::highlight(s, index, &item.body).unwrap_or_else(|| {

@@ -3,19 +3,19 @@ use super::*;
 
 fn prompt_body(s: &State, id: usize, i: usize, body: El) -> El {
     let history = &s.chats[id].history;
-    let generation = history.generation;
+    let generation = history.generation();
     let item = &history.items[i];
     let limit = s.prefs.font_size * 1.64 * 13.;
     let content = col()
         .child(body)
         .on_layout_tx(move |s: &mut State, [_, _, _, height], tx| {
             let history = &mut s.chats[id].history;
-            if history.generation == generation
+            if history.generation() == generation
                 && let Some(item) = history.items.get_mut(i)
                 && item.long_prompt != (height > limit + 0.5)
             {
                 item.long_prompt = height > limit + 0.5;
-                item.revision += 1;
+                item.invalidate();
             } else {
                 tx.live_only();
             }
@@ -58,7 +58,7 @@ pub(super) fn render_message(
         Page::Chat(id) if s.chats[id].history.items[i].live() && !user => {
             Markdown::for_stream(StreamSourceKey::new(
                 id as u64 + 1,
-                (s.chats[id].history.generation << 32) | i as u64,
+                (s.chats[id].history.generation() << 32) | i as u64,
                 body.len(),
             ))
         }
@@ -276,16 +276,16 @@ pub(super) fn message_row(s: &State, id: usize, i: usize, width: f32) -> El {
     if item.kind == Kind::Notice {
         return notice(s, i);
     }
-    let key = format!("message-{id}-{}-{i}", h.generation);
+    let key = format!("message-{id}-{}-{i}", h.generation());
     let copies = s.copies.message(format!("{id}/{}", item.key));
     let c = &s.chats[id];
     let width = if plan { (width - 28.).max(1.) } else { width };
     let revision = if item.live() && h.rows.last() == Some(&Row::Message(i)) {
         s.timeline
             .viewport
-            .revision(Page::Chat(id), h.rows.len() - 1, item.revision)
+            .revision(Page::Chat(id), h.rows.len() - 1, item.revision())
     } else {
-        item.revision
+        item.revision()
     };
     let body = memo(
         key.clone(),

@@ -453,7 +453,7 @@ impl State {
         }
         c.loading = true;
         let params = json!({"threadId":c.thread,"limit":24,"sortDirection":"desc","itemsView":"full","cursor":c.cursor});
-        let generation = c.history.generation;
+        let generation = c.history.generation();
         self.request(Request::Turns(id, generation), params);
     }
     pub fn submit(&mut self, steer: bool, tx: &mut Tx) {

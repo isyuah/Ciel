@@ -386,7 +386,7 @@ fn elapsed_time_follows_visible_agents_then_freezes_at_completion() {
     rt.update(move |s, _| {
         s.chats[0]
             .history
-            .snapshot(Item::parse("t", &event, false).unwrap())
+            .snapshot(Item::parse("t", &event, false).unwrap());
     });
     rt.frame(0.02);
     assert!(rt.state.timeline.timers.mounted.is_empty());

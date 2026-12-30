@@ -28,7 +28,7 @@ fn active_group_keeps_the_completed_thought_until_the_next_step() {
         rt.update(move |s, _| {
             s.chats[0]
                 .history
-                .snapshot(Item::parse("demo", &item, false).unwrap())
+                .snapshot(Item::parse("demo", &item, false).unwrap());
         });
         rt.frame(1. / 60.);
         assert_eq!(title(&rt), expected);

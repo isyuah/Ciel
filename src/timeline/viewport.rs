@@ -58,7 +58,7 @@ pub fn redraw_reply(s: &mut State, p: &Value) -> bool {
         return s.timeline.viewport.needs_redraw(
             Page::Chat(s.active),
             h.rows.len() - 1,
-            h.items[i].revision,
+            h.items[i].revision(),
         );
     }
     true
