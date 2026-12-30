@@ -205,6 +205,7 @@ pub fn blocked(s: &State) -> bool {
         || s.viewer.is_some()
         || s.link_menu.is_some()
         || s.desktop.tray.dialog_open()
+        || s.updater.open
 }
 pub fn hover(s: &mut State, address: Option<&str>, rect: Option<[f32; 4]>, tx: &mut Tx) {
     let Some((address, rect)) = address.zip(rect) else {

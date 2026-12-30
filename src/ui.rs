@@ -356,6 +356,9 @@ fn titlebar(s: &State, cx: &mut Cx<State>) -> El {
                 }),
         );
     }
+    if let Some(update) = crate::update::title(s) {
+        bar = bar.child(el().grow(1.)).child(update).child(el().w(8.));
+    }
     bar
 }
 fn top_menu(s: &State, m: Menu) -> El {
@@ -445,6 +448,7 @@ fn top_menu(s: &State, m: Menu) -> El {
         _ => {
             panel = panel
                 .child(label(concat!("Ciel   ", env!("CARGO_PKG_VERSION")), 14., 580.).padding(10.))
+                .child(action(&ic::REFRESH, "检查更新", false).on_press(crate::update::open))
                 .child(action(&ic::HELP, "Codex 文档", false).on_press(
                     |s: &mut State, tx: &mut Tx| {
                         s.menu = None;
@@ -842,6 +846,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if let Some(dialog) = crate::desktop::tray::dialog(s) {
         return root.child(dialog);
+    }
+    if s.updater.open {
+        return root.child(crate::update::dialog(s, cx.window_size()));
     }
     if s.settings || s.viewer.is_some() {
         root

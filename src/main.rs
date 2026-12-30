@@ -46,6 +46,7 @@ mod timing;
 mod tooltip;
 mod turn_error;
 mod ui;
+mod update;
 mod wallpaper;
 
 use rune::{App, AppSpec, Key, TextEdit, Tx, Waker};
@@ -57,6 +58,7 @@ use wallpaper::{Appearance, Wallpaper};
 struct State {
     audio: audio::Playback,
     desktop: desktop::Desktop,
+    updater: update::Updater,
     account: account::Account,
     git: git::Panel,
     hub: hub::Panel,
@@ -108,6 +110,7 @@ impl State {
         Self {
             audio: Default::default(),
             desktop: Default::default(),
+            updater: Default::default(),
             account: Default::default(),
             git: Default::default(),
             hub: Default::default(),
@@ -191,6 +194,7 @@ impl State {
                 Err(e) => self.error = Some(e.to_string()),
             }
             if !benchmarking() {
+                self.updater.setup(&self.prefs.updates);
                 if let Err(e) = self.open_drafts(self.waker.clone().unwrap()) {
                     self.error = Some(format!("无法读取草稿，{e}"));
                 }
@@ -303,7 +307,9 @@ impl State {
         let hub = hub::poll(self, tx);
         let account = account::poll(self, tx);
         let desktop = desktop::poll(self, tx);
+        let updater = update::poll(self, now, tx);
         link_preview::poll(self, now, tx)
+            || updater
             || account
             || desktop
             || composing
@@ -384,6 +390,9 @@ fn app() -> App<State> {
             if desktop::tray::captures(s, &key.key) {
                 return true;
             }
+            if s.updater.open {
+                return false;
+            }
             if key.key == Key::Escape && s.link_preview.dismiss() {
                 return true;
             }
@@ -443,6 +452,11 @@ fn run<S: 'static>(app: App<S>) {
 }
 
 fn main() -> std::io::Result<()> {
+    #[cfg(windows)]
+    velopack::VelopackApp::build()
+        .set_auto_apply_on_startup(false)
+        .set_app_user_model_id(desktop::APP_ID)
+        .run();
     crash::install();
     #[cfg(feature = "memory-profile")]
     rune::render::set_residency_tracking(true);

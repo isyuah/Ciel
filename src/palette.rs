@@ -206,7 +206,7 @@ impl Palette {
                     Tab::Profile => "头像 昵称 profile",
                     Tab::Account => "账户 配额 登录 account",
                     Tab::Experiments => "实验性功能 feature 开关",
-                    Tab::Diagnostics => "诊断 维护 日志 反馈",
+                    Tab::Diagnostics => "诊断 维护 日志 反馈 更新 代理 update proxy",
                 },
             );
         }

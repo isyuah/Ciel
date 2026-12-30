@@ -30,6 +30,7 @@ pub enum Generative {
 #[serde(default)]
 pub struct Preferences {
     pub desktop: crate::desktop::Preferences,
+    pub updates: crate::update::Preferences,
     pub generative: Generative,
     pub nickname: String,
     pub codex: String,
@@ -62,6 +63,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             desktop: Default::default(),
+            updates: Default::default(),
             generative: Generative::Ciel,
             nickname: String::new(),
             codex: "codex".into(),

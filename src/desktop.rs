@@ -12,7 +12,7 @@ use serde_json::Value;
 
 pub use preferences::{Preferences, settings};
 
-const APP_ID: &str = "dev.ciel.desktop";
+pub const APP_ID: &str = "dev.ciel.desktop";
 #[cfg(windows)]
 const NOTIFICATION_SCHEME: &str = "ciel-desktop";
 const SAVE_DELAY: f64 = 0.6;

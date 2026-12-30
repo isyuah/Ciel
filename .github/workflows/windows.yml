@@ -1,0 +1,102 @@
+name: Windows
+
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+  CARGO_TERM_COLOR: always
+  RUSTUP_TOOLCHAIN: nightly
+  VPK_VERSION: 1.2.161
+
+jobs:
+  build:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: rustup toolchain install nightly --profile minimal
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked
+      - run: dotnet tool install vpk --tool-path target/vpk --version $env:VPK_VERSION
+      - name: Package Windows x64
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $options = @{}
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $options.Tag = $env:GITHUB_REF_NAME
+            $type = git cat-file -t "refs/tags/$env:GITHUB_REF_NAME"
+            if ($type -eq 'tag') {
+              $notes = (git tag --list $env:GITHUB_REF_NAME '--format=%(contents:subject)%0a%0a%(contents:body)') -join [Environment]::NewLine
+              if ($notes.Trim()) { $options.Notes = $notes.Trim() }
+            }
+            $last = gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // empty'
+            if ($last -and $last -ne $env:GITHUB_REF_NAME) {
+              if ($last -notmatch '^v[0-9]+[.][0-9]+[.][0-9]+$') { throw 'Unexpected previous release tag' }
+              $base = $last.Substring(1)
+              $changedKey = git diff --name-only $last HEAD -- assets/update-public.pem
+              if (!$changedKey) {
+                gh release download $last --dir target/previous -p latest.json -p latest.json.sig -p "CielApp-$base-full.nupkg"
+                $options.Previous = 'target/previous'
+              }
+            }
+          }
+          ./tools/pack.ps1 @options
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Ciel-win-x64
+          path: target/distribution/*
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
+    needs: build
+    runs-on: windows-2025
+    concurrency: ciel-releases
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Ciel-win-x64
+          path: target/distribution
+      - name: Sign update manifest
+        env:
+          CIEL_UPDATE_PRIVATE_KEY: ${{ secrets.CIEL_UPDATE_PRIVATE_KEY }}
+        run: node tools/update-signature.mjs sign target/distribution/latest.json
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          node tools/update-signature.mjs verify target/distribution/latest.json
+          $manifest = Get-Content -Raw target/distribution/latest.json | ConvertFrom-Json
+          $tag = "v$($manifest.version)"
+          if ($tag -cne $env:GITHUB_REF_NAME) { throw 'Tag and package version differ' }
+          Set-Content target/notes.md $manifest.notes -Encoding utf8NoBOM
+          $assets = (Get-ChildItem target/distribution -File).FullName
+          $flags = if ($manifest.channel -eq 'preview') { '--prerelease' } else { '--latest' }
+          gh release create $tag @assets --verify-tag --title "Ciel $($manifest.version)" --notes-file target/notes.md $flags
+          if ($manifest.channel -eq 'preview') {
+            $alias = gh release list --exclude-drafts --limit 100 --json tagName --jq '.[] | select(.tagName == "preview") | .tagName'
+            if ($alias) {
+              gh release upload preview target/distribution/latest.json target/distribution/latest.json.sig --clobber
+            } else {
+              gh release create preview target/distribution/latest.json target/distribution/latest.json.sig --prerelease --target $env:GITHUB_SHA --title 'Ciel Preview' --notes '更新清单供预发布通道使用。请从对应版本的 Release 下载安装包。'
+            }
+          }

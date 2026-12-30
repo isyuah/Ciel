@@ -112,6 +112,14 @@ pub struct Panel {
     history: checkpoint::History,
 }
 
+impl Panel {
+    pub fn writing(&self) -> bool {
+        self.job
+            .as_ref()
+            .is_some_and(|job| matches!(job.kind, Kind::Write(_) | Kind::Restore(_)))
+    }
+}
+
 // Local Git commands run serially, off the UI thread. UI reads can be superseded
 // by a different project, whereas completed writes must always be reported.
 struct Job {

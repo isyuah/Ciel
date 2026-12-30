@@ -715,6 +715,9 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
             }
         }
         Tab::Diagnostics => {
+            if matches("更新 下载 代理 github 预发布 稳定版 update proxy") {
+                rows.push(crate::update::settings(s));
+            }
             if let Some(panel) = crate::config::diagnostics(s, query) {
                 rows.push(panel);
             }
