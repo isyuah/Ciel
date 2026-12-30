@@ -18,6 +18,7 @@ pub enum Request {
     Stop(ChatId),
     Name,
     Compact(ChatId),
+    PlanProject(ChatId),
     NewPlan(ChatId),
     PreparePlan(ChatId, ChatId),
     Read(usize),
@@ -25,10 +26,10 @@ pub enum Request {
 impl Request {
     pub fn method(self) -> &'static str {
         match self {
-            Self::Project(_) => "config/read",
+            Self::Project(_) | Self::PlanProject(_) => "config/read",
             Self::Threads => "thread/list",
             Self::Turns(..) => "thread/turns/list",
-            Self::Start(_) => "thread/start",
+            Self::Start(_) | Self::NewPlan(_) => "thread/start",
             Self::Mode(..) => "thread/inject_items",
             Self::Fork(_) => "thread/fork",
             Self::Revert(_) => "thread/revert",
@@ -38,7 +39,6 @@ impl Request {
             Self::Stop(_) => "turn/interrupt",
             Self::Name => "thread/name/set",
             Self::Compact(_) => "thread/compact/start",
-            Self::NewPlan(_) => "thread/start",
             Self::PreparePlan(..) => "thread/prepareApprovedPlan",
             Self::Read(_) => "thread/read",
         }
@@ -106,7 +106,9 @@ impl State {
                 }
                 self.sessions.open = None;
             }
-            Request::NewPlan(id) => self.sessions[id].turn_state.plan.cancel(),
+            Request::PlanProject(id) | Request::NewPlan(id) => {
+                self.sessions[id].turn_state.plan.cancel()
+            }
             Request::PreparePlan(id, dest) => {
                 self.sessions[id].turn_state.plan.cancel();
                 self.sessions[dest].history.loading = false;

@@ -2,6 +2,41 @@ use super::*;
 use crate::ChatId;
 use crate::items::Item;
 
+impl Chat {
+    pub fn start_params(
+        &self,
+        project: &Value,
+        options: &Options,
+        mode: crate::preferences::Generative,
+    ) -> Value {
+        let existing = project["config"]["developer_instructions"]
+            .as_str()
+            .unwrap_or_default();
+        let mut params = json!({
+            "cwd": self.workspace.project,
+            "projectId": self.workspace.project_id,
+            "developerInstructions": crate::parts::instructions(existing, mode),
+        });
+        let config = options.controls.config();
+        if config != json!({}) {
+            params["config"] = config;
+        }
+        params
+    }
+    pub fn configure_session(&mut self, r: &Value, config: Value) {
+        self.resumed_from(r);
+        if let Some(provider) = string(&r["thread"]["modelProvider"])
+            .or_else(|| string(&r["modelProvider"]))
+            .filter(|s| !s.is_empty())
+        {
+            self.runtime.provider = Some(provider);
+        }
+        self.session.config = config;
+        self.history.loaded = true;
+        self.workspace.branch = string(&r["thread"]["gitInfo"]["branch"]).unwrap_or_default();
+    }
+}
+
 impl State {
     pub fn chat_response(&mut self, req: Request, r: &Value) -> io::Result<()> {
         match req {
@@ -49,6 +84,7 @@ impl State {
                 self.advance(id);
                 self.park_history(id);
             }
+            Request::PlanProject(id) => self.start_plan_thread(id, r),
             Request::NewPlan(id) => self.prepare_plan(id, r),
             Request::PreparePlan(id, dest) => self.plan_prepared(id, dest, r),
             Request::Read(token) => {
@@ -69,22 +105,9 @@ impl State {
             self.save_draft(id);
             return;
         }
-        let existing = r["config"]["developer_instructions"]
-            .as_str()
-            .unwrap_or_default();
+        let options = &c.outbox.delivery.sending().unwrap().options;
+        let params = c.start_params(r, options, self.prefs.generative);
         self.sessions[id].session.generative = Some(self.prefs.generative);
-        let mut params = json!({"cwd":self.sessions[id].workspace.project,"projectId":self.sessions[id].workspace.project_id,"developerInstructions":crate::parts::instructions(existing,self.prefs.generative)});
-        let config = self.sessions[id]
-            .outbox
-            .delivery
-            .sending()
-            .unwrap()
-            .options
-            .controls
-            .config();
-        if config != json!({}) {
-            params["config"] = config;
-        }
         self.chat_request(Request::Start(id), params);
     }
     fn fork_ready(&mut self, id: ChatId, r: &Value) -> io::Result<()> {
@@ -165,14 +188,7 @@ impl State {
             }
         }
         let c = &mut self.sessions[id];
-        c.resumed_from(r);
-        if let Some(provider) = string(&r["thread"]["modelProvider"])
-            .or_else(|| string(&r["modelProvider"]))
-            .filter(|s| !s.is_empty())
-        {
-            c.runtime.provider = Some(provider);
-        }
-        c.session.config = c
+        let config = c
             .outbox
             .delivery
             .sending()
@@ -180,8 +196,7 @@ impl State {
             .options
             .controls
             .config();
-        c.history.loaded = true;
-        c.workspace.branch = string(&r["thread"]["gitInfo"]["branch"]).unwrap_or_default();
+        c.configure_session(r, config);
         if c.meta.preview.is_empty() {
             c.meta.preview = c.outbox.delivery.sending().unwrap().draft.summary();
         }

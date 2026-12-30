@@ -1,6 +1,7 @@
 mod connection;
 mod delivery;
 mod history;
+mod plan;
 mod streaming;
 
 use super::*;

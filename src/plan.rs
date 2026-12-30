@@ -1,9 +1,9 @@
 use crate::ChatId;
 use crate::{
     State,
-    chat::Request,
-    chat::{Draft, Outgoing},
+    chat::{Draft, Options, Outgoing, Request},
     items::Kind,
+    preferences::Generative,
     ui::*,
 };
 use rune::{Color, El, FileDialogOptions, ScrollSpec, TextEdit, Tx, col, row};
@@ -15,7 +15,12 @@ pub struct Plan {
     steps: Vec<Step>,
     explanation: Option<String>,
     expanded: bool,
-    creating: Option<String>,
+    creating: Option<Execution>,
+}
+struct Execution {
+    markdown: String,
+    options: Options,
+    generative: Generative,
 }
 #[derive(serde::Deserialize)]
 struct Step {
@@ -90,18 +95,27 @@ impl State {
         if !c.can_change_history() || c.turn_state.plan.creating.is_some() || c.meta.archived {
             return;
         }
-        let markdown = c.history.items[i].body.clone();
         if new {
-            c.turn_state.plan.creating = Some(markdown);
-            let params = json!({"cwd":c.workspace.project,"projectId":c.workspace.project_id,"model":c.input.options.model});
-            self.chat_request(Request::NewPlan(id), params);
+            let mut options = c.input.options.clone();
+            options.plan = false;
+            c.turn_state.plan.creating = Some(Execution {
+                markdown: c.history.items[i].body.clone(),
+                options,
+                generative: self.prefs.generative,
+            });
+            let params = json!({"cwd":c.workspace.project,"excludeOrigins":true});
+            self.chat_request(Request::PlanProject(id), params);
         } else {
             self.set_plan(id, false);
-            self.send_generated(
-                id,
-                format!("请按以下已批准的计划开始实现，并验证结果。\n\n{markdown}"),
-            );
+            self.send_generated(id, "请按上述已批准的计划开始实现，并验证结果。".into());
         }
+    }
+    pub fn start_plan_thread(&mut self, id: ChatId, project: &Value) {
+        let c = &self.sessions[id];
+        let plan = c.turn_state.plan.creating.as_ref().unwrap();
+        let mut params = c.start_params(project, &plan.options, plan.generative);
+        params["model"] = json!(plan.options.model);
+        self.chat_request(Request::NewPlan(id), params);
     }
     pub fn prepare_plan(&mut self, id: ChatId, r: &Value) {
         let Some(thread) = r["thread"]["id"].as_str() else {
@@ -111,15 +125,15 @@ impl State {
         };
         self.register(&r["thread"]);
         let dest = self.sessions.threads[thread];
-        let options = self.sessions[id].input.options.clone();
+        let plan = self.sessions[id].turn_state.plan.creating.as_ref().unwrap();
+        let options = plan.options.clone();
+        let generative = plan.generative;
+        let params = json!({"threadId":thread,"markdown":plan.markdown});
         let c = &mut self.sessions[dest];
-        c.resumed_from(r);
-        c.history.loaded = true;
+        c.configure_session(r, options.controls.config());
+        c.session.generative = Some(generative);
         c.history.loading = true;
         c.input.options = options;
-        c.input.options.plan = false;
-        let params =
-            json!({"threadId":thread,"markdown":self.sessions[id].turn_state.plan.creating});
         self.chat_request(Request::PreparePlan(id, dest), params);
     }
     pub fn plan_prepared(&mut self, id: ChatId, dest: ChatId, r: &Value) {
