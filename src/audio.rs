@@ -7,7 +7,27 @@ use rune::{
 };
 use rune_kit::Slider;
 use rune_theme_opencode::kit;
-use std::{cell::RefCell, collections::HashMap, path::PathBuf, sync::mpsc, time::Duration};
+use sha2::{Digest, Sha256};
+use std::{
+    borrow::Cow, cell::RefCell, collections::HashMap, path::PathBuf, sync::mpsc, time::Duration,
+};
+
+const MAX_TRACKS: usize = 128;
+
+fn track_key(id: &str) -> Cow<'_, str> {
+    if id.starts_with("data:") {
+        let digest = Sha256::digest(id.as_bytes());
+        let mut hex = String::with_capacity(12 + digest.len() * 2);
+        hex.push_str("data-sha256:");
+        for byte in digest {
+            use std::fmt::Write;
+            let _ = write!(hex, "{byte:02x}");
+        }
+        Cow::Owned(hex)
+    } else {
+        Cow::Borrowed(id)
+    }
+}
 
 pub fn path(address: &str) -> Option<PathBuf> {
     if address.starts_with("file:") {
@@ -48,15 +68,15 @@ struct Track {
     failed: bool,
 }
 struct Probes {
-    send: mpsc::Sender<String>,
+    send: mpsc::Sender<(String, String)>,
     receive: mpsc::Receiver<(String, Track)>,
 }
 impl Probes {
     fn start(wake: Waker) -> Self {
-        let (send, queue) = mpsc::channel::<String>();
+        let (send, queue) = mpsc::channel::<(String, String)>();
         let (results, receive) = mpsc::channel();
         std::thread::spawn(move || {
-            for id in queue {
+            for (key, id) in queue {
                 let missing = path(&id).is_some_and(|p| !p.is_file());
                 let duration = if missing {
                     None
@@ -65,7 +85,7 @@ impl Probes {
                 };
                 if results
                     .send((
-                        id,
+                        key,
                         Track {
                             duration,
                             missing,
@@ -90,15 +110,32 @@ pub struct Playback {
     last: Option<(u64, bool, bool)>,
 }
 impl Playback {
+    fn prune_tracks(tracks: &mut HashMap<String, Track>, active_key: Option<&str>) {
+        if tracks.len() < MAX_TRACKS {
+            return;
+        }
+        let drop_key = tracks
+            .keys()
+            .find(|k| Some(k.as_str()) != active_key)
+            .cloned();
+        if let Some(k) = drop_key {
+            tracks.remove(&k);
+        }
+    }
     fn watch(&self, id: &str, wake: &Waker) {
-        if self.tracks.borrow().contains_key(id) {
+        let key = track_key(id);
+        if self.tracks.borrow().contains_key(key.as_ref()) {
             return;
         }
         let mut probes = self.probes.borrow_mut();
         let worker = probes.get_or_insert_with(|| Probes::start(wake.clone()));
-        if worker.send.send(id.into()).is_ok() {
-            self.tracks.borrow_mut().insert(
-                id.into(),
+        let owned_key = key.into_owned();
+        if worker.send.send((owned_key.clone(), id.into())).is_ok() {
+            let mut tracks = self.tracks.borrow_mut();
+            let active_key = self.active.as_ref().map(|(k, _)| k.as_str());
+            Self::prune_tracks(&mut tracks, active_key);
+            tracks.insert(
+                owned_key,
                 Track {
                     probing: true,
                     ..Default::default()
@@ -106,14 +143,15 @@ impl Playback {
             );
         }
     }
-    fn player(&self, id: &str) -> Option<&Player> {
+    fn player(&self, key: &str) -> Option<&Player> {
         self.active
             .as_ref()
-            .filter(|(key, _)| key == id)
+            .filter(|(active, _)| active == key)
             .map(|(_, p)| p)
     }
     fn toggle(&mut self, id: &str, wake: &Waker) {
-        if let Some(player) = self.player(id)
+        let key = track_key(id);
+        if let Some(player) = self.player(key.as_ref())
             && !matches!(player.state(), PlayerState::Failed(_))
         {
             if player.is_playing() {
@@ -124,7 +162,8 @@ impl Playback {
             return;
         }
         let tracks = self.tracks.get_mut();
-        let track = tracks.entry(id.into()).or_default();
+        let owned_key = key.into_owned();
+        let track = tracks.entry(owned_key.clone()).or_default();
         track.missing = path(id).is_some_and(|p| !p.is_file());
         if track.missing {
             return;
@@ -137,12 +176,13 @@ impl Playback {
         let start = track.position;
         if let Some((previous, p)) = self.active.take() {
             p.pause();
-            tracks.get_mut(&previous).unwrap().position = if matches!(p.state(), PlayerState::Ended)
-            {
-                0.
-            } else {
-                p.time()
-            };
+            if let Some(prev_track) = tracks.get_mut(&previous) {
+                prev_track.position = if matches!(p.state(), PlayerState::Ended) {
+                    0.
+                } else {
+                    p.time()
+                };
+            }
         }
         let player = Player::audio(src);
         player.set_waker(wake.clone());
@@ -150,45 +190,72 @@ impl Playback {
             player.seek(start);
         }
         player.play();
-        self.active = Some((id.into(), player));
+        self.active = Some((owned_key, player));
         self.last = None;
     }
-    fn seek(&mut self, id: &str, seconds: f64) {
-        if let Some(p) = self.player(id) {
+    fn seek(&mut self, key: &str, seconds: f64) {
+        if let Some(p) = self.player(key) {
             p.seek(seconds);
         }
-        self.tracks.get_mut().get_mut(id).unwrap().position = seconds;
+        if let Some(track) = self.tracks.get_mut().get_mut(key) {
+            track.position = seconds;
+        }
+    }
+    pub fn trim_memory(&mut self, visible: bool) {
+        let release = self.active.as_ref().is_some_and(|(_, p)| {
+            matches!(p.state(), PlayerState::Ended | PlayerState::Failed(_))
+                || (!visible && !p.is_playing() && !p.is_seeking())
+        });
+        if release && let Some((key, p)) = self.active.take() {
+            let pos = if matches!(p.state(), PlayerState::Ended) {
+                0.
+            } else {
+                p.time()
+            };
+            if let Some(track) = self.tracks.get_mut().get_mut(&key) {
+                track.position = pos;
+            }
+            self.last = None;
+        }
+        if !visible {
+            let active_key = self.active.as_ref().map(|(k, _)| k.clone());
+            self.tracks
+                .get_mut()
+                .retain(|k, _| active_key.as_deref() == Some(k.as_str()));
+        }
     }
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
         let mut changed = false;
         if let Some(worker) = self.probes.get_mut() {
-            for (id, info) in worker.receive.try_iter() {
-                let track = self.tracks.get_mut().get_mut(&id).unwrap();
-                track.duration = info.duration.or(track.duration);
-                track.probing = false;
-                track.missing = info.missing;
-                changed = true;
+            for (key, info) in worker.receive.try_iter() {
+                if let Some(track) = self.tracks.get_mut().get_mut(&key) {
+                    track.duration = info.duration.or(track.duration);
+                    track.probing = false;
+                    track.missing = info.missing;
+                    changed = true;
+                }
             }
         }
-        if let Some((id, p)) = &self.active {
-            let track = self.tracks.get_mut().get_mut(id).unwrap();
-            track.duration = p.duration().or(track.duration);
-            let failed = matches!(p.state(), PlayerState::Failed(_));
-            if failed && !track.failed {
-                track.missing = path(id).is_some_and(|p| !p.is_file());
+        if let Some((key, p)) = &self.active {
+            if let Some(track) = self.tracks.get_mut().get_mut(key) {
+                track.duration = p.duration().or(track.duration);
+                let failed = matches!(p.state(), PlayerState::Failed(_));
+                if failed && !track.failed {
+                    track.missing = path(key).is_some_and(|p| !p.is_file());
+                }
+                changed |= track.failed != failed;
+                track.failed = failed;
+                let playing = p.is_playing() && !track.failed;
+                if playing || p.is_seeking() {
+                    tx.wake_after(Duration::from_millis(150));
+                }
+                let snapshot = (
+                    (p.time() * 8.) as u64,
+                    playing,
+                    matches!(p.state(), PlayerState::Loading),
+                );
+                changed |= self.last.replace(snapshot) != Some(snapshot);
             }
-            changed |= track.failed != failed;
-            track.failed = failed;
-            let playing = p.is_playing() && !track.failed;
-            if playing || p.is_seeking() {
-                tx.wake_after(Duration::from_millis(150));
-            }
-            let snapshot = (
-                (p.time() * 8.) as u64,
-                playing,
-                matches!(p.state(), PlayerState::Loading),
-            );
-            changed |= self.last.replace(snapshot) != Some(snapshot);
         }
         changed
     }
@@ -220,16 +287,18 @@ pub fn card(s: &State, id: &str, key: &str, draft: bool) -> El {
     if let Some(wake) = &s.waker {
         s.audio.watch(id, wake);
     }
-    let player = s.audio.player(id);
+    let tkey = track_key(id);
+    let player = s.audio.player(tkey.as_ref());
     let playing = player.is_some_and(Player::is_playing);
     let tracks = s.audio.tracks.borrow();
     let empty = Track::default();
-    let track = tracks.get(id).unwrap_or(&empty);
+    let track = tracks.get(tkey.as_ref()).unwrap_or(&empty);
     let loading = player.is_some_and(|p| matches!(p.state(), PlayerState::Loading));
     let position = player.map_or(track.position, Player::time);
     let name = filename(id);
     let play = id.to_owned();
     let menu = id.to_owned();
+    let seek_key = tkey.into_owned();
     let symbol = if loading {
         rune::icon(&LOADING, 18.).looping(rune::LoopSpec::rotation(1.))
     } else if playing {
@@ -275,14 +344,13 @@ pub fn card(s: &State, id: &str, key: &str, draft: bool) -> El {
         );
     } else {
         let duration = track.duration.unwrap_or_default();
-        let seek = id.to_owned();
         info = info.child(
             Slider::new(format!("{key}-position"), position as f32)
                 .range(0.0..=duration.max(0.1) as f32)
                 .label("播放进度")
                 .hide_label()
                 .fill()
-                .on_change(move |s: &mut State, value, _| s.audio.seek(&seek, value as f64))
+                .on_change(move |s: &mut State, value, _| s.audio.seek(&seek_key, value as f64))
                 .build(kit(true))
                 .w_full()
                 .disabled(duration <= 0.),
@@ -321,7 +389,8 @@ pub fn card(s: &State, id: &str, key: &str, draft: bool) -> El {
     .on_secondary_press(move |s: &mut State, p, tx| crate::links::LinkMenu::audio(s, &menu, p, tx))
 }
 pub fn menu(s: &State, mut panel: El, id: &str) -> El {
-    let playing = s.audio.player(id).is_some_and(Player::is_playing);
+    let tkey = track_key(id);
+    let playing = s.audio.player(tkey.as_ref()).is_some_and(Player::is_playing);
     let play = id.to_owned();
     let copy = id.to_owned();
     panel = panel

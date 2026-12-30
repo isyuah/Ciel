@@ -18,6 +18,10 @@ impl Change {
         self.path.capacity()
             + self.source.capacity()
             + self.moved_to.as_ref().map_or(0, String::capacity)
+            + self
+                .view
+                .get()
+                .map_or(0, |_| self.source.len().saturating_mul(3) + 4096)
     }
     pub fn release_view(&mut self) {
         self.view.take();

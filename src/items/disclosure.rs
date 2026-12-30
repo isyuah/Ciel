@@ -31,6 +31,9 @@ impl History {
             if !self.items[i].manual_step {
                 self.items[i].expanded = open;
             }
+            if !open && (!self.items[first].group_open || !self.items[i].expanded) {
+                self.items[i].release_view();
+            }
             start = start.min(first);
         }
         self.followed = target.map(|i| self.items[i].key.clone());
@@ -39,15 +42,30 @@ impl History {
         }
     }
     pub fn toggle_work(&mut self, i: usize, group: bool) {
-        let item = &mut self.items[i];
+        let start = self.group_start(i);
         if group {
+            let item = &mut self.items[i];
             item.manual_group = true;
             item.group_open = !item.group_open;
+            if !item.group_open {
+                let mut cursor = start;
+                while cursor < self.items.len()
+                    && matches!(self.items[cursor].kind, Kind::Work(_))
+                    && self.items[cursor].turn() == self.items[start].turn()
+                {
+                    self.items[cursor].release_view();
+                    cursor += 1;
+                }
+            }
         } else {
+            let item = &mut self.items[i];
             item.manual_step = true;
             item.expanded = !item.expanded;
+            if !item.expanded {
+                item.release_view();
+            }
         }
-        self.rebuild_from(self.group_start(i));
+        self.rebuild_from(start);
     }
     pub fn expand(&mut self, i: usize) {
         let first = self.group_start(i);

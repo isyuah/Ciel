@@ -85,6 +85,8 @@ pub fn turns(s: &mut State, id: ChatId, r: &Value) {
     }
     rebuild(s, id);
 }
+const AGGREGATE_BUDGET: usize = 8 * 1024 * 1024;
+
 pub fn history_bytes(s: &State, id: ChatId) -> usize {
     let history = &s.git.history;
     let recorded = history
@@ -96,7 +98,16 @@ pub fn history_bytes(s: &State, id: ChatId) -> usize {
         .filter_map(|change| change["diff"].as_str())
         .map(str::len)
         .sum::<usize>();
+    let aggregates = history
+        .order
+        .get(&id)
+        .into_iter()
+        .flatten()
+        .filter_map(|turn| history.aggregates.get(&(id, turn.clone())))
+        .map(|diff| diff.len())
+        .sum::<usize>();
     recorded
+        + aggregates
         + history
             .sessions
             .get(&id)
@@ -107,9 +118,10 @@ pub fn history_bytes(s: &State, id: ChatId) -> usize {
             .map_or(0, |live| live.patch.capacity())
 }
 
-// Server pages recreate recorded changes. Keep live aggregates: checkpoint
-// rollback prefers them over a reconstruction from individual file edits.
+// Server pages recreate recorded changes. Keep live aggregates within budget:
+// checkpoint rollback prefers them and falls back to server `turns/list` if evicted.
 pub fn trim_history(s: &mut State, id: ChatId) {
+    let active = s.sessions.active;
     let chat = &s.sessions[id];
     let history = &mut s.git.history;
     if chat.history.loaded {
@@ -121,6 +133,14 @@ pub fn trim_history(s: &mut State, id: ChatId) {
         history.recorded.remove(&id);
         history.sessions.remove(&id);
         history.live.remove(&id);
+        let total_aggregates: usize = history.aggregates.values().map(|v| v.len()).sum();
+        if id != active && total_aggregates > AGGREGATE_BUDGET {
+            if let Some(turns) = history.order.remove(&id) {
+                for turn in turns {
+                    history.aggregates.remove(&(id, turn));
+                }
+            }
+        }
     }
 }
 

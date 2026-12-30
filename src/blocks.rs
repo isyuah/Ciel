@@ -1,8 +1,6 @@
 mod diagram;
 
-#[cfg(test)]
-use crate::ChatId;
-use crate::{State, ui};
+use crate::{ChatId, State, ui};
 use rune::{El, Tx, col, row};
 use rune_kit::{Markdown, MarkdownRenderers, mermaid};
 use rune_theme_opencode::icons as ic;
@@ -43,6 +41,21 @@ impl Feedback {
             id,
             checked,
         }
+    }
+    pub fn discard_chat(&mut self, chat: ChatId) {
+        let prefix = format!("{chat}/");
+        self.wrapped.retain(|k, _| !k.starts_with(&prefix));
+        self.folded.retain(|k, _| !k.starts_with(&prefix));
+        self.charts.retain(|k, _| !k.starts_with(&prefix));
+        self.active.retain(|(k, ..)| !k.starts_with(&prefix));
+    }
+    pub fn trim_memory(&mut self, active: ChatId, visible: bool) {
+        if !visible {
+            self.charts.clear();
+            return;
+        }
+        let prefix = format!("{active}/");
+        self.charts.retain(|k, _| k.starts_with(&prefix));
     }
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         let before = self.active.len();

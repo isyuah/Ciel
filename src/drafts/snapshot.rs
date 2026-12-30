@@ -58,7 +58,10 @@ impl Snapshot {
             ])?;
         }
         if let Some(files) = &self.files {
-            db.execute("DELETE FROM attachments WHERE scope=?1", [&self.key])?;
+            db.execute(
+                "DELETE FROM attachments WHERE scope=?1 AND position>=?2",
+                params![&self.key, files.len() as i64],
+            )?;
             write_files(db, &self.key, None, files)?;
         }
         if let Some(queue) = &self.queue {
@@ -114,6 +117,7 @@ pub(super) enum Update {
     Save(Snapshot),
     Remove(String, Option<String>),
     Clear,
+    Trim,
 }
 impl Update {
     pub(super) fn capture(
@@ -148,6 +152,12 @@ impl Update {
         }
     }
     pub(super) fn write(&self, db: &mut Connection) -> rusqlite::Result<()> {
+        if matches!(self, Self::Trim) {
+            let _ = db.execute_batch(
+                "PRAGMA shrink_memory; PRAGMA wal_checkpoint(PASSIVE); PRAGMA incremental_vacuum(64);",
+            );
+            return Ok(());
+        }
         let tx = db.transaction()?;
         match self {
             Self::Save(snapshot) => snapshot.write(&tx)?,
@@ -160,6 +170,7 @@ impl Update {
             Self::Clear => {
                 tx.execute("DELETE FROM drafts", [])?;
             }
+            Self::Trim => unreachable!(),
         }
         tx.commit()
     }

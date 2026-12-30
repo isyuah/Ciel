@@ -55,7 +55,9 @@ pub(super) fn write_files(
          ON CONFLICT(scope,message_id,position) DO UPDATE SET kind=excluded.kind,path=excluded.path,png=excluded.png
          WHERE kind<>excluded.kind OR path IS NOT excluded.path OR png IS NOT excluded.png"
     } else {
-        "INSERT INTO attachments(scope,position,kind,path,png) VALUES(?1,?2,?3,?4,?5)"
+        "INSERT INTO attachments(scope,position,kind,path,png) VALUES(?1,?2,?3,?4,?5)
+         ON CONFLICT(scope,position) DO UPDATE SET kind=excluded.kind,path=excluded.path,png=excluded.png
+         WHERE kind<>excluded.kind OR path IS NOT excluded.path OR png IS NOT excluded.png"
     })?;
     let parameter_count = insert.parameter_count();
     for (position, file) in files.iter().enumerate() {

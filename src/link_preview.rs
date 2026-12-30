@@ -15,6 +15,7 @@ use std::{collections::VecDeque, path::PathBuf, rc::Rc, sync::mpsc, thread};
 const OPEN_DELAY: f64 = 0.4;
 const CLOSE_DELAY: f64 = 0.15;
 const CAPACITY: usize = 128;
+const IMAGE_CAPACITY: usize = 16;
 const WORKERS: usize = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,6 +113,29 @@ impl Cache {
             card,
             expires,
         });
+        let mut images = self
+            .0
+            .iter()
+            .filter(|e| e.card.as_ref().is_some_and(|c| c.image.is_some()))
+            .count();
+        if images > IMAGE_CAPACITY {
+            let mut i = 0;
+            while i < self.0.len() && images > IMAGE_CAPACITY {
+                if self.0[i].card.as_ref().is_some_and(|c| c.image.is_some()) {
+                    self.0.remove(i);
+                    images -= 1;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+    fn trim(&mut self, now: f64, visible: bool) {
+        if !visible {
+            self.0.clear();
+            return;
+        }
+        self.0.retain(|item| item.expires > now);
     }
 }
 
@@ -166,6 +190,12 @@ pub struct Previews {
 impl Previews {
     pub fn dismiss(&mut self) -> bool {
         self.active.take().is_some()
+    }
+    pub fn trim_memory(&mut self, now: f64, visible: bool) {
+        if !visible {
+            self.active = None;
+        }
+        self.cache.trim(now, visible);
     }
     fn card_hover(&mut self, token: u64, inside: bool, tx: &mut Tx) {
         if let Some(h) = &mut self.active
