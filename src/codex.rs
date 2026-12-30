@@ -1,7 +1,9 @@
 use std::io::{self, BufRead, BufReader, Write};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
+use std::time::{Duration, Instant};
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
@@ -38,6 +40,7 @@ use serde_json::{Value, json};
 
 pub struct Server {
     child: Option<Child>,
+    logs: Logs,
     input: mpsc::Sender<Value>,
     pub events: Receiver<io::Result<Value>>,
     #[cfg(test)]
@@ -52,6 +55,7 @@ impl Server {
         (
             Self {
                 child: None,
+                logs: Logs::default(),
                 _test_events: Some(sender),
                 input,
                 events,
@@ -61,7 +65,16 @@ impl Server {
     }
 
     pub fn start(wake: Waker, executable: &str, logs: Logs) -> io::Result<Self> {
-        let mut command = Command::new(executable);
+        // Resolve explicit relative paths before changing cwd, but keep PATH lookup for "codex".
+        let program = Path::new(executable);
+        let mut command = if program.is_relative() && program.components().count() > 1 {
+            Command::new(std::path::absolute(program)?)
+        } else {
+            Command::new(program)
+        };
+        // Velopack replaces the entire current directory. Descendants can outlive Ciel.
+        let home = std::env::home_dir().ok_or_else(|| io::Error::other("找不到用户主目录"))?;
+        command.current_dir(home);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -80,6 +93,7 @@ impl Server {
         let (input, writes) = mpsc::channel();
         let mut server = Self {
             child: Some(child),
+            logs: logs.clone(),
             #[cfg(test)]
             _test_events: None,
             input,
@@ -144,13 +158,32 @@ impl Server {
     pub fn request(&mut self, method: &str, params: Value) -> io::Result<()> {
         self.send(json!({"method": method, "id": method, "params": params}))
     }
+
+    pub fn shutdown(&mut self) -> io::Result<()> {
+        let Some(child) = self.child.as_mut() else {
+            return Ok(());
+        };
+        child.kill()?;
+        // On Windows termination is asynchronous. Keep the handle for a retry on failure.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while child.try_wait()?.is_none() {
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "等待 Codex 进程退出超时",
+                ));
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        self.child = None;
+        Ok(())
+    }
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
-        if let Some(child) = self.child.as_mut() {
-            let _ = child.kill();
-            let _ = child.wait();
+        if let Err(error) = self.shutdown() {
+            self.logs.push(&format!("无法停止 Codex 服务，{error}"));
         }
     }
 }
@@ -159,6 +192,33 @@ impl Drop for Server {
 mod tests {
     use super::*;
     use std::{sync::Arc, time::Duration};
+
+    #[cfg(windows)]
+    #[test]
+    fn server_uses_home_and_exits_before_its_owner_is_dropped() {
+        let dir = tempfile::tempdir_in(".").unwrap();
+        let script = Path::new(dir.path().file_name().unwrap()).join("server.cmd");
+        std::fs::write(
+            &script,
+            concat!(
+                "@echo off\r\n",
+                "if /i not \"%CD%\"==\"%USERPROFILE%\" exit /b 1\r\n",
+                "set /p init=\r\n",
+                "echo {\"ready\":true}\r\n",
+                "set /p next=\r\n",
+            ),
+        )
+        .unwrap();
+        let mut server =
+            Server::start(Arc::new(|| {}), script.to_str().unwrap(), Logs::default()).unwrap();
+        let timeout = Duration::from_secs(5);
+        let ready = server.events.recv_timeout(timeout).unwrap().unwrap();
+        assert_eq!(ready, json!({"ready": true}));
+        server.shutdown().unwrap();
+        let closed = server.events.recv_timeout(timeout).unwrap().unwrap_err();
+        assert_eq!(closed.kind(), io::ErrorKind::UnexpectedEof);
+        server.shutdown().unwrap();
+    }
 
     #[test]
     fn ring_retains_recent_redacted_lines() {

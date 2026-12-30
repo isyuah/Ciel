@@ -162,3 +162,46 @@ fn deferred_restart_waits_for_busy_and_queued_turns_then_triggers_after_idle_del
     assert!(!rt.state.updater.restart_when_idle);
     assert!(matches!(rt.state.updater.phase, Phase::Failed(_)));
 }
+
+#[cfg(windows)]
+#[test]
+fn failed_updater_launch_reconnects_codex_and_shows_retry_after_deferred_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("server.cmd");
+    std::fs::write(
+        &script,
+        "@echo off\r\nset /p init=\r\necho true\r\nset /p next=\r\n",
+    )
+    .unwrap();
+    let mut rt = app().headless_runtime((840., 590.), rune::Env::new(true, 1.));
+    rt.frame(0.);
+    let s = &mut rt.state;
+    let old = crate::test_support::connect(s);
+    s.prefs.codex = script.to_str().unwrap().to_owned();
+    s.updater.installed = Some(Version::new(1, 2, 2));
+    s.updater.phase = Phase::Update(
+        Box::new(serde_json::from_value(manifest()).unwrap()),
+        Install::Ready(Box::new(Prepared::dummy())),
+    );
+    s.updater.restart_when_idle = true;
+    s.updater.idle_since = Some(0.);
+    // The test binary runs outside a Velopack installation, so launching the updater fails.
+    assert!(package::installation().is_err());
+    rt.update(|s, tx| assert!(poll(s, IDLE_RESTART_DELAY, tx)));
+    let s = &rt.state;
+    assert!(matches!(
+        s.updater.phase,
+        Phase::Update(_, Install::Failed(_))
+    ));
+    assert!(s.updater.open && !s.updater.restart_when_idle);
+    assert!(matches!(old.try_recv(), Err(TryRecvError::Disconnected)));
+    let server = s.rpc.server.as_ref().unwrap();
+    let reply = server
+        .events
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply, json!(true));
+    rt.frame(0.1);
+    assert!(rt.find("update-action").is_some());
+}

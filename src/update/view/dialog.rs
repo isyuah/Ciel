@@ -30,7 +30,7 @@ pub fn dialog(s: &State, size: (f32, f32)) -> El {
         .gap(10.)
         .key("update-details")
         .scroll(ScrollSpec::default());
-    let mut progress_card: Option<El> = None;
+    let mut status_card: Option<El> = None;
     let (heading, status_badge) = match &s.updater.phase {
         Phase::Idle | Phase::Checking => {
             content = content.child(checking());
@@ -50,7 +50,7 @@ pub fn dialog(s: &State, size: (f32, f32)) -> El {
             content = content.child(notice_banner(error, ui::Tone::Danger));
             footer = footer.child(action("重试").on_press(check));
             (
-                "检查更新失败".to_owned(),
+                "更新失败".to_owned(),
                 Some(("失败".to_owned(), ui::Tone::Danger)),
             )
         }
@@ -71,13 +71,14 @@ pub fn dialog(s: &State, size: (f32, f32)) -> El {
                         ("可下载".to_owned(), ui::Tone::Accent)
                     }
                     Install::Failed(error) => {
-                        content = content.child(notice_banner(error, ui::Tone::Danger));
-                        footer = footer.child(action("重新下载").on_press(download));
-                        ("下载失败".to_owned(), ui::Tone::Danger)
+                        status_card =
+                            Some(notice_banner(error, ui::Tone::Danger).key("update-error"));
+                        footer = footer.child(action("重试").on_press(download));
+                        ("更新失败".to_owned(), ui::Tone::Danger)
                     }
                     Install::Downloading(progress) => {
                         let (card, caption) = download_progress(progress, width);
-                        progress_card = Some(card);
+                        status_card = Some(card.key("update-progress"));
                         (caption, ui::Tone::Accent)
                     }
                     Install::Ready(_) => {
@@ -118,8 +119,8 @@ pub fn dialog(s: &State, size: (f32, f32)) -> El {
     };
     let header = header(s, heading, status_badge);
     let mut body = panel.child(header.key("update-header"));
-    if let Some(card) = progress_card {
-        body = body.child(card.key("update-progress"));
+    if let Some(card) = status_card {
+        body = body.child(card);
     }
     el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
         .center()

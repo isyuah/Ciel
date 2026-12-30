@@ -47,7 +47,7 @@ impl Prepared {
         let manager = UpdateManager::new(NoneSource {}, None, None)?;
         manager.wait_exit_then_apply_updates(
             &self.asset,
-            true,
+            false, // Show Velopack's file-in-use prompts and installation errors.
             true,
             std::iter::empty::<&str>(),
         )?;

@@ -54,6 +54,11 @@ pub(crate) fn app() -> App<State> {
             #[cfg(feature = "memory-profile")]
             memory_profile::report(Some(s));
             s.close_drafts();
+            if let Some(mut server) = s.rpc.server.take()
+                && let Err(error) = server.shutdown()
+            {
+                eprintln!("退出时无法停止 Codex 服务，{error}");
+            }
             desktop::close(s);
             if s.settings {
                 s.save();

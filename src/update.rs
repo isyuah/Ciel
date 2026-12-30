@@ -190,12 +190,25 @@ fn restart(s: &mut State, tx: &mut Tx) {
         return;
     }
     s.updater.clear_auto_restart();
-    if let Phase::Update(release, Install::Ready(package)) = &s.updater.phase {
-        match release.fresh().and_then(|_| package.apply()) {
-            Ok(()) => tx.close_window(),
-            Err(error) => s.updater.fail(format!("无法启动更新，{error:#}")),
+    let Phase::Update(release, Install::Ready(package)) = &s.updater.phase else {
+        return;
+    };
+    if let Err(error) = release.fresh() {
+        s.updater.fail(format!("{error:#}"));
+    } else if let Some(server) = &mut s.rpc.server
+        && let Err(error) = server.shutdown()
+    {
+        s.updater.fail(format!("无法停止 Codex 服务，{error}"));
+    } else if let Err(error) = package.apply() {
+        if s.rpc.server.is_some() {
+            s.reconnect();
         }
+        s.updater.fail(format!("无法启动更新，{error:#}"));
+    } else {
+        tx.close_window();
+        return;
     }
+    s.updater.open = true;
 }
 
 fn event(s: &mut State, event: Event) {
