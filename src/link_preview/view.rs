@@ -310,7 +310,7 @@ pub(super) fn card(s: &State, h: &Hover) -> Option<El> {
             let Route::Thread(key) = &h.route else {
                 unreachable!()
             };
-            if let Some(&id) = s.rpc.threads.get(key) {
+            if let Some(&id) = s.sessions.threads.get(key) {
                 tooltip::thread_panel(s, id, panel.key("thread"))
             } else {
                 panel.key("thread-id").child(

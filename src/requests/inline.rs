@@ -20,7 +20,7 @@ fn answer<'a>(s: &'a mut State, i: usize, key: &str) -> Option<&'a mut Reply> {
     let reply = s
         .requests
         .replies
-        .entry((s.active, key.to_owned()))
+        .entry((s.sessions.active, key.to_owned()))
         .or_default();
     (!reply.sent).then_some(reply)
 }
@@ -29,7 +29,7 @@ fn submit(s: &mut State, i: usize, key: &str, tx: &mut Tx) {
         return;
     }
     let questions = &s.current().history.items[i].questions;
-    let Some(reply) = s.requests.replies.get(&(s.active, key.to_owned())) else {
+    let Some(reply) = s.requests.replies.get(&(s.sessions.active, key.to_owned())) else {
         return;
     };
     if reply.sent {
@@ -55,7 +55,7 @@ fn submit(s: &mut State, i: usize, key: &str, tx: &mut Tx) {
         ));
     }
     answer(s, i, key).unwrap().sent = true;
-    s.send_generated(s.active, lines.join("\n\n"));
+    s.send_generated(s.sessions.active, lines.join("\n\n"));
     tx.focus("prompt", false);
     tx.scroll_to_bottom_instant("timeline");
 }
@@ -66,7 +66,7 @@ pub fn inline(s: &State, i: usize) -> El {
         return el().h(0.);
     }
     let key = &item.key;
-    let reply = s.requests.replies.get(&(s.active, key.clone()));
+    let reply = s.requests.replies.get(&(s.sessions.active, key.clone()));
     if !active(s, i, key) || reply.is_some_and(|r| r.sent) {
         return row()
             .py(4.)
@@ -114,7 +114,7 @@ pub fn inline(s: &State, i: usize) -> El {
                 if let Some(r) = answer(s, i, &key) {
                     r.selected.insert(n, value.clone());
                     if single {
-                        let edit = &mut s.chats[s.active].input.draft.text;
+                        let edit = &mut s.sessions.current_mut().input.draft.text;
                         let end = edit.text.len();
                         edit.set_selection(end, end);
                         if end > 0 && !edit.text.ends_with('\n') {

@@ -1,3 +1,4 @@
+use crate::ChatId;
 use crate::{State, git, timeline};
 use rune::Tx;
 use std::collections::{HashSet, VecDeque};
@@ -8,14 +9,14 @@ const COLD_CHATS: usize = 64;
 
 #[derive(Default)]
 pub struct HistoryCache {
-    order: VecDeque<(usize, usize)>,
+    order: VecDeque<(ChatId, usize)>,
     bytes: usize,
     // A chat can be deselected during an edit, page request or approval.
-    pinned: HashSet<usize>,
+    pinned: HashSet<ChatId>,
 }
 
 impl HistoryCache {
-    fn remove(&mut self, id: usize) {
+    pub(super) fn remove(&mut self, id: ChatId) {
         self.pinned.remove(&id);
         if let Some(i) = self.order.iter().position(|&(key, _)| key == id) {
             self.bytes -= self.order.remove(i).unwrap().1;
@@ -24,45 +25,47 @@ impl HistoryCache {
 }
 
 impl State {
-    pub fn activate_history(&mut self, id: usize, tx: &mut Tx) {
-        if self.active == id {
+    pub fn activate_history(&mut self, id: ChatId, tx: &mut Tx) {
+        if self.sessions.active == id {
             return;
         }
-        self.history_cache.remove(id);
-        let old = std::mem::replace(&mut self.active, id);
+        self.sessions.history_cache.remove(id);
+        let old = std::mem::replace(&mut self.sessions.active, id);
         if self.park_history(old) {
             tx.request_cold_trim();
         }
     }
 
     // Charge retained capacity on deselection or completion, never on a text delta.
-    pub fn park_history(&mut self, id: usize) -> bool {
-        if id == self.active {
+    pub fn park_history(&mut self, id: ChatId) -> bool {
+        if id == self.sessions.active {
             return false;
         }
-        self.history_cache.remove(id);
-        let chat = &mut self.chats[id];
+        self.sessions.history_cache.remove(id);
+        let chat = &mut self.sessions[id];
         if chat.meta.deleted || (chat.history.items.is_empty() && chat.history.turns.is_empty()) {
             return false;
         }
         if !chat.can_release_history() {
-            self.history_cache.pinned.insert(id);
+            self.sessions.history_cache.pinned.insert(id);
             return false;
         }
         chat.history.release_views();
         let cost = chat.history.heap_bytes() + git::history_bytes(self, id);
-        self.history_cache.bytes += cost;
-        self.history_cache.order.push_back((id, cost));
+        self.sessions.history_cache.bytes += cost;
+        self.sessions.history_cache.order.push_back((id, cost));
         self.trim_cold(COLD_BYTES)
     }
 
     fn trim_cold(&mut self, budget: usize) -> bool {
         let mut released = false;
-        while self.history_cache.bytes > budget || self.history_cache.order.len() > COLD_CHATS {
-            let (id, cost) = self.history_cache.order.pop_front().unwrap();
-            self.history_cache.bytes -= cost;
-            if !self.chats[id].can_release_history() {
-                self.history_cache.pinned.insert(id);
+        while self.sessions.history_cache.bytes > budget
+            || self.sessions.history_cache.order.len() > COLD_CHATS
+        {
+            let (id, cost) = self.sessions.history_cache.order.pop_front().unwrap();
+            self.sessions.history_cache.bytes -= cost;
+            if !self.sessions[id].can_release_history() {
+                self.sessions.history_cache.pinned.insert(id);
                 continue;
             }
             self.discard_history(id);
@@ -72,23 +75,23 @@ impl State {
         released
     }
 
-    pub fn discard_history(&mut self, id: usize) {
-        self.history_cache.remove(id);
-        let chat = &mut self.chats[id];
+    pub fn discard_history(&mut self, id: ChatId) {
+        self.sessions.history_cache.remove(id);
+        let chat = &mut self.sessions[id];
         chat.history.discard();
         timeline::history_changed(self, id);
     }
 
     // A thread/started notification can register a second slot before the
     // start response arrives. Invalidate page and image requests in both slots.
-    pub fn adopt_history(&mut self, old: usize, id: usize) {
-        self.history_cache.remove(old);
-        self.history_cache.remove(id);
-        let mut previous = std::mem::take(&mut self.chats[old]);
-        self.chats[old].meta.deleted = true;
-        let replacement = previous.history.take_for(&self.chats[id].history);
-        self.chats[old].history = previous.history;
-        let chat = &mut self.chats[id];
+    pub(super) fn adopt_history(&mut self, old: ChatId, id: ChatId) {
+        self.sessions.history_cache.remove(old);
+        self.sessions.history_cache.remove(id);
+        let mut previous = std::mem::take(&mut self.sessions[old]);
+        self.sessions[old].meta.deleted = true;
+        let replacement = previous.history.take_for(&self.sessions[id].history);
+        self.sessions[old].history = previous.history;
+        let chat = &mut self.sessions[id];
         chat.history = replacement;
         chat.turn_state.has_diff = previous.turn_state.has_diff;
         chat.turn_state
@@ -96,9 +99,9 @@ impl State {
             .append(&mut previous.turn_state.approvals);
         git::move_history(self, old, id);
         timeline::history_changed(self, old);
-        if self.active == old {
+        if self.sessions.active == old {
             crate::search::switch(self, id);
-            self.active = id;
+            self.sessions.active = id;
         }
         timeline::history_changed(self, id);
         self.park_history(id);
@@ -106,18 +109,19 @@ impl State {
 
     pub fn trim_memory(&mut self, tx: &mut Tx) -> bool {
         let ready: Vec<_> = self
+            .sessions
             .history_cache
             .pinned
             .iter()
             .copied()
-            .filter(|&id| self.chats[id].can_release_history())
+            .filter(|&id| self.sessions[id].can_release_history())
             .collect();
         for id in ready {
             self.park_history(id);
         }
         self.trim_cold(if tx.window_visible() { COLD_BYTES } else { 0 });
-        let id = self.active;
-        let chat = &self.chats[id];
+        let id = self.sessions.active;
+        let chat = &self.sessions[id];
         if !self.stress
             && !self.settings
             && !self.search.finding
@@ -126,10 +130,10 @@ impl State {
             && chat.history.can_trim()
         {
             let budget = ACTIVE_BYTES.saturating_sub(git::history_bytes(self, id));
-            let Some(cursor) = self.chats[id].history.trim_older(budget) else {
+            let Some(cursor) = self.sessions[id].history.trim_older(budget) else {
                 return false;
             };
-            self.chats[id].history.cursor = Some(cursor);
+            self.sessions[id].history.cursor = Some(cursor);
             timeline::history_changed(self, id);
             git::trim_history(self, id);
             return true;
@@ -163,17 +167,17 @@ mod tests {
     #[test]
     fn evicts_by_bytes_and_recency_preserving_drafts_and_active_requests() {
         let mut s = State::new();
-        s.chats = (0..5).map(loaded).collect();
-        s.active = 4;
-        s.chats[1].input.draft.text.insert("draft");
+        s.sessions.slots = (0..5).map(loaded).collect();
+        s.sessions.active = ChatId(4);
+        s.sessions[ChatId(1)].input.draft.text.insert("draft");
         for i in [0, 1, 2, 3, 0] {
-            s.park_history(i);
+            s.park_history(ChatId(i));
         }
-        s.chats[2].turn_state.id = Some("running".into());
-        s.chats[3].meta.status = "waitingOnApproval".into();
-        let budget = s.chats[0].history.heap_bytes();
+        s.sessions[ChatId(2)].turn_state.id = Some("running".into());
+        s.sessions[ChatId(3)].meta.status = "waitingOnApproval".into();
+        let budget = s.sessions[ChatId(0)].history.heap_bytes();
         assert!(s.trim_cold(budget));
-        let chats = &s.chats;
+        let chats = &s.sessions.slots;
         assert!(!chats[1].history.loaded && chats[1].history.cursor.is_none());
         assert_eq!(chats[1].input.draft.text.text, "draft");
         for i in [0, 2, 3, 4] {
@@ -184,17 +188,17 @@ mod tests {
     #[test]
     fn hundred_large_chats_stay_bounded() {
         let mut state = State::new();
-        state.chats = (0..100).map(loaded).collect();
-        for i in 0..100 {
+        state.sessions.slots = (0..100).map(loaded).collect();
+        for i in state.sessions.ids() {
             state.activate_history(i, &mut Tx::default());
-            state.chats[i].history.items[0].body = "x".repeat(512 * 1024);
+            state.sessions[i].history.items[0].body = "x".repeat(512 * 1024);
         }
-        let retained: usize = state.chats[..99]
+        let retained: usize = state.sessions.slots[..99]
             .iter()
             .map(|c| c.history.heap_bytes())
             .sum();
         assert!(retained <= COLD_BYTES);
-        assert!(state.chats[0].history.items.is_empty());
+        assert!(state.sessions[ChatId(0)].history.items.is_empty());
         assert_eq!(state.current().history.items[0].body.len(), 512 * 1024);
     }
 }

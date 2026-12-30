@@ -48,10 +48,10 @@ fn top_menu(s: &State, m: Menu) -> El {
                 .child(action(&ic::RESET, "重启 Codex 服务", false).on_press(State::reconnect))
                 .child(
                     action(&ic::REFRESH, "刷新会话列表", false)
-                        .disabled(!s.rpc.ready || s.rpc.loading)
+                        .disabled(!s.rpc.ready || s.sessions.loading)
                         .on_press(|s: &mut State| {
                             s.menu = None;
-                            s.rpc.cursor = None;
+                            s.sessions.cursor = None;
                             s.threads();
                         }),
                 );
@@ -144,7 +144,7 @@ fn title_menu(s: &State) -> El {
     let c = s.current();
     let mut menu = popup("chat-title", Side::Bottom, Align::Start, 248.);
     if c.meta.thread.is_some() {
-        let pinned = sidebar::pinned(s, s.active);
+        let pinned = sidebar::pinned(s, s.sessions.active);
         menu = menu
             .child(
                 action(
@@ -157,7 +157,7 @@ fn title_menu(s: &State) -> El {
                     false,
                 )
                 .on_press(|s: &mut State| {
-                    sidebar::toggle_pin(s, s.active);
+                    sidebar::toggle_pin(s, s.sessions.active);
                     s.menu = None;
                 }),
             )
@@ -170,7 +170,7 @@ fn title_menu(s: &State) -> El {
             ))
             .child(
                 action(&ic::FOLDER, "项目与会话操作", false)
-                    .on_press(|s: &mut State| sidebar::context(s, s.active)),
+                    .on_press(|s: &mut State| sidebar::context(s, s.sessions.active)),
             )
             .child(action(&ic::COLLAPSE, "压缩上下文", false).on_press(State::compact));
         if let Some(&last) = c.history.prompts.last() {

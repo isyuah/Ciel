@@ -1,4 +1,5 @@
 use super::{Group, Request, Sort, catalog, export, rename, scroll, send, sync};
+use crate::ChatId;
 use crate::{Menu, shell::open_folder};
 use crate::{
     State,
@@ -35,10 +36,10 @@ pub(super) struct Panel {
 enum Page {
     #[default]
     Sort,
-    Chat(usize),
+    Chat(ChatId),
     Group(Group),
-    Projects(usize),
-    Sections(usize),
+    Projects(ChatId),
+    Sections(ChatId),
     Workspace,
     ProjectForm,
     Edit(Edit),
@@ -47,14 +48,14 @@ enum Page {
 
 #[derive(Clone)]
 enum Edit {
-    Create(Option<usize>),
+    Create(Option<ChatId>),
     Rename(Group),
 }
 
 #[derive(Clone)]
 enum Removal {
-    Chat(usize),
-    Draft(usize),
+    Chat(ChatId),
+    Draft(ChatId),
     Group(Group),
 }
 
@@ -97,12 +98,12 @@ pub fn pick_workspace(s: &mut State, anchor: &str, tx: &mut Tx) {
     tx.focus(FILTER_KEY, false);
 }
 
-pub(super) fn chat(s: &mut State, id: usize) {
+pub(super) fn chat(s: &mut State, id: ChatId) {
     s.nav.menu.anchor = format!("chat-{id}");
     show(s, Page::Chat(id));
 }
 
-pub fn context(s: &mut State, id: usize) {
+pub fn context(s: &mut State, id: ChatId) {
     s.nav.menu.anchor = "chat-title".into();
     show(s, Page::Chat(id));
 }
@@ -339,7 +340,7 @@ fn directory(list: El, path: PathBuf) -> El {
     }))
 }
 
-fn back(id: usize) -> El {
+fn back(id: ChatId) -> El {
     col().child(command(
         &ic::ARROW_LEFT,
         "返回对话操作",
@@ -374,7 +375,7 @@ fn filter_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
                 }
                 type_filter::FilterAction::Pick(idx) => {
                     let target = s.nav.catalog.projects[matches[idx]].id.clone();
-                    let current = s.chats[id].workspace.project_id.as_deref();
+                    let current = s.sessions[id].workspace.project_id.as_deref();
                     s.menu = None;
                     if current != Some(target.as_str()) {
                         sync::assign(s, id, &target);
@@ -393,7 +394,7 @@ fn filter_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
                 }
                 type_filter::FilterAction::Pick(idx) => {
                     let target = s.nav.catalog.sections[matches[idx]].id.clone();
-                    let current = s.chats[id].workspace.section["id"].as_str();
+                    let current = s.sessions[id].workspace.section["id"].as_str();
                     s.menu = None;
                     if current != Some(target.as_str()) {
                         catalog::move_thread(s, id, Some(target), None);

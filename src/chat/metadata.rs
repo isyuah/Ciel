@@ -3,34 +3,34 @@ use super::*;
 impl State {
     pub fn open_thread(&mut self, thread: &str) {
         self.menu = None;
-        self.rpc.open = Some((self.active, thread.into()));
-        self.rpc.open_restoring = false;
+        self.sessions.open = Some((self.sessions.active, thread.into()));
+        self.sessions.open_restoring = false;
         self.preview_thread(thread);
     }
     pub fn preview_thread(&mut self, thread: &str) {
         if !self.rpc.ready
-            || self.rpc.threads.contains_key(thread)
-            || self.rpc.reading.contains_key(thread)
+            || self.sessions.threads.contains_key(thread)
+            || self.sessions.reading.contains_key(thread)
         {
             return;
         }
         let serial = self.rpc.serial as usize + 1;
-        self.rpc.reading.insert(thread.into(), serial);
+        self.sessions.reading.insert(thread.into(), serial);
         self.chat_request(
             Request::Read(serial),
             json!({"threadId":thread,"includeTurns":false}),
         );
     }
     pub fn threads(&mut self) {
-        if self.rpc.loading {
+        if self.sessions.loading {
             return;
         }
         self.nav.invalidate();
-        self.rpc.loading = true;
+        self.sessions.loading = true;
         self.chat_request(
             Request::Threads,
             json!({
-                "cursor":self.rpc.cursor, "limit":80, "sortKey":"recency_at", "modelProviders":[],
+                "cursor":self.sessions.cursor, "limit":80, "sortKey":"recency_at", "modelProviders":[],
                 "sourceKinds":["cli","appServer","vscode","subAgentThreadSpawn"]
             }),
         );
@@ -39,11 +39,8 @@ impl State {
         let Some(thread) = string(&t["id"]) else {
             return;
         };
-        let id = *self.rpc.threads.entry(thread.clone()).or_insert_with(|| {
-            self.chats.push(Chat::default());
-            self.chats.len() - 1
-        });
-        let c = &mut self.chats[id];
+        let id = self.sessions.register(&thread);
+        let c = &mut self.sessions[id];
         if c.meta.deleted {
             return;
         }

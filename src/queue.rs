@@ -1,3 +1,4 @@
+use crate::ChatId;
 use crate::chat::SendMode;
 use crate::{
     State,
@@ -16,7 +17,7 @@ pub struct Edit {
 }
 
 pub struct Removed {
-    chat: usize,
+    chat: ChatId,
     before: Option<u64>,
     position: usize,
     message: crate::chat::Outgoing,
@@ -26,7 +27,7 @@ pub fn expire(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let n = s.notices.removed.len();
     s.notices
         .removed
-        .retain(|v| v.until > now && !s.chats[v.chat].meta.deleted);
+        .retain(|v| v.until > now && !s.sessions[v.chat].meta.deleted);
     if let Some(first) = s.notices.removed.first() {
         tx.wake_at(first.until);
     }
@@ -37,7 +38,7 @@ pub fn undo(s: &mut State) {
         return;
     };
     let id = removed.chat;
-    let queue = &mut s.chats[id].outbox.queue;
+    let queue = &mut s.sessions[id].outbox.queue;
     let boundary = queue.partition_point(|m| m.mode == SendMode::Steer);
     let position = removed
         .before
@@ -50,7 +51,7 @@ pub fn undo(s: &mut State) {
     };
     queue.insert(at, removed.message);
     s.save_draft(id);
-    if s.rpc.ready && !s.chats[id].meta.archived {
+    if s.rpc.ready && !s.sessions[id].meta.archived {
         s.advance(id);
     }
 }
@@ -81,21 +82,21 @@ impl Chat {
 }
 #[derive(Clone, Copy)]
 struct Drag {
-    chat: usize,
+    chat: ChatId,
     message: u64,
 }
 
 impl State {
     fn queue_changed(&mut self) {
-        self.save_draft(self.active);
-        self.advance(self.active);
+        self.save_draft(self.sessions.active);
+        self.advance(self.sessions.active);
     }
     fn resume_queue(&mut self) {
-        self.chats[self.active].outbox.state.resume();
+        self.sessions.current_mut().outbox.state.resume();
         self.queue_changed();
     }
     fn clear_queue(&mut self, tx: &mut Tx) {
-        let chat = &mut self.chats[self.active];
+        let chat = self.sessions.current_mut();
         // Cancelling via finish_edit here could dispatch the edited message before clearing.
         if let Some(edit) = chat.outbox.editing.take() {
             chat.input.draft = edit.draft;
@@ -103,11 +104,13 @@ impl State {
             tx.focus("prompt", false);
         }
         chat.outbox.queue.clear();
-        self.notices.removed.retain(|v| v.chat != self.active);
-        self.save_draft(self.active);
+        self.notices
+            .removed
+            .retain(|v| v.chat != self.sessions.active);
+        self.save_draft(self.sessions.active);
     }
     fn move_pending(&mut self, source: u64, target: u64, tx: &mut Tx) {
-        let chat = &mut self.chats[self.active];
+        let chat = self.sessions.current_mut();
         let locate = |id| chat.outbox.queue.iter().position(|m| m.id == id);
         // The dispatcher may have consumed either end while the pointer was held.
         let (Some(from), Some(to)) = (locate(source), locate(target)) else {
@@ -123,10 +126,10 @@ impl State {
         let message = chat.outbox.queue.remove(from).unwrap();
         chat.outbox.queue.insert(to, message);
         self.queue_changed();
-        tx.scroll_key_to(format!("pending-{}-{source}", self.active), 0.5);
+        tx.scroll_key_to(format!("pending-{}-{source}", self.sessions.active), 0.5);
     }
     fn cancel_steer(&mut self, id: u64) {
-        let chat = &mut self.chats[self.active];
+        let chat = self.sessions.current_mut();
         if let Some(index) = chat
             .outbox
             .queue
@@ -145,7 +148,7 @@ impl State {
     }
     pub fn edit_pending(&mut self, id: u64, tx: &mut Tx) {
         self.flush_draft();
-        let chat = &mut self.chats[self.active];
+        let chat = self.sessions.current_mut();
         let Some(message) = chat.outbox.queue.iter().find(|message| message.id == id) else {
             return;
         };
@@ -161,7 +164,7 @@ impl State {
         tx.focus("prompt", false);
     }
     pub fn finish_edit(&mut self, action: EditAction, tx: &mut Tx) {
-        let chat = &mut self.chats[self.active];
+        let chat = self.sessions.current_mut();
         let edit = chat.outbox.editing.take().unwrap();
         let draft = std::mem::replace(&mut chat.input.draft, edit.draft);
         let options = std::mem::replace(&mut chat.input.options, edit.options);
@@ -187,7 +190,7 @@ impl State {
         self.queue_changed();
     }
     pub fn steer_pending(&mut self, id: u64) {
-        let chat = &mut self.chats[self.active];
+        let chat = self.sessions.current_mut();
         if !chat.busy() || chat.outbox.state.stopping() || chat.outbox.state.paused() {
             return;
         }
@@ -202,7 +205,7 @@ impl State {
         }
     }
     fn remove_pending(&mut self, id: u64, tx: &mut Tx) {
-        let chat = &mut self.chats[self.active];
+        let chat = self.sessions.current_mut();
         if chat
             .outbox
             .editing
@@ -218,7 +221,7 @@ impl State {
         let until = tx.clock() + 5.;
         let before = chat.outbox.queue.get(position).map(|m| m.id);
         self.notices.removed.push(Removed {
-            chat: self.active,
+            chat: self.sessions.active,
             before,
             position,
             message,
@@ -268,7 +271,7 @@ fn pending(s: &State, index: usize) -> El {
         &message.draft
     };
     let drag = Drag {
-        chat: s.active,
+        chat: s.sessions.active,
         message: id,
     };
     let caption = draft.summary().replace(['\r', '\n'], " ");
@@ -282,7 +285,7 @@ fn pending(s: &State, index: usize) -> El {
         .accepts_payload(move |s: &State, payload| {
             payload
                 .downcast_ref::<Drag>()
-                .is_some_and(|source| source.chat == s.active && source.message != id)
+                .is_some_and(|source| source.chat == s.sessions.active && source.message != id)
         })
         .on_payload_hover(move |s: &mut State, hover, _| {
             if hover.over() {
@@ -429,7 +432,14 @@ pub fn view(s: &State) -> El {
     let rows = col().w_full().virtual_rows(
         count,
         ROW,
-        |s: &State, i| format!("pending-{}-{}", s.active, s.current().outbox.queue[i].id).into(),
+        |s: &State, i| {
+            format!(
+                "pending-{}-{}",
+                s.sessions.active,
+                s.current().outbox.queue[i].id
+            )
+            .into()
+        },
         pending,
     );
     let list = col()
@@ -462,9 +472,9 @@ pub fn view(s: &State) -> El {
 fn undo_restores_original_chat_order_options_and_attachments() {
     let mut s = State::new();
     let mut tx = Tx::default();
-    s.chats[0].turn_state.id = Some("busy".into());
+    s.sessions[ChatId(0)].turn_state.id = Some("busy".into());
     for n in 1..=3 {
-        let c = &mut s.chats[0];
+        let c = &mut s.sessions[ChatId(0)];
         c.input.draft.text.insert(&n.to_string());
         c.input.options.model = Some(format!("model-{n}"));
         c.input
@@ -474,16 +484,16 @@ fn undo_restores_original_chat_order_options_and_attachments() {
         s.submit(crate::chat::SendMode::Queue, &mut tx);
     }
     s.remove_pending(2, &mut tx);
-    s.chats.push(Chat::default());
-    s.active = 1;
+    s.sessions.push(Chat::default());
+    s.sessions.active = ChatId(1);
     undo(&mut s);
-    let q = &s.chats[0].outbox.queue;
+    let q = &s.sessions[ChatId(0)].outbox.queue;
     assert_eq!(q.iter().map(|m| m.id).collect::<Vec<_>>(), [1, 2, 3]);
     assert_eq!(q[1].options.model.as_deref(), Some("model-2"));
     assert_eq!(q[1].draft.files[0].name(), "2.wav");
-    s.active = 0;
+    s.sessions.active = ChatId(0);
     s.remove_pending(2, &mut tx);
     assert!(expire(&mut s, 6., &mut tx));
     undo(&mut s);
-    assert_eq!(s.chats[0].outbox.queue.len(), 2);
+    assert_eq!(s.sessions[ChatId(0)].outbox.queue.len(), 2);
 }

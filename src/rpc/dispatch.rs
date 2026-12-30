@@ -13,7 +13,7 @@ impl State {
             .and_then(|i| self.rpc.pending.remove(&i))
         {
             if let Request::Chat(ChatRequest::Turns(id, generation)) = request
-                && self.chats[id].history.generation() != generation
+                && self.sessions[id].history.generation() != generation
             {
                 return Ok(false);
             }
@@ -32,21 +32,21 @@ impl State {
         let thread = p["threadId"]
             .as_str()
             .or_else(|| p["conversationId"].as_str());
-        let mut id = thread.and_then(|t| self.rpc.threads.get(t)).copied();
+        let mut id = thread.and_then(|t| self.sessions.threads.get(t)).copied();
         if let Some(call) = event.get("id") {
             if let Some(t) = thread
                 && id.is_none()
             {
                 self.preview_thread(t);
                 self.register(&json!({"id":t,"name":"待处理的请求"}));
-                id = self.rpc.threads.get(t).copied();
+                id = self.sessions.threads.get(t).copied();
             }
             if let Some(id) = id
                 && p["turnId"]
                     .as_str()
-                    .is_none_or(|turn| self.chats[id].turn_state.id.as_deref() == Some(turn))
+                    .is_none_or(|turn| self.sessions[id].turn_state.id.as_deref() == Some(turn))
             {
-                self.chats[id].clear_retry_notice();
+                self.sessions[id].clear_retry_notice();
             }
             if !id.is_some_and(|id| crate::requests::receive(self, id, call, method, p)) {
                 self.notices.report(format!("无法处理该交互请求 {method}"));
@@ -59,19 +59,19 @@ impl State {
                 let Some(id) = id else {
                     return Ok(false);
                 };
-                let retrying = self.chats[id]
+                let retrying = self.sessions[id]
                     .turn_state
                     .issue
                     .as_ref()
                     .is_some_and(|issue| issue.retrying);
-                let defer_reply = id == self.active
+                let defer_reply = id == self.sessions.active
                     && method == "item/agentMessage/delta"
                     && !retrying
                     && !crate::timeline::redraw_reply(self, p);
                 self.notification(id, method, p);
                 return Ok(!self.settings
                     && !defer_reply
-                    && (id == self.active
+                    && (id == self.sessions.active
                         || thread.is_some_and(|t| {
                             self.current().history.agent_events.contains_key(t)
                         })));

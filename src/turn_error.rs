@@ -1,3 +1,4 @@
+use crate::ChatId;
 use crate::{State, ui::*};
 use rune::{Color, El, ScrollSpec, Tx, col, icon, row};
 use rune_theme_opencode::icons as ic;
@@ -117,7 +118,7 @@ impl Problem {
                     .h(27.)
                     .key("issue-detail")
                     .on_press(|s: &mut State| {
-                        let p = s.chats[s.active].turn_state.issue.as_mut().unwrap();
+                        let p = s.sessions.current_mut().turn_state.issue.as_mut().unwrap();
                         p.expanded = !p.expanded;
                     }),
             );
@@ -136,7 +137,7 @@ impl Problem {
                 icon_button(&ic::CLOSE_SMALL, "关闭错误详情")
                     .size(24., 24.)
                     .on_press(|s: &mut State| {
-                        let chat = &mut s.chats[s.active];
+                        let chat = s.sessions.current_mut();
                         chat.turn_state.issue = None;
                         chat.turn_state.retry = None;
                         chat.turn_state.failed = false;
@@ -172,8 +173,8 @@ impl Problem {
 }
 impl State {
     pub fn retry(&mut self, tx: &mut Tx) {
-        let id = self.active;
-        let c = &mut self.chats[id];
+        let id = self.sessions.active;
+        let c = &mut self.sessions[id];
         if let Some(options) = c.turn_state.retry.take() {
             c.outbox.next_message += 1;
             let mut draft = crate::chat::Draft::default();
@@ -193,7 +194,7 @@ impl State {
 
 pub fn demo(s: &mut State) {
     crate::timeline::demo(s);
-    let c = &mut s.chats[0];
+    let c = &mut s.sessions[ChatId(0)];
     c.turn_state.failed = true;
     c.outbox.state.pause();
     let problem = serde_json::json!({"message":"HTTP 503 Service Unavailable","additionalDetails":"The upstream service is temporarily unavailable. Please try again later."});

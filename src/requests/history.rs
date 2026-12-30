@@ -1,4 +1,5 @@
 use super::*;
+use crate::ChatId;
 use crate::{
     Appearance,
     items::{History, Item, Kind},
@@ -84,7 +85,7 @@ pub(super) fn record(s: &mut State, p: &Value, body: &str) {
     ) else {
         return;
     };
-    let h = &mut s.chats[s.active].history;
+    let h = &mut s.sessions.current_mut().history;
     let record = Record {
         turn: turn.to_owned(),
         item: item.to_owned(),
@@ -102,8 +103,8 @@ pub(super) fn record(s: &mut State, p: &Value, body: &str) {
     }
 }
 
-pub fn restore(s: &mut State, id: usize) {
-    let c = &mut s.chats[id];
+pub fn restore(s: &mut State, id: ChatId) {
+    let c = &mut s.sessions[id];
     let Some(thread) = &c.meta.thread else { return };
     match s.requests.journal.load(thread) {
         Ok(records) if !records.is_empty() => merge(&mut c.history, records),

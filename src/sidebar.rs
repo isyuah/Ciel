@@ -1,3 +1,4 @@
+use crate::ChatId;
 use crate::{Menu, shell::open_folder};
 mod catalog;
 mod export;
@@ -37,20 +38,20 @@ pub struct Navigation {
     rows: std::cell::OnceCell<listing::Listing>,
     rows_version: u64,
     activity: bool,
-    activity_keep: Option<usize>,
+    activity_keep: Option<ChatId>,
     archived: bool,
     sort: Sort,
     closed: HashSet<Group>,
-    expanded: HashSet<usize>,
-    filter_collapsed: HashSet<usize>,
+    expanded: HashSet<ChatId>,
+    filter_collapsed: HashSet<ChatId>,
     folds: HashMap<Group, Fold>,
     catalog: catalog::Catalog,
     sessions: sync::Sessions,
-    exports: HashMap<usize, export::Export>,
+    exports: HashMap<ChatId, export::Export>,
     menu: menu::Panel,
-    rename: Option<usize>,
+    rename: Option<ChatId>,
     name: TextEdit,
-    undo: Option<(usize, Option<f64>)>,
+    undo: Option<(ChatId, Option<f64>)>,
     open_dir: Option<PathBuf>,
     resizing: bool,
     minute: i64,
@@ -195,7 +196,7 @@ fn now() -> i64 {
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let clock = tx.clock();
     let mut changed = s.nav.tick(clock, tx);
-    if s.sidebar && !s.settings && !s.rpc.threads.is_empty() {
+    if s.sidebar && !s.settings && !s.sessions.threads.is_empty() {
         let seconds = now();
         let minute = seconds / 60;
         changed |= minute != s.nav.minute;
@@ -236,7 +237,7 @@ impl Navigation {
             self.invalidate();
         }
     }
-    pub fn keep_active(&mut self, id: usize) {
+    pub fn keep_active(&mut self, id: ChatId) {
         if self.activity && self.activity_keep != Some(id) {
             self.activity_keep = Some(id);
             self.invalidate();
@@ -407,7 +408,7 @@ fn filter(nav: &Navigation) -> El {
 pub fn draft_edited(s: &mut State) {
     if s.current().meta.thread.is_none()
         && let Some(list) = s.nav.rows.get()
-        && list.drafts.contains(&s.active) != s.has_draft(s.current())
+        && list.drafts.contains(&s.sessions.active) != s.has_draft(s.current())
     {
         s.nav.invalidate();
     }
@@ -432,7 +433,7 @@ pub fn view(s: &State) -> El {
                 s.nav.activity_keep = None;
             } else {
                 s.nav.activity = true;
-                s.nav.activity_keep = listing::is_active(s.current()).then_some(s.active);
+                s.nav.activity_keep = listing::is_active(s.current()).then_some(s.sessions.active);
             }
             s.nav.archived = false;
             tx.scroll_to_y("history", 0.);

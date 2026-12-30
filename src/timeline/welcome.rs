@@ -28,7 +28,7 @@ pub(super) fn view(s: &State, width: f32) -> El {
     }
     if !c.history.loading && !c.busy() && c.meta.thread.is_none() && !s.stress {
         let cwd = c.workspace.project.to_string_lossy();
-        let project = crate::sidebar::project_name(s, s.active);
+        let project = crate::sidebar::project_name(s, s.sessions.active);
         let mut trigger = row()
             .key("welcome-project")
             .h(34.)
@@ -92,10 +92,10 @@ pub(super) fn view(s: &State, width: f32) -> El {
         ] {
             starts = starts.child(ui::secondary(name).h(32.).px(13.).focusable(true).on_press(
                 move |s: &mut State, tx: &mut Tx| {
-                    let draft = &mut s.chats[s.active].input.draft;
+                    let draft = &mut s.sessions.current_mut().input.draft;
                     if draft.text.text.is_empty() {
                         draft.text.insert(prompt);
-                        s.save_draft(s.active);
+                        s.save_draft(s.sessions.active);
                     }
                     tx.focus("prompt", false);
                 },

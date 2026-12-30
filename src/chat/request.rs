@@ -1,24 +1,25 @@
 use super::*;
+use crate::ChatId;
 
 #[derive(Clone, Copy)]
 pub enum Request {
-    Project(usize),
+    Project(ChatId),
     Threads,
-    Turns(usize, u64),
-    Fork(usize),
-    BeforeCompact(usize),
-    BeforeRevert(usize, usize),
-    Revert(usize),
-    Start(usize),
-    Resume(usize),
-    Mode(usize, crate::preferences::Generative),
-    Send(usize),
-    Steer(usize),
-    Stop(usize),
+    Turns(ChatId, u64),
+    Fork(ChatId),
+    BeforeCompact(ChatId),
+    BeforeRevert(ChatId, usize),
+    Revert(ChatId),
+    Start(ChatId),
+    Resume(ChatId),
+    Mode(ChatId, crate::preferences::Generative),
+    Send(ChatId),
+    Steer(ChatId),
+    Stop(ChatId),
     Name,
-    Compact(usize),
-    NewPlan(usize),
-    PreparePlan(usize, usize),
+    Compact(ChatId),
+    NewPlan(ChatId),
+    PreparePlan(ChatId, ChatId),
     Read(usize),
 }
 impl Request {
@@ -55,7 +56,7 @@ impl State {
             | Request::Mode(id, _)
             | Request::Send(id)
             | Request::Steer(id) => {
-                let c = &mut self.chats[id];
+                let c = &mut self.sessions[id];
                 if c.outbox.delivery.sending().is_some() {
                     let message = error["message"]
                         .as_str()
@@ -72,7 +73,7 @@ impl State {
                 return;
             }
             Request::Turns(id, _) => {
-                let c = &mut self.chats[id];
+                let c = &mut self.sessions[id];
                 c.history.loading = false;
                 c.turn_state.failed = true;
                 if !c.outbox.queue.is_empty() {
@@ -81,34 +82,34 @@ impl State {
                 self.park_history(id);
             }
             Request::BeforeCompact(id) | Request::Compact(id) => {
-                self.chats[id].turn_state.compacting = false;
+                self.sessions[id].turn_state.compacting = false;
             }
             Request::Fork(id) | Request::BeforeRevert(id, _) | Request::Revert(id) => {
                 if !matches!(req, Request::Fork(_)) {
                     crate::git::reverted(self, id, false);
                 }
-                self.chats[id].history.loading = false;
-                self.chats[id].abort_revert();
+                self.sessions[id].history.loading = false;
+                self.sessions[id].abort_revert();
                 self.advance(id);
             }
-            Request::Stop(id) => self.chats[id].outbox.state.finish_stop(),
-            Request::Threads => self.rpc.loading = false,
+            Request::Stop(id) => self.sessions[id].outbox.state.finish_stop(),
+            Request::Threads => self.sessions.loading = false,
             Request::Read(token) => {
                 let open = self
-                    .rpc
+                    .sessions
                     .open
                     .as_ref()
-                    .is_some_and(|(_, id)| self.rpc.reading.get(id) == Some(&token));
-                self.rpc.reading.retain(|_, v| *v != token);
+                    .is_some_and(|(_, id)| self.sessions.reading.get(id) == Some(&token));
+                self.sessions.reading.retain(|_, v| *v != token);
                 if !open {
                     return;
                 }
-                self.rpc.open = None;
+                self.sessions.open = None;
             }
-            Request::NewPlan(id) => self.chats[id].turn_state.plan.cancel(),
+            Request::NewPlan(id) => self.sessions[id].turn_state.plan.cancel(),
             Request::PreparePlan(id, dest) => {
-                self.chats[id].turn_state.plan.cancel();
-                self.chats[dest].history.loading = false;
+                self.sessions[id].turn_state.plan.cancel();
+                self.sessions[dest].history.loading = false;
             }
             Request::Name => (),
         }

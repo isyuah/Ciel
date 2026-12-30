@@ -1,3 +1,4 @@
+use crate::ChatId;
 use crate::{
     State,
     chat::Draft,
@@ -6,7 +7,7 @@ use crate::{
 use rune::{ClipboardContent, Key, KeyEvent, PointerPress, TextEdit, Tx};
 
 pub(super) struct Recall {
-    chat: usize,
+    chat: ChatId,
     editing: Option<u64>,
     original: Draft,
     // Use stable item keys: loading earlier turns shifts every index in the timeline.
@@ -31,7 +32,7 @@ pub(super) fn recall(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         .suggest
         .recall
         .as_ref()
-        .filter(|recall| recall.chat == s.active && recall.editing == editing);
+        .filter(|recall| recall.chat == s.sessions.active && recall.editing == editing);
     let (a, b) = edit.range();
     if a != b || (old.is_none() && edit.text[..a].contains('\n')) {
         return false;
@@ -62,17 +63,17 @@ pub(super) fn recall(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             s.suggest.recall.as_mut().unwrap().key = key;
         } else {
             s.suggest.recall = Some(Recall {
-                chat: s.active,
+                chat: s.sessions.active,
                 editing,
-                original: std::mem::take(&mut s.chats[s.active].input.draft),
+                original: std::mem::take(&mut s.sessions.current_mut().input.draft),
                 key,
             });
         }
         draft
     };
     draft.text.focused = true;
-    s.chats[s.active].input.draft = draft;
-    s.save_draft(s.active);
+    s.sessions.current_mut().input.draft = draft;
+    s.save_draft(s.sessions.active);
     tx.follow_edge();
     true
 }
@@ -95,7 +96,7 @@ impl State {
         }
         if content.has_own_pills()
             || !insert_text(
-                &mut self.chats[self.active].input.draft.text,
+                &mut self.sessions.current_mut().input.draft.text,
                 content.text(),
             )
         {
@@ -107,7 +108,7 @@ impl State {
 }
 
 fn replace(s: &mut State, id: &str, text: &str, tx: &mut Tx) -> bool {
-    let edit = &mut s.chats[s.active].input.draft.text;
+    let edit = &mut s.sessions.current_mut().input.draft.text;
     let Some(range) = edit
         .pills()
         .find_map(|(span, key)| (key == id).then_some(span))

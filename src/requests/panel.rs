@@ -16,7 +16,7 @@ fn badge(entry: &Pending) -> El {
 }
 
 fn switch(s: &mut State, next: bool, tx: &mut Tx) {
-    let queue = &mut s.chats[s.active].turn_state.approvals;
+    let queue = &mut s.sessions.current_mut().turn_state.approvals;
     let i = index(queue);
     let target = (i + if next { 1 } else { queue.len() - 1 }) % queue.len();
     queue[i].selected = false;
@@ -25,7 +25,7 @@ fn switch(s: &mut State, next: bool, tx: &mut Tx) {
     focus(s, tx);
 }
 fn collapse(s: &mut State, tx: &mut Tx) {
-    let queue = &mut s.chats[s.active].turn_state.approvals;
+    let queue = &mut s.sessions.current_mut().turn_state.approvals;
     let i = index(queue);
     queue[i].collapsed = !queue[i].collapsed;
     focus(s, tx);

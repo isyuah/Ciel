@@ -1,3 +1,4 @@
+use crate::ChatId;
 use crate::{
     State,
     attachments::Attachment,
@@ -422,20 +423,16 @@ impl State {
         for scope in &store.unloaded {
             if let Some(path) = scope.strip_prefix("project:") {
                 let path = PathBuf::from(path);
-                if !self.chats.iter().any(|c| {
-                    c.meta.thread.is_none() && !c.workspace.loose && c.workspace.project == path
-                }) {
-                    self.chats
-                        .push(Chat::new(path, crate::chat::WorkspaceKind::Project));
-                }
+                self.sessions
+                    .workspace(path, crate::chat::WorkspaceKind::Project);
             }
         }
         self.drafts = Some(store);
-        self.load_draft(self.active)?;
+        self.load_draft(self.sessions.active)?;
         Ok(())
     }
-    pub fn load_draft(&mut self, id: usize) -> rusqlite::Result<()> {
-        let c = &mut self.chats[id];
+    pub fn load_draft(&mut self, id: ChatId) -> rusqlite::Result<()> {
+        let c = &mut self.sessions[id];
         if let Some(store) = &mut self.drafts
             && store.unloaded.contains(&c.scope())
         {
@@ -489,23 +486,23 @@ impl State {
             .as_ref()
             .is_some_and(|store| store.due.is_some())
         {
-            self.write_draft(self.active, false, None);
+            self.write_draft(self.sessions.active, false, None);
         }
     }
-    pub fn save_draft(&mut self, id: usize) {
-        if self.chats[id].meta.thread.is_none() {
+    pub fn save_draft(&mut self, id: ChatId) {
+        if self.sessions[id].meta.thread.is_none() {
             self.nav.invalidate();
         }
         self.write_draft(id, true, None);
     }
-    fn write_draft(&mut self, id: usize, full: bool, previous: Option<String>) {
+    fn write_draft(&mut self, id: ChatId, full: bool, previous: Option<String>) {
         let Some(store) = &mut self.drafts else {
             return;
         };
-        if id == self.active {
+        if id == self.sessions.active {
             store.due = None;
         }
-        let c = &self.chats[id];
+        let c = &self.sessions[id];
         let key = c.scope();
         if store.unloaded.contains(&key) {
             return;
@@ -540,12 +537,13 @@ impl State {
             self.notices.report(error);
         }
     }
-    pub fn remove_drafts(&mut self, id: usize) {
+    pub fn remove_drafts(&mut self, id: ChatId) {
         self.nav.invalidate();
-        let c = &mut self.chats[id];
+        let active = id == self.sessions.active;
+        let c = &mut self.sessions[id];
         c.clear_pending();
         if let Some(store) = &mut self.drafts {
-            if id == self.active {
+            if active {
                 store.due = None;
             }
             let key = c.scope();
@@ -557,7 +555,7 @@ impl State {
     }
     pub fn clear_drafts(&mut self) {
         self.nav.invalidate();
-        for c in &mut self.chats {
+        for c in self.sessions.iter_mut() {
             c.clear_pending();
         }
         if let Some(store) = &mut self.drafts {
@@ -568,10 +566,10 @@ impl State {
             }
         }
     }
-    pub fn assign_thread(&mut self, id: usize, thread: String) {
+    pub fn migrate_thread_draft(&mut self, id: ChatId, thread: String) {
         self.nav.invalidate();
-        let previous = self.chats[id].scope();
-        self.chats[id].meta.thread = Some(thread);
+        let previous = self.sessions[id].scope();
+        self.sessions[id].meta.thread = Some(thread);
         self.write_draft(id, true, Some(previous));
     }
     pub fn close_drafts(&mut self) {
@@ -593,18 +591,22 @@ fn independent_drafts_follow_new_threads_and_restore_attachments() {
     s.drafts = Some(open());
     let mut tx = Tx::default();
     s.new_chat(&mut tx);
-    let global = s.active;
-    s.chats[global].input.draft.text.insert("loose");
+    let global = s.sessions.active;
+    s.sessions[global].input.draft.text.insert("loose");
     s.draft_edited(&mut tx);
     s.new_in("work".into(), crate::chat::WorkspaceKind::Project, &mut tx);
-    let project = s.active;
-    s.chats[project].input.draft.files = vec![
+    let project = s.sessions.active;
+    s.sessions[project].input.draft.files = vec![
         Attachment::screenshot(vec![1, 2, 3].into()),
         Attachment::Audio("a.wav".into()),
         Attachment::File("manual.md".into()),
     ];
-    s.chats[project].input.draft.quotes.push("一段引用".into());
-    s.chats[project].outbox.queue.push_back(Outgoing {
+    s.sessions[project]
+        .input
+        .draft
+        .quotes
+        .push("一段引用".into());
+    s.sessions[project].outbox.queue.push_back(Outgoing {
         id: 1,
         draft: Draft {
             quotes: vec!["排队引用".into()],
@@ -614,19 +616,19 @@ fn independent_drafts_follow_new_threads_and_restore_attachments() {
         mode: crate::chat::SendMode::Queue,
     });
     s.save_draft(project);
-    let edit = &mut s.chats[project].input.draft.text;
+    let edit = &mut s.sessions[project].input.draft.text;
     edit.insert("检查 ");
     let end = edit.focus;
     crate::references::Reference::file(Path::new("src/中文 文件.rs")).insert(edit, end..end);
     s.draft_edited(&mut tx);
     s.new_chat(&mut tx);
-    assert_eq!(s.active, global);
+    assert_eq!(s.sessions.active, global);
     s.new_in("work".into(), crate::chat::WorkspaceKind::Project, &mut tx);
-    assert_eq!(s.active, project);
-    s.assign_thread(project, "abc".into());
+    assert_eq!(s.sessions.active, project);
+    s.bind_thread(project, "abc".into());
     s.new_in("work".into(), crate::chat::WorkspaceKind::Project, &mut tx);
-    let new = s.active;
-    s.chats[new].input.draft.text.insert("next");
+    let new = s.sessions.active;
+    s.sessions[new].input.draft.text.insert("next");
     s.draft_edited(&mut tx);
     s.close_drafts();
     let mut db = open();

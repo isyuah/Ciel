@@ -1,4 +1,5 @@
 use super::*;
+use crate::ChatId;
 use crate::chat::Chat;
 use std::path::PathBuf;
 
@@ -9,22 +10,18 @@ fn subagents_are_nested_under_known_parents_and_orphans_stay_hidden() {
     let mut parent = Chat::new(root.clone(), crate::chat::WorkspaceKind::Loose);
     parent.meta.thread = Some("parent".into());
     parent.meta.updated = 2;
-    state.chats.push(parent);
-    let parent_index = state.chats.len() - 1;
+    let parent_index = state.sessions.push(parent);
 
     let mut child = Chat::new(root.clone(), crate::chat::WorkspaceKind::Loose);
     child.meta.thread = Some("child".into());
     child.meta.parent = Some("parent".into());
     child.meta.updated = 1;
-    state.chats.push(child);
-    let child_index = state.chats.len() - 1;
+    let child_index = state.sessions.push(child);
 
     let mut orphan = Chat::new(root, crate::chat::WorkspaceKind::Loose);
     orphan.meta.thread = Some("orphan".into());
     orphan.meta.parent = Some("missing-parent".into());
-    state.chats.push(orphan);
-    state.rpc.threads.insert("parent".into(), parent_index);
-    state.rpc.threads.insert("child".into(), child_index);
+    state.sessions.push(orphan);
     state.nav.expanded.insert(parent_index);
 
     let rows = listing::entries(&state);
@@ -58,13 +55,16 @@ fn filtered_descendants_remain_nested_when_their_parents_arrive_late() {
     };
     assert!(tree(&s).is_empty());
     s.register(&serde_json::json!({"id":"root"}));
-    assert_eq!(tree(&s), vec![(4, 0)]);
+    assert_eq!(tree(&s), vec![(ChatId(4), 0)]);
     s.nav.invalidate();
     s.nav.query = TextEdit::new("Euler");
-    assert_eq!(tree(&s), vec![(4, 0), (2, 1), (1, 2)]);
+    assert_eq!(
+        tree(&s),
+        vec![(ChatId(4), 0), (ChatId(2), 1), (ChatId(1), 2)]
+    );
     s.nav.invalidate();
     s.nav.query = TextEdit::default();
-    assert_eq!(tree(&s), vec![(4, 0)]);
+    assert_eq!(tree(&s), vec![(ChatId(4), 0)]);
 }
 #[test]
 fn recent_chat_time_has_clear_relative_buckets() {
@@ -83,20 +83,20 @@ fn disclosures_toggle_nested_agents_without_selecting_a_conversation() {
     ] {
         rt.state
             .register(&serde_json::json!({"id":thread, "name":thread, "parentThreadId":parent}));
-        rt.state.chats.last_mut().unwrap().history.loaded = true;
+        rt.state.sessions.iter_mut().last().unwrap().history.loaded = true;
     }
     rt.frame(0.);
     assert!(rt.find("chat-2").is_none());
     rt.click("subagents-1");
     rt.click("subagents-2");
-    assert_eq!(rt.state.active, 0);
+    assert_eq!(rt.state.sessions.active, ChatId(0));
     rt.click("chat-3");
-    assert_eq!(rt.state.active, 3);
+    assert_eq!(rt.state.sessions.active, ChatId(3));
     rt.click("subagents-1");
-    assert_eq!(rt.state.active, 3);
+    assert_eq!(rt.state.sessions.active, ChatId(3));
     assert!(rt.find("chat-2").is_none() && rt.find("chat-3").is_none());
     rt.click("chat-1");
-    assert_eq!(rt.state.active, 1);
+    assert_eq!(rt.state.sessions.active, ChatId(1));
 }
 
 #[test]
@@ -143,23 +143,23 @@ fn historical_project_resolves_after_catalog_load_and_respects_explicit_moves() 
         ]}),
     )
     .unwrap();
-    assert_eq!(project_name(&s, 1), "Inner");
+    assert_eq!(project_name(&s, ChatId(1)), "Inner");
     assert!(
         listing::entries(&s)
             .iter()
-            .any(|e| matches!(e, listing::Entry::Chat(1, 1, ..)))
+            .any(|e| matches!(e, listing::Entry::Chat(ChatId(1), 1, ..)))
     );
     s.register(&json!({"id":"sibling","cwd":"D:/app2"}));
-    assert!(s.chats[2].workspace.loose);
+    assert!(s.sessions[ChatId(2)].workspace.loose);
     notify(
         &mut s,
         "thread/project/updated",
         &json!({"threadId":"legacy","projectId":null}),
     );
     s.register(&thread);
-    assert!(s.chats[1].workspace.loose);
+    assert!(s.sessions[ChatId(1)].workspace.loose);
     s.register(&json!({"id":"legacy","cwd":"D:/app/nested","projectId":"p"}));
-    assert_eq!(project_name(&s, 1), "App");
+    assert_eq!(project_name(&s, ChatId(1)), "App");
 }
 #[test]
 fn built_in_pins_use_server_membership_and_cannot_be_edited() {
@@ -172,21 +172,21 @@ fn built_in_pins_use_server_membership_and_cannot_be_edited() {
     s.prefs.pinned.insert("x".into());
     s.nav.catalog.sections =
         serde_json::from_value(json!([{"id":catalog::PINNED,"name":"Pinned"}])).unwrap();
-    assert!(!pinned(&s, 1));
+    assert!(!pinned(&s, ChatId(1)));
     menu::group(&mut s, Group::Section(catalog::PINNED.into()));
     assert!(s.menu.is_none());
-    toggle_pin(&mut s, 1);
+    toggle_pin(&mut s, ChatId(1));
     let req = requests.try_recv().unwrap();
     assert_eq!(req["method"], "thread/section/move");
     assert_eq!(req["params"]["sectionId"], catalog::PINNED);
-    catalog::response(&mut s, Request::MoveThread(1), &json!({})).unwrap();
-    assert!(pinned(&s, 1));
+    catalog::response(&mut s, Request::MoveThread(ChatId(1)), &json!({})).unwrap();
+    assert!(pinned(&s, ChatId(1)));
     assert!(
         !listing::entries(&s)
             .iter()
             .any(|r| matches!(r, listing::Entry::Heading("置顶")))
     );
-    toggle_pin(&mut s, 1);
+    toggle_pin(&mut s, ChatId(1));
     assert!(
         requests
             .try_iter()
@@ -209,7 +209,7 @@ fn streaming_reuses_sidebar_until_metadata_changes() {
     s.register(&json!({"id":"1","name":"new","updatedAt":42}));
     assert!(matches!(
         listing::entries(&s)[1],
-        listing::Entry::Chat(2, ..)
+        listing::Entry::Chat(ChatId(2), ..)
     ));
 }
 
@@ -218,17 +218,17 @@ fn typing_and_selection_only_change_rows_when_draft_presence_changes() {
     let mut s = State::new();
     let mut tx = Tx::default();
     s.new_chat(&mut tx);
-    let id = s.active;
+    let id = s.sessions.active;
     assert!(!listing::listing(&s).loose_draft);
-    s.chats[id].input.draft.text.insert("写");
+    s.sessions[id].input.draft.text.insert("写");
     s.draft_edited(&mut tx);
     assert!(listing::listing(&s).loose_draft);
     let entries = listing::entries(&s).clone();
-    s.chats[id].input.draft.text.insert("下一条消息");
+    s.sessions[id].input.draft.text.insert("下一条消息");
     s.draft_edited(&mut tx);
     selected(&mut s, id);
     assert!(std::rc::Rc::ptr_eq(&entries, listing::entries(&s)));
-    s.chats[id].input.draft = Default::default();
+    s.sessions[id].input.draft = Default::default();
     s.draft_edited(&mut tx);
     assert!(!listing::listing(&s).loose_draft);
 }
@@ -324,7 +324,7 @@ fn new_chat_workspace_picker_filters_switches_and_carries_unsent_draft() {
         )
         .unwrap();
         s.new_chat(tx);
-        s.chats[s.active].input.draft.text.insert("帮我检查路由配置");
+        s.sessions.current_mut().input.draft.text.insert("帮我检查路由配置");
     });
     rt.frame(0.05);
     assert!(rt.state.current().workspace.loose);
@@ -369,7 +369,7 @@ fn new_chat_workspace_picker_filters_switches_and_carries_unsent_draft() {
         );
         alpha.workspace.project_id = Some("p-alpha".into());
         alpha.input.draft.text.insert("Alpha 原有草稿");
-        s.chats.push(alpha);
+        s.sessions.push(alpha);
     });
     rt.click("chat-project");
     rt.frame(0.05);
@@ -382,7 +382,7 @@ fn new_chat_workspace_picker_filters_switches_and_carries_unsent_draft() {
     assert_eq!(rt.state.current().input.draft.text.text, "Alpha 原有草稿");
     assert!(
         rt.state
-            .chats
+            .sessions
             .iter()
             .any(|c| c.workspace.project == PathBuf::from("D:/Beta/web")
                 && c.input.draft.text.text == "帮我检查路由配置")
@@ -514,19 +514,19 @@ fn activity_view_shows_unread_and_keeps_viewed_chat_until_switched() {
         s.register(&json!({"id":"t-idle","cwd":"D:/Work","name":"Idle Chat","updatedAt":1}));
         s.register(&json!({"id":"t-unread","cwd":"D:/Work","name":"Unread Chat","updatedAt":2}));
         s.register(&json!({"id":"t-live","cwd":"D:/Work","name":"Live Chat","updatedAt":3}));
-        let unread_id = s.rpc.threads["t-unread"];
-        let live_id = s.rpc.threads["t-live"];
-        s.chats[unread_id].meta.unread = true;
-        s.chats[unread_id].history.loaded = true;
-        s.chats[live_id].history.loaded = true;
-        s.chats[live_id].turn_state.id = Some("turn-1".into());
-        s.active = live_id;
+        let unread_id = s.sessions.threads["t-unread"];
+        let live_id = s.sessions.threads["t-live"];
+        s.sessions[unread_id].meta.unread = true;
+        s.sessions[unread_id].history.loaded = true;
+        s.sessions[live_id].history.loaded = true;
+        s.sessions[live_id].turn_state.id = Some("turn-1".into());
+        s.sessions.active = live_id;
     });
     rt.frame(0.05);
 
-    let idle_id = rt.state.rpc.threads["t-idle"];
-    let unread_id = rt.state.rpc.threads["t-unread"];
-    let live_id = rt.state.rpc.threads["t-live"];
+    let idle_id = rt.state.sessions.threads["t-idle"];
+    let unread_id = rt.state.sessions.threads["t-unread"];
+    let live_id = rt.state.sessions.threads["t-live"];
 
     // Turn on Activity View while watching t-live.
     rt.click("activity");
@@ -538,7 +538,7 @@ fn activity_view_shows_unread_and_keeps_viewed_chat_until_switched() {
 
     // Live chat finishes while user is watching it -> must stay visible instead of vanishing!
     rt.update(|s, _| {
-        s.chats[live_id].turn_state.id = None;
+        s.sessions[live_id].turn_state.id = None;
         sync::notify(
             s,
             "turn/completed",
@@ -546,13 +546,13 @@ fn activity_view_shows_unread_and_keeps_viewed_chat_until_switched() {
         );
     });
     rt.frame(0.05);
-    assert!(!rt.state.chats[live_id].meta.unread);
+    assert!(!rt.state.sessions[live_id].meta.unread);
     assert!(rt.find(&format!("nav-{live_id}")).is_some());
 
     // Click the unread chat -> marks read, yet stays visible while reading; previous t-live leaves.
     rt.click(&format!("nav-{unread_id}"));
     rt.frame(0.05);
-    assert_eq!(rt.state.active, unread_id);
+    assert_eq!(rt.state.sessions.active, unread_id);
     // Simulate server confirming read state cleared.
     rt.update(|s, _| {
         sync::notify(
@@ -562,7 +562,7 @@ fn activity_view_shows_unread_and_keeps_viewed_chat_until_switched() {
         );
     });
     rt.frame(0.05);
-    assert!(!rt.state.chats[unread_id].meta.unread);
+    assert!(!rt.state.sessions[unread_id].meta.unread);
     assert!(rt.find(&format!("nav-{unread_id}")).is_some());
     assert!(rt.find(&format!("nav-{live_id}")).is_none());
 }
@@ -576,10 +576,10 @@ fn unread_only_clears_when_window_is_focused_and_loaded_and_startup_restore_pres
         s.rpc.server = Some(server);
         s.rpc.ready = true;
         s.register(&json!({"id":"t-bg","cwd":"D:/Work","name":"Background Task","updatedAt":10}));
-        let id = s.rpc.threads["t-bg"];
-        s.chats[id].history.loaded = true;
-        s.chats[id].turn_state.id = Some("turn-1".into());
-        s.active = id;
+        let id = s.sessions.threads["t-bg"];
+        s.sessions[id].history.loaded = true;
+        s.sessions[id].turn_state.id = Some("turn-1".into());
+        s.sessions.active = id;
         // Simulate minimized / unfocused window when the turn completes.
         s.desktop.focused = Some(false);
         sync::receipt(
@@ -591,9 +591,9 @@ fn unread_only_clears_when_window_is_focused_and_loaded_and_startup_restore_pres
     rt.frame(0.05);
     let _ = requests.try_iter().count();
 
-    let id = rt.state.rpc.threads["t-bg"];
+    let id = rt.state.sessions.threads["t-bg"];
     rt.update(|s, _| {
-        s.chats[id].turn_state.id = None;
+        s.sessions[id].turn_state.id = None;
         sync::notify(
             s,
             "turn/completed",
@@ -606,7 +606,7 @@ fn unread_only_clears_when_window_is_focused_and_loaded_and_startup_restore_pres
         );
     });
     rt.frame(0.05);
-    assert!(rt.state.chats[id].meta.unread);
+    assert!(rt.state.sessions[id].meta.unread);
     assert!(
         !requests
             .try_iter()
@@ -638,7 +638,7 @@ fn unread_only_clears_when_window_is_focused_and_loaded_and_startup_restore_pres
     rt.frame(0.05);
     let _ = requests.try_iter().count();
     rt.frame(0.05);
-    assert!(rt.state.chats[id].meta.unread);
+    assert!(rt.state.sessions[id].meta.unread);
     assert!(
         !requests
             .try_iter()
@@ -660,15 +660,15 @@ fn unread_only_clears_when_window_is_focused_and_loaded_and_startup_restore_pres
             &json!({"revision":"r9","firstUnread":{"type":"turn","turnId":"turn-9"}}),
         );
         s.open_thread("t-restored");
-        s.rpc.open_restoring = true;
+        s.sessions.open_restoring = true;
     });
     restarted.frame(0.05);
-    let restored_id = restarted.state.rpc.threads["t-restored"];
-    assert_eq!(restarted.state.active, restored_id);
+    let restored_id = restarted.state.sessions.threads["t-restored"];
+    assert_eq!(restarted.state.sessions.active, restored_id);
     // Turns finish loading -> still must remain unread because it was an automatic startup restore!
-    restarted.update(|s, _| s.chats[restored_id].history.loaded = true);
+    restarted.update(|s, _| s.sessions[restored_id].history.loaded = true);
     restarted.frame(0.05);
-    assert!(restarted.state.chats[restored_id].meta.unread);
+    assert!(restarted.state.sessions[restored_id].meta.unread);
     assert!(
         !requests2
             .try_iter()

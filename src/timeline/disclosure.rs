@@ -1,4 +1,5 @@
 use super::*;
+use crate::ChatId;
 
 fn reveal_row(
     anchor: String,
@@ -53,8 +54,8 @@ fn reveal_row(
     });
 }
 
-pub(super) fn toggle_row(s: &mut State, id: usize, row: Row, tx: &mut Tx) {
-    let h = &mut s.chats[id].history;
+pub(super) fn toggle_row(s: &mut State, id: ChatId, row: Row, tx: &mut Tx) {
+    let h = &mut s.sessions[id].history;
     let i = row.first_item();
     let anchor = row.key(h);
     let (open, end, inset) = match row {
@@ -67,10 +68,10 @@ pub(super) fn toggle_row(s: &mut State, id: usize, row: Row, tx: &mut Tx) {
     let epoch = s.timeline.reveal_epoch;
     tx.stop_scroll("timeline");
     let toggle = move |s: &mut State| {
-        let history = &mut s.chats[id].history;
+        let history = &mut s.sessions[id].history;
         if matches!(row, Row::Message(_)) {
-            history.set_message_expanded(i,!open);
-} else {
+            history.set_message_expanded(i, !open);
+        } else {
             history.toggle_work(i, matches!(row, Row::Group(..)));
         }
     };

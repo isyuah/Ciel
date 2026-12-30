@@ -1,3 +1,4 @@
+use crate::ChatId;
 use crate::{
     State,
     chat::Request,
@@ -50,11 +51,11 @@ impl State {
             self.toast("此连接尚未提供 Plan 模式");
             return;
         }
-        self.set_plan(self.active, !self.current().input.options.plan);
+        self.set_plan(self.sessions.active, !self.current().input.options.plan);
         crate::composer::focus_prompt(self, tx);
     }
-    pub fn set_plan(&mut self, id: usize, enabled: bool) {
-        let chat = &mut self.chats[id];
+    pub fn set_plan(&mut self, id: ChatId, enabled: bool) {
+        let chat = &mut self.sessions[id];
         chat.input.options.plan = enabled;
         if let Some(thread) = &chat.meta.thread
             && chat.outbox.editing.is_none()
@@ -67,8 +68,8 @@ impl State {
             self.save_prefs();
         }
     }
-    pub fn send_generated(&mut self, id: usize, prompt: String) {
-        let c = &mut self.chats[id];
+    pub fn send_generated(&mut self, id: ChatId, prompt: String) {
+        let c = &mut self.sessions[id];
         c.outbox.next_message += 1;
         c.outbox.queue.push_back(Outgoing {
             id: c.outbox.next_message,
@@ -84,8 +85,8 @@ impl State {
         self.advance(id);
     }
     fn execute_plan(&mut self, i: usize, new: bool) {
-        let id = self.active;
-        let c = &mut self.chats[id];
+        let id = self.sessions.active;
+        let c = &mut self.sessions[id];
         if !c.can_change_history() || c.turn_state.plan.creating.is_some() || c.meta.archived {
             return;
         }
@@ -102,32 +103,33 @@ impl State {
             );
         }
     }
-    pub fn prepare_plan(&mut self, id: usize, r: &Value) {
+    pub fn prepare_plan(&mut self, id: ChatId, r: &Value) {
         let Some(thread) = r["thread"]["id"].as_str() else {
-            self.chats[id].turn_state.plan.cancel();
+            self.sessions[id].turn_state.plan.cancel();
             self.notices.report("新会话缺少 ID");
             return;
         };
         self.register(&r["thread"]);
-        let dest = self.rpc.threads[thread];
-        let options = self.chats[id].input.options.clone();
-        let c = &mut self.chats[dest];
+        let dest = self.sessions.threads[thread];
+        let options = self.sessions[id].input.options.clone();
+        let c = &mut self.sessions[dest];
         c.resumed_from(r);
         c.history.loaded = true;
         c.history.loading = true;
         c.input.options = options;
         c.input.options.plan = false;
-        let params = json!({"threadId":thread,"markdown":self.chats[id].turn_state.plan.creating});
+        let params =
+            json!({"threadId":thread,"markdown":self.sessions[id].turn_state.plan.creating});
         self.chat_request(Request::PreparePlan(id, dest), params);
     }
-    pub fn plan_prepared(&mut self, id: usize, dest: usize, r: &Value) {
-        self.chats[id].turn_state.plan.cancel();
-        self.chats[dest].history.loading = false;
+    pub fn plan_prepared(&mut self, id: ChatId, dest: ChatId, r: &Value) {
+        self.sessions[id].turn_state.plan.cancel();
+        self.sessions[dest].history.loading = false;
         let Some(prompt) = r["prompt"].as_str().filter(|p| !p.is_empty()) else {
             self.notices.report("未能准备计划执行指令");
             return;
         };
-        self.rpc.select_branch = Some((id, dest));
+        self.sessions.select_branch = Some((id, dest));
         self.send_generated(dest, prompt.to_owned());
     }
 }
@@ -242,7 +244,7 @@ pub fn tracker(s: &State) -> Option<El> {
             .color(muted()),
         )
         .on_press(|s: &mut State| {
-            let plan = &mut s.chats[s.active].turn_state.plan;
+            let plan = &mut s.sessions.current_mut().turn_state.plan;
             plan.expanded = !plan.expanded;
         });
     let mut card = inline_panel()
@@ -358,7 +360,7 @@ pub fn card(s: &State, i: usize, body: El, copies: &crate::blocks::Copies) -> El
     };
     panel = panel.child(head.child(icon_button(fold, "展开或收起计划").on_press(
         move |s: &mut State| {
-            s.chats[s.active].history.toggle_plan(i);
+            s.sessions.current_mut().history.toggle_plan(i);
         },
     )));
     if !item.expanded {
@@ -390,7 +392,7 @@ pub fn card(s: &State, i: usize, body: El, copies: &crate::blocks::Copies) -> El
                 )
                 .child(
                     ghost("提出修改意见").on_press(|s: &mut State, tx: &mut Tx| {
-                        s.set_plan(s.active, true);
+                        s.set_plan(s.sessions.active, true);
                         tx.focus("prompt", false);
                     }),
                 ),

@@ -290,7 +290,7 @@ impl State {
         self.picker
             .defaults
             .as_mut()
-            .unwrap_or(&mut self.chats[self.active].input.options)
+            .unwrap_or(&mut self.sessions.current_mut().input.options)
     }
     fn save_defaults(&mut self) {
         let defaults = self.picker.defaults.as_ref().unwrap();
@@ -315,7 +315,7 @@ impl State {
         options.effort = effort;
         options.speed = None;
         if !self.settings {
-            self.chats[self.active].runtime.route = None;
+            self.sessions.current_mut().runtime.route = None;
         }
     }
     fn model_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {

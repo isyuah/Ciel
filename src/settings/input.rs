@@ -42,7 +42,7 @@ pub(super) fn rows(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec<El
             })
             .on_press(|s: &mut State| {
                 s.prefs.follow_latest = !s.prefs.follow_latest;
-                for c in &mut s.chats {
+                for c in s.sessions.iter_mut() {
                     c.history.set_follow(s.prefs.follow_latest);
                 }
                 s.save_prefs();

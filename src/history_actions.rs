@@ -1,3 +1,4 @@
+use crate::ChatId;
 use crate::Menu;
 use crate::{
     State,
@@ -85,18 +86,18 @@ impl State {
         let key = item.key.clone();
         let tail = self.current().history.items.last().unwrap().key.clone();
         self.flush_draft();
-        self.chats[self.active].begin_edit(key, tail, draft);
+        self.sessions.current_mut().begin_edit(key, tail, draft);
         self.reset_prompt_context(tx);
     }
     pub fn cancel_history_edit(&mut self, tx: &mut Tx) {
-        let c = &mut self.chats[self.active];
+        let c = self.sessions.current_mut();
         let edit = c.input.history_edit.take().unwrap();
         c.input.draft = edit.original;
         c.input.prompt_height = edit.height;
         self.reset_prompt_context(tx);
     }
     pub fn submit_history_edit(&mut self, tx: &mut Tx) {
-        let c = &mut self.chats[self.active];
+        let c = self.sessions.current_mut();
         if !c.available() {
             self.toast("请等当前会话空闲后重试");
             return;
@@ -132,7 +133,7 @@ impl State {
         }
     }
     fn resend_after_revert(&mut self, i: usize, draft: Draft, edited: Option<(String, String)>) {
-        let c = &mut self.chats[self.active];
+        let c = self.sessions.current_mut();
         c.outbox.next_message += 1;
         let message = crate::chat::Outgoing {
             id: c.outbox.next_message,
@@ -145,8 +146,8 @@ impl State {
     }
     pub fn change_history(&mut self, item: usize, fork: bool) {
         self.menu = None;
-        let id = self.active;
-        let chat = &mut self.chats[id];
+        let id = self.sessions.active;
+        let chat = &mut self.sessions[id];
         if !chat.can_change_history() {
             self.notices
                 .report("请等当前请求结束并处理完队列后再操作会话历史。");
@@ -164,8 +165,8 @@ impl State {
             self.chat_request(Request::BeforeRevert(id, item), params);
         }
     }
-    pub fn revert(&mut self, id: usize, item: usize) {
-        let chat = &self.chats[id];
+    pub fn revert(&mut self, id: ChatId, item: usize) {
+        let chat = &self.sessions[id];
         let params =
             json!({"threadId":chat.meta.thread,"beforeTurnId":chat.history.items[item].turn()});
         self.chat_request(Request::Revert(id), params);
@@ -268,7 +269,7 @@ pub fn message_actions(s: &State, i: usize, copies: &Copies) -> El {
 #[test]
 fn editing_from_the_timeline_restores_the_draft_on_click_or_escape() {
     let mut rt = crate::app().headless_runtime((1040., 760.), rune::Env::new(true, 1.));
-    let c = &mut rt.state.chats[0];
+    let c = &mut rt.state.sessions[ChatId(0)];
     c.meta.thread = Some("thread".into());
     c.input.draft.text.insert("待发草稿");
     c.history.snapshot(Item::parse("turn", &json!({"type":"userMessage", "id":"question", "content":[{"type":"text","text":"历史消息"}]}), false).unwrap());

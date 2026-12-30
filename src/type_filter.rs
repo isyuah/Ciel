@@ -183,7 +183,7 @@ mod tests {
         rt.state.rpc.server = Some(server);
         rt.state.rpc.ready = true;
         rt.state.register(&json!({"id":"t-1","name":"测试会话"}));
-        let chat_id = rt.state.chats.len() - 1;
+        let chat_id = rt.state.sessions.threads["t-1"];
         rt.update(|s, _| {
             sidebar::response(
                 s,
@@ -194,7 +194,7 @@ mod tests {
                     {"id":"p-ciel","name":"Ciel Desktop","roots":[{"path":"E:/Proj/Ciel-ui"}]}
                 ]}),
             );
-            s.active = chat_id;
+            s.sessions.active = chat_id;
             sidebar::context(s, chat_id);
         });
         rt.frame(0.05);

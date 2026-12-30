@@ -17,7 +17,7 @@ mod drafts;
 mod font_preview;
 mod git;
 mod history_actions;
-mod history_cache;
+
 mod hub;
 mod items;
 mod link_preview;
@@ -53,7 +53,9 @@ mod ui;
 mod update;
 mod wallpaper;
 
+mod sessions;
 use rune::{App, AppSpec, Key, TextEdit, Tx, Waker};
+use sessions::ChatId;
 use shell::Menu;
 use std::path::PathBuf;
 use timeline::Replay;
@@ -69,7 +71,6 @@ struct State {
     requests: requests::Panel,
     search: search::Search,
     timeline: timeline::Navigation,
-    recent: Vec<usize>,
     interrupt_at: Option<f64>,
     wallpaper: Wallpaper,
     waker: Option<Waker>,
@@ -81,9 +82,7 @@ struct State {
     stream: Replay,
     copies: blocks::Feedback,
     drafts: Option<drafts::Store>,
-    chats: Vec<chat::Chat>,
-    history_cache: history_cache::HistoryCache,
-    active: usize,
+    sessions: sessions::Sessions,
     rpc: rpc::Connection,
     magpie: magpie::Watcher,
     config: config::Config,
@@ -119,7 +118,6 @@ impl State {
             requests: Default::default(),
             search: Default::default(),
             timeline: Default::default(),
-            recent: Default::default(),
             interrupt_at: Default::default(),
             wallpaper: Wallpaper::default(),
             waker: None,
@@ -131,12 +129,9 @@ impl State {
             stream: Replay::default(),
             copies: Default::default(),
             drafts: None,
-            chats: vec![chat::Chat::new(
+            sessions: sessions::Sessions::new(
                 std::env::current_dir().expect("无法访问当前工作目录"),
-                crate::chat::WorkspaceKind::Project,
-            )],
-            history_cache: Default::default(),
-            active: 0,
+            ),
             rpc: Default::default(),
             magpie: Default::default(),
             config: Default::default(),
@@ -310,7 +305,7 @@ impl State {
         let config_file = config::poll_file(self, tx);
         let catalog = config::poll_catalog(self);
         let audio = self.audio.poll(tx);
-        let images = self.inline_images.poll(&mut self.chats, self.active);
+        let images = self.inline_images.poll(&mut self.sessions);
         let viewer = self.viewer.as_mut().is_some_and(attachments::Viewer::poll);
         let link_menu = self.link_menu.as_mut().is_some_and(links::LinkMenu::poll);
         let updates = self.poll_server(tx);
@@ -389,7 +384,7 @@ fn app() -> App<State> {
             ("error", turn_error::demo),
             ("attachments", |s| {
                 timeline::demo(s);
-                s.chats[s.active].input.draft.files = vec![
+                s.sessions.current_mut().input.draft.files = vec![
                     attachments::Attachment::screenshot(
                         include_bytes!("../assets/twilight.png").as_slice().into(),
                     ),

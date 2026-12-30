@@ -75,7 +75,7 @@ pub fn header(s: &State) -> El {
         .label("查看 Git 变更")
         .help("变更、代码审查与工作区")
         .gap(4.);
-    if super::is_worktree(s, s.active) {
+    if super::is_worktree(s, s.sessions.active) {
         badge = badge.child(label("Worktree", 12., 580.).color(Color::srgba(0xd2b9ffff)));
     }
     let counts = s
@@ -84,14 +84,20 @@ pub fn header(s: &State) -> El {
         .as_ref()
         .filter(|_| s.git.scanned.as_ref() == Some(&s.current().workspace.project))
         .map(|r| r.total)
-        .or_else(|| s.git.history.live.get(&s.active).map(Changes::total));
+        .or_else(|| {
+            s.git
+                .history
+                .live
+                .get(&s.sessions.active)
+                .map(Changes::total)
+        });
     if let Some(total) = counts {
         badge = badge.child(stats(total));
     } else {
         badge = badge.child(icon(&ic::OUTLINE_LIST_CHANGELOG, 16.).color(subdued()));
     }
     badge.on_press(|s: &mut State, tx: &mut Tx| {
-        s.open_git(s.active);
+        s.open_git(s.sessions.active);
         tx.request_poll();
     })
 }
@@ -343,7 +349,7 @@ fn review(s: &State, width: f32) -> El {
         ),
     };
     form = form.child(ui::divider()).child(heading("审查会话"));
-    if s.chats[d.id].workspace.project == d.project {
+    if s.sessions[d.id].workspace.project == d.project {
         form = form.child(segments(
             ui::segments(
                 "git-review-mode",
@@ -448,10 +454,10 @@ fn workspace(s: &State) -> El {
                     let branch = d.branch.text.trim().to_owned();
                     let project = d.project.clone();
                     let project_id = crate::sidebar::project_id(s, &project).or_else(|| {
-                        s.chats
-                            .get(d.id)
-                            .filter(|c| c.workspace.project == project)
-                            .and_then(|c| c.workspace.project_id.clone())
+                        let chat = &s.sessions[d.id];
+                        (chat.workspace.project == project)
+                            .then(|| chat.workspace.project_id.clone())
+                            .flatten()
                     });
                     let location = repository(s).unwrap().location.clone();
                     run(s, Kind::Write(s.git.epoch), move || {

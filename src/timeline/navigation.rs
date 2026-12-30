@@ -1,4 +1,5 @@
 use super::*;
+use crate::ChatId;
 
 #[derive(Default)]
 pub struct Navigation {
@@ -6,16 +7,16 @@ pub struct Navigation {
     pub(super) math: math::Client,
     wake_attached: bool,
     pub timers: crate::agents::Timers,
-    anchors: HashMap<usize, (String, f32)>,
+    anchors: HashMap<ChatId, (String, f32)>,
     distance: f32,
     scroll_offset: [f32; 2],
     near_top: bool,
     pub(super) reveal_epoch: u64,
-    requested: Option<(usize, String)>,
+    requested: Option<(ChatId, String)>,
 }
 
-pub fn history_changed(s: &mut State, id: usize) {
-    if s.chats[id].history.items.is_empty() {
+pub fn history_changed(s: &mut State, id: ChatId) {
+    if s.sessions[id].history.items.is_empty() {
         s.timeline.anchors.remove(&id);
     }
     if s.timeline
@@ -28,8 +29,8 @@ pub fn history_changed(s: &mut State, id: usize) {
     reindexed(s, id);
 }
 
-pub fn reindexed(s: &mut State, id: usize) {
-    if s.active == id {
+pub fn reindexed(s: &mut State, id: ChatId) {
+    if s.sessions.active == id {
         s.timeline.viewport = StreamViewport::default();
         s.rail = Default::default();
         s.tip = None;
@@ -37,15 +38,15 @@ pub fn reindexed(s: &mut State, id: usize) {
     }
 }
 
-pub fn select(s: &mut State, id: usize, tx: &mut Tx) {
-    let old = s.active;
+pub fn select(s: &mut State, id: ChatId, tx: &mut Tx) {
+    let old = s.sessions.active;
     if old == id && !s.stress {
         return;
     }
     if !s.stress && s.timeline.distance > 12. {
         tx.read_anchor(format!("rows-{old}"), move |s: &mut State, anchor, _| {
             if let Some(anchor) = anchor
-                && !s.chats[old].history.items.is_empty()
+                && !s.sessions[old].history.items.is_empty()
             {
                 s.timeline.anchors.insert(old, anchor);
             }
@@ -66,7 +67,7 @@ pub fn select(s: &mut State, id: usize, tx: &mut Tx) {
 
 pub fn jump(s: &mut State, i: usize, tx: &mut Tx) {
     s.timeline.reveal_epoch += 1;
-    let h = &mut s.chats[s.active].history;
+    let h = &mut s.sessions.current_mut().history;
     let row = h.reveal(i);
     let inset = match row {
         Row::Agents(..) => 35.,
@@ -100,9 +101,9 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
             .timeline
             .requested
             .as_ref()
-            .is_some_and(|(id, last)| *id == s.active && last == cursor)
+            .is_some_and(|(id, last)| *id == s.sessions.active && last == cursor)
         {
-            s.timeline.requested = Some((s.active, cursor.clone()));
+            s.timeline.requested = Some((s.sessions.active, cursor.clone()));
             s.earlier();
             return true;
         }

@@ -1,11 +1,12 @@
 use super::*;
+use crate::ChatId;
 
 impl State {
     pub fn earlier(&mut self) {
-        self.load_turns(self.active);
+        self.load_turns(self.sessions.active);
     }
-    pub fn load_turns(&mut self, id: usize) {
-        let c = &mut self.chats[id];
+    pub fn load_turns(&mut self, id: ChatId) {
+        let c = &mut self.sessions[id];
         if c.history.loading {
             return;
         }
@@ -15,8 +16,8 @@ impl State {
         self.chat_request(Request::Turns(id, generation), params);
     }
     pub fn submit(&mut self, mode: SendMode, tx: &mut Tx) {
-        let id = self.active;
-        let c = &mut self.chats[id];
+        let id = self.sessions.active;
+        let c = &mut self.sessions[id];
         if c.meta.archived || c.meta.deleted {
             self.notices.report("请先恢复会话再发送消息");
             return;
@@ -77,8 +78,9 @@ impl State {
         tx.scroll_to_bottom_instant("timeline");
         self.advance(id);
     }
-    pub fn advance(&mut self, id: usize) {
-        let c = &mut self.chats[id];
+    pub fn advance(&mut self, id: ChatId) {
+        let active = id == self.sessions.active;
+        let c = &mut self.sessions[id];
         if c.outbox.state != QueueState::Running
             || c.outbox.delivery.sending().is_some()
             || c.outbox.queue.is_empty()
@@ -103,7 +105,7 @@ impl State {
             c.turn_state.retry = None;
         }
         self.nav.activity_changed();
-        if id == self.active {
+        if active {
             self.nav.keep_active(id);
         }
         let config = msg.options.controls.config();
@@ -122,14 +124,14 @@ impl State {
         } else if !c.session.resumed {
             self.chat_request(
                 Request::Project(id),
-                json!({"cwd":self.chats[id].workspace.project,"excludeOrigins":true}),
+                json!({"cwd":self.sessions[id].workspace.project,"excludeOrigins":true}),
             );
         } else {
             self.dispatch(id);
         }
     }
-    pub fn dispatch(&mut self, id: usize) {
-        let c = &mut self.chats[id];
+    pub fn dispatch(&mut self, id: ChatId) {
+        let c = &mut self.sessions[id];
         if c.outbox.state.stopping() && c.turn_state.id.is_none() {
             c.restore();
             c.turn_state.failed = false;
@@ -161,8 +163,8 @@ impl State {
         self.chat_request(request, params);
     }
     pub fn retry_failed_send(&mut self, tx: &mut Tx) {
-        let id = self.active;
-        let c = &mut self.chats[id];
+        let id = self.sessions.active;
+        let c = &mut self.sessions[id];
         if c.busy() || c.history.loading || c.meta.archived || c.meta.deleted {
             return;
         }
@@ -179,20 +181,20 @@ impl State {
         self.advance(id);
     }
     pub fn stop(&mut self) {
-        self.stop_chat(self.active);
+        self.stop_chat(self.sessions.active);
     }
-    pub fn stop_chat(&mut self, id: usize) {
-        if self.chats[id].outbox.state.stopping() {
+    pub fn stop_chat(&mut self, id: ChatId) {
+        if self.sessions[id].outbox.state.stopping() {
             return;
         }
-        self.chats[id].outbox.state.stop();
+        self.sessions[id].outbox.state.stop();
         self.save_draft(id);
-        if self.chats[id].turn_state.id.is_some() {
+        if self.sessions[id].turn_state.id.is_some() {
             self.interrupt(id);
         }
     }
-    pub fn interrupt(&mut self, id: usize) {
-        let c = &self.chats[id];
+    pub fn interrupt(&mut self, id: ChatId) {
+        let c = &self.sessions[id];
         self.chat_request(
             Request::Stop(id),
             json!({"threadId":c.meta.thread,"turnId":c.turn_state.id}),

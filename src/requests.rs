@@ -9,6 +9,7 @@ mod preview;
 #[cfg(test)]
 mod tests;
 
+use crate::ChatId;
 use crate::{State, ui};
 use rune::{Color, El, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row};
 use serde_json::{Value, json};
@@ -27,9 +28,9 @@ pub use panel::{key, view, visible};
 pub struct Panel {
     sequence: u64,
     shown: Option<u64>,
-    timed: HashSet<usize>,
+    timed: HashSet<ChatId>,
     reviews: guardian::Reviews,
-    replies: HashMap<(usize, String), inline::Reply>,
+    replies: HashMap<(ChatId, String), inline::Reply>,
     journal: history::Journal,
 }
 
@@ -78,7 +79,7 @@ fn list(v: &Value) -> impl Iterator<Item = &Value> {
     v.as_array().into_iter().flatten()
 }
 
-pub fn receive(s: &mut State, id: usize, call: &Value, method: &str, p: &Value) -> bool {
+pub fn receive(s: &mut State, id: ChatId, call: &Value, method: &str, p: &Value) -> bool {
     let kind = match method {
         "item/tool/requestUserInput" => Kind::Ask(ask::Ask::new(p)),
         "mcpServer/elicitation/request" => Kind::Mcp(mcp::Elicitation::new(p)),
@@ -92,7 +93,7 @@ pub fn receive(s: &mut State, id: usize, call: &Value, method: &str, p: &Value) 
         _ => return false,
     };
     s.nav.activity_changed();
-    let queue = &mut s.chats[id].turn_state.approvals;
+    let queue = &mut s.sessions[id].turn_state.approvals;
     if queue.iter().any(|entry| entry.id == *call) {
         return true;
     }
@@ -122,7 +123,7 @@ fn current(s: &State) -> Option<&Pending> {
     queue.get(index(queue))
 }
 fn pending(s: &mut State, token: u64) -> Option<&mut Pending> {
-    let queue = &mut s.chats[s.active].turn_state.approvals;
+    let queue = &mut s.sessions.current_mut().turn_state.approvals;
     let i = index(queue);
     queue.get_mut(i).filter(|p| p.token == token)
 }
@@ -142,9 +143,9 @@ fn focus(s: &mut State, tx: &mut Tx) {
 }
 
 // Only remove the exact callback whose result was accepted by the writer.
-fn send(s: &mut State, id: usize, token: u64, result: Value) -> Option<Pending> {
+fn send(s: &mut State, id: ChatId, token: u64, result: Value) -> Option<Pending> {
     s.nav.activity_changed();
-    let queue = &mut s.chats[id].turn_state.approvals;
+    let queue = &mut s.sessions[id].turn_state.approvals;
     let i = queue.iter().position(|entry| entry.token == token)?;
     let server = s.rpc.server.as_mut()?;
     let mut message = json!({"id":queue[i].id});
@@ -160,7 +161,7 @@ fn finish(s: &mut State, token: u64, result: Value, tx: &mut Tx) {
         return;
     }
     let answered = result["answers"].as_object().is_some_and(|m| !m.is_empty());
-    if let Some(entry) = send(s, s.active, token, result) {
+    if let Some(entry) = send(s, s.sessions.active, token, result) {
         if answered && let Kind::Ask(a) = &entry.kind {
             history::record(s, &entry.params, &a.transcript());
         }
@@ -180,7 +181,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let shown = current(s).map(|entry| entry.token);
     s.requests.timed.retain(|&id| {
         let mut active = false;
-        for entry in &mut s.chats[id].turn_state.approvals {
+        for entry in &mut s.sessions[id].turn_state.approvals {
             if let Kind::Ask(a) = &mut entry.kind
                 && let Some(deadline) = a.deadline
             {

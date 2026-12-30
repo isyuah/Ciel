@@ -99,7 +99,7 @@ impl Attachment {
 
 impl State {
     pub fn paste(&mut self, c: &ClipboardContent, tx: &mut Tx) -> bool {
-        let files = &mut self.chats[self.active].input.draft.files;
+        let files = &mut self.sessions.current_mut().input.draft.files;
         if !c.files().is_empty() {
             files.extend(c.files().iter().cloned().map(Attachment::from));
         } else if let Some(image) = c.image() {
@@ -107,20 +107,20 @@ impl State {
         } else {
             return false;
         }
-        self.save_draft(self.active);
+        self.save_draft(self.sessions.active);
         tx.follow_edge();
         self.menu = None;
         true
     }
     pub fn attach(&mut self, tx: &mut Tx) {
         self.menu = None;
-        let id = self.active;
+        let id = self.sessions.active;
         tx.open_files(
             FileDialogOptions::new(),
             move |s: &mut State, result, tx| {
                 match result {
                     Ok(paths) => {
-                        s.chats[id]
+                        s.sessions[id]
                             .input
                             .draft
                             .files
@@ -129,7 +129,7 @@ impl State {
                     }
                     Err(e) => s.notices.report(e.to_string()),
                 }
-                if s.active == id {
+                if s.sessions.active == id {
                     crate::composer::focus_prompt(s, tx);
                 }
             },
@@ -559,9 +559,9 @@ pub fn strip(s: &State, scale: f32) -> El {
             .pin(None, Some(4.), Some(4.), None)
             .fill(Color::BLACK.alpha(0.68))
             .on_press(move |s: &mut State, tx: &mut Tx| {
-                s.chats[s.active].input.draft.files.remove(index);
+                s.sessions.current_mut().input.draft.files.remove(index);
                 crate::composer::focus_prompt(s, tx);
-                s.save_draft(s.active);
+                s.save_draft(s.sessions.active);
             });
         list = list.child(appear(
             tile.key(format!("attachment-{index}")).child(remove),

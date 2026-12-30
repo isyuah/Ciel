@@ -150,7 +150,7 @@ fn tile(
     let load = || preview(&parts[index], cache, side).unwrap();
     let image = if let Some(i) = inline {
         s.inline_images.request(
-            s.active,
+            s.sessions.active,
             s.current().history.generation(),
             i,
             crate::links::InlineSource::Gallery(key.clone()),

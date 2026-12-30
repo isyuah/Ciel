@@ -1,3 +1,4 @@
+use crate::ChatId;
 use crate::{Menu, rpc::Request as Rpc};
 mod context;
 mod editing;
@@ -49,7 +50,7 @@ enum Choice {
     Folder(Reference, String),
     Diff,
     Clipboard,
-    Thread(usize),
+    Thread(ChatId),
 }
 #[derive(Clone, Copy)]
 enum Command {
@@ -98,7 +99,7 @@ impl State {
     pub fn input_changed(&mut self, tx: &mut Tx) {
         self.suggest.recall = None;
         if self.current().input.draft.text.text.is_empty() {
-            self.chats[self.active].input.prompt_height = None;
+            self.sessions.current_mut().input.prompt_height = None;
         }
         self.draft_edited(tx);
         tx.follow_edge();
@@ -143,7 +144,7 @@ impl State {
         let choice = self.suggest.choices[index].clone();
         self.menu = None;
         suggestions::stop(self);
-        let edit = &mut self.chats[self.active].input.draft.text;
+        let edit = &mut self.sessions.current_mut().input.draft.text;
         let command = match choice {
             Choice::Diff | Choice::Thread(_) | Choice::Clipboard => {
                 context::begin(self, choice, token.unwrap(), tx);
@@ -182,7 +183,7 @@ impl State {
             Command::New => self.new_chat(tx),
             Command::Plan => self.toggle_plan(tx),
             Command::Review => self.open_review(),
-            Command::Diff => self.open_git(self.active),
+            Command::Diff => self.open_git(self.sessions.active),
             Command::Fork | Command::Undo => {
                 if let Some(&last) = self.current().history.prompts.last() {
                     if matches!(command, Command::Fork) {
@@ -197,7 +198,7 @@ impl State {
             Command::Rename => self.start_rename(tx),
             Command::Status => self.open_account(),
             Command::Mcp => self.open_hub(),
-            Command::Export => crate::sidebar::export(self, self.active, tx),
+            Command::Export => crate::sidebar::export(self, self.sessions.active, tx),
             Command::Clear => self.new_in(
                 self.current().workspace.project.clone(),
                 crate::chat::WorkspaceKind::from_loose(self.current().workspace.loose),
@@ -265,7 +266,7 @@ impl State {
             self.prefs.enter
         };
         if behavior == Shortcut::Newline {
-            self.chats[self.active].input.draft.text.insert("\n");
+            self.sessions.current_mut().input.draft.text.insert("\n");
             self.draft_edited(tx);
             self.menu = None;
         } else {
@@ -425,14 +426,14 @@ fn controls(s: &State) -> El {
     }
     bar.cursor(rune::Cursor::Default)
 }
-fn resize_handle(id: usize, limit: f32) -> El {
+fn resize_handle(id: ChatId, limit: f32) -> El {
     el().key("prompt-resize")
         .pin(Some(18.), Some(0.), Some(18.), None)
         .h(9.)
         .cursor(rune::Cursor::ResizeRow)
-        .on_double_press(move |s: &mut State| s.chats[id].input.prompt_height = None)
+        .on_double_press(move |s: &mut State| s.sessions[id].input.prompt_height = None)
         .on_drag(move |s: &mut State, d, _| {
-            let chat = &mut s.chats[id];
+            let chat = &mut s.sessions[id];
             if d.phase == rune::Phase::Down {
                 d.data = chat.input.measured_prompt;
             }
@@ -473,8 +474,8 @@ fn quotes(s: &State) -> El {
                 icon_button(&ic::CLOSE_SMALL, "移除引用")
                     .size(24., 24.)
                     .on_press(move |s: &mut State, tx: &mut Tx| {
-                        s.chats[s.active].input.draft.quotes.remove(i);
-                        s.save_draft(s.active);
+                        s.sessions.current_mut().input.draft.quotes.remove(i);
+                        s.save_draft(s.sessions.active);
                         focus_prompt(s, tx);
                     }),
             );
@@ -484,7 +485,7 @@ fn quotes(s: &State) -> El {
 }
 pub fn view(s: &State, height: f32, scale: f32) -> El {
     let limit = (height * 0.48).max(43.);
-    let id = s.active;
+    let id = s.sessions.active;
     let playing = s.stream.playing();
     let body = if s.stress {
         row()
@@ -641,7 +642,7 @@ pub fn view(s: &State, height: f32, scale: f32) -> El {
                 },
                 muted(),
             )
-            .on_edit(|s: &mut State| &mut s.chats[s.active].input.draft.text)
+            .on_edit(|s: &mut State| &mut s.sessions.current_mut().input.draft.text)
             .on_input_change(State::input_changed)
             .on_input_selection(|s: &mut State, _| {
                 if matches!(s.menu, Some(Menu::Files | Menu::Skills | Menu::Commands))
@@ -665,7 +666,7 @@ pub fn view(s: &State, height: f32, scale: f32) -> El {
             area = area.min_h(h).max_h(h);
         }
         body.child(area.on_layout_tx(move |s: &mut State, [_, _, _, h], tx| {
-            s.chats[id].input.measured_prompt = h;
+            s.sessions[id].input.measured_prompt = h;
             tx.live_only();
         }))
         .child(controls(s))
@@ -718,7 +719,7 @@ fn suggestions_view(s: &State, menu: Menu) -> El {
                 Choice::Clipboard => (&ic::COPY, "@clipboard".into(), "剪贴板文本"),
                 Choice::Diff => (&ic::BRANCH, "@diff".into(), "当前 Git 变更"),
                 Choice::Thread(id) => {
-                    let c = &s.chats[*id];
+                    let c = &s.sessions[*id];
                     thread = format!("最近 8 轮 · {}", c.workspace.project.display());
                     (&ic::SPEECH_BUBBLE, c.title(), thread.as_str())
                 }
@@ -827,8 +828,8 @@ fn prompt_resize_tracks_top_edge_and_resets_after_send() {
     rt.pointer_up(x, y - 100.);
     rt.frame(0.2);
     assert!(rt.state.current().input.prompt_height.unwrap() > old + 80.);
-    rt.state.chats[0].turn_state.id = Some("running".into());
-    rt.state.chats[0].input.draft.text.insert("test");
+    rt.state.sessions[ChatId(0)].turn_state.id = Some("running".into());
+    rt.state.sessions[ChatId(0)].input.draft.text.insert("test");
     rt.state
         .submit(crate::chat::SendMode::Queue, &mut Tx::default());
     assert!(rt.state.current().input.prompt_height.is_none());
@@ -838,7 +839,7 @@ fn blank_space_and_picker_actions_return_focus_to_the_prompt() {
     let mut rt = crate::app().headless_runtime((1170., 840.), rune::Env::new(true, 1.));
     crate::picker::demo(&mut rt.state);
     rt.state.menu = None;
-    rt.state.chats[0].input.prompt_height = Some(110.);
+    rt.state.sessions[ChatId(0)].input.prompt_height = Some(110.);
     rt.frame(0.);
     rt.click("search-threads");
     let (x, y) = rt.find("prompt-area").unwrap();

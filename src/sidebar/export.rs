@@ -1,4 +1,5 @@
 use super::{Request, send};
+use crate::ChatId;
 use crate::{
     State,
     items::{Item, Kind, UserPart},
@@ -58,9 +59,9 @@ impl Export {
     }
 }
 
-pub fn export(s: &mut State, id: usize, tx: &mut Tx) {
+pub fn export(s: &mut State, id: ChatId, tx: &mut Tx) {
     s.menu = None;
-    let chat = &s.chats[id];
+    let chat = &s.sessions[id];
     if chat.meta.thread.is_none() || chat.meta.deleted {
         s.toast("请选择已保存的对话");
         return;
@@ -92,8 +93,8 @@ pub fn export(s: &mut State, id: usize, tx: &mut Tx) {
     });
 }
 
-pub(super) fn start(s: &mut State, id: usize, path: PathBuf) {
-    if s.chats[id].meta.deleted {
+pub(super) fn start(s: &mut State, id: ChatId, path: PathBuf) {
+    if s.sessions[id].meta.deleted {
         s.toast("对话已删除");
         return;
     }
@@ -101,7 +102,7 @@ pub(super) fn start(s: &mut State, id: usize, path: PathBuf) {
         s.toast("该对话或文件正在导出");
         return;
     }
-    match Export::create(path, &s.chats[id].title(), &super::project_name(s, id)) {
+    match Export::create(path, &s.sessions[id].title(), &super::project_name(s, id)) {
         Ok(export) => {
             s.nav.exports.insert(id, export);
             request(s, id, None);
@@ -110,18 +111,18 @@ pub(super) fn start(s: &mut State, id: usize, path: PathBuf) {
     }
 }
 
-fn request(s: &mut State, id: usize, cursor: Option<&str>) {
+fn request(s: &mut State, id: ChatId, cursor: Option<&str>) {
     send(
         s,
         Request::Export(id),
         json!({
-            "threadId": s.chats[id].meta.thread, "cursor": cursor, "limit": 24,
+            "threadId": s.sessions[id].meta.thread, "cursor": cursor, "limit": 24,
             "sortDirection": "asc", "itemsView": "full"
         }),
     );
 }
 
-pub(super) fn page(s: &mut State, id: usize, response: &Value) -> Result<(), String> {
+pub(super) fn page(s: &mut State, id: ChatId, response: &Value) -> Result<(), String> {
     // Delete and disconnect cancel the export even if a response was already queued.
     let Some(mut export) = s.nav.exports.remove(&id) else {
         return Ok(());

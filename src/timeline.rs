@@ -9,6 +9,7 @@ mod tests;
 mod viewport;
 mod welcome;
 mod work;
+use crate::ChatId;
 use std::{borrow::Cow, time::Duration};
 
 use rune::{Color, El, GrowthSpec, ScrollSpec, TextStyle, Tx, col, el, memo, row};
@@ -45,13 +46,13 @@ const BOTTOM_FADE: f32 = 12.;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Page {
     Stress,
-    Chat(usize),
+    Chat(ChatId),
 }
 pub fn view(s: &State, width: f32, scale: f32) -> El {
     s.inline_images.set_width(width * scale);
     let c = s.current();
     let h = &c.history;
-    let id = s.active;
+    let id = s.sessions.active;
     let has_optimistic = !s.stress && c.has_optimistic_message();
     let opt_ver = optimistic_version(c);
     let rows = if s.stress {
@@ -72,15 +73,15 @@ pub fn view(s: &State, width: f32, scale: f32) -> El {
                 total,
                 110.,
                 move |s: &State, i| {
-                    let h = &s.chats[id].history;
+                    let h = &s.sessions[id].history;
                     if let Some(row) = h.rows.get(i) {
                         row.key(h).into()
                     } else {
-                        format!("optimistic-row-{}", optimistic_version(&s.chats[id]).1).into()
+                        format!("optimistic-row-{}", optimistic_version(&s.sessions[id]).1).into()
                     }
                 },
                 move |s: &State, i| {
-                    let c = &s.chats[id];
+                    let c = &s.sessions[id];
                     let Some(&row) = c.history.rows.get(i) else {
                         return optimistic_bubble(s);
                     };
@@ -106,7 +107,7 @@ pub fn view(s: &State, width: f32, scale: f32) -> El {
                 },
             )
             .on_visible_rows(move |s: &mut State, range| {
-                let end = range.end.min(s.chats[id].history.rows.len());
+                let end = range.end.min(s.sessions[id].history.rows.len());
                 let start = range.start.min(end);
                 let refresh = s.timeline.viewport.observe(Page::Chat(id), end);
                 crate::rail::Rail::observe(s, id, start..end) || refresh

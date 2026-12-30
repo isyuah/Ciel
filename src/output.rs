@@ -1,3 +1,4 @@
+use crate::ChatId;
 use crate::{
     State,
     blocks::{Copies, Part},
@@ -186,8 +187,8 @@ fn fragment_with(source: &str, theme: Theme, size: f32) -> El {
     body.clip_rounded(10.)
 }
 
-fn patch(s: &State, chat: usize, item: usize, index: usize, copies: &Copies) -> El {
-    let message = &s.chats[chat].history.items[item];
+fn patch(s: &State, chat: ChatId, item: usize, index: usize, copies: &Copies) -> El {
+    let message = &s.sessions[chat].history.items[item];
     let change = &message.changes[index];
     let state = change.state();
     let path = match &change.moved_to {
@@ -230,7 +231,7 @@ fn patch(s: &State, chat: usize, item: usize, index: usize, copies: &Copies) -> 
                 .focusable(true)
                 .h(26.)
                 .on_press(move |s: &mut State| {
-                    let change = &mut s.chats[chat].history.items[item].changes[index];
+                    let change = &mut s.sessions[chat].history.items[item].changes[index];
                     change.state_mut().set_mode(if split {
                         DiffMode::Unified
                     } else {
@@ -256,8 +257,8 @@ fn patch(s: &State, chat: usize, item: usize, index: usize, copies: &Copies) -> 
         }
         let height = height.clamp(36., 364.);
         DiffView::new(
-            move |s: &State| s.chats[chat].history.items[item].changes[index].state(),
-            move |s: &mut State| s.chats[chat].history.items[item].changes[index].state_mut(),
+            move |s: &State| s.sessions[chat].history.items[item].changes[index].state(),
+            move |s: &mut State| s.sessions[chat].history.items[item].changes[index].state_mut(),
         )
         .key(format!("diff-{chat}-{}-{index}", message.key))
         .look(look)
@@ -291,12 +292,12 @@ fn patch(s: &State, chat: usize, item: usize, index: usize, copies: &Copies) -> 
             .h(26.)
             .focusable(true)
             .on_press(move |s: &mut State| {
-                let light = &mut s.chats[chat].history.items[item].changes[index].light;
+                let light = &mut s.sessions[chat].history.items[item].changes[index].light;
                 *light = !*light;
             }),
     );
     let copy = copies.button(Part::Patch(index), "复制更改", move |s| {
-        let change = &s.chats[chat].history.items[item].changes[index];
+        let change = &s.sessions[chat].history.items[item].changes[index];
         change
             .state()
             .files()
@@ -321,16 +322,16 @@ impl Command {
     }
 }
 
-fn log(s: &State, chat: usize, index: usize) -> &AnsiLog {
-    let item = &s.chats[chat].history.items[index];
+fn log(s: &State, chat: ChatId, index: usize) -> &AnsiLog {
+    let item = &s.sessions[chat].history.items[index];
     let Detail::Command(cmd) = &item.detail else {
         unreachable!()
     };
     cmd.log(item)
 }
 
-fn terminal(s: &State, chat: usize, index: usize, cmd: &Command) -> El {
-    let item = &s.chats[chat].history.items[index];
+fn terminal(s: &State, chat: ChatId, index: usize, cmd: &Command) -> El {
+    let item = &s.sessions[chat].history.items[index];
     let mut body = col().w_full().gap(5.);
     let size = s.prefs.code_size;
     let font = TextStyle::new(size, 450.).mono().lh(size + 8.);
@@ -371,7 +372,7 @@ fn terminal(s: &State, chat: usize, index: usize, cmd: &Command) -> El {
         let toggle = ui::button(caption)
             .focusable(true)
             .on_press(move |s: &mut State| {
-                if let Detail::Command(cmd) = &mut s.chats[chat].history.items[index].detail {
+                if let Detail::Command(cmd) = &mut s.sessions[chat].history.items[index].detail {
                     cmd.show_all = !cmd.show_all;
                 }
             });
@@ -489,8 +490,8 @@ fn sources(search: &crate::items::Search, item: &Item) -> El {
     panel
 }
 
-fn result(s: &State, chat: usize, index: usize, copies: &Copies) -> El {
-    let item = &s.chats[chat].history.items[index];
+fn result(s: &State, chat: ChatId, index: usize, copies: &Copies) -> El {
+    let item = &s.sessions[chat].history.items[index];
     let style = MarkdownStyle::from_kit(kit(true))
         .body_font(TextStyle::new(s.prefs.font_size - 1., 450.).lh(s.prefs.font_size + 8.))
         .code_block_font(
@@ -522,7 +523,7 @@ fn result(s: &State, chat: usize, index: usize, copies: &Copies) -> El {
         Detail::Command(cmd) => {
             let cwd = std::path::Path::new(&cmd.cwd);
             let relative = cwd
-                .strip_prefix(&s.chats[chat].workspace.project)
+                .strip_prefix(&s.sessions[chat].workspace.project)
                 .unwrap_or(cwd);
             if cmd.cwd.is_empty() {
                 "运行结果".into()
@@ -549,7 +550,7 @@ fn result(s: &State, chat: usize, index: usize, copies: &Copies) -> El {
         head = head.child(
             copies
                 .button(Part::Output, "复制输出", move |s| {
-                    let item = &s.chats[chat].history.items[index];
+                    let item = &s.sessions[chat].history.items[index];
                     if let Detail::Command(cmd) = &item.detail {
                         cmd.log(item).plain_text()
                     } else {
@@ -575,7 +576,7 @@ fn result(s: &State, chat: usize, index: usize, copies: &Copies) -> El {
             .focusable(true)
             .on_press(move |s: &mut State| {
                 if let Detail::Tool { show_input, .. } =
-                    &mut s.chats[chat].history.items[index].detail
+                    &mut s.sessions[chat].history.items[index].detail
                 {
                     *show_input = !*show_input;
                 }
@@ -617,8 +618,8 @@ fn result(s: &State, chat: usize, index: usize, copies: &Copies) -> El {
     }
     panel
 }
-pub fn view(s: &State, chat: usize, index: usize) -> El {
-    let item = &s.chats[chat].history.items[index];
+pub fn view(s: &State, chat: ChatId, index: usize) -> El {
+    let item = &s.sessions[chat].history.items[index];
     let copies = s.copies.message(format!("{chat}/{}", item.key));
     let mut stack = col().w_full().gap(8.);
     for f in 0..item.changes.len() {
@@ -665,7 +666,7 @@ fn long_patch_scrolls_to_its_last_line_inside_the_timeline() {
     let mut item = crate::items::Item::parse("turn", &data, false).unwrap();
     item.group_open = true;
     item.expanded = true;
-    rt.state.chats[0].history.snapshot(item);
+    rt.state.sessions[ChatId(0)].history.snapshot(item);
     rt.frame(0.);
     let (x, y) = rt.find("diff-0-turn/patch-0").unwrap();
     let header = rt.find("detail-turn/patch").unwrap();
@@ -700,18 +701,18 @@ fn patch_diff_view_rebuilds_state_after_release_or_snapshot_replacement() {
     let mut item = crate::items::Item::parse("turn", &data, true).unwrap();
     item.group_open = true;
     item.expanded = true;
-    rt.state.chats[0].history.snapshot(item);
+    rt.state.sessions[ChatId(0)].history.snapshot(item);
     rt.frame(0.);
     let (x, y) = rt.find("diff-0-turn/patch-0").unwrap();
 
     // 模拟切换会话释放视图后，旧界面树在重绘前收到滚轮事件
-    rt.state.chats[0].history.release_views();
+    rt.state.sessions[ChatId(0)].history.release_views();
     rt.wheel(x, y, -400.);
     rt.frame(1. / 60.);
 
     // 模拟完成快照整体替换 changes 后，在重绘前收到滚轮事件
     let completed = crate::items::Item::parse("turn", &data, false).unwrap();
-    rt.state.chats[0].history.snapshot(completed);
+    rt.state.sessions[ChatId(0)].history.snapshot(completed);
     rt.wheel(x, y, -400.);
     rt.frame(2. / 60.);
 }

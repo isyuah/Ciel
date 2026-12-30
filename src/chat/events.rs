@@ -1,8 +1,9 @@
 use super::*;
+use crate::ChatId;
 
 impl State {
-    pub(crate) fn notification(&mut self, id: usize, method: &str, p: &Value) {
-        let c = &mut self.chats[id];
+    pub(crate) fn notification(&mut self, id: ChatId, method: &str, p: &Value) {
+        let c = &mut self.sessions[id];
         let turn = p["turnId"].as_str().unwrap_or_default();
         if (c.turn_state.id.as_deref() == Some(turn)
             && (method.starts_with("item/")
@@ -40,7 +41,7 @@ impl State {
             self.preview_agents(p);
             return;
         }
-        let c = &mut self.chats[id];
+        let c = &mut self.sessions[id];
         match method {
             "thread/status/changed" => c.update_status(&p["status"]),
             "thread/compacted" => c.turn_state.compacting = false,
@@ -71,8 +72,8 @@ impl State {
             _ => (),
         }
     }
-    fn turn_started(&mut self, id: usize, p: &Value) {
-        let c = &mut self.chats[id];
+    fn turn_started(&mut self, id: ChatId, p: &Value) {
+        let c = &mut self.sessions[id];
         c.turn_state.plan.finish();
         c.runtime.metrics.on_turn_start(std::time::Instant::now());
         let interrupt = c.outbox.state.stopping() && c.turn_state.id.is_none();
@@ -85,8 +86,9 @@ impl State {
             self.interrupt(id);
         }
     }
-    fn turn_completed(&mut self, id: usize, p: &Value) {
-        let c = &mut self.chats[id];
+    fn turn_completed(&mut self, id: ChatId, p: &Value) {
+        let active = id == self.sessions.active;
+        let c = &mut self.sessions[id];
         c.turn_state.compacting = false;
         if c.turn_state.id.as_deref() != p["turn"]["id"].as_str() {
             return;
@@ -96,7 +98,7 @@ impl State {
         }
         c.turn_state.plan.finish();
         c.runtime.metrics.on_turn_end(std::time::Instant::now());
-        if id == self.active {
+        if active {
             self.magpie.request_final_sync(id);
         }
         c.turn_state.completed = c.turn_state.id.take();

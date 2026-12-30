@@ -1,4 +1,5 @@
 use super::*;
+use crate::ChatId;
 
 #[test]
 fn active_group_keeps_the_completed_thought_until_the_next_step() {
@@ -26,7 +27,7 @@ fn active_group_keeps_the_completed_thought_until_the_next_step() {
         ),
     ] {
         rt.update(move |s, _| {
-            s.chats[0]
+            s.sessions[ChatId(0)]
                 .history
                 .snapshot(Item::parse("demo", &item, false).unwrap());
         });
@@ -49,7 +50,7 @@ fn expanding_work_reveals_the_output_without_losing_its_start() {
         (true, false, 0., 60),
     ] {
         let mut rt = crate::app().headless_runtime((1040., 760.), rune::Env::new(true, 1.));
-        let history = &mut rt.state.chats[0].history;
+        let history = &mut rt.state.sessions[ChatId(0)].history;
         for i in 0..26 {
             history.snapshot(
                 Item::parse(
@@ -216,7 +217,7 @@ fn disclosure_time_is_independent_of_output_length() {
     let frames_to_open = |lines| {
         let mut rt = crate::app().headless_runtime((1040., 2300.), rune::Env::new(true, 1.));
         sticky_demo(&mut rt.state);
-        let history = &mut rt.state.chats[0].history;
+        let history = &mut rt.state.sessions[ChatId(0)].history;
         history.items[2].expanded = false;
         history.items[2].body = "output\n".repeat(lines);
         history.layout();
@@ -272,7 +273,7 @@ fn visually_long_prompt_folds_without_truncating_history() {
         false,
     )
     .unwrap();
-    rt.state.chats[0].history.snapshot(item);
+    rt.state.sessions[ChatId(0)].history.snapshot(item);
     rt.frame(0.);
     rt.frame(0.1);
     assert!(rt.state.current().history.items[0].long_prompt);
@@ -295,7 +296,7 @@ fn visually_long_prompt_folds_without_truncating_history() {
 fn long_prompt_expands_and_collapses_with_a_visible_row_anchor() {
     use serde_json::json;
     let mut rt = crate::app().headless_runtime((1040., 760.), rune::Env::new(true, 1.));
-    let h = &mut rt.state.chats[0].history;
+    let h = &mut rt.state.sessions[ChatId(0)].history;
     let reply = |i| {
         Item::parse(
             "t",
@@ -429,10 +430,10 @@ fn gutter_wheel_scrolls_centered_timeline() {
     for i in 0..24 {
         let user = json!({"id":format!("u{i}"),"type":"userMessage","content":[{"type":"text","text":format!("问题 {i}")}]});
         let reply = json!({"id":format!("a{i}"),"type":"agentMessage","text":format!("回复内容 {i}\n\n{}", "详细说明。".repeat(24))});
-        rt.state.chats[0]
+        rt.state.sessions[ChatId(0)]
             .history
             .snapshot(Item::parse(&format!("t{i}"), &user, false).unwrap());
-        rt.state.chats[0]
+        rt.state.sessions[ChatId(0)]
             .history
             .snapshot(Item::parse(&format!("t{i}"), &reply, false).unwrap());
     }
@@ -474,11 +475,11 @@ fn optimistic_message_shows_spinner_and_in_place_retry() {
     let (server, requests) = crate::codex::Server::in_memory();
     rt.state.rpc.server = Some(server);
     rt.state.rpc.ready = true;
-    rt.state.chats[0].meta.thread = Some("t".into());
-    rt.state.rpc.threads.insert("t".into(), 0);
-    rt.state.chats[0].session.resumed = true;
-    rt.state.chats[0].session.generative = Some(rt.state.prefs.generative);
-    rt.state.chats[0]
+    rt.state.sessions[ChatId(0)].meta.thread = Some("t".into());
+    rt.state.sessions.threads.insert("t".into(), ChatId(0));
+    rt.state.sessions[ChatId(0)].session.resumed = true;
+    rt.state.sessions[ChatId(0)].session.generative = Some(rt.state.prefs.generative);
+    rt.state.sessions[ChatId(0)]
         .input
         .draft
         .text
@@ -490,7 +491,7 @@ fn optimistic_message_shows_spinner_and_in_place_retry() {
     assert!(rt.find("sending-spinner").is_some());
     assert!(rt.find("retry-failed-send").is_none());
     // Simulate send failure: spinner becomes an in-place retry button.
-    rt.update(|s, _| s.chats[0].fail_send("network timeout"));
+    rt.update(|s, _| s.sessions[ChatId(0)].fail_send("network timeout"));
     rt.frame(0.);
     assert!(rt.find("sending-spinner").is_none());
     assert!(rt.find("retry-failed-send").is_some());
@@ -515,7 +516,7 @@ fn optimistic_message_shows_spinner_and_in_place_retry() {
             .count(),
         1
     );
-    assert!(rt.state.chats[0].history.items.is_empty());
+    assert!(rt.state.sessions[ChatId(0)].history.items.is_empty());
 }
 
 #[test]
@@ -528,8 +529,8 @@ fn user_message_preserves_single_line_breaks() {
             false,
         )
         .unwrap();
-        rt.state.chats[0].history.snapshot(item);
-        let row_key = Row::Message(0).key(&rt.state.chats[0].history);
+        rt.state.sessions[ChatId(0)].history.snapshot(item);
+        let row_key = Row::Message(0).key(&rt.state.sessions[ChatId(0)].history);
         rt.frame(0.);
         rt.elements()
             .into_iter()

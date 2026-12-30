@@ -1,4 +1,5 @@
 use super::{Group, ROW, catalog, draft_tag, listing::*, menu, now, rename::rename, scroll, sync};
+use crate::ChatId;
 use crate::{State, chat::Chat, tooltip::Tip, ui::*};
 use rune::{Color, El, ScrollSpec, Tx, col, el, icon, row, tok::motion};
 use rune_theme_opencode::icons as ic;
@@ -26,7 +27,7 @@ pub(super) fn relative(updated: i64, now: i64) -> String {
         }
     }
 }
-fn group(s: &State, key: &Group, name: &str, count: usize, draft: Option<usize>) -> El {
+fn group(s: &State, key: &Group, name: &str, count: usize, draft: Option<ChatId>) -> El {
     let closed =
         s.nav.closed.contains(key) && s.nav.query.text.trim().is_empty() && !s.nav.activity;
     let target = key.clone();
@@ -168,16 +169,16 @@ fn status(c: &Chat) -> Option<El> {
         badge
     })
 }
-fn chat(s: &State, id: usize, depth: usize, base: usize, has_children: bool, height: f32) -> El {
+fn chat(s: &State, id: ChatId, depth: usize, base: usize, has_children: bool, height: f32) -> El {
     let child = depth > base;
     let indent = |n: usize| 8. + base as f32 * 14. + (n - base) as f32 * 20.;
     let limit = base + ((super::width(s) - 164.) / 20.) as usize;
     let visible_depth = depth.min(limit);
-    let c = &s.chats[id];
+    let c = &s.sessions[id];
     if s.nav.rename == Some(id) {
         return el().w_full().h(height).child(rename(s, id));
     }
-    let selected = id == s.active && !s.stress;
+    let selected = id == s.sessions.active && !s.stress;
     let title = if c.meta.thread.is_none() {
         c.input.draft.summary()
     } else if c.meta.subagent && !c.meta.nickname.is_empty() {
@@ -335,7 +336,7 @@ fn entry(s: &State, item: &Entry) -> El {
             "加载更多归档"
         })
         .on_press(|s: &mut State| sync::archives(s, false)),
-        Entry::More => button(if s.rpc.loading {
+        Entry::More => button(if s.sessions.loading {
             "加载中…"
         } else {
             "加载更多对话"

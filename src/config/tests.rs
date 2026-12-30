@@ -1,4 +1,5 @@
 use super::*;
+use crate::ChatId;
 use serde_json::json;
 
 #[test]
@@ -88,12 +89,12 @@ fn automatic_compact_limit_uses_the_selected_model_catalog_and_precedence() {
     assert!(poll_catalog(&mut state));
     assert!(!poll_catalog(&mut state));
     state.prefs.compact_meter = true;
-    state.chats[0].runtime.usage = Some(crate::chat::TokenUsage::parse(
+    state.sessions[ChatId(0)].runtime.usage = Some(crate::chat::TokenUsage::parse(
         &json!({"modelContextWindow":875900,"last":{"totalTokens":136000}}),
     ));
-    state.chats[0].runtime.resolved_model = Some("anzhiyu/gpt-6.3-astra".into());
+    state.sessions[ChatId(0)].runtime.resolved_model = Some("anzhiyu/gpt-6.3-astra".into());
     assert_eq!(crate::tooltip::context(&state).percent(), Some(50.));
-    state.chats[0].input.options.model = Some("ai-hub/gpt-6.3-astra".into());
+    state.sessions[ChatId(0)].input.options.model = Some("ai-hub/gpt-6.3-astra".into());
     assert_eq!(crate::tooltip::context(&state).percent(), Some(27.2));
     state.prefs.compact_meter = false;
     assert_eq!(

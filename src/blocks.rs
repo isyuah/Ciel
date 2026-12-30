@@ -1,3 +1,5 @@
+#[cfg(test)]
+use crate::ChatId;
 use crate::{State, ui};
 use rune::{Color, El, TextStyle, Tx, col, row, text};
 use rune_kit::ZoomPan;
@@ -360,7 +362,7 @@ fn copying_a_block_excludes_the_fence_and_surrounding_text() {
     let clip = rune::clipboard::memory();
     rt.use_clipboard(&clip);
     crate::timeline::demo(&mut rt.state);
-    rt.state.chats[0].history.items[3].body = "说明\n\n~~~rust\nfn main() {}\n~~~\n\n~~~\n无语言代码\n~~~\n\n~~~diff\n-old\n+new\n~~~\n\n    缩进代码\n\n~~~mermaid\nunknown\n~~~".into();
+    rt.state.sessions[ChatId(0)].history.items[3].body = "说明\n\n~~~rust\nfn main() {}\n~~~\n\n~~~\n无语言代码\n~~~\n\n~~~diff\n-old\n+new\n~~~\n\n    缩进代码\n\n~~~mermaid\nunknown\n~~~".into();
     rt.frame(0.);
     let buttons = rt.find_all_by_role("button", "复制代码");
     let expected = [

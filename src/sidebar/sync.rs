@@ -1,4 +1,5 @@
 use super::{Group, catalog, export, listing, send};
+use crate::ChatId;
 use crate::{Menu, State};
 use rune::Tx;
 use serde_json::{Value, json};
@@ -14,20 +15,20 @@ pub enum Request {
     DeleteProject,
     Sections(u64),
     Members(u64, usize),
-    CreateSection(Option<usize>),
+    CreateSection(Option<ChatId>),
     UpdateSection,
     DeleteSection,
-    MoveThread(usize),
-    Assign(usize),
-    Name(usize),
-    Read(usize, Option<bool>),
-    Mark(usize),
+    MoveThread(ChatId),
+    Assign(ChatId),
+    Name(ChatId),
+    Read(ChatId, Option<bool>),
+    Mark(ChatId),
     Archives(u64),
-    Archive(usize),
-    Unarchive(usize),
-    Delete(usize),
-    Export(usize),
-    ActiveTurn(usize),
+    Archive(ChatId),
+    Unarchive(ChatId),
+    Delete(ChatId),
+    Export(ChatId),
+    ActiveTurn(ChatId),
 }
 impl Request {
     pub fn method(self) -> &'static str {
@@ -61,14 +62,14 @@ pub(super) struct Sessions {
     pub loading: bool,
     pub retry: bool,
     archive_epoch: u64,
-    revisions: HashMap<usize, String>,
-    marking: HashSet<usize>,
-    names: HashMap<usize, String>,
-    reload: HashMap<usize, u64>,
-    lifecycle: HashSet<usize>,
-    fallback: Option<usize>,
-    last_visible: Option<usize>,
-    pending_read: Option<usize>,
+    revisions: HashMap<ChatId, String>,
+    marking: HashSet<ChatId>,
+    names: HashMap<ChatId, String>,
+    reload: HashMap<ChatId, u64>,
+    lifecycle: HashSet<ChatId>,
+    fallback: Option<ChatId>,
+    last_visible: Option<ChatId>,
+    pending_read: Option<ChatId>,
 }
 pub fn ready(s: &mut State) {
     catalog::projects(s);
@@ -88,7 +89,7 @@ pub fn disconnect(s: &mut State) {
 pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let mut changed = false;
     if let Some(id) = s.nav.sessions.fallback.take()
-        && s.active == id
+        && s.sessions.active == id
     {
         if let Some(dest) = listing::neighbor(s, id) {
             s.select(dest, tx);
@@ -99,7 +100,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     }
     let mut reload = vec![];
     s.nav.sessions.reload.retain(|&id, generation| {
-        let c = &s.chats[id];
+        let c = &s.sessions[id];
         if c.meta.deleted || c.history.generation() != *generation {
             return false;
         }
@@ -117,15 +118,15 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let became_visible = visible.is_some() && visible != s.nav.sessions.last_visible;
     s.nav.sessions.last_visible = visible;
     if let Some(id) = visible
-        && !s.chats[id].meta.deleted
-        && s.chats[id].meta.thread.is_some()
-        && s.chats[id].history.loaded
+        && !s.sessions[id].meta.deleted
+        && s.sessions[id].meta.thread.is_some()
+        && s.sessions[id].history.loaded
     {
-        let should_read =
-            s.nav.sessions.pending_read == Some(id) || (became_visible && s.chats[id].meta.unread);
+        let should_read = s.nav.sessions.pending_read == Some(id)
+            || (became_visible && s.sessions[id].meta.unread);
         if should_read {
             s.nav.sessions.pending_read = None;
-            if s.chats[id].meta.unread {
+            if s.sessions[id].meta.unread {
                 if s.nav.activity {
                     s.nav.keep_active(id);
                 }
@@ -151,21 +152,21 @@ pub fn receipt(s: &mut State, thread: &Value, state: &Value) {
 }
 fn apply_receipt(s: &mut State, thread: &str, state: &Value) {
     if let (Some(&id), Some(revision), Some(first)) = (
-        s.rpc.threads.get(thread),
+        s.sessions.threads.get(thread),
         state["revision"].as_str(),
         state.get("firstUnread"),
-    ) && !s.chats[id].meta.deleted
+    ) && !s.sessions[id].meta.deleted
     {
         s.nav.sessions.revisions.insert(id, revision.to_owned());
         let unread = !first.is_null();
-        if s.chats[id].meta.unread != unread {
-            s.chats[id].meta.unread = unread;
+        if s.sessions[id].meta.unread != unread {
+            s.sessions[id].meta.unread = unread;
             s.nav.activity_changed();
         }
     }
 }
-pub fn selected(s: &mut State, id: usize) {
-    let c = &s.chats[id];
+pub fn selected(s: &mut State, id: ChatId) {
+    let c = &s.sessions[id];
     if c.meta.archived && !s.nav.archived {
         s.nav.archived = true;
         archives(s, true);
@@ -175,14 +176,14 @@ pub fn selected(s: &mut State, id: usize) {
     }
     if s.nav.activity {
         let keep =
-            (listing::is_active(&s.chats[id]) || s.nav.activity_keep == Some(id)).then_some(id);
+            (listing::is_active(&s.sessions[id]) || s.nav.activity_keep == Some(id)).then_some(id);
         if s.nav.activity_keep != keep {
             s.nav.activity_keep = keep;
             s.nav.invalidate();
         }
     }
     let unread = {
-        let c = &s.chats[id];
+        let c = &s.sessions[id];
         let mut reopened = false;
         if let Some(project) = &c.workspace.project_id
             && s.nav.closed.remove(&Group::Project(project.clone()))
@@ -202,14 +203,14 @@ pub fn selected(s: &mut State, id: usize) {
         unread
     };
     let visible = crate::desktop::visible_active_chat(s);
-    let restoring = s.rpc.restoring_select;
+    let restoring = s.sessions.restoring_select;
     if restoring {
         // Sync last_visible on automatic startup restore so a freshly relaunched
         // focused window does not immediately clear unread before the user interacts.
         s.nav.sessions.last_visible = visible;
         s.nav.sessions.pending_read = None;
     } else if unread {
-        if visible == Some(id) && s.chats[id].history.loaded {
+        if visible == Some(id) && s.sessions[id].history.loaded {
             s.nav.sessions.pending_read = None;
             mark(s, id, false);
         } else {
@@ -219,22 +220,25 @@ pub fn selected(s: &mut State, id: usize) {
         s.nav.sessions.pending_read = None;
     }
 }
-fn read(s: &mut State, id: usize, unread: Option<bool>) {
+fn read(s: &mut State, id: ChatId, unread: Option<bool>) {
     send(
         s,
         Request::Read(id, unread),
-        json!({"threadId":s.chats[id].meta.thread,"includeTurns":false}),
+        json!({"threadId":s.sessions[id].meta.thread,"includeTurns":false}),
     );
 }
-pub fn mark_read(s: &mut State, id: usize) {
+pub fn mark_read(s: &mut State, id: ChatId) {
     if s.nav.sessions.pending_read == Some(id) {
         s.nav.sessions.pending_read = None;
     }
-    if s.chats[id].meta.unread && !s.chats[id].meta.deleted && s.chats[id].meta.thread.is_some() {
+    if s.sessions[id].meta.unread
+        && !s.sessions[id].meta.deleted
+        && s.sessions[id].meta.thread.is_some()
+    {
         mark(s, id, false);
     }
 }
-pub(super) fn mark(s: &mut State, id: usize, unread: bool) {
+pub(super) fn mark(s: &mut State, id: ChatId, unread: bool) {
     if unread && s.nav.sessions.pending_read == Some(id) {
         s.nav.sessions.pending_read = None;
     }
@@ -243,56 +247,56 @@ pub(super) fn mark(s: &mut State, id: usize, unread: bool) {
     }
     if let Some(revision) = s.nav.sessions.revisions.get(&id) {
         let operation = if unread { "unread" } else { "read" };
-        let params = json!({"threadId":s.chats[id].meta.thread,"operation":{"type":operation},"expectedRevision":revision});
+        let params = json!({"threadId":s.sessions[id].meta.thread,"operation":{"type":operation},"expectedRevision":revision});
         send(s, Request::Mark(id), params);
     } else {
         read(s, id, Some(unread));
     }
 }
-fn read_response(s: &mut State, id: usize, unread: Option<bool>, r: &Value) {
+fn read_response(s: &mut State, id: ChatId, unread: Option<bool>, r: &Value) {
     if unread.is_some() {
         s.nav.sessions.marking.remove(&id);
     }
-    if s.chats[id].meta.deleted {
+    if s.sessions[id].meta.deleted {
         return;
     }
     let thread = &r["thread"];
-    if thread["id"].as_str() != s.chats[id].meta.thread.as_deref() {
+    if thread["id"].as_str() != s.sessions[id].meta.thread.as_deref() {
         s.toast("读取的会话 ID 不匹配");
         return;
     }
     s.register(thread);
     receipt(s, &thread["id"], &r["readState"]);
     if let Some(unread) = unread
-        && s.chats[id].meta.unread != unread
+        && s.sessions[id].meta.unread != unread
     {
         if r["readState"]["revision"].is_string() {
             mark(s, id, unread);
-        } else if s.active == id && !unread {
-            s.chats[id].meta.unread = false;
+        } else if s.sessions.active == id && !unread {
+            s.sessions[id].meta.unread = false;
             s.nav.activity_changed();
         } else {
             s.toast("此对话暂不支持同步已读状态");
         }
     }
 }
-pub(super) fn rename(s: &mut State, id: usize, name: String) {
+pub(super) fn rename(s: &mut State, id: ChatId, name: String) {
     if s.nav.sessions.names.contains_key(&id) {
         s.toast("正在保存标题");
         return;
     }
-    let params = json!({"threadId":s.chats[id].meta.thread,"name":name});
+    let params = json!({"threadId":s.sessions[id].meta.thread,"name":name});
     s.nav.sessions.names.insert(id, name);
     send(s, Request::Name(id), params);
 }
-pub(super) fn assign(s: &mut State, id: usize, project: &str) {
+pub(super) fn assign(s: &mut State, id: ChatId, project: &str) {
     send(
         s,
         Request::Assign(id),
-        json!({"threadId":s.chats[id].meta.thread,"projectId":project}),
+        json!({"threadId":s.sessions[id].meta.thread,"projectId":project}),
     );
 }
-fn assigned(s: &mut State, id: usize, project: &Value) {
+fn assigned(s: &mut State, id: ChatId, project: &Value) {
     let project = project
         .as_str()
         .filter(|id| !id.is_empty())
@@ -300,12 +304,12 @@ fn assigned(s: &mut State, id: usize, project: &Value) {
     if project.is_none()
         && s.prefs
             .detached_threads
-            .insert(s.chats[id].meta.thread.clone().unwrap())
+            .insert(s.sessions[id].meta.thread.clone().unwrap())
     {
         s.save_prefs();
     }
     catalog::resolve_project(s, id, project);
-    if s.chats[id]
+    if s.sessions[id]
         .workspace
         .server_project
         .as_ref()
@@ -345,15 +349,15 @@ fn archived_page(s: &mut State, epoch: u64, r: &Value) -> Result<(), String> {
     for t in r["data"].as_array().ok_or("无法读取归档列表")? {
         let thread = t["id"].as_str().ok_or("归档会话缺少 ID")?;
         s.register(t);
-        let id = s.rpc.threads[thread];
-        s.chats[id].meta.archived = true;
+        let id = s.sessions.threads[thread];
+        s.sessions[id].meta.archived = true;
     }
     receipts(s, &r["readStates"]);
     s.nav.sessions.cursor = r["nextCursor"].as_str().map(str::to_owned);
     s.nav.sessions.loading = false;
     Ok(())
 }
-pub(super) fn archive(s: &mut State, id: usize, archived: bool) {
+pub(super) fn archive(s: &mut State, id: ChatId, archived: bool) {
     let req = if archived {
         Request::Archive(id)
     } else {
@@ -361,35 +365,35 @@ pub(super) fn archive(s: &mut State, id: usize, archived: bool) {
     };
     lifecycle(s, id, req);
 }
-pub(super) fn lifecycle(s: &mut State, id: usize, req: Request) {
+pub(super) fn lifecycle(s: &mut State, id: ChatId, req: Request) {
     if !s.nav.sessions.lifecycle.insert(id) {
         s.toast("正在处理该对话");
         return;
     }
-    send(s, req, json!({"threadId":s.chats[id].meta.thread}));
+    send(s, req, json!({"threadId":s.sessions[id].meta.thread}));
 }
-fn archived(s: &mut State, id: usize, archived: bool) {
+fn archived(s: &mut State, id: ChatId, archived: bool) {
     s.nav.invalidate();
-    if s.chats[id].meta.deleted || s.chats[id].meta.archived == archived {
+    if s.sessions[id].meta.deleted || s.sessions[id].meta.archived == archived {
         return;
     }
-    s.chats[id].meta.archived = archived;
+    s.sessions[id].meta.archived = archived;
     if archived {
-        s.chats[id].session.resumed = false;
-        s.chats[id].outbox.state.pause();
+        s.sessions[id].session.resumed = false;
+        s.sessions[id].outbox.state.pause();
     } else if s.nav.undo.is_some_and(|(target, _)| target == id) {
         s.nav.undo = None;
     }
-    if id == s.active && !archived {
+    if id == s.sessions.active && !archived {
         s.nav.archived = false;
     }
     if s.nav.sessions.loading {
         archives(s, true);
     }
 }
-fn closed(s: &mut State, id: usize) {
+fn closed(s: &mut State, id: ChatId) {
     s.nav.invalidate();
-    let c = &mut s.chats[id];
+    let c = &mut s.sessions[id];
     c.session.resumed = false;
     c.turn_state.compacting = false;
     c.meta.status = "notLoaded".into();
@@ -403,16 +407,18 @@ fn closed(s: &mut State, id: usize) {
         c.outbox.state.pause();
     }
 }
-fn deleted(s: &mut State, id: usize) {
+fn deleted(s: &mut State, id: ChatId) {
     s.nav.invalidate();
-    if s.chats[id].meta.deleted {
+    if s.sessions[id].meta.deleted {
         return;
     }
-    let next = (s.active == id).then(|| listing::neighbor(s, id)).flatten();
+    let next = (s.sessions.active == id)
+        .then(|| listing::neighbor(s, id))
+        .flatten();
     closed(s, id);
     s.remove_drafts(id);
     s.discard_history(id);
-    let c = &mut s.chats[id];
+    let c = &mut s.sessions[id];
     c.meta.deleted = true;
     c.turn_state.retry = None;
     c.outbox.delivery = Default::default();
@@ -423,7 +429,7 @@ fn deleted(s: &mut State, id: usize) {
     if s.prefs.detached_threads.remove(thread) || pinned || plan {
         s.save_prefs();
     }
-    s.recent.retain(|&i| i != id);
+    s.sessions.recent.retain(|&i| i != id);
     if s.nav.activity_keep == Some(id) {
         s.nav.activity_keep = None;
     }
@@ -439,37 +445,37 @@ fn deleted(s: &mut State, id: usize) {
         s.menu = None;
     }
     s.tip = None;
-    if s.active == id {
-        s.rpc.select_branch = next.map(|dest| (id, dest));
+    if s.sessions.active == id {
+        s.sessions.select_branch = next.map(|dest| (id, dest));
         s.nav.sessions.fallback = Some(id);
     }
 }
-fn reverted(s: &mut State, id: usize) {
-    let c = &s.chats[id];
+fn reverted(s: &mut State, id: ChatId) {
+    let c = &s.sessions[id];
     if c.history.loading && !s.fetching_history(id) {
         s.nav.sessions.reload.insert(id, c.history.generation());
         return;
     }
     s.reset_after_revert(id);
-    if s.active == id {
+    if s.sessions.active == id {
         s.load_turns(id);
     }
     read(s, id, None);
 }
-pub(super) fn stop(s: &mut State, id: usize) {
-    if s.chats[id].busy() {
+pub(super) fn stop(s: &mut State, id: ChatId) {
+    if s.sessions[id].busy() {
         s.stop_chat(id);
     } else {
         send(
             s,
             Request::ActiveTurn(id),
-            json!({"threadId":s.chats[id].meta.thread,"sortDirection":"desc","limit":1,"itemsView":"notLoaded"}),
+            json!({"threadId":s.sessions[id].meta.thread,"sortDirection":"desc","limit":1,"itemsView":"notLoaded"}),
         );
     }
 }
-fn active_turn(s: &mut State, id: usize, r: &Value) {
+fn active_turn(s: &mut State, id: ChatId, r: &Value) {
     let last = &r["data"][0];
-    let c = &mut s.chats[id];
+    let c = &mut s.sessions[id];
     if !c.meta.deleted
         && last["status"] == "inProgress"
         && let Some(turn) = last["id"].as_str()
@@ -507,7 +513,7 @@ pub fn notify(s: &mut State, method: &str, p: &Value) {
     let Some(thread) = p["threadId"].as_str() else {
         return;
     };
-    if !s.rpc.threads.contains_key(thread) {
+    if !s.sessions.threads.contains_key(thread) {
         match method {
             "thread/deleted" => s.register(&json!({"id":thread})),
             "thread/unarchived" | "thread/project/updated" => {
@@ -525,8 +531,8 @@ pub fn notify(s: &mut State, method: &str, p: &Value) {
             _ => return,
         }
     }
-    let id = s.rpc.threads[thread];
-    if s.chats[id].meta.deleted {
+    let id = s.sessions.threads[thread];
+    if s.sessions[id].meta.deleted {
         return;
     }
     match method {
@@ -542,24 +548,24 @@ pub fn notify(s: &mut State, method: &str, p: &Value) {
         "thread/reverted" => reverted(s, id),
         "thread/readState/changed" => apply_receipt(s, thread, &p["readState"]),
         "turn/started" => {
-            if id == s.active {
+            if id == s.sessions.active {
                 s.nav.keep_active(id);
             }
         }
         "turn/completed" if p["turn"]["status"] == "completed" => {
             if let Some(time) = p["turn"]["completedAt"].as_i64() {
-                let c = &mut s.chats[id];
+                let c = &mut s.sessions[id];
                 c.meta.updated = c.meta.updated.max(time);
             }
             let viewing =
-                crate::desktop::visible_active_chat(s) == Some(id) && s.chats[id].history.loaded;
+                crate::desktop::visible_active_chat(s) == Some(id) && s.sessions[id].history.loaded;
             if !viewing {
-                s.chats[id].meta.unread = true;
+                s.sessions[id].meta.unread = true;
                 s.nav.sessions.revisions.remove(&id);
-                if id == s.active {
+                if id == s.sessions.active {
                     s.nav.sessions.pending_read = Some(id);
                 }
-            } else if s.chats[id].meta.unread {
+            } else if s.sessions[id].meta.unread {
                 s.nav.sessions.pending_read = None;
                 mark(s, id, false);
             } else {
@@ -585,19 +591,19 @@ pub fn response(s: &mut State, req: Request, r: &Value) {
         Request::ActiveTurn(id) => return active_turn(s, id, r),
         Request::Assign(id) => return assigned(s, id, &r["thread"]["projectId"]),
         Request::Name(id) => {
-            s.chats[id].meta.name = s.nav.sessions.names.remove(&id).unwrap();
+            s.sessions[id].meta.name = s.nav.sessions.names.remove(&id).unwrap();
             return;
         }
         Request::Read(id, unread) => return read_response(s, id, unread, r),
         Request::Mark(id) => {
             s.nav.sessions.marking.remove(&id);
-            let thread = s.chats[id].meta.thread.clone().unwrap();
+            let thread = s.sessions[id].meta.thread.clone().unwrap();
             return apply_receipt(s, &thread, &r["readState"]);
         }
         Request::Archive(id) => {
             s.nav.sessions.lifecycle.remove(&id);
             archived(s, id, true);
-            if !s.chats[id].meta.deleted {
+            if !s.sessions[id].meta.deleted {
                 s.nav.undo = Some((id, None));
                 s.sidebar = true;
             }
@@ -644,7 +650,7 @@ pub fn failed(s: &mut State, req: Request, error: &Value) {
         Request::Mark(id) => {
             s.nav.sessions.marking.remove(&id);
             s.nav.sessions.revisions.remove(&id);
-            if s.rpc.ready && !s.chats[id].meta.deleted {
+            if s.rpc.ready && !s.sessions[id].meta.deleted {
                 read(s, id, None);
             }
         }

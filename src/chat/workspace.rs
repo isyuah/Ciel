@@ -1,4 +1,5 @@
 use super::*;
+use crate::ChatId;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum WorkspaceKind {
@@ -11,7 +12,7 @@ impl WorkspaceKind {
     }
 }
 impl State {
-    pub fn select(&mut self, id: usize, tx: &mut Tx) {
+    pub fn select(&mut self, id: ChatId, tx: &mut Tx) {
         if self.settings {
             self.toggle_settings();
         }
@@ -24,8 +25,8 @@ impl State {
         self.rail = Default::default();
         crate::timeline::select(self, id, tx);
         crate::search::switch(self, id);
-        self.recent.retain(|&v| v != id);
-        self.recent.insert(0, id);
+        self.sessions.recent.retain(|&v| v != id);
+        self.sessions.recent.insert(0, id);
         self.activate_history(id, tx);
         self.prefs.last_thread = self.current().meta.thread.clone();
         self.link_menu = None;
@@ -48,29 +49,18 @@ impl State {
     }
     pub fn new_in(&mut self, project: PathBuf, kind: WorkspaceKind, tx: &mut Tx) {
         let loose = kind == WorkspaceKind::Loose;
-        let id = self
-            .chats
-            .iter()
-            .position(|c| {
-                c.meta.thread.is_none()
-                    && c.workspace.loose == loose
-                    && (loose || c.workspace.project == project)
-            })
-            .unwrap_or_else(|| {
-                self.chats.push(Chat::new(project, kind));
-                self.chats.len() - 1
-            });
+        let id = self.sessions.workspace(project, kind);
         if !loose {
-            self.chats[id].workspace.project_id =
-                crate::sidebar::project_id(self, &self.chats[id].workspace.project);
+            self.sessions[id].workspace.project_id =
+                crate::sidebar::project_id(self, &self.sessions[id].workspace.project);
         }
         self.select(id, tx);
     }
     pub fn switch_workspace(&mut self, project: PathBuf, kind: WorkspaceKind, tx: &mut Tx) {
         let loose = kind == WorkspaceKind::Loose;
-        let from = self.active;
+        let from = self.sessions.active;
         let can_carry = {
-            let c = &self.chats[from];
+            let c = &self.sessions[from];
             if c.meta.thread.is_none()
                 && c.workspace.loose == loose
                 && (loose || crate::sidebar::same_path(&c.workspace.project, &project))
@@ -88,18 +78,18 @@ impl State {
             crate::sidebar::reveal_project(self, &project);
         }
         self.new_in(project, kind, tx);
-        let dest = self.active;
+        let dest = self.sessions.active;
         if can_carry && dest != from {
-            let target_empty = self.chats[dest].input.draft.empty()
-                && self.chats[dest].outbox.queue.is_empty()
-                && !self.chats[dest].busy();
+            let target_empty = self.sessions[dest].input.draft.empty()
+                && self.sessions[dest].outbox.queue.is_empty()
+                && !self.sessions[dest].busy();
             if target_empty {
-                let draft = std::mem::take(&mut self.chats[from].input.draft);
-                let height = self.chats[from].input.prompt_height.take();
-                let options = self.chats[from].input.options.clone();
-                self.chats[dest].input.draft = draft;
-                self.chats[dest].input.prompt_height = height;
-                self.chats[dest].input.options = options;
+                let draft = std::mem::take(&mut self.sessions[from].input.draft);
+                let height = self.sessions[from].input.prompt_height.take();
+                let options = self.sessions[from].input.options.clone();
+                self.sessions[dest].input.draft = draft;
+                self.sessions[dest].input.prompt_height = height;
+                self.sessions[dest].input.options = options;
                 self.save_draft(from);
                 self.save_draft(dest);
             } else {

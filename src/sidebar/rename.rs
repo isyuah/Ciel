@@ -3,29 +3,35 @@ use super::{
     listing::{Entry, entries},
     sync,
 };
+use crate::ChatId;
 use crate::{State, ui::search};
 use rune::{El, Key, TextEdit, Tx};
 
-pub(super) fn begin_rename(s: &mut State, id: usize, tx: &mut Tx) {
+pub(super) fn begin_rename(s: &mut State, id: ChatId, tx: &mut Tx) {
     s.menu = None;
     s.tip = None;
     s.sidebar = true;
     s.nav.rename = Some(id);
-    s.nav.name = TextEdit::new(s.chats[id].title());
+    s.nav.name = TextEdit::new(s.sessions[id].title());
     s.nav.name.set_selection(0, s.nav.name.text.len());
-    s.nav.archived = s.chats[id].meta.archived;
+    s.nav.archived = s.sessions[id].meta.archived;
     s.nav.clear_activity();
     s.nav.query = TextEdit::default();
     let mut current = id;
     loop {
-        let chat = &s.chats[current];
+        let chat = &s.sessions[current];
         if let Some(project) = &chat.workspace.project_id {
             s.nav.closed.remove(&Group::Project(project.clone()));
         }
         if let Some(section) = chat.workspace.section["id"].as_str() {
             s.nav.closed.remove(&Group::Section(section.into()));
         }
-        let Some(&parent) = chat.meta.parent.as_ref().and_then(|p| s.rpc.threads.get(p)) else {
+        let Some(&parent) = chat
+            .meta
+            .parent
+            .as_ref()
+            .and_then(|p| s.sessions.threads.get(p))
+        else {
             break;
         };
         if !s.nav.expanded.insert(parent) {
@@ -44,17 +50,17 @@ pub(super) fn begin_rename(s: &mut State, id: usize, tx: &mut Tx) {
     tx.scroll_to_instant("history", 0., (y - 60.).max(0.));
     tx.focus("nav-rename", false);
 }
-fn finish_rename(s: &mut State, id: usize) {
+fn finish_rename(s: &mut State, id: ChatId) {
     if s.nav.rename != Some(id) || s.nav.name.is_composing() {
         return;
     }
     s.nav.rename = None;
     let name = s.nav.name.text.trim();
-    if !name.is_empty() && name != s.chats[id].title() {
+    if !name.is_empty() && name != s.sessions[id].title() {
         sync::rename(s, id, name.to_owned());
     }
 }
-pub(super) fn rename(s: &State, id: usize) -> El {
+pub(super) fn rename(s: &State, id: ChatId) -> El {
     search(&s.nav.name, "nav-rename", "对话标题")
         .h(33.)
         .on_edit(|s: &mut State| &mut s.nav.name)

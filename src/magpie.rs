@@ -1,3 +1,4 @@
+use crate::ChatId;
 use crate::{State, chat::Chat};
 use rune::{Tx, Waker};
 use serde::Deserialize;
@@ -67,7 +68,7 @@ enum Outcome {
 }
 
 struct Inflight {
-    chat: usize,
+    chat: ChatId,
     thread: String,
     long_poll: bool,
     rx: Receiver<Outcome>,
@@ -76,7 +77,7 @@ struct Inflight {
 #[derive(Default)]
 pub struct Watcher {
     inflight: Option<Inflight>,
-    final_sync: Option<usize>,
+    final_sync: Option<ChatId>,
     backoff_until: Option<f64>,
 }
 
@@ -87,11 +88,11 @@ impl Watcher {
         self.backoff_until = None;
     }
 
-    pub fn invalidate(&mut self, chat: usize) {
+    pub fn invalidate(&mut self, chat: ChatId) {
         self.inflight.take_if(|job| job.chat == chat);
         self.final_sync.take_if(|id| *id == chat);
     }
-    pub fn request_final_sync(&mut self, chat: usize) {
+    pub fn request_final_sync(&mut self, chat: ChatId) {
         self.final_sync = Some(chat);
         self.backoff_until = None;
     }
@@ -216,7 +217,7 @@ fn fetch(url: &str, timeout_secs: u64, fallback_seq: u64) -> Outcome {
 
 fn spawn(
     waker: Waker,
-    chat: usize,
+    chat: ChatId,
     thread: String,
     base: &str,
     after: Option<u64>,
@@ -261,9 +262,8 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         })
     {
         let job = s.magpie.inflight.take().unwrap();
-        if let Some(c) = s.chats.get_mut(job.chat)
-            && c.meta.thread.as_deref() == Some(job.thread.as_str())
-        {
+        let c = &mut s.sessions[job.chat];
+        if c.meta.thread.as_deref() == Some(job.thread.as_str()) {
             match outcome {
                 Outcome::Route(route) => {
                     c.runtime.route_seq = c.runtime.route_seq.max(route.seq);
@@ -291,10 +291,8 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
     }
 
-    let id = s.active;
-    let Some(c) = s.chats.get(id) else {
-        return changed;
-    };
+    let id = s.sessions.active;
+    let c = &s.sessions[id];
     let busy = c.busy();
     let thread = c.meta.thread.as_ref().filter(|_| !c.meta.deleted).cloned();
 
@@ -370,12 +368,12 @@ mod tests {
             }
         });
         assert_eq!(base_url(&s, s.current()), None);
-        s.chats[0].runtime.provider = Some("magpie".into());
+        s.sessions[ChatId(0)].runtime.provider = Some("magpie".into());
         assert_eq!(
             base_url(&s, s.current()).as_deref(),
             Some("http://127.0.0.1:3425/v1")
         );
-        s.chats[0].runtime.provider = Some("custom-gw".into());
+        s.sessions[ChatId(0)].runtime.provider = Some("custom-gw".into());
         assert_eq!(
             base_url(&s, s.current()).as_deref(),
             Some("http://127.0.0.1:4000/v1")
@@ -453,9 +451,9 @@ mod tests {
                 "magpie": { "name": "magpie", "base_url": format!("http://{addr}/v1") }
             }
         });
-        s.chats[0].meta.thread = Some("sess-1".into());
-        s.chats[0].runtime.provider = Some("magpie".into());
-        s.chats[0].turn_state.id = Some("t1".into());
+        s.sessions[ChatId(0)].meta.thread = Some("sess-1".into());
+        s.sessions[ChatId(0)].runtime.provider = Some("magpie".into());
+        s.sessions[ChatId(0)].turn_state.id = Some("t1".into());
 
         let mut tx = Tx::default();
         // 1st poll triggers initial one-shot route query.
@@ -463,16 +461,16 @@ mod tests {
         ready.recv_timeout(Duration::from_secs(5)).unwrap();
         // 2nd poll applies 1st route AND immediately starts long-poll with after=10&wait=12.
         assert!(poll(&mut s, 0.1, &mut tx));
-        let route1 = s.chats[0].runtime.route.as_ref().unwrap();
+        let route1 = s.sessions[ChatId(0)].runtime.route.as_ref().unwrap();
         assert_eq!(route1.model, "anzhiyu/gpt-6.3-astra");
         assert_eq!(route1.effort.as_deref(), Some("high"));
         assert_eq!(route1.split_model(), (Some("anzhiyu"), "gpt-6.3-astra"));
 
         // Long-poll returns updated route.
         ready.recv_timeout(Duration::from_secs(5)).unwrap();
-        s.chats[0].turn_state.id = None;
+        s.sessions[ChatId(0)].turn_state.id = None;
         assert!(poll(&mut s, 0.2, &mut tx));
-        let route2 = s.chats[0].runtime.route.as_ref().unwrap();
+        let route2 = s.sessions[ChatId(0)].runtime.route.as_ref().unwrap();
         assert_eq!(route2.model, "ai-hub/gpt-6.3-astra");
         assert_eq!(route2.effort.as_deref(), Some("xhigh"));
         assert_eq!(route2.served.as_deref(), Some("gpt-6.3-astra-preview"));

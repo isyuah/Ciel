@@ -1,4 +1,5 @@
 use super::{Choice, Request, Rpc};
+use crate::ChatId;
 use crate::{State, references::Inline};
 use rune::Tx;
 use serde_json::{Value, json};
@@ -12,7 +13,7 @@ use std::{
 
 pub(super) struct Pending {
     id: u64,
-    chat: usize,
+    chat: ChatId,
     edit: Option<u64>,
     range: Range<usize>,
     token: String,
@@ -23,7 +24,7 @@ pub(super) struct Pending {
 impl Pending {
     fn current(&self, s: &State) -> bool {
         let c = s.current();
-        s.active == self.chat
+        s.sessions.active == self.chat
             && !c.meta.deleted
             && c.outbox.editing.as_ref().map(|e| e.id) == self.edit
             && c.input.draft.text.text.get(self.range.clone()) == Some(&self.token)
@@ -34,14 +35,14 @@ pub(super) fn begin(s: &mut State, choice: Choice, range: Range<usize>, tx: &mut
     let id = s.suggest.next_id();
     let c = s.current();
     let title = match choice {
-        Choice::Thread(i) => format!("会话 · {}", s.chats[i].title()),
+        Choice::Thread(i) => format!("会话 · {}", s.sessions[i].title()),
         Choice::Clipboard => "剪贴板".to_owned(),
         Choice::Diff => "Git 变更".to_owned(),
         _ => unreachable!(),
     };
     let mut pending = Pending {
         id,
-        chat: s.active,
+        chat: s.sessions.active,
         edit: c.outbox.editing.as_ref().map(|e| e.id),
         token: c.input.draft.text.text[range.clone()].to_owned(),
         range,
@@ -61,7 +62,7 @@ pub(super) fn begin(s: &mut State, choice: Choice, range: Range<usize>, tx: &mut
         Choice::Thread(i) => {
             s.suggest.pending = Some(pending);
             s.request(Rpc::Composer(Request::Thread(id)),json!({
-                "threadId":s.chats[i].meta.thread,"limit":8,"sortDirection":"desc","itemsView":"full","deferImages":true
+                "threadId":s.sessions[i].meta.thread,"limit":8,"sortDirection":"desc","itemsView":"full","deferImages":true
             }));
         }
         Choice::Diff => {
@@ -105,7 +106,7 @@ pub(super) fn finish(s: &mut State, id: u64, result: Result<String, String>) {
             return;
         }
     };
-    let edit = &mut s.chats[s.active].input.draft.text;
+    let edit = &mut s.sessions.current_mut().input.draft.text;
     let (a, b) = edit.range();
     let label = format!("@{}", pending.title);
     let end = pending.range.end;
@@ -117,7 +118,7 @@ pub(super) fn finish(s: &mut State, id: u64, result: Result<String, String>) {
     }
     s.suggest.recall = None;
     s.menu = None;
-    s.save_draft(s.active);
+    s.save_draft(s.sessions.active);
 }
 
 pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {

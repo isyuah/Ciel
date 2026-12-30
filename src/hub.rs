@@ -9,6 +9,7 @@ mod skills;
 #[cfg(test)]
 mod tests;
 
+use crate::ChatId;
 use crate::{Menu, State, rpc, ui};
 use controls::*;
 use rune::{El, Tx};
@@ -120,7 +121,7 @@ impl Op {
 #[derive(Default)]
 pub struct Panel {
     tab: Tab,
-    chat: usize,
+    chat: ChatId,
     thread: Option<String>,
     serial: u64,
     revision: u64,
@@ -154,7 +155,7 @@ impl Panel {
         }
     }
     fn same_chat(&self, s: &State) -> bool {
-        self.chat == s.active && self.thread == s.current().meta.thread
+        self.chat == s.sessions.active && self.thread == s.current().meta.thread
     }
 }
 
@@ -170,7 +171,7 @@ fn open(s: &mut State, tab: Tab) {
     s.menu = Some(Menu::Hub);
     s.link_menu = None;
     s.tip = None;
-    s.hub.chat = s.active;
+    s.hub.chat = s.sessions.active;
     s.hub.thread = s.current().meta.thread.clone();
     s.hub.tab = tab;
     s.hub.confirm = None;

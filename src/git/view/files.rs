@@ -15,7 +15,7 @@ pub(super) fn list(s: &State, page: Page) -> Option<&Changes> {
         Page::Work => Some(&repository(s)?.work),
         Page::Staged => Some(&repository(s)?.staged),
         Page::Remote => Some(&d.remote.as_ref()?.1),
-        Page::Turn | Page::Session if s.chats[d.id].workspace.project != d.project => None,
+        Page::Turn | Page::Session if s.sessions[d.id].workspace.project != d.project => None,
         Page::Turn => s.git.history.live.get(&d.id),
         Page::Session => s.git.history.sessions.get(&d.id),
         Page::Compare => Some(&d.comparison.as_ref()?.changes),
@@ -235,7 +235,8 @@ fn file_list(s: &State) -> El {
 pub(super) fn changes(s: &State) -> El {
     let d = &s.git.drawer;
     let mut panel = body().key("git-changes-page");
-    if matches!(d.page, Page::Turn | Page::Session) && s.chats[d.id].workspace.project != d.project
+    if matches!(d.page, Page::Turn | Page::Session)
+        && s.sessions[d.id].workspace.project != d.project
     {
         return panel.child(note("请先在此项目中打开对话。"));
     }
@@ -247,7 +248,7 @@ pub(super) fn changes(s: &State) -> El {
     if d.page == Page::Compare {
         panel = panel.child(transfer(s));
     }
-    if d.page == Page::Session && s.chats[d.id].history.cursor.is_some() {
+    if d.page == Page::Session && s.sessions[d.id].history.cursor.is_some() {
         panel = panel.child(
             ui::secondary("加载更早的会话变更")
                 .on_press(|s: &mut State| s.load_turns(s.git.drawer.id)),

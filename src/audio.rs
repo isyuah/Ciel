@@ -1,3 +1,5 @@
+#[cfg(test)]
+use crate::ChatId;
 use crate::{State, ui};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rune::{
@@ -386,7 +388,7 @@ fn missing_audio_keeps_a_copyable_path() {
     let clip = rune::clipboard::memory();
     rt.use_clipboard(&clip);
     let address = "C:/missing/ciel-test-note.wav";
-    rt.state.chats[0]
+    rt.state.sessions[ChatId(0)]
         .input
         .draft
         .files

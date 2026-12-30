@@ -1,4 +1,5 @@
 use super::*;
+use crate::ChatId;
 use crate::{
     codex::Server,
     items::{Item, Kind as ItemKind},
@@ -10,8 +11,8 @@ fn connected() -> (State, Receiver<Value>) {
     let (server, rx) = Server::in_memory();
     s.rpc.server = Some(server);
     s.rpc.ready = true;
-    s.chats[0].meta.thread = Some("t".into());
-    s.rpc.threads.insert("t".into(), 0);
+    s.sessions[ChatId(0)].meta.thread = Some("t".into());
+    s.sessions.threads.insert("t".into(), ChatId(0));
     (s, rx)
 }
 fn ask_params() -> Value {
@@ -33,11 +34,11 @@ fn user() -> Item {
 fn ask_round_trip_keeps_secret_out_of_drafts_and_reloaded_timeline() {
     let mut rt = crate::app().headless_runtime((1040., 800.), rune::Env::new(true, 1.));
     rt.frame(0.);
-    rt.state.chats[0].meta.thread = Some("t".into());
-    rt.state.chats[0].history.snapshot(user());
+    rt.state.sessions[ChatId(0)].meta.thread = Some("t".into());
+    rt.state.sessions[ChatId(0)].history.snapshot(user());
     assert!(receive(
         &mut rt.state,
-        0,
+        ChatId(0),
         &json!("call"),
         "item/tool/requestUserInput",
         &ask_params()
@@ -71,7 +72,7 @@ fn ask_round_trip_keeps_secret_out_of_drafts_and_reloaded_timeline() {
     assert!(s.current().turn_state.approvals.is_empty());
     assert!(s.current().input.draft.empty());
     assert!(!s.rpc.logs().contains("mock value"));
-    let h = &mut s.chats[0].history;
+    let h = &mut s.sessions[ChatId(0)].history;
     assert!(!h.items[1].body.contains("mock value"));
     *h = Default::default();
     h.snapshot(user());
@@ -83,8 +84,8 @@ fn ask_round_trip_keeps_secret_out_of_drafts_and_reloaded_timeline() {
         )
         .unwrap(),
     );
-    restore(s, 0);
-    restore(s, 0);
+    restore(s, ChatId(0));
+    restore(s, ChatId(0));
     let items = &s.current().history.items;
     assert_eq!(items.len(), 3);
     assert_eq!(items[1].kind, ItemKind::Notice);
@@ -96,19 +97,19 @@ fn nonblocking_timeout_skips_only_its_own_background_callback() {
     let (mut s, rx) = connected();
     let mut params = ask_params();
     let method = "item/tool/requestUserInput";
-    receive(&mut s, 0, &json!(1), method, &params);
+    receive(&mut s, ChatId(0), &json!(1), method, &params);
     params["isBlocking"] = json!(false);
-    receive(&mut s, 0, &json!(2), method, &params);
-    receive(&mut s, 0, &json!(2), method, &params);
-    s.chats.push(Default::default());
-    s.active = 1;
+    receive(&mut s, ChatId(0), &json!(2), method, &params);
+    receive(&mut s, ChatId(0), &json!(2), method, &params);
+    s.sessions.push(Default::default());
+    s.sessions.active = ChatId(1);
     poll(&mut s, &mut Tx::default());
     assert_eq!(
         rx.try_recv().unwrap(),
         json!({"id":2,"result":{"answers":{}}})
     );
-    assert_eq!(s.chats[0].turn_state.approvals.len(), 1);
-    assert_eq!(s.chats[0].turn_state.approvals[0].id, 1);
+    assert_eq!(s.sessions[ChatId(0)].turn_state.approvals.len(), 1);
+    assert_eq!(s.sessions[ChatId(0)].turn_state.approvals[0].id, 1);
     assert!(rx.try_recv().is_err());
 }
 #[test]
@@ -119,7 +120,7 @@ fn choosing_a_preset_replaces_inline_answer_without_losing_its_draft() {
     let p = json!({"questions":[{"id":"q","question":"选一项","isOther":true,"options":[{"label":"A (Recommended)"}]}]});
     receive(
         &mut rt.state,
-        0,
+        ChatId(0),
         &json!(5),
         "item/tool/requestUserInput",
         &p,
@@ -148,7 +149,7 @@ fn long_commands_leave_the_denial_actions_reachable_in_a_small_window() {
     let p = json!({"command":cmd,"commandActions":[{"type":"unknown","command":cmd}],"availableDecisions":["accept","acceptForSession",{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["pwsh",cmd]}},"decline","cancel"]});
     receive(
         &mut rt.state,
-        0,
+        ChatId(0),
         &json!(35),
         "item/commandExecution/requestApproval",
         &p,
@@ -173,7 +174,7 @@ fn decision_whitelist_does_not_expand_and_stale_actions_cannot_approve_the_next_
     let p = json!({"availableDecisions":[network,rule,"decline"]});
     receive(
         &mut s,
-        0,
+        ChatId(0),
         &json!(10),
         "item/commandExecution/requestApproval",
         &p,
@@ -187,7 +188,7 @@ fn decision_whitelist_does_not_expand_and_stale_actions_cannot_approve_the_next_
     );
     receive(
         &mut s,
-        0,
+        ChatId(0),
         &json!(11),
         "execCommandApproval",
         &json!({"conversationId":"t","command":["ls"]}),
@@ -226,7 +227,7 @@ fn ime_preedit_precedes_ask_and_global_shortcuts() {
     p["questions"][0]["options"] = Value::Null;
     receive(
         &mut rt.state,
-        0,
+        ChatId(0),
         &json!(42),
         "item/tool/requestUserInput",
         &p,
@@ -256,13 +257,13 @@ fn composing_prompt_cannot_approve_or_interrupt() {
     let (mut s, rx) = connected();
     receive(
         &mut s,
-        0,
+        ChatId(0),
         &json!(1),
         "item/commandExecution/requestApproval",
         &json!({"availableDecisions":["accept","decline"]}),
     );
-    s.chats[0].turn_state.id = Some("turn".into());
-    s.chats[0]
+    s.sessions[ChatId(0)].turn_state.id = Some("turn".into());
+    s.sessions[ChatId(0)]
         .input
         .draft
         .text

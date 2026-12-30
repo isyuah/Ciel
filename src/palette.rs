@@ -1,3 +1,4 @@
+use crate::ChatId;
 use crate::{Menu, shell::open_folder};
 use crate::{State, config::Tab, settings::TABS, ui::*};
 use rune::{
@@ -25,7 +26,7 @@ enum Action {
     ExpandGroups,
     Settings,
     Tab(Tab),
-    Chat(usize),
+    Chat(ChatId),
 }
 struct Entry {
     action: Action,
@@ -189,9 +190,8 @@ impl Palette {
             }
         }
         let mut recent = s
-            .chats
-            .iter()
-            .enumerate()
+            .sessions
+            .indexed()
             .filter(|(_, c)| c.meta.thread.is_some() && !c.meta.deleted)
             .collect::<Vec<_>>();
         recent.sort_by_key(|(_, c)| std::cmp::Reverse(c.meta.updated));
@@ -285,11 +285,11 @@ impl State {
         match action {
             Action::New => self.new_chat(tx),
             Action::Plan => self.toggle_plan(tx),
-            Action::Export => crate::sidebar::export(self, self.active, tx),
+            Action::Export => crate::sidebar::export(self, self.sessions.active, tx),
             Action::Compact => self.compact(),
             Action::Search => self.global_search(String::new()),
             Action::Find => crate::search::open(self, tx),
-            Action::Diff => self.open_git(self.active),
+            Action::Diff => self.open_git(self.sessions.active),
             Action::Review => self.open_review(),
             Action::Plugins => self.open_plugins(),
             Action::NewHere => self.new_in(
@@ -370,7 +370,7 @@ fn entry(s: &State, index: usize) -> El {
         && let Action::Chat(id) = action
     {
         text = text.child(
-            crate::search::excerpt(&s.chats[id].meta.preview, p.query.text.trim())
+            crate::search::excerpt(&s.sessions[id].meta.preview, p.query.text.trim())
                 .key("palette-excerpt"),
         );
     }
@@ -514,8 +514,11 @@ fn command_search_jumps_to_a_thread_without_editing_the_draft_or_sidebar_filter(
     rt.frame(0.02);
     rt.key(Key::Enter.into());
     rt.frame(0.02);
-    assert_eq!(rt.state.active, 2);
-    assert_eq!(rt.state.chats[0].input.draft.text.text, "保留草稿");
+    assert_eq!(rt.state.sessions.active, ChatId(2));
+    assert_eq!(
+        rt.state.sessions[ChatId(0)].input.draft.text.text,
+        "保留草稿"
+    );
     assert_eq!(rt.state.nav.query.text, "视频");
     rt.click("clear-threads");
     rt.frame(0.02);

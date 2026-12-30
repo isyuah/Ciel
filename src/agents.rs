@@ -1,3 +1,5 @@
+#[cfg(test)]
+use crate::ChatId;
 use crate::{
     State,
     items::{Detail, Item, Kind},
@@ -158,8 +160,8 @@ fn members<'a>(s: &'a State, steps: &'a [Item]) -> Vec<Member<'a>> {
                     });
                 }
             }
-            if let Some(&idx) = s.rpc.threads.get(id) {
-                let c = &s.chats[idx];
+            if let Some(&idx) = s.sessions.threads.get(id) {
+                let c = &s.sessions[idx];
                 m.role = &c.meta.agent_role;
                 if !c.meta.nickname.is_empty() {
                     m.name = &c.meta.nickname;
@@ -343,7 +345,7 @@ fn collaboration_has_its_own_disclosure_and_tracks_later_results() {
     use crate::items::Row;
     use serde_json::json;
     let mut s = State::new();
-    let h = &mut s.chats[0].history;
+    let h = &mut s.sessions[ChatId(0)].history;
     for v in [
         json!({"id":"a","type":"collabAgentToolCall","receiverThreadIds":["kid"],"prompt":"inspect","model":"model"}),
         json!({"id":"b","type":"subAgentActivity","agentThreadId":"kid","agentPath":"Euler","kind":"started"}),
@@ -373,7 +375,7 @@ fn collaboration_has_its_own_disclosure_and_tracks_later_results() {
         rune::Env::new(true, 1.),
     );
     rt.click("agent-t/a-kid");
-    assert_eq!(rt.state.rpc.open.as_ref().unwrap().1, "kid");
+    assert_eq!(rt.state.sessions.open.as_ref().unwrap().1, "kid");
 }
 
 #[test]
@@ -381,7 +383,7 @@ fn elapsed_time_follows_visible_agents_then_freezes_at_completion() {
     use serde_json::json;
     use std::time::{Duration, UNIX_EPOCH};
     let mut rt = crate::app().headless_runtime((1020., 780.), rune::Env::new(true, 1.));
-    let h = &mut rt.state.chats[0].history;
+    let h = &mut rt.state.sessions[ChatId(0)].history;
     let event = json!({"id":"start","type":"subAgentActivity","agentThreadId":"kid","kind":"started","startedAtMs":1000});
     h.snapshot(Item::parse("t", &event, false).unwrap());
     h.expand(0);
@@ -392,7 +394,7 @@ fn elapsed_time_follows_visible_agents_then_freezes_at_completion() {
     assert_eq!(&*text.get(), "5 秒");
     let event = json!({"id":"done","type":"subAgentActivity","agentThreadId":"kid","kind":"completed","completedAtMs":8000});
     rt.update(move |s, _| {
-        s.chats[0]
+        s.sessions[ChatId(0)]
             .history
             .snapshot(Item::parse("t", &event, false).unwrap());
     });

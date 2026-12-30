@@ -1,4 +1,5 @@
 use super::*;
+use crate::ChatId;
 use repo::{discard, git, local_patch, stage, unstage};
 use std::fs;
 pub(super) struct RepoTest(pub(super) PathBuf);
@@ -146,7 +147,7 @@ fn git_drawer_stages_browses_and_unstages_without_losing_the_draft() {
     rt.state.rpc.server = Some(server);
     rt.state.rpc.ready = true;
     rt.state.waker = Some(std::sync::Arc::new(move || wake.send(()).unwrap()));
-    rt.state.chats[0].workspace.project = root.clone();
+    rt.state.sessions[ChatId(0)].workspace.project = root.clone();
     rt.frame(0.);
     if rt.find("close-notification").is_some() {
         rt.click("close-notification");
@@ -337,12 +338,36 @@ fn conflict_during_merge_keeps_main_clean_and_source_intact() {
     assert!(!main.join(".git/MERGE_HEAD").exists());
 }
 #[test]
+fn inline_review_binds_early_thread_to_the_original_draft() {
+    let mut s = State::new();
+    let (server, rx) = crate::codex::Server::in_memory();
+    s.rpc.server = Some(server);
+    s.rpc.ready = true;
+    s.sessions.current_mut().input.draft.text.insert("draft");
+    s.open_review();
+    s.git.drawer.review.separate = false;
+    review::start(&mut s);
+    assert_eq!(rx.try_recv().unwrap()["method"], "thread/start");
+    s.register(&json!({"id":"early"}));
+    let old = s.sessions.threads["early"];
+    let source = s.sessions.active;
+    response(
+        &mut s,
+        Request::Start(source, false),
+        &json!({"thread":{"id":"early"}}),
+    );
+    assert_eq!(s.sessions.threads["early"], source);
+    assert_eq!(s.current().input.draft.text.text, "draft");
+    assert!(s.sessions[old].meta.deleted);
+    assert_eq!(rx.try_recv().unwrap()["params"]["threadId"], "early");
+}
+#[test]
 fn review_creates_a_real_thread_for_independent_delivery() {
     let mut s = State::new();
     let (server, rx) = crate::codex::Server::in_memory();
     s.rpc.server = Some(server);
     s.rpc.ready = true;
-    s.chats[0].meta.thread = Some("original".into());
+    s.sessions[ChatId(0)].meta.thread = Some("original".into());
     s.open_review();
     s.git.drawer.review.separate = true;
     s.git.drawer.review.target = review::Target::Custom;
@@ -351,7 +376,7 @@ fn review_creates_a_real_thread_for_independent_delivery() {
     assert_eq!(rx.try_recv().unwrap()["method"], "thread/start");
     response(
         &mut s,
-        Request::Start(0, true),
+        Request::Start(ChatId(0), true),
         &json!({"thread":{"id":"independent","cwd":"."}}),
     );
     let req = rx.try_recv().unwrap();
@@ -360,22 +385,25 @@ fn review_creates_a_real_thread_for_independent_delivery() {
         req["params"],
         json!({"threadId":"independent","delivery":"inline","target":{"type":"custom","instructions":"检查数据竞争"}})
     );
-    assert_eq!(s.rpc.select_branch, Some((0, 1)));
+    assert_eq!(s.sessions.select_branch, Some((ChatId(0), ChatId(1))));
     response(
         &mut s,
-        Request::Review(1),
+        Request::Review(ChatId(1)),
         &json!({"reviewThreadId":"independent","turn":{"id":"review","status":"inProgress"}}),
     );
-    assert_eq!(s.chats[1].turn_state.id.as_deref(), Some("review"));
-    assert!(!s.chats[0].busy());
+    assert_eq!(
+        s.sessions[ChatId(1)].turn_state.id.as_deref(),
+        Some("review")
+    );
+    assert!(!s.sessions[ChatId(0)].busy());
 }
 
 #[test]
 fn latest_turn_replaces_old_diff_and_preserves_prior_turns() {
     let mut s = State::new();
-    s.rpc.threads.insert("t".into(), 0);
+    s.sessions.threads.insert("t".into(), ChatId(0));
     for (turn, path) in [("one", "a.txt"), ("two", "old.txt"), ("two", "new.txt")] {
-        s.chats[0].turn_state.id = Some(turn.into());
+        s.sessions[ChatId(0)].turn_state.id = Some(turn.into());
         let patch = format!(
             "diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+text\n"
         );
@@ -385,18 +413,18 @@ fn latest_turn_replaces_old_diff_and_preserves_prior_turns() {
             &json!({"threadId":"t","turnId":turn,"diff":patch}),
         );
     }
-    assert!(s.chats[0].turn_state.has_diff);
-    assert!(s.git.history.live[&0].patch.contains("new.txt"));
-    assert_eq!(s.git.history.sessions[&0].total(), (2, 0, 2));
-    assert!(!s.git.history.sessions[&0].patch.contains("old.txt"));
+    assert!(s.sessions[ChatId(0)].turn_state.has_diff);
+    assert!(s.git.history.live[&ChatId(0)].patch.contains("new.txt"));
+    assert_eq!(s.git.history.sessions[&ChatId(0)].total(), (2, 0, 2));
+    assert!(!s.git.history.sessions[&ChatId(0)].patch.contains("old.txt"));
     notify(
         &mut s,
         "turn/diff/updated",
         &json!({"threadId":"t","turnId":"two","diff":""}),
     );
-    assert!(!s.chats[0].turn_state.has_diff);
-    assert!(s.git.history.live[&0].patch.is_empty());
-    assert_eq!(s.git.history.sessions[&0].total(), (1, 0, 1));
+    assert!(!s.sessions[ChatId(0)].turn_state.has_diff);
+    assert!(s.git.history.live[&ChatId(0)].patch.is_empty());
+    assert_eq!(s.git.history.sessions[&ChatId(0)].total(), (1, 0, 1));
 }
 #[test]
 fn inline_review_resumes_then_accepts_completion_before_response() {
@@ -404,7 +432,7 @@ fn inline_review_resumes_then_accepts_completion_before_response() {
     let (server, rx) = crate::codex::Server::in_memory();
     s.rpc.server = Some(server);
     s.rpc.ready = true;
-    s.chats[0].meta.thread = Some("existing".into());
+    s.sessions[ChatId(0)].meta.thread = Some("existing".into());
     s.open_review();
     s.git.drawer.review.target = review::Target::Base;
     s.git.drawer.review.base = TextEdit::new("main");
@@ -412,17 +440,17 @@ fn inline_review_resumes_then_accepts_completion_before_response() {
     assert_eq!(rx.try_recv().unwrap()["method"], "thread/resume");
     response(
         &mut s,
-        Request::Resume(0),
+        Request::Resume(ChatId(0)),
         &json!({"thread":{"id":"existing"}}),
     );
     assert_eq!(
         rx.try_recv().unwrap()["params"],
         json!({"target":{"type":"baseBranch","branch":"main"},"delivery":"inline","threadId":"existing"})
     );
-    s.chats[0].turn_state.completed = Some("done".into());
+    s.sessions[ChatId(0)].turn_state.completed = Some("done".into());
     response(
         &mut s,
-        Request::Review(0),
+        Request::Review(ChatId(0)),
         &json!({"reviewThreadId":"existing","turn":{"id":"done","status":"inProgress"}}),
     );
     assert!(!s.current().busy());
@@ -435,14 +463,14 @@ fn independent_review_failure_preserves_source_loading_and_releases_request() {
     let (server, rx) = crate::codex::Server::in_memory();
     s.rpc.server = Some(server);
     s.rpc.ready = true;
-    s.chats[0].history.loading = true;
+    s.sessions[ChatId(0)].history.loading = true;
     s.open_review();
     s.git.drawer.review.separate = true;
     review::start(&mut s);
     assert_eq!(rx.try_recv().unwrap()["method"], "thread/start");
     failed(
         &mut s,
-        Request::Start(0, true),
+        Request::Start(ChatId(0), true),
         &json!({"message":"offline"}),
     );
     assert!(s.current().history.loading);

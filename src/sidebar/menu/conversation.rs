@@ -1,9 +1,10 @@
 use super::*;
+use crate::ChatId;
 
-pub(super) fn conversation(s: &State, id: usize) -> El {
-    let c = &s.chats[id];
+pub(super) fn conversation(s: &State, id: ChatId) -> El {
+    let c = &s.sessions[id];
     let mut list = col().key("chat-actions");
-    if id != s.active {
+    if id != s.sessions.active {
         list = list.child(command(&ic::SPEECH_BUBBLE, "打开对话", move |s, tx| {
             s.select(id, tx)
         }));
@@ -66,7 +67,7 @@ pub(super) fn conversation(s: &State, id: usize) -> El {
             },
         ))
         .child(command(&ic::COPY, "复制会话 ID", move |s, tx| {
-            tx.copy(s.chats[id].meta.thread.clone().unwrap());
+            tx.copy(s.sessions[id].meta.thread.clone().unwrap());
             s.toast("已复制会话 ID");
         }))
         .child(command(&ic::DOWNLOAD, "导出 Markdown", move |s, tx| {

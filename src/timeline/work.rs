@@ -1,4 +1,5 @@
 use super::*;
+use crate::ChatId;
 
 fn activity(kind: Activity) -> (&'static rune::Icon, &'static str) {
     match kind {
@@ -79,13 +80,15 @@ pub(super) fn summary(s: &State, items: &[Item]) -> (String, El) {
     (labels.join("，"), line)
 }
 
-pub(super) fn work(s: &State, id: usize, r: Row, width: f32) -> El {
+pub(super) fn work(s: &State, id: ChatId, r: Row, width: f32) -> El {
     match r {
         Row::Gallery(start, end) => message::gallery(s, start, end),
         Row::Message(i) => message::message_row(s, id, i, width),
         Row::End(_) => rune::el().h(1.).sticky_top(0.),
         Row::Group(i, _) | Row::Detail(i) => section(s, id, r, i),
-        Row::Agents(start, end) => crate::agents::panel(s, &s.chats[id].history.items[start..end]),
+        Row::Agents(start, end) => {
+            crate::agents::panel(s, &s.sessions[id].history.items[start..end])
+        }
         Row::Output(i) => col()
             .w_full()
             .key(format!("detail-{i}"))
@@ -96,8 +99,8 @@ pub(super) fn work(s: &State, id: usize, r: Row, width: f32) -> El {
             .child(crate::output::view(s, id, i)),
     }
 }
-fn section(s: &State, id: usize, r: Row, i: usize) -> El {
-    let h = &s.chats[id].history;
+fn section(s: &State, id: ChatId, r: Row, i: usize) -> El {
+    let h = &s.sessions[id].history;
     let item = &h.items[i];
     let group = matches!(r, Row::Group(..));
     let open = if group {
@@ -107,10 +110,9 @@ fn section(s: &State, id: usize, r: Row, i: usize) -> El {
     };
     let (name, content) = if let Row::Group(_, end) = r {
         let steps = &h.items[i..end];
-        let current = steps
-            .iter()
-            .rev()
-            .find(|step| step.live() && s.chats[id].turn_state.id.as_deref() == Some(step.turn()));
+        let current = steps.iter().rev().find(|step| {
+            step.live() && s.sessions[id].turn_state.id.as_deref() == Some(step.turn())
+        });
         if item.kind == Kind::Work(Activity::Agent) {
             crate::agents::summary(s, steps)
         } else if steps
@@ -123,7 +125,8 @@ fn section(s: &State, id: usize, r: Row, i: usize) -> El {
         {
             let title = step.activity_text();
             (title.to_owned(), progress(kind, title))
-        } else if end == h.items.len() && s.chats[id].turn_state.id.as_deref() == Some(item.turn())
+        } else if end == h.items.len()
+            && s.sessions[id].turn_state.id.as_deref() == Some(item.turn())
         {
             let title = steps
                 .last()

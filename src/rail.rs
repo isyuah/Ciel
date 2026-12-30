@@ -1,3 +1,4 @@
+use crate::ChatId;
 use crate::{State, items::Row, tooltip::Tip, ui};
 use rune::{Color, El, ScrollSpec, Tx, col, el, tok::motion};
 use std::ops::Range;
@@ -6,13 +7,13 @@ const STEP: f32 = 7.;
 const HEIGHT: f32 = 294.;
 #[derive(Default)]
 pub struct Rail {
-    active: Option<(usize, usize)>,
-    hovered: Option<(usize, usize)>,
+    active: Option<(ChatId, usize)>,
+    hovered: Option<(ChatId, usize)>,
     follow: bool,
 }
 impl Rail {
-    pub fn observe(s: &mut State, id: usize, range: Range<usize>) -> bool {
-        let h = &mut s.chats[id].history;
+    pub fn observe(s: &mut State, id: ChatId, range: Range<usize>) -> bool {
+        let h = &mut s.sessions[id].history;
         let Some(row) = h.rows.get(range.start) else {
             return false;
         };
@@ -37,8 +38,8 @@ impl Rail {
         }
     }
 }
-fn mark(s: &State, id: usize, i: usize) -> El {
-    let h = &s.chats[id].history;
+fn mark(s: &State, id: ChatId, i: usize) -> El {
+    let h = &s.sessions[id].history;
     let key = Row::Message(h.prompts[i]).key(h);
     let rail = &s.rail;
     let active = rail.active == Some((id, i));
@@ -85,7 +86,7 @@ fn mark(s: &State, id: usize, i: usize) -> El {
         })
 }
 pub fn view(s: &State) -> El {
-    let id = s.active;
+    let id = s.sessions.active;
     let n = s.current().history.prompts.len();
     col()
         .pin(Some(1.), Some(50.), None, Some(125.))

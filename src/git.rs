@@ -7,6 +7,7 @@ mod tests;
 mod view;
 mod worktree;
 
+use crate::ChatId;
 use crate::{State, rpc::Request as RpcRequest, shell::Menu, type_filter::TypeFilter};
 use changes::{Changes, File};
 use repo::{Location, Repo, Result};
@@ -45,9 +46,9 @@ pub fn clear_filter(s: &mut State, tx: &mut Tx) -> bool {
 #[derive(Clone, Copy, Debug)]
 pub enum Request {
     Remote(u64),
-    Start(usize, bool),
-    Resume(usize),
-    Review(usize),
+    Start(ChatId, bool),
+    Resume(ChatId),
+    Review(ChatId),
     History(u64),
 }
 impl Request {
@@ -77,7 +78,7 @@ enum Page {
 }
 #[derive(Default)]
 struct Drawer {
-    id: usize,
+    id: ChatId,
     project: PathBuf,
     loose: bool,
     page: Page,
@@ -129,7 +130,7 @@ pub struct Panel {
     epoch: u64,
     remote: Option<u64>,
     job: Option<Job>,
-    reviews: HashMap<usize, review::Pending>,
+    reviews: HashMap<ChatId, review::Pending>,
     history: checkpoint::History,
 }
 
@@ -152,7 +153,7 @@ enum Kind {
     Read(u64),
     Write(u64),
     Check(u64),
-    Restore(usize),
+    Restore(ChatId),
 }
 enum Outcome {
     Scan(Box<Repo>),
@@ -228,7 +229,7 @@ fn finish(s: &mut State, kind: Kind, result: Result<Outcome>, tx: &mut Tx) {
                 unreachable!()
             };
             let current = &repo.location.current;
-            for chat in &mut s.chats {
+            for chat in s.sessions.iter_mut() {
                 if chat.workspace.project == project || chat.workspace.project == current.path {
                     chat.workspace.branch = current.name().into();
                 }
@@ -248,7 +249,7 @@ fn finish(s: &mut State, kind: Kind, result: Result<Outcome>, tx: &mut Tx) {
             s.git.repo = Some(*repo);
             s.git.scan_error = None;
             if root_changed && s.git.scanned.as_ref() == Some(&s.current().workspace.project) {
-                checkpoint::rebuild(s, s.active);
+                checkpoint::rebuild(s, s.sessions.active);
             }
         }
         Outcome::Copy(patch) => view::copy(tx, patch),
@@ -279,7 +280,7 @@ fn finish(s: &mut State, kind: Kind, result: Result<Outcome>, tx: &mut Tx) {
             if active {
                 s.new_in(path.clone(), crate::chat::WorkspaceKind::Project, tx);
                 if s.current().workspace.project == path {
-                    let chat = &mut s.chats[s.active];
+                    let chat = s.sessions.current_mut();
                     chat.workspace.branch = branch;
                     if project_id.is_some() {
                         chat.workspace.project_id = project_id;
@@ -361,8 +362,8 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     changed
 }
 
-pub fn is_worktree(s: &State, id: usize) -> bool {
-    let path = &s.chats[id].workspace.project;
+pub fn is_worktree(s: &State, id: ChatId) -> bool {
+    let path = &s.sessions[id].workspace.project;
     s.git.linked.iter().any(|p| path.starts_with(p))
         || path
             .ancestors()
@@ -375,7 +376,7 @@ pub fn is_worktree(s: &State, id: usize) -> bool {
             })
 }
 impl State {
-    fn git_drawer(&mut self, id: usize, project: PathBuf, loose: bool, page: Page) {
+    fn git_drawer(&mut self, id: ChatId, project: PathBuf, loose: bool, page: Page) {
         self.git.epoch += 1;
         self.git.remote = None;
         self.git.drawer = Drawer {
@@ -388,12 +389,12 @@ impl State {
         self.git.refresh = true;
         self.menu = Some(Menu::Git);
     }
-    pub fn open_git(&mut self, id: usize) {
+    pub fn open_git(&mut self, id: ChatId) {
         if self.menu == Some(Menu::Git) && self.git.drawer.id == id {
             self.menu = None;
             return;
         }
-        let chat = &self.chats[id];
+        let chat = &self.sessions[id];
         let initial = if self.git.scanned.as_ref() == Some(&chat.workspace.project)
             && self
                 .git
@@ -415,14 +416,14 @@ impl State {
     pub fn open_review(&mut self) {
         let chat = self.current();
         self.git_drawer(
-            self.active,
+            self.sessions.active,
             chat.workspace.project.clone(),
             chat.workspace.loose,
             Page::Review,
         );
     }
     pub fn open_workspace(&mut self, project: PathBuf, loose: bool) {
-        self.git_drawer(self.active, project, loose, Page::Workspace);
+        self.git_drawer(self.sessions.active, project, loose, Page::Workspace);
     }
 }
 fn page(s: &mut State, page: Page) {
@@ -451,7 +452,7 @@ fn write(s: &mut State, action: impl FnOnce(Location) -> Result<Outcome> + Send 
 }
 
 fn busy(s: &State, root: &Path) -> bool {
-    s.chats.iter().any(|c| {
+    s.sessions.iter().any(|c| {
         c.workspace.project.starts_with(root)
             && (c.busy() || c.waiting() || c.meta.status == "active")
     })
@@ -496,7 +497,7 @@ pub fn failed(s: &mut State, req: Request, error: &Value) {
 pub fn notify(s: &mut State, method: &str, p: &Value) {
     let Some(id) = p["threadId"]
         .as_str()
-        .and_then(|thread| s.rpc.threads.get(thread))
+        .and_then(|thread| s.sessions.threads.get(thread))
         .copied()
     else {
         return;
@@ -505,9 +506,9 @@ pub fn notify(s: &mut State, method: &str, p: &Value) {
     let file_change = method == "item/fileChange/patchUpdated"
         || (method == "item/completed" && p["item"]["type"] == "fileChange");
     if (file_change || matches!(method, "turn/completed" | "thread/reverted"))
-        && (s.chats[id].workspace.project == target(s)
+        && (s.sessions[id].workspace.project == target(s)
             || repository(s).is_some_and(|r| {
-                s.chats[id]
+                s.sessions[id]
                     .workspace
                     .project
                     .starts_with(&r.location.current.path)
@@ -520,7 +521,7 @@ pub fn disconnect(s: &mut State) {
     s.git.remote = None;
     for (id, pending) in s.git.reviews.drain() {
         if pending.loading {
-            s.chats[id].history.loading = false;
+            s.sessions[id].history.loading = false;
         }
     }
     s.git.history.disconnect();

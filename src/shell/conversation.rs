@@ -35,7 +35,7 @@ pub(super) fn conversation(s: &State, width: f32, height: f32, scale: f32) -> El
                 .on_press(move |s: &mut State| s.open_thread(&parent)),
         );
     }
-    let project = sidebar::project_name(s, s.active);
+    let project = sidebar::project_name(s, s.sessions.active);
     if c.meta.thread.is_none() && !s.stress {
         let name = if !project.is_empty() {
             project
@@ -118,7 +118,7 @@ pub(super) fn conversation(s: &State, width: f32, height: f32, scale: f32) -> El
         header = header.child(
             icon_button(&ic::FILE_DOCUMENT, "导出 Markdown")
                 .key("export-thread")
-                .on_press(|s: &mut State, tx: &mut Tx| sidebar::export(s, s.active, tx)),
+                .on_press(|s: &mut State, tx: &mut Tx| sidebar::export(s, s.sessions.active, tx)),
         );
     }
     let body = col()

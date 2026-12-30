@@ -1,20 +1,21 @@
 use super::*;
+use crate::ChatId;
 
 impl State {
     pub fn disconnect_chats(&mut self, error: &io::Error) {
-        for id in 0..self.chats.len() {
-            if self.chats[id].outbox.delivery.sending().is_some() {
-                self.chats[id].fail_send(format!("Codex 连接中断，{error}"));
+        for id in self.sessions.ids() {
+            if self.sessions[id].outbox.delivery.sending().is_some() {
+                self.sessions[id].fail_send(format!("Codex 连接中断，{error}"));
                 self.save_draft(id);
-            } else if self.chats[id].busy() {
-                self.chats[id].restore();
-                self.chats[id].turn_state.issue = Some(Problem::new(
+            } else if self.sessions[id].busy() {
+                self.sessions[id].restore();
+                self.sessions[id].turn_state.issue = Some(Problem::new(
                     &json!({"message":format!("Codex 连接中断，{error}")}),
                     false,
                 ));
                 self.save_draft(id);
             }
-            let c = &mut self.chats[id];
+            let c = &mut self.sessions[id];
             c.outbox.delivery.clear_echo();
             if let Some(turn) = c.turn_state.id.take() {
                 c.history.finish_turn(&turn);
@@ -33,20 +34,18 @@ impl State {
         }
         self.notices.report(format!("Codex 连接中断，{error}"));
     }
-    pub fn reset_after_revert(&mut self, id: usize) {
+    pub fn reset_after_revert(&mut self, id: ChatId) {
         self.discard_history(id);
-        self.rpc.usage_probe.take_if(|job| job.chat == id);
+        self.sessions.usage_probe.take_if(|job| job.chat == id);
         self.magpie.invalidate(id);
-        self.chats[id].reset_after_revert();
-        if self.active == id {
+        self.sessions[id].reset_after_revert();
+        if self.sessions.active == id {
             self.menu = None;
         }
     }
     pub fn ensure_usage(&mut self) {
-        let id = self.active;
-        let Some(c) = self.chats.get(id) else {
-            return;
-        };
+        let id = self.sessions.active;
+        let c = &self.sessions[id];
         if c.session.resumed || c.runtime.usage_loaded || c.meta.deleted {
             return;
         }
@@ -58,7 +57,7 @@ impl State {
             return;
         };
         if self
-            .rpc
+            .sessions
             .usage_probe
             .as_ref()
             .is_some_and(|p| p.chat == id && p.thread == *thread)
@@ -67,7 +66,7 @@ impl State {
         }
         let job = rune::Latest::new(waker.clone());
         job.request(path.clone(), crate::rollout_usage::read_latest);
-        self.rpc.usage_probe = Some(crate::rpc::UsageProbe {
+        self.sessions.usage_probe = Some(crate::sessions::UsageProbe {
             chat: id,
             thread: thread.clone(),
             job,
@@ -75,11 +74,15 @@ impl State {
     }
     pub fn poll_usage(&mut self) -> bool {
         let mut selected = false;
-        if let Some(result) = self.rpc.usage_probe.as_ref().and_then(|p| p.job.take()) {
-            let probe = self.rpc.usage_probe.take().unwrap();
-            if let Some(c) = self.chats.get_mut(probe.chat)
-                && c.meta.thread.as_deref() == Some(probe.thread.as_str())
-            {
+        if let Some(result) = self
+            .sessions
+            .usage_probe
+            .as_ref()
+            .and_then(|p| p.job.take())
+        {
+            let probe = self.sessions.usage_probe.take().unwrap();
+            let c = &mut self.sessions[probe.chat];
+            if c.meta.thread.as_deref() == Some(probe.thread.as_str()) {
                 c.runtime.usage_loaded = true;
                 if let Some(usage) = result
                     && (!c.session.resumed || c.runtime.usage.is_none())

@@ -1,3 +1,5 @@
+#[cfg(test)]
+use crate::ChatId;
 use crate::{State, chat::Options, config::Config, ui::*};
 use rune::{Color, El, FileDialogOptions, Tx, col, el, icon, row};
 use rune_theme_opencode::icons as ic;
@@ -215,16 +217,16 @@ pub fn trigger(s: &State) -> El {
         .on_press(open)
 }
 fn add_root(s: &mut State, tx: &mut Tx) {
-    let id = s.active;
+    let id = s.sessions.active;
     tx.open_folder(
         FileDialogOptions::new(),
         move |s: &mut State, result, tx| {
-            if s.active == id {
+            if s.sessions.active == id {
                 crate::composer::focus_prompt(s, tx);
             }
             match result {
                 Ok(Some(dir)) => {
-                    let roots = &mut s.chats[id].input.options.controls.roots;
+                    let roots = &mut s.sessions[id].input.options.controls.roots;
                     let path = dir.to_string_lossy().into_owned();
                     if !roots.contains(&path) {
                         roots.push(path);
@@ -277,7 +279,7 @@ fn segment(
             .disabled(!value.is_empty() && !s.config.permits(key, value))
             .fill(Color::WHITE.alpha(if active { 0.16 } else { 0. }))
             .on_press(move |s: &mut State| {
-                let o = &mut s.chats[s.active].input.options.controls;
+                let o = &mut s.sessions.current_mut().input.options.controls;
                 let field = match key {
                     "approval_policy" => &mut o.approval,
                     "approvals_reviewer" => &mut o.reviewer,
@@ -331,7 +333,7 @@ pub fn menu(s: &State) -> El {
                 .child(mark)
                 .disabled(!s.config.permits("sandbox_mode", value))
                 .on_press(move |s: &mut State| {
-                    let o = &mut s.chats[s.active].input.options.controls;
+                    let o = &mut s.sessions.current_mut().input.options.controls;
                     o.profile = None;
                     o.sandbox = Some(value.to_owned());
                 }),
@@ -367,7 +369,7 @@ pub fn menu(s: &State) -> El {
             action(&ic::SHIELD, title, selected)
                 .disabled(p["allowed"] != true)
                 .on_press(move |s: &mut State| {
-                    let o = &mut s.chats[s.active].input.options.controls;
+                    let o = &mut s.sessions.current_mut().input.options.controls;
                     o.sandbox = None;
                     o.profile = Some(id.clone());
                 }),
@@ -412,7 +414,13 @@ pub fn menu(s: &State) -> El {
                     icon_button(&ic::CLOSE_SMALL, "移除目录")
                         .size(24., 24.)
                         .on_press(move |s: &mut State| {
-                            s.chats[s.active].input.options.controls.roots.remove(i);
+                            s.sessions
+                                .current_mut()
+                                .input
+                                .options
+                                .controls
+                                .roots
+                                .remove(i);
                         }),
                 ),
         );
@@ -453,7 +461,7 @@ pub fn menu(s: &State) -> El {
                 .justify_between()
                 .child(heading("当前会话已自定义"))
                 .child(ghost("恢复默认").on_press(|s: &mut State| {
-                    s.chats[s.active].input.options.controls = Overrides::default();
+                    s.sessions.current_mut().input.options.controls = Overrides::default();
                 })),
         );
     }
@@ -465,9 +473,9 @@ fn access_uses_effective_thread_policy_before_global_defaults() {
     s.config
         .read(&json!({"config":{"default_permissions":":read-only"}}));
     assert_eq!(mode(&s), Some("read-only"));
-    s.chats[0].resumed_from(&json!({"sandbox":{"type":"workspaceWrite"}}));
+    s.sessions[ChatId(0)].resumed_from(&json!({"sandbox":{"type":"workspaceWrite"}}));
     assert_eq!(mode(&s), Some("workspace-write"));
-    s.chats[0].input.options.controls.profile = Some("custom".into());
+    s.sessions[ChatId(0)].input.options.controls.profile = Some("custom".into());
     assert_eq!(mode(&s), Some("custom"));
 }
 #[test]

@@ -35,7 +35,7 @@ pub(super) fn confirm(s: &State, target: &Removal) -> El {
     let message = match target {
         Removal::Chat(id) => format!(
             "永久删除对话“{}”及其草稿？此操作无法撤销。",
-            s.chats[*id].title()
+            s.sessions[*id].title()
         ),
         Removal::Draft(_) => "清除这份草稿和附件？".into(),
         Removal::Group(key) => {
@@ -67,7 +67,9 @@ pub(super) fn confirm(s: &State, target: &Removal) -> El {
                             match &target {
                                 Removal::Chat(id) => sync::lifecycle(s, *id, Request::Delete(*id)),
                                 Removal::Draft(id) => {
-                                    if s.chats[*id].meta.thread.is_none() && !s.chats[*id].busy() {
+                                    if s.sessions[*id].meta.thread.is_none()
+                                        && !s.sessions[*id].busy()
+                                    {
                                         s.remove_drafts(*id);
                                     }
                                 }

@@ -1,3 +1,4 @@
+use crate::ChatId;
 use crate::{Menu, State, rpc, ui::*};
 use rune::{Color, El, Key, ScrollSpec, TextEdit, Tx, col, row};
 use rune_theme_opencode::icons as ic;
@@ -8,7 +9,7 @@ use std::collections::HashSet;
 pub enum Request {
     Stream(u64),
     Cancel,
-    Occurrences(usize, u64),
+    Occurrences(ChatId, u64),
 }
 impl Request {
     pub fn method(self) -> &'static str {
@@ -32,8 +33,8 @@ pub struct Search {
     title: TextEdit,
     path: TextEdit,
     archived: bool,
-    results: Vec<(usize, String)>,
-    seen: HashSet<usize>,
+    results: Vec<(ChatId, String)>,
+    seen: HashSet<ChatId>,
     selected: usize,
     stream: Option<u64>,
     cursor: Option<String>,
@@ -85,11 +86,11 @@ fn collect(s: &mut State, r: &Value) {
             continue;
         };
         s.register(t);
-        let id = s.rpc.threads[thread];
-        if s.chats[id].meta.deleted || !s.search.seen.insert(id) {
+        let id = s.sessions.threads[thread];
+        if s.sessions[id].meta.deleted || !s.search.seen.insert(id) {
             continue;
         }
-        s.chats[id].meta.archived = s.search.archived;
+        s.sessions[id].meta.archived = s.search.archived;
         s.search
             .results
             .push((id, hit["snippet"].as_str().unwrap_or_default().into()));
@@ -110,7 +111,9 @@ pub fn response(s: &mut State, req: Request, r: &Value) {
             s.search.cursor = r["nextCursor"].as_str().map(str::to_owned);
             s.search.stream = None;
         }
-        Request::Occurrences(id, version) if id == s.active && version == s.search.generation => {
+        Request::Occurrences(id, version)
+            if id == s.sessions.active && version == s.search.generation =>
+        {
             let hit = &r["data"][0];
             if let (Some(turn), Some(item)) = (hit["turnId"].as_str(), hit["itemId"].as_str()) {
                 s.search.target = Some(format!("{turn}/{item}"));
@@ -124,7 +127,7 @@ pub fn response(s: &mut State, req: Request, r: &Value) {
 pub fn failed(s: &mut State, req: Request, error: &Value) {
     match req {
         Request::Stream(serial) if s.search.stream == Some(serial) => s.search.stream = None,
-        Request::Occurrences(id, v) if s.active == id && s.search.generation == v => (),
+        Request::Occurrences(id, v) if s.sessions.active == id && s.search.generation == v => (),
         _ => return,
     }
     s.notices
@@ -138,7 +141,7 @@ fn filtered(s: &State) -> Vec<usize> {
         .iter()
         .enumerate()
         .filter_map(|(n, (id, _))| {
-            let c = &s.chats[*id];
+            let c = &s.sessions[*id];
             (!c.meta.deleted
                 && (title.is_empty() || c.title().to_lowercase().contains(&title))
                 && (path.is_empty()
@@ -156,7 +159,7 @@ fn choose(s: &mut State, n: usize, tx: &mut Tx) {
     let term = s.search.query.text.trim().to_owned();
     cancel(s);
     s.select(id, tx);
-    if s.active != id {
+    if s.sessions.active != id {
         return;
     }
     s.search.local = TextEdit::new(&term);
@@ -277,7 +280,7 @@ pub fn global(s: &State) -> El {
                     .gap(3.)
                     .fill(Color::WHITE.alpha(if s.search.selected == n { 0.13 } else { 0. }))
                     .hover_fill(Color::WHITE.alpha(0.12))
-                    .child(label(s.chats[*id].title(), 14., 560.).truncate())
+                    .child(label(s.sessions[*id].title(), 14., 560.).truncate())
                     .child(excerpt(snippet, s.search.query.text.trim()))
                     .on_press(move |s: &mut State, tx: &mut Tx| choose(s, idx, tx))
             },
@@ -375,7 +378,7 @@ pub fn excerpt(body: &str, term: &str) -> El {
 }
 fn refresh(s: &mut State) {
     let q = &mut s.search;
-    let h = &mut s.chats[s.active].history;
+    let h = &mut s.sessions.current_mut().history;
     let mut dirty = HashSet::new();
     for (i, _) in q.matches.drain(..) {
         dirty.insert(i);
@@ -408,7 +411,7 @@ fn next(s: &mut State, back: bool, tx: &mut Tx) {
         return;
     }
     let old = s.search.matches[s.search.pos].0;
-    s.chats[s.active].history.invalidate(old);
+    s.sessions.current_mut().history.invalidate(old);
     s.search.pos = (s.search.pos + if back { n - 1 } else { 1 }) % n;
     locate(s, tx);
 }
@@ -424,8 +427,8 @@ pub fn close(s: &mut State, tx: &mut Tx) {
     refresh(s);
     tx.focus("prompt", false);
 }
-pub fn switch(s: &mut State, id: usize) {
-    if id != s.active {
+pub fn switch(s: &mut State, id: ChatId) {
+    if id != s.sessions.active {
         s.search.finding = false;
         s.search.generation += 1;
         s.search.target = None;

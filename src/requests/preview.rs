@@ -141,7 +141,7 @@ impl Preview {
                 .w_full()
                 .gap(5.)
                 .child(stats(changes.len(), added, removed))
-                .child(crate::output::view(s, s.active, i));
+                .child(crate::output::view(s, s.sessions.active, i));
         }
         let Some(patch) = self.legacy.clone().filter(|p| p.files > 0) else {
             return detail("尚未收到此操作的文件补丁");

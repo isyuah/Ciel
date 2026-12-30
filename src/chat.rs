@@ -134,7 +134,7 @@ impl Chat {
 }
 impl State {
     pub fn current(&self) -> &Chat {
-        &self.chats[self.active]
+        &self.sessions[self.sessions.active]
     }
     pub fn model_name(&self) -> &str {
         self.current()

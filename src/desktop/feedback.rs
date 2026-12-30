@@ -1,4 +1,5 @@
 use super::Preferences;
+use crate::ChatId;
 use crate::{chat::Chat, items::Kind};
 use rune::{Taskbar, TaskbarProgress, Tx, WindowHandle};
 use rune_notify::Notification;
@@ -357,8 +358,8 @@ impl Feedback {
 
     pub(super) fn update(
         &mut self,
-        chats: &[Chat],
-        visible: Option<usize>,
+        chats: &crate::sessions::Sessions,
+        visible: Option<ChatId>,
         prefs: &Preferences,
         window: &WindowHandle,
         tx: &mut Tx,
@@ -366,7 +367,7 @@ impl Feedback {
         let mut summary = Summary::default();
         let now = tx.clock();
         let mut next_wake: Option<f64> = None;
-        for (id, chat) in chats.iter().enumerate() {
+        for (id, chat) in chats.indexed() {
             if chat.meta.archived || chat.meta.deleted {
                 if let Some(thread) = &chat.meta.thread
                     && let Some(state) = self.threads.remove(thread)

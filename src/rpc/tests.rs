@@ -1,4 +1,5 @@
 use super::*;
+use crate::ChatId;
 use crate::items::Item;
 
 use crate::attachments::Attachment;
@@ -8,10 +9,10 @@ fn connected() -> (State, Receiver<Value>) {
     let (server, requests) = Server::in_memory();
     state.rpc.server = Some(server);
     state.rpc.ready = true;
-    state.rpc.threads.insert("thread".into(), 0);
-    state.chats[0].meta.thread = Some("thread".into());
-    state.chats[0].session.resumed = true;
-    state.chats[0].session.generative = Some(state.prefs.generative);
+    state.sessions.threads.insert("thread".into(), ChatId(0));
+    state.sessions[ChatId(0)].meta.thread = Some("thread".into());
+    state.sessions[ChatId(0)].session.resumed = true;
+    state.sessions[ChatId(0)].session.generative = Some(state.prefs.generative);
     state.config.models = vec![
         json!({"model":"voice","inputModalities":["audio","text"]}),
         json!({"model":"simple","inputModalities":["text"]}),
@@ -19,9 +20,37 @@ fn connected() -> (State, Receiver<Value>) {
     (state, requests)
 }
 #[test]
+fn early_thread_started_keeps_draft_and_history_after_binding() {
+    let mut s = State::new();
+    let (server, requests) = Server::in_memory();
+    s.rpc.server = Some(server);
+    s.rpc.ready = true;
+    send(&mut s, "first", false);
+    let cfg = requests.try_recv().unwrap();
+    s.receive(json!({"id":cfg["id"],"result":{}})).unwrap();
+    let start = requests.try_recv().unwrap();
+    assert_eq!(start["method"], "thread/start");
+    s.sessions.current_mut().input.draft.text.insert("next");
+    s.receive(json!({"method":"thread/started","params":{"thread":{"id":"early"}}}))
+        .unwrap();
+    let old = s.sessions.threads["early"];
+    s.load_turns(old);
+    let page = requests.try_recv().unwrap();
+    s.receive(json!({"method":"item/started","params":{"threadId":"early","turnId":"a","item":{"id":"question","type":"userMessage"}}})).unwrap();
+    s.receive(json!({"id":start["id"],"result":{"thread":{"id":"early"}}}))
+        .unwrap();
+    s.receive(json!({"id":page["id"],"result":{"data":[]}}))
+        .unwrap();
+    assert_eq!(s.sessions.threads["early"], s.sessions.active);
+    assert_eq!(s.current().history.items.len(), 1);
+    assert_eq!(s.current().input.draft.text.text, "next");
+    assert!(s.sessions[old].meta.deleted && s.sessions[old].history.items.is_empty());
+    assert_eq!(requests.try_recv().unwrap()["method"], "turn/start");
+}
+#[test]
 fn external_revert_clears_measurements_and_route_but_keeps_user_choices() {
     let (mut s, _requests) = connected();
-    let c = &mut s.chats[0];
+    let c = &mut s.sessions[ChatId(0)];
     c.runtime.metrics.last_duration_ms = Some(3200);
     c.runtime.metrics.last_tps = Some(28.);
     c.runtime.route_fetched = true;
@@ -51,7 +80,7 @@ fn external_revert_clears_measurements_and_route_but_keeps_user_choices() {
 fn revert_notification_and_response_in_either_order_preserve_resend() {
     for notified_first in [true, false] {
         let (mut s, requests) = connected();
-        s.chats[0].history.snapshot(
+        s.sessions[ChatId(0)].history.snapshot(
             Item::parse(
                 "a",
                 &json!({"type":"userMessage","id":"q","content":[{"type":"text","text":"old"}]}),
@@ -60,7 +89,7 @@ fn revert_notification_and_response_in_either_order_preserve_resend() {
             .unwrap(),
         );
         s.edit_message(0, &mut Tx::default());
-        s.chats[0].input.draft.text = rune::TextEdit::new("new");
+        s.sessions[ChatId(0)].input.draft.text = rune::TextEdit::new("new");
         s.submit(crate::chat::SendMode::Queue, &mut Tx::default());
         let req = requests.try_recv().unwrap();
         assert_eq!(req["method"], "thread/revert");
@@ -128,11 +157,11 @@ fn scrolling_past_large_pages_releases_them_and_restores_the_server_cursor() {
     page(&mut state, "tail", None, Some("middle"));
     page(&mut state, "middle", Some("middle"), Some("old"));
     page(&mut state, "old", Some("old"), None);
-    state.chats[0].history.items[0].body = "x".repeat(17 * 1024 * 1024);
+    state.sessions[ChatId(0)].history.items[0].body = "x".repeat(17 * 1024 * 1024);
     let mut tx = Tx::default();
-    crate::rail::Rail::observe(&mut state, 0, 0..2);
+    crate::rail::Rail::observe(&mut state, ChatId(0), 0..2);
     assert!(!state.trim_memory(&mut tx));
-    crate::rail::Rail::observe(&mut state, 0, 1..3);
+    crate::rail::Rail::observe(&mut state, ChatId(0), 1..3);
     state.search.finding = true;
     assert!(!state.trim_memory(&mut tx));
     state.search.finding = false;
@@ -151,7 +180,7 @@ fn scrolling_past_large_pages_releases_them_and_restores_the_server_cursor() {
 }
 
 fn send(state: &mut State, msg: &str, steer: bool) {
-    state.chats[0].input.draft.text.insert(msg);
+    state.sessions[ChatId(0)].input.draft.text.insert(msg);
     state.submit(
         if steer {
             crate::chat::SendMode::Steer
@@ -194,7 +223,7 @@ fn echo_before_or_after_response_leaves_one_user_message() {
 #[test]
 fn reset_after_queued_turn_restores_the_session_policy_on_the_server() {
     let (mut state, requests) = connected();
-    let c = &mut state.chats[0];
+    let c = &mut state.sessions[ChatId(0)];
     c.session.resumed = false;
     c.resumed_from(&json!({
         "activePermissionProfile":{"id":":workspace"},
@@ -219,7 +248,7 @@ fn reset_after_queued_turn_restores_the_session_policy_on_the_server() {
         state.current().input.options.controls.sandbox.as_deref(),
         Some("read-only")
     );
-    state.chats[0].input.options.controls = Default::default();
+    state.sessions[ChatId(0)].input.options.controls = Default::default();
     send(&mut state, "next", false);
     accept(&mut state, &first, "one");
     complete(&mut state, "one");
@@ -243,8 +272,8 @@ fn background_deltas_and_health_checks_do_not_redraw_an_idle_chat() {
         .unwrap();
     let delta = json!({"method":"item/agentMessage/delta","params":{"threadId":"background","turnId":"t","itemId":"i","delta":"hello"}});
     assert!(!s.receive(delta.clone()).unwrap());
-    assert_eq!(s.chats[1].history.items[0].body, "hello");
-    s.active = 1;
+    assert_eq!(s.sessions[ChatId(1)].history.items[0].body, "hello");
+    s.sessions.active = ChatId(1);
     assert!(s.receive(delta).unwrap());
     s.rpc.pending.insert(1, Request::Probe);
     assert!(!s.receive(json!({"id":1,"result":{}})).unwrap());
@@ -253,12 +282,12 @@ fn background_deltas_and_health_checks_do_not_redraw_an_idle_chat() {
 fn offscreen_streaming_updates_history_and_redraws_on_return() {
     let mut rt = crate::app().headless_runtime((1000., 660.), rune::Env::new(true, 1.));
     let s = &mut rt.state;
-    s.rpc.threads.insert("thread".into(), 0);
-    s.chats[0].meta.thread = Some("thread".into());
-    s.chats[0].turn_state.id = Some("t".into());
+    s.sessions.threads.insert("thread".into(), ChatId(0));
+    s.sessions[ChatId(0)].meta.thread = Some("thread".into());
+    s.sessions[ChatId(0)].turn_state.id = Some("t".into());
     for i in 0..50 {
         let item = json!({"id":i.to_string(),"type":"agentMessage","text":"visible text"});
-        s.chats[0]
+        s.sessions[ChatId(0)]
             .history
             .snapshot(Item::parse("t", &item, i == 49).unwrap());
     }
@@ -269,7 +298,7 @@ fn offscreen_streaming_updates_history_and_redraws_on_return() {
     assert!(!rt.state.receive(delta.clone()).unwrap());
     assert_eq!(rt.state.current().history.items[49].body, "visible text!");
     rt.state.notification(
-        0,
+        ChatId(0),
         "error",
         &json!({"turnId":"t","willRetry":true,"error":{"message":"Reconnecting... 1/5"}}),
     );
@@ -282,7 +311,7 @@ fn offscreen_streaming_updates_history_and_redraws_on_return() {
 #[test]
 fn retry_clears_on_current_progress_only() {
     let (mut s, _requests) = connected();
-    s.chats[0].turn_state.id = Some("live".into());
+    s.sessions[ChatId(0)].turn_state.id = Some("live".into());
     for method in [
         "item/started",
         "item/reasoning/summaryTextDelta",
@@ -290,20 +319,20 @@ fn retry_clears_on_current_progress_only() {
         "turn/plan/updated",
     ] {
         s.notification(
-            0,
+            ChatId(0),
             "error",
             &json!({"turnId":"live","willRetry":true,"error":{"message":"Reconnecting... 1/5"}}),
         );
-        s.notification(0, method, &json!({"turnId":"old"}));
+        s.notification(ChatId(0), method, &json!({"turnId":"old"}));
         assert!(s.current().turn_state.issue.is_some());
-        s.notification(0, method, &json!({"turnId":"live","plan":[]}));
+        s.notification(ChatId(0), method, &json!({"turnId":"live","plan":[]}));
         assert!(s.current().turn_state.issue.is_none());
     }
 }
 #[test]
 fn metadata_refresh_keeps_local_draft_and_rejects_stale_pages() {
     let (mut s, _) = connected();
-    s.chats[0].input.draft.text.insert("editing");
+    s.sessions[ChatId(0)].input.draft.text.insert("editing");
     s.register(&json!({"id":"thread","updatedAt":9,"recencyAt":12,"projectId":"p","section":{"id":"x"},"name":"new","preview":"body","status":{"type":"active"},"gitInfo":{"branch":"main"},"parentThreadId":"parent"}));
     s.register(&json!({"id":"thread","updatedAt":8,"name":"old"}));
     let c = s.current();
@@ -347,10 +376,10 @@ fn wake_probes_once_and_a_reply_cancels_restart() {
 #[test]
 fn live_summary_advances_across_sections_and_interrupted_tools_stop() {
     let (mut state, _requests) = connected();
-    state.notification(0, "turn/started", &json!({"turn":{"id":"one"}}));
+    state.notification(ChatId(0), "turn/started", &json!({"turn":{"id":"one"}}));
     let mut event =
         json!({"turnId":"one","itemId":"r","item":{"id":"r","type":"reasoning","summary":[]}});
-    state.notification(0, "item/started", &event);
+    state.notification(ChatId(0), "item/started", &event);
     for (part, delta) in [
         (0, "**Design"),
         (0, "ing image fallback**\n\nDetails"),
@@ -364,12 +393,12 @@ fn live_summary_advances_across_sections_and_interrupted_tools_stop() {
                 "Designing image fallback"
             );
             state.notification(
-                0,
+                ChatId(0),
                 "item/reasoning/summaryPartAdded",
                 &json!({"turnId":"one","itemId":"r","summaryIndex":part}),
             );
         }
-        state.notification(0, "item/reasoning/summaryTextDelta", &event);
+        state.notification(ChatId(0), "item/reasoning/summaryTextDelta", &event);
     }
     let step = &state.current().history.items[0];
     assert_eq!(step.activity_text(), "检查预览");
@@ -377,31 +406,31 @@ fn live_summary_advances_across_sections_and_interrupted_tools_stop() {
         step.body,
         "**Designing image fallback**\n\nDetails\n\n**检查预览**"
     );
-    state.notification(0, "item/completed", &event);
+    state.notification(ChatId(0), "item/completed", &event);
     state.notification(
-        0,
+        ChatId(0),
         "item/started",
         &json!({"turnId":"one","item":{"id":"tool","type":"mcpToolCall","tool":"render"}}),
     );
     let update = json!({"turnId":"one","itemId":"tool","message":"渲染第 2 帧"});
-    state.notification(0, "item/mcpToolCall/progress", &update);
+    state.notification(ChatId(0), "item/mcpToolCall/progress", &update);
     assert_eq!(
         state.current().history.items[1].activity_text(),
         "渲染第 2 帧"
     );
     state.notification(
-        0,
+        ChatId(0),
         "turn/completed",
         &json!({"turn":{"id":"one","status":"interrupted"}}),
     );
-    state.notification(0, "item/mcpToolCall/progress", &update);
+    state.notification(ChatId(0), "item/mcpToolCall/progress", &update);
     assert!(state.current().history.items.iter().all(|i| !i.live()));
 }
 #[test]
 fn inline_references_roundtrip_with_utf8_ranges_and_attachments() {
     use crate::references::{Kind, Reference};
     let (mut state, requests) = connected();
-    let draft = &mut state.chats[0].input.draft;
+    let draft = &mut state.sessions[ChatId(0)].input.draft;
     let edit = &mut draft.text;
     edit.insert("请看");
     let path = "D:/项目/文 档.md";
@@ -446,8 +475,8 @@ fn queue_edit_holds_its_slot_and_restores_the_unsent_draft() {
     let mut tx = Tx::default();
     send(&mut state, "first", false);
     accept(&mut state, &requests.try_recv().unwrap(), "one");
-    state.chats[0].input.options.model = Some("voice".into());
-    state.chats[0]
+    state.sessions[ChatId(0)].input.options.model = Some("voice".into());
+    state.sessions[ChatId(0)]
         .input
         .draft
         .files
@@ -455,16 +484,20 @@ fn queue_edit_holds_its_slot_and_restores_the_unsent_draft() {
     send(&mut state, "second", false);
     send(&mut state, "third", false);
     let id = state.current().outbox.queue[0].id;
-    state.chats[0].input.options.model = Some("simple".into());
-    state.chats[0].input.draft.text.insert("unsent");
-    state.chats[0]
+    state.sessions[ChatId(0)].input.options.model = Some("simple".into());
+    state.sessions[ChatId(0)].input.draft.text.insert("unsent");
+    state.sessions[ChatId(0)]
         .input
         .draft
         .files
         .push(Attachment::File("draft.md".into()));
     state.edit_pending(id, &mut tx);
-    state.chats[0].input.draft.files.clear();
-    state.chats[0].input.draft.text.insert(" cancelled");
+    state.sessions[ChatId(0)].input.draft.files.clear();
+    state.sessions[ChatId(0)]
+        .input
+        .draft
+        .text
+        .insert(" cancelled");
     state.finish_edit(crate::queue::EditAction::Cancel, &mut tx);
     assert_eq!(state.current().input.draft.text.text, "unsent");
     state.edit_pending(id, &mut tx);
@@ -505,7 +538,7 @@ fn promoting_pending_targets_the_right_message_during_a_turn() {
 #[test]
 fn steer_uses_running_model_and_queue_keeps_its_own_options() {
     let (mut state, requests) = connected();
-    let options = &mut state.chats[0].input.options;
+    let options = &mut state.sessions[ChatId(0)].input.options;
     options.model = Some("voice".into());
     options.speed = Some("ultrafast".into());
     options.effort = Some("persistent".into());
@@ -513,14 +546,18 @@ fn steer_uses_running_model_and_queue_keeps_its_own_options() {
     let first = requests.try_recv().unwrap();
     assert_eq!(first["params"]["effort"], "persistent");
     assert_eq!(first["params"]["serviceTierForTurn"], "ultrafast");
-    state.chats[0].input.options = crate::chat::Options {
+    state.sessions[ChatId(0)].input.options = crate::chat::Options {
         model: Some("simple".into()),
         ..Default::default()
     };
     let voice = Attachment::Audio("test.wav".into());
-    state.chats[0].input.draft.files.push(voice.clone());
+    state.sessions[ChatId(0)]
+        .input
+        .draft
+        .files
+        .push(voice.clone());
     send(&mut state, "queued", false);
-    state.chats[0].input.draft.files.push(voice);
+    state.sessions[ChatId(0)].input.draft.files.push(voice);
     send(&mut state, "interrupting note", true);
     assert!(requests.try_recv().is_err());
     accept(&mut state, &first, "one");
@@ -553,7 +590,7 @@ fn interrupt_during_start_does_not_start_waiting_messages() {
     let first = requests.try_recv().unwrap();
     send(&mut state, "later", false);
     state.stop();
-    state.notification(0, "turn/started", &json!({"turn":{"id":"a"}}));
+    state.notification(ChatId(0), "turn/started", &json!({"turn":{"id":"a"}}));
     let stop = requests.try_recv().unwrap();
     assert_eq!(stop["method"], "turn/interrupt");
     complete(&mut state, "a");
@@ -565,14 +602,18 @@ fn interrupt_during_start_does_not_start_waiting_messages() {
 #[test]
 fn rejected_send_preserves_attachments_and_new_draft() {
     let (mut state, requests) = connected();
-    state.chats[0]
+    state.sessions[ChatId(0)]
         .input
         .draft
         .files
         .push(Attachment::File("report.pdf".into()));
     send(&mut state, "queued", false);
     let first = requests.try_recv().unwrap();
-    state.chats[0].input.draft.text.insert("unsent draft");
+    state.sessions[ChatId(0)]
+        .input
+        .draft
+        .text
+        .insert("unsent draft");
     state
         .receive(json!({"id":first["id"],"error":{"message":"unavailable"}}))
         .unwrap();
@@ -615,7 +656,7 @@ fn rejected_send_preserves_attachments_and_new_draft() {
         crate::chat::Delivery::AwaitingEcho(_)
     ));
     state.notification(
-            0,
+            ChatId(0),
             "item/started",
             &json!({"turnId":"t1","item":{"id":"u1","type":"userMessage","content":[{"type":"text","text":"unsent draft"}]}}),
         );
@@ -648,7 +689,7 @@ fn mode_change_is_applied_before_the_next_turn() {
 fn edit_is_local_until_send_and_can_be_cancelled_or_retried() {
     let (mut s, requests) = connected();
     let mut tx = Tx::default();
-    s.chats[0].history.snapshot(
+    s.sessions[ChatId(0)].history.snapshot(
         Item::parse(
             "a",
             &json!({"id":"1","type":"userMessage","content":[{"type":"text","text":"old"}]}),
@@ -656,8 +697,12 @@ fn edit_is_local_until_send_and_can_be_cancelled_or_retried() {
         )
         .unwrap(),
     );
-    s.chats[0].input.draft.text.insert("unsent");
-    s.chats[0].input.draft.quotes.push("quote".into());
+    s.sessions[ChatId(0)].input.draft.text.insert("unsent");
+    s.sessions[ChatId(0)]
+        .input
+        .draft
+        .quotes
+        .push("quote".into());
     s.edit_message(0, &mut tx);
     assert_eq!(s.current().input.draft.text.text, "old");
     assert_eq!(s.current().saved_draft().text.text, "unsent");
@@ -692,20 +737,24 @@ fn edit_is_local_until_send_and_can_be_cancelled_or_retried() {
 fn revert_restores_only_the_server_prefix_and_fork_includes_the_selected_turn() {
     let (mut state, requests) = connected();
     for id in ["a", "b"] {
-        state.chats[0]
+        state.sessions[ChatId(0)]
             .history
             .snapshot(Item::parse(id, &json!({"type":"userMessage","id":"1"}), false).unwrap());
     }
-    state.chats[0].input.draft.text.insert("unrelated draft");
+    state.sessions[ChatId(0)]
+        .input
+        .draft
+        .text
+        .insert("unrelated draft");
     state.change_history(0, true);
     let fork = requests.try_recv().unwrap();
     assert_eq!(fork["params"]["lastTurnId"], "a");
     state
         .receive(json!({"id":fork["id"],"result":{"thread":{"id":"copy","cwd":"work"}}}))
         .unwrap();
-    assert_eq!(state.rpc.threads["copy"], 1);
-    assert!(state.chats[1].input.draft.empty());
-    state.chats[0].session.resumed = false;
+    assert_eq!(state.sessions.threads["copy"], ChatId(1));
+    assert!(state.sessions[ChatId(1)].input.draft.empty());
+    state.sessions[ChatId(0)].session.resumed = false;
     state.change_history(1, false);
     let load = requests.try_recv().unwrap();
     assert_eq!(load["method"], "thread/resume");
@@ -727,10 +776,10 @@ fn revert_restores_only_the_server_prefix_and_fork_includes_the_selected_turn() 
 #[test]
 fn compact_resumes_unloaded_thread_before_starting_compaction() {
     let (mut state, requests) = connected();
-    state.chats[0].meta.thread = Some("thread-compact".into());
-    state.chats[0].session.resumed = false;
+    state.sessions[ChatId(0)].meta.thread = Some("thread-compact".into());
+    state.sessions[ChatId(0)].session.resumed = false;
     state.compact();
-    assert!(state.chats[0].turn_state.compacting);
+    assert!(state.sessions[ChatId(0)].turn_state.compacting);
     let resume = requests.try_recv().unwrap();
     assert_eq!(resume["method"], "thread/resume");
     assert_eq!(resume["params"]["threadId"], "thread-compact");
@@ -739,8 +788,8 @@ fn compact_resumes_unloaded_thread_before_starting_compaction() {
     state
         .receive(json!({"id":resume["id"],"result":{"thread":{"id":"thread-compact"}}}))
         .unwrap();
-    assert!(state.chats[0].session.resumed);
-    assert!(state.chats[0].turn_state.compacting);
+    assert!(state.sessions[ChatId(0)].session.resumed);
+    assert!(state.sessions[ChatId(0)].turn_state.compacting);
     let compact = requests.try_recv().unwrap();
     assert_eq!(compact["method"], "thread/compact/start");
     assert_eq!(compact["params"]["threadId"], "thread-compact");
@@ -748,19 +797,19 @@ fn compact_resumes_unloaded_thread_before_starting_compaction() {
     // Duplicate /compact while compacting is ignored.
     state.compact();
     assert!(requests.try_recv().is_err());
-    state.notification(0, "thread/compacted", &json!({"turnId": "t-1"}));
-    assert!(!state.chats[0].turn_state.compacting);
+    state.notification(ChatId(0), "thread/compacted", &json!({"turnId": "t-1"}));
+    assert!(!state.sessions[ChatId(0)].turn_state.compacting);
 
     // Already resumed thread sends compact directly, and error clears compacting.
     state.compact();
-    assert!(state.chats[0].turn_state.compacting);
+    assert!(state.sessions[ChatId(0)].turn_state.compacting);
     let direct = requests.try_recv().unwrap();
     assert_eq!(direct["method"], "thread/compact/start");
     assert_eq!(direct["params"]["threadId"], "thread-compact");
     state
         .receive(json!({"id":direct["id"],"error":{"message":"failed"}}))
         .unwrap();
-    assert!(!state.chats[0].turn_state.compacting);
+    assert!(!state.sessions[ChatId(0)].turn_state.compacting);
 }
 #[test]
 fn rollout_usage_recovers_for_unloaded_thread_without_resuming_and_refreshes_on_update() {
@@ -797,7 +846,7 @@ fn rollout_usage_recovers_for_unloaded_thread_without_resuming_and_refreshes_on_
         "path": path.to_string_lossy(),
         "updatedAt": 100
     }));
-    let id = state.rpc.threads["history-thread"];
+    let id = state.sessions.threads["history-thread"];
     let mut tx = Tx::default();
     state.select(id, &mut tx);
     // Should only request turns, never thread/resume.
@@ -810,14 +859,14 @@ fn rollout_usage_recovers_for_unloaded_thread_without_resuming_and_refreshes_on_
         .unwrap();
     assert!(state.poll_server(&mut tx));
     assert_eq!(
-        state.chats[id].runtime.usage.unwrap().last.total,
+        state.sessions[id].runtime.usage.unwrap().last.total,
         Some(42000)
     );
     assert_eq!(
-        state.chats[id].runtime.usage.unwrap().context_window,
+        state.sessions[id].runtime.usage.unwrap().context_window,
         Some(272000)
     );
-    assert!(state.chats[id].runtime.usage_loaded);
+    assert!(state.sessions[id].runtime.usage_loaded);
 
     // External client appends a newer turn and bumps updatedAt -> refreshes rollout usage.
     std::fs::write(&path, format!("{}\n", line(98000, 875900))).unwrap();
@@ -827,42 +876,50 @@ fn rollout_usage_recovers_for_unloaded_thread_without_resuming_and_refreshes_on_
         "path": path.to_string_lossy(),
         "updatedAt": 200
     }));
-    assert!(!state.chats[id].runtime.usage_loaded);
+    assert!(!state.sessions[id].runtime.usage_loaded);
     state.ensure_usage();
     ready
         .recv_timeout(std::time::Duration::from_secs(5))
         .unwrap();
     assert!(state.poll_server(&mut tx));
     assert_eq!(
-        state.chats[id].runtime.usage.unwrap().last.total,
+        state.sessions[id].runtime.usage.unwrap().last.total,
         Some(98000)
     );
     assert_eq!(
-        state.chats[id].runtime.usage.unwrap().context_window,
+        state.sessions[id].runtime.usage.unwrap().context_window,
         Some(875900)
     );
 }
 #[test]
 fn automatic_retries_hold_queue_and_continue_sends_only_new_text() {
     let (mut state, requests) = connected();
-    state.chats[0]
+    state.sessions[ChatId(0)]
         .input
         .draft
         .files
         .push(Attachment::File("example.txt".into()));
-    state.chats[0].input.draft.quotes.push("quote".into());
-    state.chats[0].input.options.model = Some("simple".into());
+    state.sessions[ChatId(0)]
+        .input
+        .draft
+        .quotes
+        .push("quote".into());
+    state.sessions[ChatId(0)].input.options.model = Some("simple".into());
     send(&mut state, "first", false);
     let first = requests.try_recv().unwrap();
     accept(&mut state, &first, "one");
-    state.chats[0].input.options.model = Some("voice".into());
+    state.sessions[ChatId(0)].input.options.model = Some("voice".into());
     send(&mut state, "queued", false);
-    state.chats[0].input.draft.text.insert("new draft");
-    state.notification(0,"error",&json!({"turnId":"one","willRetry":true,"error":{"message":"Gateway error","codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":502}}}}));
+    state.sessions[ChatId(0)]
+        .input
+        .draft
+        .text
+        .insert("new draft");
+    state.notification(ChatId(0),"error",&json!({"turnId":"one","willRetry":true,"error":{"message":"Gateway error","codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":502}}}}));
     let issue = state.current().turn_state.issue.as_ref().unwrap();
     assert_eq!(issue.code, Some(502));
     assert!(issue.retrying && requests.try_recv().is_err());
-    state.notification(0,"turn/completed",&json!({"turn":{"id":"one","status":"failed","error":{"message":"HTTP 503 Service Unavailable"}}}));
+    state.notification(ChatId(0),"turn/completed",&json!({"turn":{"id":"one","status":"failed","error":{"message":"HTTP 503 Service Unavailable"}}}));
     let issue = state.current().turn_state.issue.as_ref().unwrap();
     assert_eq!(issue.code, Some(503));
     assert!(
@@ -881,7 +938,7 @@ fn automatic_retries_hold_queue_and_continue_sends_only_new_text() {
     assert!(requests.try_recv().is_err());
     accept(&mut state, &retry, "two");
     state.notification(
-        0,
+        ChatId(0),
         "error",
         &json!({"turnId":"two","willRetry":true,"error":{"message":"HTTP 429"}}),
     );

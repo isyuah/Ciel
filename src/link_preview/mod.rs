@@ -3,6 +3,7 @@ pub(crate) mod local;
 mod view;
 mod web;
 
+use crate::ChatId;
 use crate::{
     State,
     links::{self, Target},
@@ -122,7 +123,7 @@ enum Phase {
 }
 struct Hover {
     token: u64,
-    chat: usize,
+    chat: ChatId,
     address: String,
     route: Route,
     rect: [f32; 4],
@@ -233,7 +234,7 @@ pub fn hover(s: &mut State, address: Option<&str>, rect: Option<[f32; 4]>, tx: &
     if let Some(h) = &mut previews.active
         && h.rect == rect
         && h.address == address
-        && h.chat == s.active
+        && h.chat == s.sessions.active
     {
         h.on_link = true;
         h.keep_alive(tx);
@@ -243,7 +244,7 @@ pub fn hover(s: &mut State, address: Option<&str>, rect: Option<[f32; 4]>, tx: &
     let due = tx.clock() + OPEN_DELAY;
     previews.active = Some(Hover {
         token: previews.serial,
-        chat: s.active,
+        chat: s.sessions.active,
         address: address.into(),
         route,
         rect,
@@ -266,7 +267,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     };
     if blocked(s)
         || s.tip.is_some()
-        || h.chat != s.active
+        || h.chat != s.sessions.active
         || h.close_at.is_some_and(|due| due <= now)
     {
         return s.link_preview.dismiss();
@@ -452,7 +453,7 @@ mod tests {
         let clip = rune::clipboard::memory();
         rt.use_clipboard(&clip);
         crate::timeline::demo(&mut rt.state);
-        rt.state.chats[0].history.items[3].body = "[源码](src/main.rs#L10-L14)".into();
+        rt.state.sessions[ChatId(0)].history.items[3].body = "[源码](src/main.rs#L10-L14)".into();
         rt.frame(0.);
         let (x, y) = rt.find("src/main.rs#L10-L14").unwrap();
         rt.pointer_move(x, y);

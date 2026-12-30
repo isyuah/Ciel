@@ -37,7 +37,7 @@ fn scale(s: &State, title: &'static str, value: f32, limit: f32, key: &'static s
                     }
                     s.save_prefs();
                     if key == "body" {
-                        for chat in &mut s.chats {
+                        for chat in s.sessions.iter_mut() {
                             chat.history.invalidate_all();
                         }
                     }

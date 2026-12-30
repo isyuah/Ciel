@@ -1,3 +1,4 @@
+use crate::ChatId;
 use crate::Menu;
 use crate::{State, ui::*};
 use rune::{Align, Color, El, Icon, Side, el, icon, row, tok::motion};
@@ -7,13 +8,13 @@ use std::{path::PathBuf, time::Duration};
 #[derive(Clone, PartialEq)]
 pub enum Tip {
     Project(PathBuf),
-    Thread(usize),
-    Prompt(usize, usize),
+    Thread(ChatId),
+    Prompt(ChatId, usize),
     Context,
     Model,
 }
-pub fn thread_panel(s: &State, id: usize, panel: El) -> El {
-    let c = &s.chats[id];
+pub fn thread_panel(s: &State, id: ChatId, panel: El) -> El {
+    let c = &s.sessions[id];
     let status = if c.meta.status == "waitingOnUserInput"
         || c.turn_state
             .approvals
@@ -71,7 +72,7 @@ impl Tip {
                     .unwrap_or(path.as_os_str())
                     .to_string_lossy();
                 let count = s
-                    .chats
+                    .sessions
                     .iter()
                     .filter(|c| {
                         c.meta.thread.is_some()
@@ -86,7 +87,7 @@ impl Tip {
             }
             Self::Thread(id) => (format!("nav-{id}"), thread_panel(s, *id, card())),
             Self::Prompt(id, i) => {
-                let h = &s.chats[*id].history;
+                let h = &s.sessions[*id].history;
                 let msg = &h.items[*h.prompts.get(*i)?];
                 let panel = card()
                     .child(heading(
@@ -549,9 +550,9 @@ mod tests {
                 json!({"model":"group/auto-route","displayName":"Auto-Route","defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"medium"},{"reasoningEffort":"high"}]}),
                 json!({"model":"anzhiyu/gpt-6.3-astra","displayName":"GPT-6.3 Astra","defaultReasoningEffort":"high","supportedReasoningEfforts":[{"reasoningEffort":"medium"},{"reasoningEffort":"high"}]}),
             ];
-            s.chats[0].input.options.model = Some("group/auto-route".into());
-            s.chats[0].input.options.effort = Some("medium".into());
-            s.chats[0].runtime.route = Some(crate::magpie::Route {
+            s.sessions[ChatId(0)].input.options.model = Some("group/auto-route".into());
+            s.sessions[ChatId(0)].input.options.effort = Some("medium".into());
+            s.sessions[ChatId(0)].runtime.route = Some(crate::magpie::Route {
                 seq: 42,
                 id: Some(7),
                 model: "anzhiyu/gpt-6.3-astra".into(),

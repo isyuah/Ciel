@@ -1,4 +1,5 @@
 use super::{Choice, Command, Rpc, context};
+use crate::ChatId;
 use crate::{
     State,
     references::{Kind, Reference},
@@ -32,7 +33,7 @@ impl Request {
 
 struct Session {
     id: u64,
-    chat: usize,
+    chat: ChatId,
     started: bool,
     revision: u64,
     loading: bool,
@@ -172,10 +173,11 @@ fn populate(s: &mut State) {
         }
         choices.extend(suggest.search.files.iter().cloned());
         let mut threads = s
-            .chats
-            .iter()
-            .enumerate()
-            .filter(|(id, c)| *id != s.active && c.meta.thread.is_some() && !c.meta.deleted)
+            .sessions
+            .indexed()
+            .filter(|(id, c)| {
+                *id != s.sessions.active && c.meta.thread.is_some() && !c.meta.deleted
+            })
             .filter_map(|(id, c)| {
                 let rank = if query.is_empty() || matches!(query.as_str(), "thread" | "会话") {
                     (0, 0)
@@ -223,7 +225,7 @@ fn start(s: &mut State) {
     let id = s.suggest.next_id();
     let session = Session {
         id,
-        chat: s.active,
+        chat: s.sessions.active,
         started: false,
         revision: 0,
         loading: true,
@@ -252,7 +254,7 @@ impl State {
                 .search
                 .session
                 .as_ref()
-                .is_some_and(|v| v.chat != self.active)
+                .is_some_and(|v| v.chat != self.sessions.active)
         {
             stop(self);
         }
@@ -303,7 +305,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         .search
         .session
         .as_ref()
-        .is_some_and(|v| s.menu != Some(Menu::Files) || v.chat != s.active)
+        .is_some_and(|v| s.menu != Some(Menu::Files) || v.chat != s.sessions.active)
     {
         stop(s);
     }
@@ -349,7 +351,7 @@ pub fn response(s: &mut State, req: Request, r: &Value) {
                 && session.id == id
             {
                 session.started = true;
-                if session.chat == s.active && s.menu == Some(Menu::Files) {
+                if session.chat == s.sessions.active && s.menu == Some(Menu::Files) {
                     update(s);
                 } else {
                     stop(s);
@@ -396,7 +398,7 @@ pub fn notify(s: &mut State, method: &str, p: &Value) {
             let Some(session) = search.session.as_mut() else {
                 return;
             };
-            if session.chat != s.active
+            if session.chat != s.sessions.active
                 || p["sessionId"] != session.name()
                 || p["query"] != file_query(&s.suggest.query)
             {

@@ -33,12 +33,12 @@ impl State {
         self.rpc.handshake = None;
         self.rpc.server = None;
         self.rpc.pending.clear();
-        self.rpc.reading.clear();
-        self.rpc.open = None;
-        self.rpc.open_restoring = false;
-        self.rpc.restoring_select = false;
-        self.rpc.select_branch = None;
-        self.rpc.usage_probe = None;
+        self.sessions.reading.clear();
+        self.sessions.open = None;
+        self.sessions.open_restoring = false;
+        self.sessions.restoring_select = false;
+        self.sessions.select_branch = None;
+        self.sessions.usage_probe = None;
         self.magpie.reset();
         crate::requests::disconnect(self);
         crate::composer::disconnect(self);
@@ -50,7 +50,7 @@ impl State {
         self.config.collaboration = false;
         self.search = Default::default();
         self.config.writing = false;
-        self.rpc.loading = false;
+        self.sessions.loading = false;
         self.disconnect_chats(&error);
     }
     pub(super) fn initialized(&mut self, event: &Value) -> io::Result<bool> {
@@ -63,7 +63,7 @@ impl State {
             .unwrap()
             .send(json!({"method":"initialized"}))?;
         self.config.models.clear();
-        self.rpc.cursor = None;
+        self.sessions.cursor = None;
         self.rpc.ready = true;
         self.rpc.handshake = None;
         self.rpc.version = string(&event["result"]["userAgent"]).unwrap_or_default();
@@ -91,7 +91,7 @@ impl State {
             self.rpc.restore_done = true;
             if let Some(t) = self.prefs.last_thread.clone() {
                 self.open_thread(&t);
-                self.rpc.open_restoring = true;
+                self.sessions.open_restoring = true;
             }
         }
         Ok(true)

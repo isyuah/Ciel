@@ -1,4 +1,5 @@
 use super::*;
+use crate::ChatId;
 
 const EXAMPLE: &str = "怎样让动态壁纸和长对话同时保持流畅？";
 const ANSWER: &str = r#"## 壁纸在动，文字可以静止
@@ -23,7 +24,7 @@ impl Page {
     pub(super) fn message(self, state: &State, i: usize) -> (bool, Cow<'_, str>) {
         match self {
             Self::Chat(id) => {
-                let item = &state.chats[id].history.items[i];
+                let item = &state.sessions[id].history.items[i];
                 (item.kind == Kind::User, Cow::Borrowed(&item.body))
             }
             Self::Stress => {
@@ -152,7 +153,7 @@ pub(super) fn stress_rows(width: f32) -> El {
 }
 pub fn demo(s: &mut State) {
     use serde_json::json;
-    let c = &mut s.chats[0];
+    let c = &mut s.sessions[ChatId(0)];
     c.meta.preview = EXAMPLE.into();
     c.meta.thread = Some("preview".into());
     c.history.loaded = true;
@@ -173,7 +174,7 @@ pub fn demo(s: &mut State) {
 
 pub fn parts_demo(s: &mut State) {
     demo(s);
-    let c = &mut s.chats[0];
+    let c = &mut s.sessions[ChatId(0)];
     c.history.items[3].body = String::from(
         r#"### 壁纸与会话的合成
 
@@ -201,7 +202,7 @@ row
 
 pub fn progress_demo(s: &mut State) {
     demo(s);
-    let c = &mut s.chats[0];
+    let c = &mut s.sessions[ChatId(0)];
     c.turn_state.id = Some("demo".into());
     c.history.items.pop();
     c.history.prepend(Vec::new());
@@ -217,7 +218,7 @@ pub fn progress_demo(s: &mut State) {
 
 pub fn sticky_demo(s: &mut State) {
     demo(s);
-    let history = &mut s.chats[0].history;
+    let history = &mut s.sessions[ChatId(0)].history;
     history.items[1].group_open = true;
     history.items[2].expanded = true;
     history.items[2].body = (1..=100)
@@ -242,7 +243,7 @@ pub fn navigation_demo(s: &mut State) {
     use serde_json::json;
     demo(s);
     let project = s.current().workspace.project.clone();
-    let h = &mut s.chats[0].history;
+    let h = &mut s.sessions[ChatId(0)].history;
     let mut earlier = Vec::new();
     for i in 1..=80 {
         let turn = format!("nav-{i}");
@@ -272,6 +273,6 @@ pub fn navigation_demo(s: &mut State) {
         if i == 1 {
             chat.input.draft.text.insert("把测试结果整理成表格");
         }
-        s.chats.push(chat);
+        s.sessions.push(chat);
     }
 }

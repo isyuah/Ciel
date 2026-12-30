@@ -49,14 +49,14 @@ impl StreamViewport {
 // Only defer text appended to a known offscreen message. Changes to layout,
 // retry notices and interaction cards still have to reach the view immediately.
 pub fn redraw_reply(s: &mut State, p: &Value) -> bool {
-    let h = &s.chats[s.active].history;
+    let h = &s.sessions[s.sessions.active].history;
     if let Some(&Row::Message(i)) = h.rows.last()
         && let Some((turn, item)) = h.items[i].key.split_once('/')
         && p["turnId"] == turn
         && p["itemId"] == item
     {
         return s.timeline.viewport.needs_redraw(
-            Page::Chat(s.active),
+            Page::Chat(s.sessions.active),
             h.rows.len() - 1,
             h.items[i].revision(),
         );

@@ -1,4 +1,5 @@
 use super::*;
+use crate::ChatId;
 use crate::app;
 use ed25519_dalek::{Signer, SigningKey, pkcs8::DecodePublicKey};
 use serde_json::{Value, json};
@@ -99,7 +100,7 @@ fn title_opens_dismissible_update_and_preserves_download_state() {
         rt.state.updater.phase,
         Phase::Update(_, Install::Downloading(Progress::Full(50)))
     ));
-    rt.state.chats[0].turn_state.id = Some("active".into());
+    rt.state.sessions[ChatId(0)].turn_state.id = Some("active".into());
     assert!(blocked(&rt.state));
 }
 
@@ -116,7 +117,7 @@ fn deferred_restart_waits_for_busy_and_queued_turns_then_triggers_after_idle_del
             Box::new(release),
             Install::Ready(Box::new(Prepared::dummy())),
         );
-        s.chats[0].turn_state.id = Some("running".into());
+        s.sessions[ChatId(0)].turn_state.id = Some("running".into());
         s.updater.open = true;
     });
     rt.frame(0.1);
@@ -135,26 +136,26 @@ fn deferred_restart_waits_for_busy_and_queued_turns_then_triggers_after_idle_del
     assert!(rt.state.updater.idle_since.is_none());
 
     // Compacting or unpaused queue must also keep blocking.
-    rt.state.chats[0].turn_state.id = None;
-    rt.state.chats[0].turn_state.compacting = true;
+    rt.state.sessions[ChatId(0)].turn_state.id = None;
+    rt.state.sessions[ChatId(0)].turn_state.compacting = true;
     assert!(blocked(&rt.state));
     assert!(!poll(&mut rt.state, 11.0, &mut tx));
     assert!(rt.state.updater.idle_since.is_none());
 
     // All tasks finish -> starts idle debounce and schedules wake.
-    rt.state.chats[0].turn_state.compacting = false;
+    rt.state.sessions[ChatId(0)].turn_state.compacting = false;
     assert!(!blocked(&rt.state));
     assert!(!poll(&mut rt.state, 12.0, &mut tx));
     assert_eq!(rt.state.updater.idle_since, Some(12.0));
     assert!(tx.wakes.iter().any(|d| d.as_secs_f64() > 0.));
 
     // New turn during debounce resets idle_since and prevents premature restart.
-    rt.state.chats[0].turn_state.id = Some("next".into());
+    rt.state.sessions[ChatId(0)].turn_state.id = Some("next".into());
     assert!(!poll(&mut rt.state, 13.0, &mut tx));
     assert!(rt.state.updater.idle_since.is_none());
 
     // Idle again and holds past IDLE_RESTART_DELAY -> invokes restart (expired release proves invocation without spawning).
-    rt.state.chats[0].turn_state.id = None;
+    rt.state.sessions[ChatId(0)].turn_state.id = None;
     assert!(!poll(&mut rt.state, 20.0, &mut tx));
     assert_eq!(rt.state.updater.idle_since, Some(20.0));
     assert!(poll(&mut rt.state, 20.0 + IDLE_RESTART_DELAY, &mut tx));

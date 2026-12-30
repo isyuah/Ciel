@@ -1,15 +1,16 @@
 use super::markdown::{formulas, galleries};
 use super::*;
+use crate::ChatId;
 
-fn prompt_body(s: &State, id: usize, i: usize, body: El) -> El {
-    let history = &s.chats[id].history;
+fn prompt_body(s: &State, id: ChatId, i: usize, body: El) -> El {
+    let history = &s.sessions[id].history;
     let generation = history.generation();
     let item = &history.items[i];
     let limit = s.prefs.font_size * 1.64 * 13.;
     let content = col()
         .child(body)
         .on_layout_tx(move |s: &mut State, [_, _, _, height], tx| {
-            let history = &mut s.chats[id].history;
+            let history = &mut s.sessions[id].history;
             if history.generation() == generation
                 && let Some(item) = history.items.get_mut(i)
                 && item.long_prompt != (height > limit + 0.5)
@@ -55,10 +56,10 @@ pub(super) fn render_message(
     // Only deltas append to a stream. A completed item is an authoritative snapshot
     // and can replace earlier bytes, so it takes the normal Markdown path.
     let markdown = match page {
-        Page::Chat(id) if s.chats[id].history.items[i].live() && !user => {
+        Page::Chat(id) if s.sessions[id].history.items[i].live() && !user => {
             Markdown::for_stream(StreamSourceKey::new(
-                id as u64 + 1,
-                (s.chats[id].history.generation() << 32) | i as u64,
+                id.0 as u64 + 1,
+                (s.sessions[id].history.generation() << 32) | i as u64,
                 body.len(),
             ))
         }
@@ -174,7 +175,7 @@ pub(super) fn gallery(s: &State, start: usize, end: usize) -> El {
             ui::button(text)
                 .focusable(true)
                 .on_press(move |s: &mut State| {
-                    s.chats[s.active].history.items[start].group_open = !open
+                    s.sessions.current_mut().history.items[start].group_open = !open
                 }),
         );
     }
@@ -269,8 +270,8 @@ fn notice(s: &State, i: usize) -> El {
     }
     panel
 }
-pub(super) fn message_row(s: &State, id: usize, i: usize, width: f32) -> El {
-    let h = &s.chats[id].history;
+pub(super) fn message_row(s: &State, id: ChatId, i: usize, width: f32) -> El {
+    let h = &s.sessions[id].history;
     let item = &h.items[i];
     let plan = item.kind == Kind::Plan;
     if item.kind == Kind::Notice {
@@ -278,7 +279,7 @@ pub(super) fn message_row(s: &State, id: usize, i: usize, width: f32) -> El {
     }
     let key = format!("message-{id}-{}-{i}", h.generation());
     let copies = s.copies.message(format!("{id}/{}", item.key));
-    let c = &s.chats[id];
+    let c = &s.sessions[id];
     let width = if plan { (width - 28.).max(1.) } else { width };
     let revision = if item.live() && h.rows.last() == Some(&Row::Message(i)) {
         s.timeline

@@ -46,7 +46,7 @@ pub(super) fn galleries(s: &State, i: usize, markdown: Markdown, body: &str) -> 
         }
         let key = format!(
             "inline-{}-{}-{n}",
-            s.active,
+            s.sessions.active,
             s.current().history.items[i].key
         );
         cards.push(crate::media::gallery(s, group, &key, Gallery::Inline(i)).py(5.));

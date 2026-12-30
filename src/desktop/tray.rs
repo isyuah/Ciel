@@ -1,3 +1,5 @@
+#[cfg(test)]
+use crate::ChatId;
 use crate::{State, ui};
 use rune::{
     AppHandle, El, Key, Tx, el, row,
@@ -62,7 +64,7 @@ fn create(app: AppHandle<State>) -> Result<Tray, rune::tray::TrayError> {
     })
 }
 fn counts(s: &State) -> (usize, usize) {
-    s.chats.iter().fold((0, 0), |(running, waiting), c| {
+    s.sessions.iter().fold((0, 0), |(running, waiting), c| {
         (
             running + usize::from(c.busy()),
             waiting + usize::from(c.waiting()),
@@ -136,8 +138,8 @@ fn request_exit(s: &mut State, tx: &mut Tx) {
     tx.focus("cancel-exit", false);
 }
 fn confirm(s: &mut State, tx: &mut Tx) {
-    for id in 0..s.chats.len() {
-        if s.chats[id].busy() {
+    for id in s.sessions.ids() {
+        if s.sessions[id].busy() {
             s.stop_chat(id);
         }
     }
@@ -202,7 +204,7 @@ fn close_and_explicit_exit_protect_busy_threads() {
     assert!(!hide_on_close(&s.prefs.desktop, false));
     s.prefs.desktop.tray = false;
     assert!(!hide_on_close(&s.prefs.desktop, true));
-    s.chats[0].turn_state.id = Some("running".into());
+    s.sessions[ChatId(0)].turn_state.id = Some("running".into());
     close(&mut s, &mut Tx::default());
     let mut rt = rune::Runtime::new(
         s,
@@ -211,7 +213,7 @@ fn close_and_explicit_exit_protect_busy_threads() {
         rune::Env::new(true, 1.),
     );
     rt.click("cancel-exit");
-    assert!(dialog(&rt.state).is_none() && rt.state.chats[0].busy());
+    assert!(dialog(&rt.state).is_none() && rt.state.sessions[ChatId(0)].busy());
     rt.state.prefs.desktop.tray = true;
     rt.state.prefs.desktop.exit_on_close = true;
     assert!(!hide_on_close(&rt.state.prefs.desktop, true));

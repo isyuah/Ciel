@@ -1,4 +1,5 @@
 use super::{Group, ROW, Sort, catalog};
+use crate::ChatId;
 use crate::{State, chat::Chat};
 
 use std::{
@@ -10,8 +11,8 @@ use std::{
 #[derive(Debug)]
 pub(super) enum Entry {
     Heading(&'static str),
-    Group(Group, String, usize, Option<usize>),
-    Chat(usize, usize, usize, bool, f32),
+    Group(Group, String, usize, Option<ChatId>),
+    Chat(ChatId, usize, usize, bool, f32),
     More,
 }
 impl Entry {
@@ -36,8 +37,8 @@ struct Bucket<'a> {
     group: Group,
     name: &'a str,
     recent: i64,
-    chats: Vec<usize>,
-    draft: Option<usize>,
+    chats: Vec<ChatId>,
+    draft: Option<ChatId>,
 }
 pub(super) fn is_active(c: &Chat) -> bool {
     c.busy()
@@ -60,7 +61,7 @@ fn matches(c: &Chat, query: &str, group: &str) -> bool {
         .iter()
         .any(|value| value.to_lowercase().contains(query))
 }
-pub(super) fn expanded(s: &State, id: usize) -> bool {
+pub(super) fn expanded(s: &State, id: ChatId) -> bool {
     if s.nav.activity || !s.nav.query.text.trim().is_empty() {
         !s.nav.filter_collapsed.contains(&id)
     } else {
@@ -70,8 +71,8 @@ pub(super) fn expanded(s: &State, id: usize) -> bool {
 fn append(
     rows: &mut Vec<Entry>,
     s: &State,
-    children: &HashMap<usize, Vec<usize>>,
-    ids: &[usize],
+    children: &HashMap<ChatId, Vec<ChatId>>,
+    ids: &[ChatId],
     depth: usize,
 ) {
     let base = depth;
@@ -94,7 +95,7 @@ fn append(
 fn add_bucket(
     s: &State,
     rows: &mut Vec<Entry>,
-    children: &HashMap<usize, Vec<usize>>,
+    children: &HashMap<ChatId, Vec<ChatId>>,
     mut bucket: Bucket,
     filtered: bool,
 ) {
@@ -124,7 +125,7 @@ fn add_bucket(
     if section {
         let positions = &s.nav.catalog.positions;
         bucket.chats.sort_by_key(|&id| {
-            s.chats[id]
+            s.sessions[id]
                 .meta
                 .thread
                 .as_ref()
@@ -146,7 +147,7 @@ fn add_bucket(
 
 pub(super) struct Listing {
     entries: Rc<Vec<Entry>>,
-    pub drafts: HashSet<usize>,
+    pub drafts: HashSet<ChatId>,
     pub loose_draft: bool,
 }
 pub(super) fn listing(s: &State) -> &Listing {
@@ -219,8 +220,8 @@ impl<'a> Groups<'a> {
             by_project,
         } = self;
         // Include each matching path once, even if only a grandchild matched.
-        let mut visible = vec![false; s.chats.len()];
-        for (id, c) in s.chats.iter().enumerate() {
+        let mut visible = vec![false; s.sessions.len()];
+        for (id, c) in s.sessions.indexed() {
             if c.meta.deleted
                 || nav.archived != c.meta.archived
                 || (nav.activity && !is_active(c) && nav.activity_keep != Some(id))
@@ -242,13 +243,13 @@ impl<'a> Groups<'a> {
                 continue;
             }
             let mut node = id;
-            while !visible[node] {
-                visible[node] = true;
-                let Some(&parent) = s.chats[node]
+            while !visible[node.0] {
+                visible[node.0] = true;
+                let Some(&parent) = s.sessions[node]
                     .meta
                     .parent
                     .as_ref()
-                    .and_then(|t| s.rpc.threads.get(t))
+                    .and_then(|t| s.sessions.threads.get(t))
                 else {
                     break;
                 };
@@ -262,7 +263,7 @@ impl<'a> Groups<'a> {
         mut self,
         s: &State,
         rows: &mut Vec<Entry>,
-        children: &HashMap<usize, Vec<usize>>,
+        children: &HashMap<ChatId, Vec<ChatId>>,
         filtered: bool,
     ) {
         let nav = &s.nav;
@@ -303,20 +304,20 @@ fn build(s: &State) -> Listing {
         by_section,
         by_project,
     } = &mut groups;
-    let mut children: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut children: HashMap<ChatId, Vec<ChatId>> = HashMap::new();
     let mut loose = vec![];
     let mut pinned = vec![];
     let local_pins = !catalog::server_pins(s);
     let mut drafts = HashSet::new();
     let mut loose_draft = false;
-    for (id, c) in s.chats.iter().enumerate() {
+    for (id, c) in s.sessions.indexed() {
         if c.meta.thread.is_none() && s.has_draft(c) {
             drafts.insert(id);
             loose_draft |= c.workspace.loose;
         }
         if c.meta.deleted
             || nav.archived != c.meta.archived
-            || visible.as_ref().is_some_and(|visible| !visible[id])
+            || visible.as_ref().is_some_and(|visible| !visible[id.0])
         {
             continue;
         }
@@ -347,7 +348,7 @@ fn build(s: &State) -> Listing {
                 .meta
                 .parent
                 .as_ref()
-                .and_then(|thread| s.rpc.threads.get(thread))
+                .and_then(|thread| s.sessions.threads.get(thread))
                 && parent != id
             {
                 children.entry(parent).or_default().push(id);
@@ -384,7 +385,7 @@ fn build(s: &State) -> Listing {
         .chain([&mut loose, &mut pinned])
         .chain(projects.iter_mut().map(|bucket| &mut bucket.chats))
     {
-        ids.sort_by_key(|&id| Reverse(s.chats[id].meta.updated));
+        ids.sort_by_key(|&id| Reverse(s.sessions[id].meta.updated));
     }
     let mut rows = vec![];
     if !pinned.is_empty() {
@@ -412,7 +413,7 @@ fn append_footer(s: &State, rows: &mut Vec<Entry>, filtered: bool) {
     let more = if nav.archived {
         nav.sessions.loading || nav.sessions.retry || nav.sessions.cursor.is_some()
     } else {
-        s.rpc.cursor.is_some()
+        s.sessions.cursor.is_some()
     };
     if more {
         rows.push(Entry::More);
@@ -428,7 +429,7 @@ fn append_footer(s: &State, rows: &mut Vec<Entry>, filtered: bool) {
         }));
     }
 }
-pub(super) fn neighbor(s: &State, id: usize) -> Option<usize> {
+pub(super) fn neighbor(s: &State, id: ChatId) -> Option<ChatId> {
     let mut previous = None;
     let mut found = false;
     for entry in entries(s).iter() {
@@ -444,9 +445,8 @@ pub(super) fn neighbor(s: &State, id: usize) -> Option<usize> {
         }
     }
     previous.or_else(|| {
-        s.chats
-            .iter()
-            .enumerate()
+        s.sessions
+            .indexed()
             .filter(|(i, c)| {
                 *i != id && !c.meta.deleted && !c.meta.archived && c.meta.thread.is_some()
             })

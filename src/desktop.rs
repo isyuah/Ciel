@@ -4,6 +4,7 @@ mod placement;
 mod preferences;
 pub mod tray;
 
+use crate::ChatId;
 use crate::State;
 use feedback::Feedback;
 use rune::{App, Tx, WindowHandle, WindowPlacement};
@@ -257,10 +258,10 @@ pub fn notify(s: &mut State, method: &str, p: &Value) {
     let Some(thread) = p["threadId"].as_str() else {
         return;
     };
-    let Some(&id) = s.rpc.threads.get(thread) else {
+    let Some(&id) = s.sessions.threads.get(thread) else {
         return;
     };
-    let chat = &s.chats[id];
+    let chat = &s.sessions[id];
     if chat.meta.deleted || chat.meta.archived {
         return;
     }
@@ -291,7 +292,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         let visible = visible_chat(s, focused, window.is_minimized() == Some(true));
         s.desktop
             .feedback
-            .update(&s.chats, visible, &s.prefs.desktop, window, tx);
+            .update(&s.sessions, visible, &s.prefs.desktop, window, tx);
     }
     changed
 }
@@ -300,7 +301,7 @@ fn open_clicked(s: &mut State) -> bool {
     let Some(thread) = s.desktop.open.take() else {
         return false;
     };
-    if !s.rpc.ready && !s.rpc.threads.contains_key(&thread) {
+    if !s.rpc.ready && !s.sessions.threads.contains_key(&thread) {
         s.desktop.open = Some(thread);
         return false;
     }
@@ -309,12 +310,12 @@ fn open_clicked(s: &mut State) -> bool {
     true
 }
 
-fn visible_chat(s: &State, focused: bool, minimized: bool) -> Option<usize> {
+fn visible_chat(s: &State, focused: bool, minimized: bool) -> Option<ChatId> {
     (focused && !minimized && !s.settings && s.viewer.is_none() && s.desktop.tray.visible())
-        .then_some(s.active)
+        .then_some(s.sessions.active)
 }
 
-pub fn visible_active_chat(s: &State) -> Option<usize> {
+pub fn visible_active_chat(s: &State) -> Option<ChatId> {
     let focused = match s.desktop.focused {
         Some(focused) => focused,
         None if s.desktop.window.is_some() => rune_notify::app_focused(),
@@ -355,9 +356,12 @@ mod tests {
         assert!(tx.request_poll);
         assert!(!open_clicked(&mut s));
         s.rpc.ready = true;
-        s.rpc.threads.insert("thread-1".into(), 0);
+        s.sessions.threads.insert("thread-1".into(), ChatId(0));
         assert!(open_clicked(&mut s));
-        assert_eq!(s.rpc.open.take(), Some((s.active, "thread-1".into())));
+        assert_eq!(
+            s.sessions.open.take(),
+            Some((s.sessions.active, "thread-1".into()))
+        );
         assert!(!open_clicked(&mut s));
         notification_url(&mut s, url, &mut tx);
         assert!(open_clicked(&mut s));
@@ -369,11 +373,14 @@ mod tests {
         s.prefs.last_thread = Some("old".into());
         s.desktop.open = Some("clicked".into());
         assert!(!open_clicked(&mut s));
-        s.rpc.open = Some((s.active, "old".into()));
-        s.rpc.threads.insert("clicked".into(), 0);
+        s.sessions.open = Some((s.sessions.active, "old".into()));
+        s.sessions.threads.insert("clicked".into(), ChatId(0));
         s.rpc.ready = true;
         assert!(open_clicked(&mut s));
-        assert_eq!(s.rpc.open.take(), Some((s.active, "clicked".into())));
+        assert_eq!(
+            s.sessions.open.take(),
+            Some((s.sessions.active, "clicked".into()))
+        );
         assert!(!open_clicked(&mut s));
     }
 
@@ -397,7 +404,7 @@ mod tests {
     #[test]
     fn only_the_visible_foreground_conversation_is_silent() {
         let mut s = State::new();
-        assert_eq!(visible_chat(&s, true, false), Some(s.active));
+        assert_eq!(visible_chat(&s, true, false), Some(s.sessions.active));
         assert_eq!(visible_chat(&s, false, false), None);
         assert_eq!(visible_chat(&s, true, true), None);
         s.settings = true;

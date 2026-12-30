@@ -5,6 +5,7 @@ mod request;
 #[cfg(test)]
 mod tests;
 
+use crate::ChatId;
 use crate::{State, codex::Server};
 use rune::Tx;
 use serde_json::{Value, json};
@@ -13,11 +14,6 @@ use std::{collections::HashMap, io, path::PathBuf, sync::mpsc::TryRecvError};
 
 use crate::chat::Request as ChatRequest;
 pub use request::Request;
-pub(crate) struct UsageProbe {
-    pub(crate) chat: usize,
-    pub(crate) thread: String,
-    pub(crate) job: rune::Latest<Option<crate::chat::TokenUsage>>,
-}
 #[derive(Default)]
 pub struct Connection {
     pub server: Option<Server>,
@@ -30,16 +26,7 @@ pub struct Connection {
     next_check: Option<SystemTime>,
     probe: Option<SystemTime>,
     handshake: Option<SystemTime>,
-    pub open: Option<(usize, String)>,
-    pub open_restoring: bool,
-    pub restoring_select: bool,
-    pub(crate) reading: HashMap<String, usize>,
     pending: HashMap<u64, Request>,
-    pub threads: HashMap<String, usize>,
-    pub cursor: Option<String>,
-    pub loading: bool,
-    pub select_branch: Option<(usize, usize)>,
-    pub(crate) usage_probe: Option<UsageProbe>,
 }
 impl Connection {
     pub fn logs(&self) -> String {
@@ -47,26 +34,26 @@ impl Connection {
     }
 }
 impl State {
-    pub fn fetching_history(&self, id: usize) -> bool {
+    pub fn fetching_history(&self, id: ChatId) -> bool {
         self.rpc.pending.values().any(|req| {
             matches!(req, Request::Chat(ChatRequest::Turns(chat, generation))
-            if *chat == id && *generation == self.chats[id].history.generation())
+            if *chat == id && *generation == self.sessions[id].history.generation())
         })
     }
     pub fn poll_server(&mut self, tx: &mut Tx) -> bool {
         let mut selected = false;
         selected |= self.poll_usage();
-        if let Some((source, thread)) = &self.rpc.open
-            && let Some(&id) = self.rpc.threads.get(thread)
+        if let Some((source, thread)) = &self.sessions.open
+            && let Some(&id) = self.sessions.threads.get(thread)
         {
-            let restoring = std::mem::take(&mut self.rpc.open_restoring);
-            if self.active == *source && !self.chats[id].meta.deleted {
-                self.rpc.restoring_select = restoring;
+            let restoring = std::mem::take(&mut self.sessions.open_restoring);
+            if self.sessions.active == *source && !self.sessions[id].meta.deleted {
+                self.sessions.restoring_select = restoring;
                 self.select(id, tx);
-                self.rpc.restoring_select = false;
+                self.sessions.restoring_select = false;
                 selected = true;
             }
-            self.rpc.open = None;
+            self.sessions.open = None;
         }
         if self.rpc.focus_prompt {
             self.rpc.focus_prompt = false;
@@ -94,11 +81,11 @@ impl State {
                 self.disconnect(e);
                 return true;
             }
-            if self.rpc.focus_prompt || self.rpc.open.is_some() {
+            if self.rpc.focus_prompt || self.sessions.open.is_some() {
                 tx.request_poll();
             }
-            if let Some((source, branch)) = self.rpc.select_branch.take()
-                && self.active == source
+            if let Some((source, branch)) = self.sessions.select_branch.take()
+                && self.sessions.active == source
                 && !self.settings
                 && self.viewer.is_none()
             {

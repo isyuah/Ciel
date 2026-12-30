@@ -27,13 +27,12 @@ impl State {
         );
     }
     fn recent_chat(&mut self, back: bool, tx: &mut Tx) {
-        let mut ids = self.recent.clone();
-        ids.retain(|&id| !self.chats[id].meta.deleted);
+        let mut ids = self.sessions.recent.clone();
+        ids.retain(|&id| !self.sessions[id].meta.deleted);
         if ids.len() < 2 {
             ids = self
-                .chats
-                .iter()
-                .enumerate()
+                .sessions
+                .indexed()
                 .filter(|(_, c)| !c.meta.deleted && !c.meta.archived)
                 .map(|(i, _)| i)
                 .collect();
@@ -41,10 +40,13 @@ impl State {
         if ids.len() < 2 {
             return;
         }
-        let index = ids.iter().position(|id| *id == self.active).unwrap_or(0);
+        let index = ids
+            .iter()
+            .position(|id| *id == self.sessions.active)
+            .unwrap_or(0);
         let next = (index + if back { ids.len() - 1 } else { 1 }) % ids.len();
         self.select(ids[next], tx);
-        self.recent = ids;
+        self.sessions.recent = ids;
     }
 }
 fn escape(s: &mut State, tx: &mut Tx) -> bool {
@@ -192,7 +194,7 @@ fn editor<'a>(s: &'a mut State, key: &str) -> Option<&'a mut TextEdit> {
         "settings-search" => Some(&mut s.panel.search),
         "search-threads" => Some(&mut s.nav.query),
         "find-text" => Some(&mut s.search.local),
-        "prompt" => Some(&mut s.chats[s.active].input.draft.text),
+        "prompt" => Some(&mut s.sessions.current_mut().input.draft.text),
         _ => None,
     }
 }

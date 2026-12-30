@@ -3,6 +3,7 @@ use super::{
     repo::{self, DIFF, Scratch, run},
     run as spawn,
 };
+use crate::ChatId;
 use crate::{
     Menu, State,
     ui::{button, label, muted, secondary},
@@ -18,18 +19,18 @@ use std::{
 
 #[derive(Default)]
 pub(super) struct History {
-    pub live: HashMap<usize, Changes>,
-    pub sessions: HashMap<usize, Changes>,
+    pub live: HashMap<ChatId, Changes>,
+    pub sessions: HashMap<ChatId, Changes>,
     // The server can replace a turn's aggregate multiple times, including with
     // an empty diff. Keep that separate from reconstructed historical changes.
-    aggregates: HashMap<(usize, String), Arc<str>>,
-    order: HashMap<usize, Vec<String>>,
-    recorded: HashMap<usize, HashMap<String, Vec<Value>>>,
+    aggregates: HashMap<(ChatId, String), Arc<str>>,
+    order: HashMap<ChatId, Vec<String>>,
+    recorded: HashMap<ChatId, HashMap<String, Vec<Value>>>,
     serial: u64,
     reading: Option<Reading>,
-    pending: Option<(usize, Plan)>,
-    restore: Option<(usize, Plan)>,
-    retry: Option<(usize, Plan)>,
+    pending: Option<(ChatId, Plan)>,
+    restore: Option<(ChatId, Plan)>,
+    retry: Option<(ChatId, Plan)>,
 }
 impl History {
     pub fn disconnect(&mut self) {
@@ -38,7 +39,7 @@ impl History {
     }
 }
 struct Reading {
-    id: usize,
+    id: ChatId,
     item: usize,
     turn: String,
     key: String,
@@ -134,8 +135,8 @@ fn updates(turn: &Value) -> Vec<Value> {
         .cloned()
         .collect()
 }
-pub(super) fn rebuild(s: &mut State, id: usize) {
-    let c = &s.chats[id];
+pub(super) fn rebuild(s: &mut State, id: ChatId) {
+    let c = &s.sessions[id];
     let project = &c.workspace.project;
     let root = s
         .git
@@ -185,7 +186,7 @@ pub(super) fn rebuild(s: &mut State, id: usize) {
         history
             .live
             .insert(id, Changes::parse(patch[latest..].to_owned()));
-        s.chats[id].turn_state.has_diff = latest < patch.len();
+        s.sessions[id].turn_state.has_diff = latest < patch.len();
     } else if let Some(turn) = c.turn_state.completed.as_ref()
         && c.turn_state.id.is_none()
         && !history.live.contains_key(&id)
@@ -195,7 +196,7 @@ pub(super) fn rebuild(s: &mut State, id: usize) {
     }
     history.sessions.insert(id, Changes::parse(patch));
 }
-pub fn turns(s: &mut State, id: usize, r: &Value) {
+pub fn turns(s: &mut State, id: ChatId, r: &Value) {
     for turn in r["data"].as_array().into_iter().flatten() {
         if let Some(t) = turn["id"].as_str() {
             let changes = updates(turn);
@@ -209,7 +210,7 @@ pub fn turns(s: &mut State, id: usize, r: &Value) {
     }
     rebuild(s, id);
 }
-pub fn history_bytes(s: &State, id: usize) -> usize {
+pub fn history_bytes(s: &State, id: ChatId) -> usize {
     let history = &s.git.history;
     let recorded = history
         .recorded
@@ -233,8 +234,8 @@ pub fn history_bytes(s: &State, id: usize) -> usize {
 
 // Server pages recreate recorded changes. Keep live aggregates: checkpoint
 // rollback prefers them over a reconstruction from individual file edits.
-pub fn trim_history(s: &mut State, id: usize) {
-    let chat = &s.chats[id];
+pub fn trim_history(s: &mut State, id: ChatId) {
+    let chat = &s.sessions[id];
     let history = &mut s.git.history;
     if chat.history.loaded {
         if let Some(recorded) = history.recorded.get_mut(&id) {
@@ -248,7 +249,7 @@ pub fn trim_history(s: &mut State, id: usize) {
     }
 }
 
-pub fn move_history(s: &mut State, old: usize, id: usize) {
+pub fn move_history(s: &mut State, old: ChatId, id: ChatId) {
     let h = &mut s.git.history;
     if let Some(turns) = h.order.remove(&old) {
         for turn in &turns {
@@ -267,8 +268,8 @@ pub fn move_history(s: &mut State, old: usize, id: usize) {
     }
 }
 
-fn clear(s: &mut State, id: usize) {
-    s.chats[id].turn_state.has_diff = false;
+fn clear(s: &mut State, id: ChatId) {
+    s.sessions[id].turn_state.has_diff = false;
     let history = &mut s.git.history;
     history.live.remove(&id);
     history.order.remove(&id);
@@ -276,17 +277,17 @@ fn clear(s: &mut State, id: usize) {
     history.aggregates.retain(|(chat, _), _| *chat != id);
     history.recorded.remove(&id);
 }
-pub(super) fn notify(s: &mut State, id: usize, method: &str, p: &Value) {
+pub(super) fn notify(s: &mut State, id: ChatId, method: &str, p: &Value) {
     match method {
         "turn/started" => {
-            s.chats[id].turn_state.has_diff = false;
+            s.sessions[id].turn_state.has_diff = false;
             s.git.history.live.remove(&id);
         }
         "turn/diff/updated" => {
             let (Some(turn), Some(patch)) = (p["turnId"].as_str(), p["diff"].as_str()) else {
                 return;
             };
-            let chat = &mut s.chats[id];
+            let chat = &mut s.sessions[id];
             if !s.git.history.aggregates.contains_key(&(id, turn.into())) {
                 s.git.history.order.entry(id).or_default().push(turn.into());
             }
@@ -386,7 +387,7 @@ fn begin(s: &mut State, i: usize, key: &str) {
         return s.toast("请先完成上一次文件回退");
     }
     let reading = Reading {
-        id: s.active,
+        id: s.sessions.active,
         item: i,
         turn: item.turn().into(),
         key: key.into(),
@@ -405,14 +406,14 @@ fn request(s: &mut State, cursor: Value) {
     s.request(
         RpcRequest::Git(Request::History(h.serial)),
         json!({
-            "threadId":s.chats[id].meta.thread, "sortDirection":"desc", "itemsView":"full",
+            "threadId":s.sessions[id].meta.thread, "sortDirection":"desc", "itemsView":"full",
             "limit":24, "deferImages":true, "cursor":cursor
         }),
     );
 }
 fn valid(s: &State, reading: &Reading) -> bool {
-    let c = &s.chats[reading.id];
-    s.active == reading.id
+    let c = &s.sessions[reading.id];
+    s.sessions.active == reading.id
         && s.menu == Some(Menu::Revert(reading.item))
         && c.workspace.project == reading.project
         && c.can_change_history()
@@ -529,7 +530,7 @@ pub(super) fn prepared(s: &mut State, token: u64, plan: Plan) {
         s.change_history(reading.item, false);
     }
 }
-pub fn reverted(s: &mut State, id: usize, success: bool) {
+pub fn reverted(s: &mut State, id: ChatId, success: bool) {
     if success {
         clear(s, id);
         s.git.refresh = true;
@@ -543,15 +544,15 @@ pub fn reverted(s: &mut State, id: usize, success: bool) {
         }
     }
 }
-pub(super) fn restored(s: &mut State, _id: usize) {
+pub(super) fn restored(s: &mut State, _id: ChatId) {
     s.git.history.retry = None;
     s.toast("对话和文件已回退");
 }
-pub(super) fn restore_failed(s: &mut State, id: usize, error: String) {
+pub(super) fn restore_failed(s: &mut State, id: ChatId, error: String) {
     s.notices.report(format!(
         "对话已回退，恢复文件遇到冲突。请在 Git 面板重试或复制补丁。{error}"
     ));
-    if s.active == id && s.menu != Some(Menu::Git) {
+    if s.sessions.active == id && s.menu != Some(Menu::Git) {
         s.open_git(id);
     }
 }
@@ -830,7 +831,7 @@ mod tests {
         let (server, rx) = crate::codex::Server::in_memory();
         s.rpc.server = Some(server);
         s.rpc.ready = true;
-        let c = &mut s.chats[0];
+        let c = &mut s.sessions[ChatId(0)];
         c.meta.thread = Some("thread".into());
         c.session.resumed = true;
         c.workspace.project = working.0.clone();
@@ -882,8 +883,8 @@ mod tests {
             assert_eq!(request["method"], "thread/revert");
             assert_eq!(request["params"]["beforeTurnId"], "first");
             assert_eq!(fs::read_to_string(&path).unwrap(), "last\n");
-            s.chats[0].history.loading = false;
-            reverted(&mut s, 0, success);
+            s.sessions[ChatId(0)].history.loading = false;
+            reverted(&mut s, ChatId(0), success);
             if !success {
                 assert!(s.git.job.is_none());
                 assert_eq!(fs::read_to_string(&path).unwrap(), "last\n");

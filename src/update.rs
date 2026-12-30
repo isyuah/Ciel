@@ -156,7 +156,7 @@ fn download(s: &mut State) {
 const IDLE_RESTART_DELAY: f64 = 1.5;
 
 fn blocked(s: &State) -> bool {
-    s.chats.iter().any(|c| {
+    s.sessions.iter().any(|c| {
         c.busy()
             || c.waiting()
             || c.turn_state.compacting

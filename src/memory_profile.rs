@@ -97,7 +97,7 @@ pub fn report(state: Option<&State>) {
     let images = rune::ImageCache::gpu_stats();
     let history: usize = state
         .into_iter()
-        .flat_map(|s| &s.chats)
+        .flat_map(|s| s.sessions.iter())
         .map(|chat| chat.history.heap_bytes())
         .sum();
     let gauges: std::collections::BTreeMap<_, _> = procwatch::gauges()
