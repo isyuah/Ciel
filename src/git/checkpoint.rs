@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     Menu, State,
-    ui::{button, label, muted},
+    ui::{button, label, muted, secondary},
 };
 use rune::{El, col};
 use rune_kit::diff::{self, FileDiff, FileStatus};
@@ -560,21 +560,22 @@ pub(super) fn recovery(s: &State) -> Option<El> {
             .child(
                 rune::row()
                     .gap(4.)
-                    .child(button("重试恢复文件").on_press(|s: &mut State| {
+                    .child(secondary("重试恢复文件").on_press(|s: &mut State| {
                         s.git.history.restore = s.git.history.retry.take();
                         poll(s);
                     }))
-                    .child(
-                        button("复制恢复补丁").on_press(|s: &mut State, tx: &mut rune::Tx| {
+                    .child(secondary("复制恢复补丁").on_press(
+                        |s: &mut State, tx: &mut rune::Tx| {
                             let (_, plan) = s.git.history.retry.as_ref().unwrap();
                             match String::from_utf8(plan.patch.clone()) {
                                 Ok(patch) => super::view::copy(tx, patch),
                                 Err(_) => s.toast("文件补丁含非 UTF-8 字节，请使用重试恢复"),
                             }
-                        }),
-                    )
+                        },
+                    ))
                     .child(
-                        button("保留现有文件").on_press(|s: &mut State| s.git.history.retry = None),
+                        secondary("保留现有文件")
+                            .on_press(|s: &mut State| s.git.history.retry = None),
                     ),
             ),
     )

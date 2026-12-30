@@ -297,8 +297,30 @@ impl Repo {
 }
 
 pub(super) fn stage(root: &Path, paths: &[String]) -> Result<()> {
+    update_index(root, &["add", "-A"], paths)
+}
+
+pub(super) fn unstage(root: &Path, paths: &[String]) -> Result<()> {
+    let head = command(root)
+        .args(["rev-parse", "--verify", "--quiet", "HEAD"])
+        .output()
+        .map_err(|e| format!("无法启动 Git，{e}"))?;
+    match head.status.code() {
+        Some(0) => update_index(root, &["restore", "--staged"], paths),
+        // Before the first commit there is no tree to restore. Only remove index
+        // entries, including files edited again since they were staged.
+        Some(1) => update_index(root, &["rm", "--cached", "-rf"], paths),
+        _ => Err(format!(
+            "Git {} · {}",
+            head.status,
+            String::from_utf8_lossy(&head.stderr).trim()
+        )),
+    }
+}
+
+fn update_index(root: &Path, args: &[&str], paths: &[String]) -> Result<()> {
     let mut cmd = command(root);
-    cmd.args(["add", "-A", "--"]);
+    cmd.args(args).arg("--");
     if paths.is_empty() {
         cmd.arg(".");
     } else {

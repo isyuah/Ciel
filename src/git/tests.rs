@@ -1,5 +1,5 @@
 use super::*;
-use repo::{discard, git, local_patch, stage};
+use repo::{discard, git, local_patch, stage, unstage};
 use std::fs;
 pub(super) struct RepoTest(pub(super) PathBuf);
 impl RepoTest {
@@ -66,6 +66,162 @@ fn staging_partial_discard_and_rename_are_path_scoped() {
             .starts_with(b"diff --git a/new.bin")
     );
 }
+#[test]
+fn unstage_preserves_working_files_and_scopes_both_paths_of_a_rename() {
+    let test = RepoTest::new();
+    let root = &test.0;
+    fs::rename(root.join("主 文件.txt"), root.join("new.txt")).unwrap();
+    fs::write(root.join("other.txt"), "other\n").unwrap();
+    stage(root, &[]).unwrap();
+    fs::write(root.join("new.txt"), "edited again\n").unwrap();
+    let staged = Repo::read(root).unwrap().staged;
+    let rename = staged.files.iter().find(|f| f.status == 'R').unwrap();
+    unstage(root, &rename.paths()).unwrap();
+    let staged = Repo::read(root).unwrap().staged;
+    assert_eq!(staged.files.len(), 1);
+    assert_eq!(staged.files[0].path, "other.txt");
+    assert_eq!(git(root, &["show", ":主 文件.txt"]).unwrap(), "base\n");
+    unstage(root, &[]).unwrap();
+    assert!(Repo::read(root).unwrap().staged.files.is_empty());
+    assert!(!root.join("主 文件.txt").exists());
+    assert_eq!(
+        fs::read_to_string(root.join("new.txt")).unwrap(),
+        "edited again\n"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("other.txt")).unwrap(),
+        "other\n"
+    );
+}
+
+#[test]
+fn unstage_before_the_first_commit_only_removes_index_entries() {
+    let test = RepoTest::new();
+    let root = &test.0;
+    git(root, &["switch", "--orphan", "fresh"]).unwrap();
+    fs::write(root.join("-first.txt"), "first\n").unwrap();
+    fs::write(root.join("second.txt"), "second\n").unwrap();
+    stage(root, &[]).unwrap();
+    fs::write(root.join("-first.txt"), "changed\n").unwrap();
+    unstage(root, &["-first.txt".into()]).unwrap();
+    assert_eq!(git(root, &["ls-files"]).unwrap(), "second.txt\n");
+    unstage(root, &[]).unwrap();
+    assert!(git(root, &["ls-files"]).unwrap().is_empty());
+    assert_eq!(
+        fs::read_to_string(root.join("-first.txt")).unwrap(),
+        "changed\n"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("second.txt")).unwrap(),
+        "second\n"
+    );
+}
+
+#[test]
+fn git_drawer_stages_browses_and_unstages_without_losing_the_draft() {
+    let (wake, ready) = mpsc::channel();
+    let complete_jobs = |rt: &mut rune::Runtime<State>| {
+        while rt.state.git.job.is_some() || rt.state.git.refresh {
+            if rt.state.git.job.is_some() {
+                ready
+                    .recv_timeout(std::time::Duration::from_secs(20))
+                    .unwrap();
+            }
+            rt.update(|s, tx| {
+                poll(s, tx);
+            });
+        }
+        assert_eq!(rt.state.git.drawer.error, None);
+        assert_eq!(rt.state.git.scan_error, None);
+        rt.frame(0.);
+        rt.settle_all();
+    };
+
+    let test = RepoTest::new();
+    let root = &test.0;
+    fs::write(root.join("a.txt"), "first\n").unwrap();
+    fs::write(root.join("b.txt"), "second\n").unwrap();
+    let mut rt = crate::app().headless_runtime((840., 590.), rune::Env::new(true, 1.));
+    let (server, _requests) = crate::codex::Server::in_memory();
+    rt.state.rpc.server = Some(server);
+    rt.state.rpc.ready = true;
+    rt.state.waker = Some(std::sync::Arc::new(move || wake.send(()).unwrap()));
+    rt.state.chats[0].project = root.clone();
+    rt.frame(0.);
+    if rt.find("close-notification").is_some() {
+        rt.click("close-notification");
+    }
+    rt.click("git-changes");
+    assert_eq!(rt.state.menu, Some(Menu::Git));
+    complete_jobs(&mut rt);
+    rt.click_by_role("button", "暂存全部");
+    complete_jobs(&mut rt);
+    assert_eq!(rt.state.git.drawer.page, Page::Work);
+    assert!(repository(&rt.state).unwrap().work.files.is_empty());
+    rt.click_by_role("button", "生成提交说明");
+    let draft = rt.state.git.drawer.commit.text.clone();
+    assert!(!draft.is_empty());
+
+    rt.click("git-Staged");
+    rt.settle_all();
+    let list_width = rt.presented("menu-Git").unwrap().0[2];
+    assert_eq!(rt.find_all_by_role("button", "取消暂存文件").len(), 2);
+    rt.click_by_role("button", "a.txt");
+    complete_jobs(&mut rt);
+    let detail = |rt: &rune::Runtime<State>| {
+        rt.state
+            .git
+            .drawer
+            .detail
+            .as_ref()
+            .unwrap()
+            .file
+            .path
+            .clone()
+    };
+    assert_eq!(detail(&rt), "a.txt");
+    let panel = rt.presented("menu-Git").unwrap().0;
+    assert!(panel[2] > list_width && panel[0] >= 0. && panel[0] + panel[2] <= 840.);
+    rt.click_by_role("button", "下一文件");
+    complete_jobs(&mut rt);
+    assert_eq!(detail(&rt), "b.txt");
+    rt.click_by_role("button", "上一文件");
+    complete_jobs(&mut rt);
+    assert_eq!(detail(&rt), "a.txt");
+    rt.click_by_role("button", "取消暂存文件");
+    complete_jobs(&mut rt);
+    assert_eq!(
+        git(root, &["diff", "--cached", "--name-only"]).unwrap(),
+        "b.txt\n"
+    );
+    assert_eq!(rt.state.git.drawer.commit.text, draft);
+    rt.click_by_role("button", "取消暂存全部");
+    complete_jobs(&mut rt);
+    assert!(repository(&rt.state).unwrap().staged.files.is_empty());
+    assert!(rt.find("git-subject").is_none());
+    rt.click("git-Work");
+    rt.settle_all();
+    assert_eq!(rt.find_all_by_role("button", "暂存文件").len(), 2);
+}
+
+#[test]
+fn git_drawer_keeps_review_choices_across_workspace_navigation() {
+    let mut rt = crate::app().headless_runtime((940., 720.), rune::Env::new(true, 1.));
+    rt.state.open_review();
+    rt.state.git.scanned = Some(rt.state.current().project.clone());
+    rt.state.git.refresh = false;
+    rt.frame(0.);
+    rt.click_by_role("radio", "基准分支");
+    rt.click_by_role("radio", "独立审查会话");
+    rt.click("git-Workspace");
+    assert_eq!(rt.state.git.drawer.page, Page::Workspace);
+    assert!(rt.find("git-new-here").is_some());
+    rt.click("git-Review");
+    assert!(rt.state.git.drawer.review.target == review::Target::Base);
+    assert!(rt.state.git.drawer.review.separate);
+    assert!(rt.find("review-base").is_some());
+}
+
 #[test]
 fn apply_excludes_main_only_commits_and_cleanup_refuses_dirty_tree() {
     let test = RepoTest::new();
