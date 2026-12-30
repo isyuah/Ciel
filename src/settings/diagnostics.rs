@@ -328,9 +328,7 @@ mod tests {
     #[test]
     fn diagnostics_stderr_container_is_bounded_without_overlapping_following_controls() {
         let mut rt = crate::app().headless_runtime((1100., 800.), rune::Env::new(true, 1.));
-        let (server, _rx) = crate::codex::Server::in_memory();
-        rt.state.rpc.server = Some(server);
-        rt.state.rpc.ready = true;
+        let _rx = crate::test_support::connect(&mut rt.state);
         for i in 0..25 {
             rt.state.rpc.diagnostics.push_test(&format!(
                 "\x1b[2m2026-12-30T05:51:{i:02}Z\x1b[0m \x1b[31mERROR\x1b[0m line {i}: {}",

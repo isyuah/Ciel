@@ -143,9 +143,7 @@ fn git_drawer_stages_browses_and_unstages_without_losing_the_draft() {
     fs::write(root.join("a.txt"), "first\n").unwrap();
     fs::write(root.join("b.txt"), "second\n").unwrap();
     let mut rt = crate::app().headless_runtime((840., 590.), rune::Env::new(true, 1.));
-    let (server, _requests) = crate::codex::Server::in_memory();
-    rt.state.rpc.server = Some(server);
-    rt.state.rpc.ready = true;
+    let _requests = crate::test_support::connect(&mut rt.state);
     rt.state.waker = Some(std::sync::Arc::new(move || wake.send(()).unwrap()));
     rt.state.sessions[ChatId(0)].workspace.project = root.clone();
     rt.frame(0.);
@@ -339,10 +337,7 @@ fn conflict_during_merge_keeps_main_clean_and_source_intact() {
 }
 #[test]
 fn inline_review_binds_early_thread_to_the_original_draft() {
-    let mut s = State::new();
-    let (server, rx) = crate::codex::Server::in_memory();
-    s.rpc.server = Some(server);
-    s.rpc.ready = true;
+    let (mut s, rx) = crate::test_support::connected();
     s.sessions.current_mut().input.draft.text.insert("draft");
     s.open_review();
     s.git.drawer.review.separate = false;
@@ -363,10 +358,7 @@ fn inline_review_binds_early_thread_to_the_original_draft() {
 }
 #[test]
 fn review_creates_a_real_thread_for_independent_delivery() {
-    let mut s = State::new();
-    let (server, rx) = crate::codex::Server::in_memory();
-    s.rpc.server = Some(server);
-    s.rpc.ready = true;
+    let (mut s, rx) = crate::test_support::connected();
     s.sessions[ChatId(0)].meta.thread = Some("original".into());
     s.open_review();
     s.git.drawer.review.separate = true;
@@ -428,10 +420,7 @@ fn latest_turn_replaces_old_diff_and_preserves_prior_turns() {
 }
 #[test]
 fn inline_review_resumes_then_accepts_completion_before_response() {
-    let mut s = State::new();
-    let (server, rx) = crate::codex::Server::in_memory();
-    s.rpc.server = Some(server);
-    s.rpc.ready = true;
+    let (mut s, rx) = crate::test_support::connected();
     s.sessions[ChatId(0)].meta.thread = Some("existing".into());
     s.open_review();
     s.git.drawer.review.target = review::Target::Base;
@@ -459,10 +448,7 @@ fn inline_review_resumes_then_accepts_completion_before_response() {
 
 #[test]
 fn independent_review_failure_preserves_source_loading_and_releases_request() {
-    let mut s = State::new();
-    let (server, rx) = crate::codex::Server::in_memory();
-    s.rpc.server = Some(server);
-    s.rpc.ready = true;
+    let (mut s, rx) = crate::test_support::connected();
     s.sessions[ChatId(0)].history.loading = true;
     s.open_review();
     s.git.drawer.review.separate = true;

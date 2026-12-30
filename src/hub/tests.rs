@@ -1,16 +1,9 @@
 use super::*;
 use crate::ChatId;
-use crate::codex::Server;
+use crate::test_support::connected;
 use rune::{Env, Runtime, col};
 use std::sync::mpsc::Receiver;
 
-pub(super) fn connected() -> (State, Receiver<Value>) {
-    let mut state = State::new();
-    let (server, requests) = Server::in_memory();
-    state.rpc.server = Some(server);
-    state.rpc.ready = true;
-    (state, requests)
-}
 fn runtime(state: State) -> Runtime<State> {
     Runtime::new(
         state,

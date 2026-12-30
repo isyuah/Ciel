@@ -179,9 +179,7 @@ mod tests {
     #[test]
     fn move_to_project_stays_clean_by_default_and_filters_as_you_type() {
         let mut rt = crate::app().headless_runtime((1180., 800.), rune::Env::new(true, 1.));
-        let (server, rx) = crate::codex::Server::in_memory();
-        rt.state.rpc.server = Some(server);
-        rt.state.rpc.ready = true;
+        let rx = crate::test_support::connect(&mut rt.state);
         rt.state.register(&json!({"id":"t-1","name":"测试会话"}));
         let chat_id = rt.state.sessions.threads["t-1"];
         rt.update(|s, _| {

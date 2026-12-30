@@ -46,6 +46,8 @@ mod shell;
 
 mod sessions;
 mod sidebar;
+#[cfg(test)]
+mod test_support;
 mod timeline;
 mod timing;
 mod tooltip;

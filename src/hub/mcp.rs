@@ -287,7 +287,7 @@ fn select(s: &mut State, i: usize) {
 
 #[test]
 fn startup_error_wins_over_inflight_snapshot_but_removed_servers_stay_removed() {
-    let (mut s, _requests) = super::tests::connected();
+    let (mut s, _requests) = crate::test_support::connected();
     s.open_hub();
     let req = super::tests::pending(&s, Op::Servers);
     status(

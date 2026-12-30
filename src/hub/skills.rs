@@ -83,7 +83,7 @@ fn set_roots(s: &mut State, roots: Vec<PathBuf>) {
 
 #[test]
 fn rejected_extra_roots_keep_last_applied_set_and_can_be_retried() {
-    let (mut s, requests) = super::tests::connected();
+    let (mut s, requests) = crate::test_support::connected();
     let root = std::env::current_dir().unwrap();
     s.hub.skills.roots = vec![root.clone()];
     let next = vec![root.clone(), root.join("more")];

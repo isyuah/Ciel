@@ -482,9 +482,7 @@ fn recent_wallpapers_prune_invalid_entries_and_preserve_manual_pause() {
 #[test]
 fn recent_wallpaper_switch_and_removal_leave_selected_background_visible() {
     let mut rt = crate::app().headless_runtime((1080., 800.), rune::Env::new(true, 1.));
-    let (server, _rx) = crate::codex::Server::in_memory();
-    rt.state.rpc.server = Some(server);
-    rt.state.rpc.ready = true;
+    let _rx = crate::test_support::connect(&mut rt.state);
     assert_eq!(rt.state.wallpaper.appearance.background, Background::Solid);
     assert!(!rt.state.wallpaper.has_wallpaper());
     let file = PathBuf::from("assets/twilight.png");

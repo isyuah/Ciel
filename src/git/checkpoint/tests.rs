@@ -129,10 +129,7 @@ fn paginated_checkpoint_waits_for_revert_and_can_retry_after_rejection() {
     let working = RepoTest::new();
     let path = working.0.join("主 文件.txt");
     fs::write(&path, "last\n").unwrap();
-    let mut s = State::new();
-    let (server, rx) = crate::codex::Server::in_memory();
-    s.rpc.server = Some(server);
-    s.rpc.ready = true;
+    let (mut s, rx) = crate::test_support::connected();
     let c = &mut s.sessions[ChatId(0)];
     c.meta.thread = Some("thread".into());
     c.session.resumed = true;

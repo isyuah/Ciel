@@ -1,0 +1,283 @@
+use super::*;
+
+#[test]
+fn new_project_chat_opens_the_draft_and_focuses_the_prompt() {
+    let mut rt = crate::app().headless_runtime((1080., 800.), rune::Env::new(true, 1.));
+    let dir = PathBuf::from("D:/app");
+    catalog::response(
+        &mut rt.state,
+        Request::Projects(0),
+        &serde_json::json!({"data":[{"id":"p","name":"App","roots":[{"path":dir}]}]}),
+    )
+    .unwrap();
+    let group = Group::Project("p".into());
+    rt.state.nav.closed.insert(group.clone());
+    rt.frame(0.);
+    rt.update(|s, tx| catalog::new_chat(s, dir.clone(), tx));
+    rt.frame(0.);
+    assert!(rt.state.menu.is_none());
+    assert!(!rt.state.nav.closed.contains(&group));
+    assert_eq!(rt.state.current().workspace.project, dir);
+    assert_eq!(
+        rt.state.current().workspace.project_id.as_deref(),
+        Some("p")
+    );
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some("prompt") && e.focused)
+    );
+}
+
+#[test]
+fn historical_project_resolves_after_catalog_load_and_respects_explicit_moves() {
+    use serde_json::json;
+    let mut s = State::new();
+    let thread = json!({"id":"legacy","cwd":"D:/app/nested/src","projectId":null});
+    s.register(&thread);
+    catalog::response(
+        &mut s,
+        Request::Projects(0),
+        &json!({"data":[
+            {"id":"p","name":"App","roots":[{"path":"D:/app"}]},
+            {"id":"n","name":"Inner","roots":[{"path":"D:/app/nested"}]}
+        ]}),
+    )
+    .unwrap();
+    assert_eq!(project_name(&s, ChatId(1)), "Inner");
+    assert!(
+        listing::entries(&s)
+            .iter()
+            .any(|e| matches!(e, listing::Entry::Chat(ChatId(1), 1, ..)))
+    );
+    s.register(&json!({"id":"sibling","cwd":"D:/app2"}));
+    assert!(s.sessions[ChatId(2)].workspace.loose);
+    notify(
+        &mut s,
+        "thread/project/updated",
+        &json!({"threadId":"legacy","projectId":null}),
+    );
+    s.register(&thread);
+    assert!(s.sessions[ChatId(1)].workspace.loose);
+    s.register(&json!({"id":"legacy","cwd":"D:/app/nested","projectId":"p"}));
+    assert_eq!(project_name(&s, ChatId(1)), "App");
+}
+#[test]
+fn built_in_pins_use_server_membership_and_cannot_be_edited() {
+    use serde_json::json;
+    let (mut s, requests) = crate::test_support::connected();
+    s.register(&json!({"id":"x"}));
+    s.prefs.pinned.insert("x".into());
+    s.nav.catalog.sections =
+        serde_json::from_value(json!([{"id":catalog::PINNED,"name":"Pinned"}])).unwrap();
+    assert!(!pinned(&s, ChatId(1)));
+    menu::group(&mut s, Group::Section(catalog::PINNED.into()));
+    assert!(s.menu.is_none());
+    toggle_pin(&mut s, ChatId(1));
+    let req = requests.try_recv().unwrap();
+    assert_eq!(req["method"], "thread/section/move");
+    assert_eq!(req["params"]["sectionId"], catalog::PINNED);
+    catalog::response(&mut s, Request::MoveThread(ChatId(1)), &json!({})).unwrap();
+    assert!(pinned(&s, ChatId(1)));
+    assert!(
+        !listing::entries(&s)
+            .iter()
+            .any(|r| matches!(r, listing::Entry::Heading("置顶")))
+    );
+    toggle_pin(&mut s, ChatId(1));
+    assert!(
+        requests
+            .try_iter()
+            .any(|req| req["method"] == "thread/section/move"
+                && req["params"]["sectionId"].is_null())
+    );
+}
+#[test]
+fn new_chat_workspace_picker_filters_switches_and_carries_unsent_draft() {
+    use serde_json::json;
+    let mut rt = crate::app().headless_runtime((1180., 800.), rune::Env::new(true, 1.));
+    rt.update(|s, tx| {
+        catalog::response(
+            s,
+            Request::Projects(0),
+            &json!({"data":[
+                {"id":"p-alpha","name":"Alpha","roots":[{"path":"D:/Alpha"}]},
+                {"id":"p-beta","name":"Beta","roots":[{"path":"D:/Beta/api"},{"path":"D:/Beta/web"}]}
+            ]}),
+        )
+        .unwrap();
+        s.new_chat(tx);
+        s.sessions.current_mut().input.draft.text.insert("帮我检查路由配置");
+    });
+    rt.frame(0.05);
+    assert!(rt.state.current().workspace.loose);
+    assert!(rt.find("welcome-project").is_some());
+    assert!(rt.find("chat-project").is_some());
+
+    // Open picker from welcome screen, type to filter multi-root project, press Enter.
+    rt.click("welcome-project");
+    rt.frame(0.05);
+    assert_eq!(rt.state.menu, Some(Menu::Sidebar));
+    assert!(rt.find("pick-workspace-p-alpha-0").is_some());
+    assert!(rt.find("pick-workspace-p-beta-0").is_some());
+    assert!(rt.find("pick-workspace-p-beta-1").is_some());
+    assert!(rt.find("pick-workspace-loose").is_some());
+    assert!(rt.find("pick-workspace-browse").is_some());
+
+    rt.paste("web");
+    rt.frame(0.05);
+    assert!(rt.find("pick-workspace-p-alpha-0").is_none());
+    assert!(rt.find("pick-workspace-p-beta-1").is_some());
+    rt.key(rune::Key::Enter.into());
+    rt.frame(0.05);
+
+    assert_eq!(rt.state.menu, None);
+    assert!(!rt.state.current().workspace.loose);
+    assert_eq!(
+        rt.state.current().workspace.project,
+        PathBuf::from("D:/Beta/web")
+    );
+    assert_eq!(
+        rt.state.current().workspace.project_id.as_deref(),
+        Some("p-beta")
+    );
+    // Unsent draft from the loose new chat was carried over to the empty project slot.
+    assert_eq!(rt.state.current().input.draft.text.text, "帮我检查路由配置");
+
+    // Pre-populate Alpha with its own draft, then switch via top-bar trigger: both drafts stay safe.
+    rt.update(|s, _| {
+        let mut alpha = crate::chat::Chat::new(
+            PathBuf::from("D:/Alpha"),
+            crate::chat::WorkspaceKind::Project,
+        );
+        alpha.workspace.project_id = Some("p-alpha".into());
+        alpha.input.draft.text.insert("Alpha 原有草稿");
+        s.sessions.push(alpha);
+    });
+    rt.click("chat-project");
+    rt.frame(0.05);
+    rt.click("pick-workspace-p-alpha-0");
+    rt.frame(0.05);
+    assert_eq!(
+        rt.state.current().workspace.project,
+        PathBuf::from("D:/Alpha")
+    );
+    assert_eq!(rt.state.current().input.draft.text.text, "Alpha 原有草稿");
+    assert!(
+        rt.state
+            .sessions
+            .iter()
+            .any(|c| c.workspace.project == PathBuf::from("D:/Beta/web")
+                && c.input.draft.text.text == "帮我检查路由配置")
+    );
+}
+
+#[test]
+fn multi_root_project_form_creates_and_updates_project_roots() {
+    use serde_json::json;
+    let mut rt = crate::app().headless_runtime((1180., 800.), rune::Env::new(true, 1.));
+    let requests = crate::test_support::connect(&mut rt.state);
+    rt.frame(0.05);
+
+    // 1. Create a new multi-root project from the sidebar button.
+    rt.click("new-multi-project");
+    rt.frame(0.05);
+    assert_eq!(rt.state.menu, Some(Menu::Sidebar));
+    assert!(rt.find("project-roots-empty").is_some());
+    assert!(rt.find("add-project-root").is_some());
+
+    rt.update(|s, _| {
+        menu::append_project_root(s, PathBuf::from("D:/Workspace/frontend"));
+        // Duplicate path should be ignored.
+        menu::append_project_root(s, PathBuf::from("d:/workspace/frontend"));
+        menu::append_project_root(s, PathBuf::from("D:/Workspace/backend"));
+    });
+    rt.frame(0.05);
+    assert_eq!(rt.state.nav.menu.project.name.text, "frontend");
+    assert_eq!(rt.state.nav.menu.project.roots.len(), 2);
+    assert!(rt.find("project-root-0").is_some());
+    assert!(rt.find("project-root-1").is_some());
+
+    rt.update(|s, _| {
+        s.nav.menu.project.name = rune::TextEdit::new("Fullstack");
+    });
+    rt.frame(0.05);
+    rt.click("save-project-form");
+    rt.frame(0.05);
+    assert_eq!(rt.state.menu, None);
+
+    let create = requests
+        .try_iter()
+        .find(|r| r["method"] == "project/create")
+        .expect("should send project/create");
+    assert_eq!(create["params"]["name"], "Fullstack");
+    assert_eq!(
+        create["params"]["roots"],
+        json!([
+            {"path": "D:/Workspace/frontend"},
+            {"path": "D:/Workspace/backend"}
+        ])
+    );
+
+    // Simulate server response and verify catalog + auto-opened new chat.
+    rt.update(|s, _| {
+        catalog::response(
+            s,
+            Request::Create,
+            &json!({"project":{
+                "id": "p-multi",
+                "name": "Fullstack",
+                "roots": [
+                    {"path": "D:/Workspace/frontend"},
+                    {"path": "D:/Workspace/backend"}
+                ]
+            }}),
+        )
+        .unwrap();
+    });
+    rt.frame(0.05);
+    // Drain any background requests sent during frame polling.
+    let _ = requests.try_iter().count();
+    assert_eq!(
+        rt.state.current().workspace.project,
+        PathBuf::from("D:/Workspace/frontend")
+    );
+    assert_eq!(
+        rt.state.current().workspace.project_id.as_deref(),
+        Some("p-multi")
+    );
+
+    // 2. Manage existing project's roots from project group menu.
+    rt.update(|s, _| {
+        menu::group(s, Group::Project("p-multi".into()));
+    });
+    rt.frame(0.05);
+    rt.click("manage-project-roots");
+    rt.frame(0.05);
+    assert_eq!(rt.state.nav.menu.project.roots.len(), 2);
+
+    // Remove first root and add a third root.
+    rt.click("remove-project-root-0");
+    rt.frame(0.05);
+    assert_eq!(rt.state.nav.menu.project.roots.len(), 1);
+    rt.update(|s, _| {
+        menu::append_project_root(s, PathBuf::from("D:/Workspace/shared"));
+    });
+    rt.frame(0.05);
+    rt.click("save-project-form");
+    rt.frame(0.05);
+
+    let update = requests
+        .try_iter()
+        .find(|r| r["method"] == "project/update")
+        .expect("should send project/update");
+    assert_eq!(update["params"]["projectId"], "p-multi");
+    assert_eq!(update["params"]["name"], "Fullstack");
+    assert_eq!(
+        update["params"]["roots"],
+        json!([
+            {"path": "D:/Workspace/backend"},
+            {"path": "D:/Workspace/shared"}
+        ])
+    );
+}

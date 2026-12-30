@@ -40,9 +40,7 @@ fn command_search_jumps_to_a_thread_without_editing_the_draft_or_sidebar_filter(
 #[test]
 fn palette_preview_can_open_full_search_with_the_same_query() {
     let mut rt = crate::app().headless_runtime((1000., 740.), rune::Env::new(true, 1.));
-    let (server, rx) = crate::codex::Server::in_memory();
-    rt.state.rpc.server = Some(server);
-    rt.state.rpc.ready = true;
+    let rx = crate::test_support::connect(&mut rt.state);
     rt.state.register(
         &serde_json::json!({"id":"a","name":"测试项目","preview":"开头\n这是后续的段落"}),
     );

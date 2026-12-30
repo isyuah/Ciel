@@ -1,16 +1,10 @@
 use super::*;
 use crate::ChatId;
-use crate::{
-    codex::Server,
-    items::{Item, Kind as ItemKind},
-};
+use crate::items::{Item, Kind as ItemKind};
 use std::sync::mpsc::Receiver;
 
 fn connected() -> (State, Receiver<Value>) {
-    let mut s = State::new();
-    let (server, rx) = Server::in_memory();
-    s.rpc.server = Some(server);
-    s.rpc.ready = true;
+    let (mut s, rx) = crate::test_support::connected();
     s.sessions[ChatId(0)].meta.thread = Some("t".into());
     s.sessions.threads.insert("t".into(), ChatId(0));
     (s, rx)
@@ -51,9 +45,7 @@ fn ask_round_trip_keeps_secret_out_of_drafts_and_reloaded_timeline() {
     rt.paste("mock value 123");
     rt.frame(0.06);
     assert!(rt.state.current().input.draft.empty());
-    let (server, rx) = Server::in_memory();
-    rt.state.rpc.server = Some(server);
-    rt.state.rpc.ready = true;
+    let rx = crate::test_support::connect(&mut rt.state);
     assert_eq!(rt.presented_focus_key(), Some("ask-input"));
     rt.key(Key::Enter.into());
     rt.frame(0.08);
@@ -115,8 +107,7 @@ fn nonblocking_timeout_skips_only_its_own_background_callback() {
 #[test]
 fn choosing_a_preset_replaces_inline_answer_without_losing_its_draft() {
     let mut rt = crate::app().headless_runtime((980., 720.), rune::Env::new(true, 1.));
-    let (server, rx) = Server::in_memory();
-    rt.state.rpc.server = Some(server);
+    let rx = crate::test_support::attach_transport(&mut rt.state);
     let p = json!({"questions":[{"id":"q","question":"选一项","isOther":true,"options":[{"label":"A (Recommended)"}]}]});
     receive(
         &mut rt.state,
@@ -143,8 +134,7 @@ fn choosing_a_preset_replaces_inline_answer_without_losing_its_draft() {
 #[test]
 fn long_commands_leave_the_denial_actions_reachable_in_a_small_window() {
     let mut rt = crate::app().headless_runtime((840., 590.), rune::Env::new(true, 1.));
-    let (server, rx) = Server::in_memory();
-    rt.state.rpc.server = Some(server);
+    let rx = crate::test_support::attach_transport(&mut rt.state);
     let cmd = "pwsh -Command Get-Content ".repeat(140);
     let p = json!({"command":cmd,"commandActions":[{"type":"unknown","command":cmd}],"availableDecisions":["accept","acceptForSession",{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["pwsh",cmd]}},"decline","cancel"]});
     receive(

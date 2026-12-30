@@ -1,12 +1,8 @@
 use super::*;
-use crate::codex::Server;
 use std::sync::mpsc::Receiver;
 
 fn connected() -> (State, Receiver<Value>) {
-    let mut state = State::new();
-    let (server, requests) = Server::in_memory();
-    state.rpc.server = Some(server);
-    state.rpc.ready = true;
+    let (mut state, requests) = crate::test_support::connected();
     state.account.now = 1_800_000_000;
     (state, requests)
 }
