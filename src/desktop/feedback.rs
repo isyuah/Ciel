@@ -99,14 +99,14 @@ impl Waiting {
         let mut waiting = Self::default();
         if !status_ended
             && matches!(
-                chat.status.as_str(),
+                chat.meta.status.as_str(),
                 "waitingOnApproval" | "waitingOnUserInput"
             )
         {
-            waiting.approval = flags.approval || chat.status == "waitingOnApproval";
-            waiting.question = flags.question || chat.status == "waitingOnUserInput";
+            waiting.approval = flags.approval || chat.meta.status == "waitingOnApproval";
+            waiting.question = flags.question || chat.meta.status == "waitingOnUserInput";
         }
-        for request in &chat.approvals {
+        for request in &chat.turn_state.approvals {
             if request.is_question() {
                 waiting.question = true;
             } else {
@@ -159,7 +159,8 @@ impl Activity {
                 self.status_ended = false;
             }
             "serverRequest/resolved"
-                if chat.approvals.is_empty() && self.requests.contains(&p["requestId"]) =>
+                if chat.turn_state.approvals.is_empty()
+                    && self.requests.contains(&p["requestId"]) =>
             {
                 self.status_ended = true;
             }
@@ -175,13 +176,19 @@ impl Activity {
                 }
                 match p["status"]["type"].as_str() {
                     Some("systemError") => self.error(""),
-                    Some("active") if !chat.failed && chat.turn.is_none() => self.reset_error(),
+                    Some("active") if !chat.turn_state.failed && chat.turn_state.id.is_none() => {
+                        self.reset_error()
+                    }
                     _ => (),
                 }
             }
             "error" if p["willRetry"] == false => {
                 if let Some(turn) = p["turnId"].as_str()
-                    && chat.turn.as_deref().is_none_or(|active| active == turn)
+                    && chat
+                        .turn_state
+                        .id
+                        .as_deref()
+                        .is_none_or(|active| active == turn)
                     && self.last_turn.as_deref() != Some(turn)
                 {
                     self.error(p["error"]["message"].as_str().unwrap_or_default());
@@ -192,7 +199,11 @@ impl Activity {
                     return;
                 };
                 if self.last_turn.as_deref() == Some(turn)
-                    || chat.turn.as_deref().is_some_and(|active| active != turn)
+                    || chat
+                        .turn_state
+                        .id
+                        .as_deref()
+                        .is_some_and(|active| active != turn)
                 {
                     return;
                 }
@@ -230,9 +241,10 @@ impl Activity {
     fn observe(&mut self, chat: &Chat, now: f64) {
         // RPC send failures and disconnects can end live work without a
         // turn/completed event. A failure loaded from history is not new.
-        if self.running && chat.failed && !chat.busy() {
+        if self.running && chat.turn_state.failed && !chat.busy() {
             self.error("");
-        } else if !self.running && chat.busy() && !chat.failed && self.results.is_empty() {
+        } else if !self.running && chat.busy() && !chat.turn_state.failed && self.results.is_empty()
+        {
             self.reset_error();
         }
         self.running = chat.busy();
@@ -241,6 +253,7 @@ impl Activity {
         // Subsequent requests can replace one another without an idle frame.
         let mut added = false;
         if !chat
+            .turn_state
             .approvals
             .iter()
             .map(|entry| &entry.id)
@@ -248,12 +261,17 @@ impl Activity {
         {
             added = !self.requests.is_empty()
                 && chat
+                    .turn_state
                     .approvals
                     .iter()
                     .any(|entry| !self.requests.contains(&entry.id));
             self.requests.clear();
-            self.requests
-                .extend(chat.approvals.iter().map(|entry| entry.id.clone()));
+            self.requests.extend(
+                chat.turn_state
+                    .approvals
+                    .iter()
+                    .map(|entry| entry.id.clone()),
+            );
         }
         if let Some(request) = waiting.new_request(self.waiting, added) {
             self.results.push(request);
@@ -349,8 +367,8 @@ impl Feedback {
         let now = tx.clock();
         let mut next_wake: Option<f64> = None;
         for (id, chat) in chats.iter().enumerate() {
-            if chat.archived || chat.deleted {
-                if let Some(thread) = &chat.thread
+            if chat.meta.archived || chat.meta.deleted {
+                if let Some(thread) = &chat.meta.thread
                     && let Some(state) = self.threads.remove(thread)
                 {
                     state.dismiss(thread);
@@ -358,19 +376,19 @@ impl Feedback {
                 continue;
             }
             summary.busy |= chat.busy();
-            let Some(thread) = chat.thread.as_deref() else {
+            let Some(thread) = chat.meta.thread.as_deref() else {
                 continue;
             };
             if !self.threads.contains_key(thread) {
                 if !chat.waiting() && !chat.busy() {
-                    summary.busy |= chat.status == "active";
+                    summary.busy |= chat.meta.status == "active";
                     continue;
                 }
                 self.threads.insert(thread.to_owned(), Activity::default());
             }
             let activity = self.threads.get_mut(thread).unwrap();
             activity.observe(chat, now);
-            summary.busy |= !activity.status_ended && chat.status == "active";
+            summary.busy |= !activity.status_ended && chat.meta.status == "active";
             summary.waiting += u32::from(activity.waiting.any());
             if let Some(due) = activity.error_until {
                 summary.error = true;
@@ -432,7 +450,7 @@ mod tests {
     #[test]
     fn retries_and_old_turns_are_quiet_and_a_terminal_error_is_reported_once() {
         let mut chat = Chat::default();
-        chat.turn = Some("a".into());
+        chat.turn_state.id = Some("a".into());
         let mut activity = Activity::default();
         let prefs = Preferences::default();
         activity.event(&chat, "error", &json!({"turnId":"a", "willRetry":true}));
@@ -451,8 +469,8 @@ mod tests {
             tick(&mut activity, &chat, 1., false, &prefs),
             [(Category::Error, true)]
         );
-        chat.failed = true;
-        chat.completed_turn = chat.turn.take();
+        chat.turn_state.failed = true;
+        chat.turn_state.completed = chat.turn_state.id.take();
         activity.event(
             &chat,
             "turn/completed",
@@ -517,7 +535,7 @@ mod tests {
         );
         assert!(activity.waiting.approval && activity.waiting.question);
         assert!(tick(&mut activity, &chat, 1., false, &prefs).is_empty());
-        chat.status = "idle".into();
+        chat.meta.status = "idle".into();
         assert_eq!(
             tick(&mut activity, &chat, 2., false, &prefs),
             [(Category::Waiting, false)]
@@ -549,9 +567,9 @@ mod tests {
         assert!(activity.waiting.question);
         prefs.notify_approval = true;
         assert!(tick(&mut activity, &chat, 1., false, &prefs).is_empty());
-        chat.status = "idle".into();
+        chat.meta.status = "idle".into();
         assert!(tick(&mut activity, &chat, 2., false, &prefs).is_empty());
-        chat.status = "waitingOnApproval".into();
+        chat.meta.status = "waitingOnApproval".into();
         assert_eq!(
             tick(&mut activity, &chat, 3., false, &prefs),
             [(Category::Waiting, true)]
@@ -563,7 +581,7 @@ mod tests {
         let mut chat = Chat::default();
         let mut activity = Activity::default();
         let prefs = Preferences::default();
-        chat.status = "waitingOnApproval".into();
+        chat.meta.status = "waitingOnApproval".into();
         assert_eq!(
             tick(&mut activity, &chat, 0., false, &prefs),
             [(Category::Waiting, true)]

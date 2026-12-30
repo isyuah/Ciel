@@ -133,7 +133,7 @@ impl State {
             drafts: None,
             chats: vec![chat::Chat::new(
                 std::env::current_dir().expect("无法访问当前工作目录"),
-                false,
+                crate::chat::WorkspaceKind::Project,
             )],
             history_cache: Default::default(),
             active: 0,
@@ -389,7 +389,7 @@ fn app() -> App<State> {
             ("error", turn_error::demo),
             ("attachments", |s| {
                 timeline::demo(s);
-                s.chats[s.active].draft.files = vec![
+                s.chats[s.active].input.draft.files = vec![
                     attachments::Attachment::screenshot(
                         include_bytes!("../assets/twilight.png").as_slice().into(),
                     ),

@@ -61,7 +61,7 @@ impl Export {
 pub fn export(s: &mut State, id: usize, tx: &mut Tx) {
     s.menu = None;
     let chat = &s.chats[id];
-    if chat.thread.is_none() || chat.deleted {
+    if chat.meta.thread.is_none() || chat.meta.deleted {
         s.toast("请选择已保存的对话");
         return;
     }
@@ -93,7 +93,7 @@ pub fn export(s: &mut State, id: usize, tx: &mut Tx) {
 }
 
 pub(super) fn start(s: &mut State, id: usize, path: PathBuf) {
-    if s.chats[id].deleted {
+    if s.chats[id].meta.deleted {
         s.toast("对话已删除");
         return;
     }
@@ -115,7 +115,7 @@ fn request(s: &mut State, id: usize, cursor: Option<&str>) {
         s,
         Request::Export(id),
         json!({
-            "threadId": s.chats[id].thread, "cursor": cursor, "limit": 24,
+            "threadId": s.chats[id].meta.thread, "cursor": cursor, "limit": 24,
             "sortDirection": "asc", "itemsView": "full"
         }),
     );

@@ -37,7 +37,7 @@ pub(super) fn filtered_sections(s: &State) -> Vec<usize> {
 }
 
 pub(super) fn projects(s: &State, id: usize) -> El {
-    let current = s.chats[id].project_id.as_deref();
+    let current = s.chats[id].workspace.project_id.as_deref();
     let active = s.nav.menu.filter.active();
     let matches = filtered_projects(s);
     let highlighted = s.nav.menu.filter.highlighted(matches.len());
@@ -78,7 +78,7 @@ pub(super) fn projects(s: &State, id: usize) -> El {
 }
 
 pub(super) fn sections(s: &State, id: usize) -> El {
-    let current = s.chats[id].section["id"].as_str();
+    let current = s.chats[id].workspace.section["id"].as_str();
     let active = s.nav.menu.filter.active();
     let matches = filtered_sections(s);
     let highlighted = s.nav.menu.filter.highlighted(matches.len());
@@ -99,17 +99,19 @@ pub(super) fn sections(s: &State, id: usize) -> El {
         let mut members: Vec<_> = s
             .chats
             .iter()
-            .filter(|c| !c.archived && !c.deleted && c.section["id"] == section)
-            .filter_map(|c| c.thread.as_ref())
+            .filter(|c| !c.meta.archived && !c.meta.deleted && c.workspace.section["id"] == section)
+            .filter_map(|c| c.meta.thread.as_ref())
             .filter(|key| positions.contains_key(*key))
             .collect();
         members.sort_unstable_by_key(|key| positions[*key]);
         if let Some(index) = members
             .iter()
-            .position(|key| Some(*key) == s.chats[id].thread.as_ref())
+            .position(|key| Some(*key) == s.chats[id].meta.thread.as_ref())
         {
             list = reorder(list, &members, index, move |s, before| {
-                let section = s.chats[id].section["id"].as_str().map(str::to_owned);
+                let section = s.chats[id].workspace.section["id"]
+                    .as_str()
+                    .map(str::to_owned);
                 catalog::move_thread(s, id, section, before);
             });
         }

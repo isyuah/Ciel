@@ -26,7 +26,7 @@ pub fn expire(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let n = s.notices.removed.len();
     s.notices
         .removed
-        .retain(|v| v.until > now && !s.chats[v.chat].deleted);
+        .retain(|v| v.until > now && !s.chats[v.chat].meta.deleted);
     if let Some(first) = s.notices.removed.first() {
         tx.wake_at(first.until);
     }
@@ -37,7 +37,7 @@ pub fn undo(s: &mut State) {
         return;
     };
     let id = removed.chat;
-    let queue = &mut s.chats[id].queue;
+    let queue = &mut s.chats[id].outbox.queue;
     let boundary = queue.partition_point(|m| m.mode == SendMode::Steer);
     let position = removed
         .before
@@ -50,7 +50,7 @@ pub fn undo(s: &mut State) {
     };
     queue.insert(at, removed.message);
     s.save_draft(id);
-    if s.rpc.ready && !s.chats[id].archived {
+    if s.rpc.ready && !s.chats[id].meta.archived {
         s.advance(id);
     }
 }
@@ -61,20 +61,22 @@ pub enum EditAction {
 }
 impl Chat {
     pub fn saved_draft(&self) -> &Draft {
-        if let Some(edit) = &self.history_edit {
+        if let Some(edit) = &self.input.history_edit {
             return &edit.original;
         }
-        self.editing
+        self.outbox
+            .editing
             .as_ref()
-            .map_or(&self.draft, |edit| &edit.draft)
+            .map_or(&self.input.draft, |edit| &edit.draft)
     }
     fn promote(&mut self, index: usize) {
-        let mut message = self.queue.remove(index).unwrap();
+        let mut message = self.outbox.queue.remove(index).unwrap();
         message.mode = SendMode::Steer;
         let first_waiting = self
+            .outbox
             .queue
             .partition_point(|item| item.mode == SendMode::Steer);
-        self.queue.insert(first_waiting, message);
+        self.outbox.queue.insert(first_waiting, message);
     }
 }
 #[derive(Clone, Copy)]
@@ -89,24 +91,24 @@ impl State {
         self.advance(self.active);
     }
     fn resume_queue(&mut self) {
-        self.chats[self.active].queue_state.resume();
+        self.chats[self.active].outbox.state.resume();
         self.queue_changed();
     }
     fn clear_queue(&mut self, tx: &mut Tx) {
         let chat = &mut self.chats[self.active];
         // Cancelling via finish_edit here could dispatch the edited message before clearing.
-        if let Some(edit) = chat.editing.take() {
-            chat.draft = edit.draft;
-            chat.options = edit.options;
+        if let Some(edit) = chat.outbox.editing.take() {
+            chat.input.draft = edit.draft;
+            chat.input.options = edit.options;
             tx.focus("prompt", false);
         }
-        chat.queue.clear();
+        chat.outbox.queue.clear();
         self.notices.removed.retain(|v| v.chat != self.active);
         self.save_draft(self.active);
     }
     fn move_pending(&mut self, source: u64, target: u64, tx: &mut Tx) {
         let chat = &mut self.chats[self.active];
-        let locate = |id| chat.queue.iter().position(|m| m.id == id);
+        let locate = |id| chat.outbox.queue.iter().position(|m| m.id == id);
         // The dispatcher may have consumed either end while the pointer was held.
         let (Some(from), Some(to)) = (locate(source), locate(target)) else {
             return;
@@ -114,59 +116,68 @@ impl State {
         if from == to {
             return;
         }
-        if chat.queue[from].mode != chat.queue[to].mode {
+        if chat.outbox.queue[from].mode != chat.outbox.queue[to].mode {
             self.toast("插队消息优先发送，可先取消插队再调整顺序");
             return;
         }
-        let message = chat.queue.remove(from).unwrap();
-        chat.queue.insert(to, message);
+        let message = chat.outbox.queue.remove(from).unwrap();
+        chat.outbox.queue.insert(to, message);
         self.queue_changed();
         tx.scroll_key_to(format!("pending-{}-{source}", self.active), 0.5);
     }
     fn cancel_steer(&mut self, id: u64) {
         let chat = &mut self.chats[self.active];
         if let Some(index) = chat
+            .outbox
             .queue
             .iter()
             .position(|m| m.id == id && m.mode == SendMode::Steer)
         {
-            let mut message = chat.queue.remove(index).unwrap();
+            let mut message = chat.outbox.queue.remove(index).unwrap();
             message.mode = SendMode::Queue;
-            let first_waiting = chat.queue.partition_point(|m| m.mode == SendMode::Steer);
-            chat.queue.insert(first_waiting, message);
+            let first_waiting = chat
+                .outbox
+                .queue
+                .partition_point(|m| m.mode == SendMode::Steer);
+            chat.outbox.queue.insert(first_waiting, message);
             self.queue_changed();
         }
     }
     pub fn edit_pending(&mut self, id: u64, tx: &mut Tx) {
         self.flush_draft();
         let chat = &mut self.chats[self.active];
-        let Some(message) = chat.queue.iter().find(|message| message.id == id) else {
+        let Some(message) = chat.outbox.queue.iter().find(|message| message.id == id) else {
             return;
         };
-        if chat.editing.is_some() {
+        if chat.outbox.editing.is_some() {
             return;
         }
-        chat.editing = Some(Edit {
+        chat.outbox.editing = Some(Edit {
             id,
-            draft: std::mem::replace(&mut chat.draft, message.draft.clone()),
-            options: std::mem::replace(&mut chat.options, message.options.clone()),
+            draft: std::mem::replace(&mut chat.input.draft, message.draft.clone()),
+            options: std::mem::replace(&mut chat.input.options, message.options.clone()),
         });
         self.menu = None;
         tx.focus("prompt", false);
     }
     pub fn finish_edit(&mut self, action: EditAction, tx: &mut Tx) {
         let chat = &mut self.chats[self.active];
-        let edit = chat.editing.take().unwrap();
-        let draft = std::mem::replace(&mut chat.draft, edit.draft);
-        let options = std::mem::replace(&mut chat.options, edit.options);
+        let edit = chat.outbox.editing.take().unwrap();
+        let draft = std::mem::replace(&mut chat.input.draft, edit.draft);
+        let options = std::mem::replace(&mut chat.input.options, edit.options);
         if !matches!(action, EditAction::Cancel) {
-            let index = chat.queue.iter().position(|m| m.id == edit.id).unwrap();
-            chat.queue[index].draft = draft;
-            chat.queue[index].options = options;
+            let index = chat
+                .outbox
+                .queue
+                .iter()
+                .position(|m| m.id == edit.id)
+                .unwrap();
+            chat.outbox.queue[index].draft = draft;
+            chat.outbox.queue[index].options = options;
             if matches!(action, EditAction::Steer)
                 && chat.busy()
-                && !chat.queue_state.paused()
-                && !chat.queue_state.stopping()
+                && !chat.outbox.state.paused()
+                && !chat.outbox.state.stopping()
             {
                 chat.promote(index);
             }
@@ -177,10 +188,11 @@ impl State {
     }
     pub fn steer_pending(&mut self, id: u64) {
         let chat = &mut self.chats[self.active];
-        if !chat.busy() || chat.queue_state.stopping() || chat.queue_state.paused() {
+        if !chat.busy() || chat.outbox.state.stopping() || chat.outbox.state.paused() {
             return;
         }
         if let Some(index) = chat
+            .outbox
             .queue
             .iter()
             .position(|m| m.id == id && m.mode != SendMode::Steer)
@@ -191,15 +203,20 @@ impl State {
     }
     fn remove_pending(&mut self, id: u64, tx: &mut Tx) {
         let chat = &mut self.chats[self.active];
-        if chat.editing.as_ref().is_some_and(|edit| edit.id == id) {
+        if chat
+            .outbox
+            .editing
+            .as_ref()
+            .is_some_and(|edit| edit.id == id)
+        {
             return;
         }
-        let Some(position) = chat.queue.iter().position(|m| m.id == id) else {
+        let Some(position) = chat.outbox.queue.iter().position(|m| m.id == id) else {
             return;
         };
-        let message = chat.queue.remove(position).unwrap();
+        let message = chat.outbox.queue.remove(position).unwrap();
         let until = tx.clock() + 5.;
-        let before = chat.queue.get(position).map(|m| m.id);
+        let before = chat.outbox.queue.get(position).map(|m| m.id);
         self.notices.removed.push(Removed {
             chat: self.active,
             before,
@@ -238,10 +255,18 @@ fn thumbnail(s: &State, file: &Attachment) -> El {
 
 fn pending(s: &State, index: usize) -> El {
     let chat = s.current();
-    let message = &chat.queue[index];
+    let message = &chat.outbox.queue[index];
     let id = message.id;
-    let editing = chat.editing.as_ref().is_some_and(|edit| edit.id == id);
-    let draft = if editing { &chat.draft } else { &message.draft };
+    let editing = chat
+        .outbox
+        .editing
+        .as_ref()
+        .is_some_and(|edit| edit.id == id);
+    let draft = if editing {
+        &chat.input.draft
+    } else {
+        &message.draft
+    };
     let drag = Drag {
         chat: s.active,
         message: id,
@@ -320,7 +345,7 @@ fn pending(s: &State, index: usize) -> El {
         (Some(index + 1), &ic::ARROW_DOWN_TO_LINE, "下移", "down"),
     ] {
         if let Some(other) = target
-            .and_then(|i| chat.queue.get(i))
+            .and_then(|i| chat.outbox.queue.get(i))
             .filter(|other| other.mode == message.mode)
         {
             let target = other.id;
@@ -339,7 +364,7 @@ fn pending(s: &State, index: usize) -> El {
                 .key(format!("unsteer-{id}"))
                 .on_press(move |s: &mut State| s.cancel_steer(id)),
         );
-    } else if chat.busy() && !chat.queue_state.stopping() && !chat.queue_state.paused() {
+    } else if chat.busy() && !chat.outbox.state.stopping() && !chat.outbox.state.paused() {
         line = line.child(
             row()
                 .h(27.)
@@ -359,7 +384,7 @@ fn pending(s: &State, index: usize) -> El {
                 .on_press(move |s: &mut State| s.steer_pending(id)),
         );
     }
-    if chat.editing.is_none() {
+    if chat.outbox.editing.is_none() {
         line = line.child(
             icon_button(&ic::PENCIL_LINE, "编辑消息")
                 .key(format!("edit-{id}"))
@@ -377,7 +402,7 @@ fn pending(s: &State, index: usize) -> El {
 
 pub fn view(s: &State) -> El {
     const ROW: f32 = 36.;
-    let count = s.current().queue.len();
+    let count = s.current().outbox.queue.len();
     let mut header = row()
         .w_full()
         .center_y()
@@ -387,7 +412,7 @@ pub fn view(s: &State) -> El {
         .child(label("待发送", 12.5, 560.).color(muted()))
         .child(badge(count.to_string(), Tone::Neutral).h(19.).px(6.))
         .child(rune::el().grow(1.));
-    if s.current().queue_state.paused() && !s.current().queue_state.stopping() {
+    if s.current().outbox.state.paused() && !s.current().outbox.state.stopping() {
         header = header.child(
             primary("继续发送队列")
                 .key("queue-resume")
@@ -404,7 +429,7 @@ pub fn view(s: &State) -> El {
     let rows = col().w_full().virtual_rows(
         count,
         ROW,
-        |s: &State, i| format!("pending-{}-{}", s.active, s.current().queue[i].id).into(),
+        |s: &State, i| format!("pending-{}-{}", s.active, s.current().outbox.queue[i].id).into(),
         pending,
     );
     let list = col()
@@ -437,12 +462,13 @@ pub fn view(s: &State) -> El {
 fn undo_restores_original_chat_order_options_and_attachments() {
     let mut s = State::new();
     let mut tx = Tx::default();
-    s.chats[0].turn = Some("busy".into());
+    s.chats[0].turn_state.id = Some("busy".into());
     for n in 1..=3 {
         let c = &mut s.chats[0];
-        c.draft.text.insert(&n.to_string());
-        c.options.model = Some(format!("model-{n}"));
-        c.draft
+        c.input.draft.text.insert(&n.to_string());
+        c.input.options.model = Some(format!("model-{n}"));
+        c.input
+            .draft
             .files
             .push(Attachment::Audio(format!("{n}.wav").into()));
         s.submit(crate::chat::SendMode::Queue, &mut tx);
@@ -451,7 +477,7 @@ fn undo_restores_original_chat_order_options_and_attachments() {
     s.chats.push(Chat::default());
     s.active = 1;
     undo(&mut s);
-    let q = &s.chats[0].queue;
+    let q = &s.chats[0].outbox.queue;
     assert_eq!(q.iter().map(|m| m.id).collect::<Vec<_>>(), [1, 2, 3]);
     assert_eq!(q[1].options.model.as_deref(), Some("model-2"));
     assert_eq!(q[1].draft.files[0].name(), "2.wav");
@@ -459,5 +485,5 @@ fn undo_restores_original_chat_order_options_and_attachments() {
     s.remove_pending(2, &mut tx);
     assert!(expire(&mut s, 6., &mut tx));
     undo(&mut s);
-    assert_eq!(s.chats[0].queue.len(), 2);
+    assert_eq!(s.chats[0].outbox.queue.len(), 2);
 }

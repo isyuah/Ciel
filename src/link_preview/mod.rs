@@ -28,7 +28,7 @@ impl Route {
         if let Some(thread) = links::thread_id(address) {
             return Some(Self::Thread(thread.into()));
         }
-        match Target::resolve(address, &s.current().project).ok()? {
+        match Target::resolve(address, &s.current().workspace.project).ok()? {
             Target::Web(address) if s.prefs.link_preview_web => {
                 let url = rune_url::Url::parse(&address).ok()?;
                 if let Some(link) = github::Link::parse(&url) {

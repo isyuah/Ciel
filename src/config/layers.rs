@@ -208,7 +208,8 @@ impl Config {
             return Err("正在保存配置…");
         }
         if self.scope == Scope::Project
-            && (s.current().loose || self.project_root.as_ref() != Some(&s.current().project))
+            && (s.current().workspace.loose
+                || self.project_root.as_ref() != Some(&s.current().workspace.project))
         {
             return Err("项目已切换，请重新读取当前项目配置");
         }
@@ -265,10 +266,10 @@ pub(super) fn refresh(s: &mut State) {
         Scope::Project => {
             s.config.project = Layer::default();
             s.config.project_root = None;
-            if s.current().loose {
+            if s.current().workspace.loose {
                 return;
             }
-            let root = s.current().project.clone();
+            let root = s.current().workspace.project.clone();
             s.config.project_root = Some(root.clone());
             send(s, Op::ProjectRead, json!({"includeLayers":true,"cwd":root}));
         }
@@ -286,7 +287,7 @@ pub(super) fn received(s: &mut State, op: Op, r: &Value) -> Result<(), String> {
     match op {
         Op::ProjectRead => {
             let root = s.config.project_root.as_deref().ok_or("项目已切换")?;
-            if root != s.current().project || s.current().loose {
+            if root != s.current().workspace.project || s.current().workspace.loose {
                 s.config.project_root = None;
                 return Ok(());
             }
@@ -322,7 +323,7 @@ fn create_empty(path: &Path) -> io::Result<()> {
     }
 }
 pub(crate) fn agents(s: &mut State, tx: &mut Tx) {
-    let file = s.current().project.join("AGENTS.md");
+    let file = s.current().workspace.project.join("AGENTS.md");
     if let Err(e) = create_empty(&file) {
         s.notices.report(format!("无法创建 AGENTS.md，{e}"));
         return;
@@ -361,7 +362,12 @@ pub fn poll_file(s: &mut State, tx: &mut Tx) -> bool {
     true
 }
 pub(crate) fn create_config(s: &mut State) {
-    let file = s.current().project.join(".codex").join("config.toml");
+    let file = s
+        .current()
+        .workspace
+        .project
+        .join(".codex")
+        .join("config.toml");
     if let Err(e) = ensure_config(&file) {
         s.notices.report(e.to_string());
         return;
@@ -371,7 +377,7 @@ pub(crate) fn create_config(s: &mut State) {
 impl Config {
     pub(crate) fn can_create_project_config(&self, s: &State) -> bool {
         self.scope == Scope::Project
-            && self.project_root.as_ref() == Some(&s.current().project)
+            && self.project_root.as_ref() == Some(&s.current().workspace.project)
             && self.project.version.is_none()
             && self.project.disabled.is_none()
             && s.rpc.ready

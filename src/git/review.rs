@@ -51,7 +51,7 @@ impl Draft {
 pub(super) fn start(s: &mut State) {
     let id = s.git.drawer.id;
     let draft = &s.git.drawer.review;
-    let other_project = s.git.drawer.project != s.chats[id].project;
+    let other_project = s.git.drawer.project != s.chats[id].workspace.project;
     let separate = draft.separate || other_project;
     let target = match draft.value() {
         Ok(v) => v,
@@ -60,27 +60,27 @@ pub(super) fn start(s: &mut State) {
     let c = &s.chats[id];
     if s.git.reviews.contains_key(&id)
         || (!separate
-            && (c.loading
+            && (c.history.loading
                 || c.busy()
                 || c.waiting()
-                || c.archived
-                || c.deleted
-                || !c.queue.is_empty()
-                || c.status == "active"))
+                || c.meta.archived
+                || c.meta.deleted
+                || !c.outbox.queue.is_empty()
+                || c.meta.status == "active"))
     {
         s.toast("请等当前任务结束，或选择独立审查会话");
         return;
     }
-    let thread = c.thread.clone();
+    let thread = c.meta.thread.clone();
     let create = separate || thread.is_none();
-    let resumed = c.resumed;
+    let resumed = c.session.resumed;
     let project = &s.git.drawer.project;
     let project_id = if other_project {
         crate::sidebar::project_id(s, project)
     } else {
-        c.project_id.clone()
+        c.workspace.project_id.clone()
     };
-    let params = json!({"cwd":project,"projectId":project_id,"model":c.options.model});
+    let params = json!({"cwd":project,"projectId":project_id,"model":c.input.options.model});
     s.git.reviews.insert(
         id,
         Pending {
@@ -89,7 +89,7 @@ pub(super) fn start(s: &mut State) {
         },
     );
     if !separate {
-        s.chats[id].loading = true;
+        s.chats[id].history.loading = true;
     }
     if create {
         s.request(RpcRequest::Git(Request::Start(id, separate)), params);
@@ -105,16 +105,17 @@ pub(super) fn start(s: &mut State) {
 fn send(s: &mut State, id: usize) {
     // 0.180.0 accepts only inline delivery. An independent review already owns
     // a distinct running thread by this point.
-    s.chats[id].loading = true;
+    s.chats[id].history.loading = true;
     let pending = s.git.reviews.get_mut(&id).unwrap();
     pending.loading = true;
-    let params = json!({"threadId":s.chats[id].thread,"target":pending.target,"delivery":"inline"});
+    let params =
+        json!({"threadId":s.chats[id].meta.thread,"target":pending.target,"delivery":"inline"});
     s.request(RpcRequest::Git(Request::Review(id)), params);
 }
 pub(super) fn fail(s: &mut State, req: Request, id: usize, message: String) {
     s.git.reviews.remove(&id);
     if !matches!(req, Request::Start(_, true)) {
-        s.chats[id].loading = false;
+        s.chats[id].history.loading = false;
         s.advance(id);
     }
     if s.menu == Some(Menu::Git) && s.git.drawer.page == Page::Review && s.git.drawer.id == id {
@@ -130,7 +131,7 @@ pub(super) fn response(s: &mut State, req: Request, r: &Value) {
                 return fail(s, req, source, "审查会话缺少 ID".into());
             };
             let id = if matches!(req, Request::Resume(_)) {
-                if s.chats[source].thread.as_deref() != Some(thread) {
+                if s.chats[source].meta.thread.as_deref() != Some(thread) {
                     return fail(s, req, source, "恢复的审查会话不匹配".into());
                 }
                 source
@@ -147,7 +148,7 @@ pub(super) fn response(s: &mut State, req: Request, r: &Value) {
                 source
             } else {
                 if s.rpc.threads.get(thread) == Some(&source)
-                    || s.chats[source].thread.as_deref() == Some(thread)
+                    || s.chats[source].meta.thread.as_deref() == Some(thread)
                 {
                     return fail(s, req, source, "未能创建独立审查会话".into());
                 }
@@ -155,14 +156,14 @@ pub(super) fn response(s: &mut State, req: Request, r: &Value) {
                 let dest = s.rpc.threads[thread];
                 let target = s.git.reviews.remove(&source).unwrap();
                 s.git.reviews.insert(dest, target);
-                s.chats[dest].options = s.chats[source].options.clone();
+                s.chats[dest].input.options = s.chats[source].input.options.clone();
                 s.rpc.select_branch = Some((source, dest));
                 dest
             };
             let c = &mut s.chats[id];
             c.resumed_from(r);
             if matches!(req, Request::Start(..)) {
-                c.read = true;
+                c.history.loaded = true;
             }
             send(s, id);
         }
@@ -170,14 +171,16 @@ pub(super) fn response(s: &mut State, req: Request, r: &Value) {
             let Some(turn) = r["turn"]["id"].as_str() else {
                 return fail(s, req, id, "审查响应缺少轮次 ID".into());
             };
-            if r["reviewThreadId"].as_str() != s.chats[id].thread.as_deref() {
+            if r["reviewThreadId"].as_str() != s.chats[id].meta.thread.as_deref() {
                 return fail(s, req, id, "审查响应的会话不匹配".into());
             }
             s.git.reviews.remove(&id);
             let c = &mut s.chats[id];
-            c.loading = false;
-            if c.completed_turn.as_deref() != Some(turn) && r["turn"]["status"] == "inProgress" {
-                c.turn = Some(turn.into());
+            c.history.loading = false;
+            if c.turn_state.completed.as_deref() != Some(turn)
+                && r["turn"]["status"] == "inProgress"
+            {
+                c.turn_state.id = Some(turn.into());
             }
             if s.menu == Some(Menu::Git)
                 && s.git.drawer.id == id

@@ -88,10 +88,12 @@ fn automatic_compact_limit_uses_the_selected_model_catalog_and_precedence() {
     assert!(poll_catalog(&mut state));
     assert!(!poll_catalog(&mut state));
     state.prefs.compact_meter = true;
-    state.chats[0].usage = json!({"modelContextWindow":875900,"last":{"totalTokens":136000}});
-    state.chats[0].resolved_model = Some("anzhiyu/gpt-6.3-astra".into());
+    state.chats[0].runtime.usage = Some(crate::chat::TokenUsage::parse(
+        &json!({"modelContextWindow":875900,"last":{"totalTokens":136000}}),
+    ));
+    state.chats[0].runtime.resolved_model = Some("anzhiyu/gpt-6.3-astra".into());
     assert_eq!(crate::tooltip::context(&state).percent(), Some(50.));
-    state.chats[0].options.model = Some("ai-hub/gpt-6.3-astra".into());
+    state.chats[0].input.options.model = Some("ai-hub/gpt-6.3-astra".into());
     assert_eq!(crate::tooltip::context(&state).percent(), Some(27.2));
     state.prefs.compact_meter = false;
     assert_eq!(
@@ -100,49 +102,55 @@ fn automatic_compact_limit_uses_the_selected_model_catalog_and_precedence() {
     );
     let config = &mut state.config;
     assert_eq!(
-        config.context_window("anzhiyu/gpt-6.3-astra", &Value::Null),
+        config.context_window("anzhiyu/gpt-6.3-astra", &Default::default()),
         Some(922000)
     );
     assert_eq!(
         config.context_window(
             "anzhiyu/gpt-6.3-astra",
-            &json!({"modelContextWindow":875900})
+            &crate::chat::TokenUsage::parse(&json!({"modelContextWindow":875900}))
         ),
         Some(875900)
     );
     assert_eq!(
-        config.context_window("window-only", &Value::Null),
+        config.context_window("window-only", &Default::default()),
         Some(400000)
     );
-    assert_eq!(config.auto_compact_limit("window-only", &Value::Null), None);
     assert_eq!(
-        config.auto_compact_limit("anzhiyu/gpt-6.3-astra", &Value::Null),
+        config.auto_compact_limit("window-only", &Default::default()),
+        None
+    );
+    assert_eq!(
+        config.auto_compact_limit("anzhiyu/gpt-6.3-astra", &Default::default()),
         Some(272000)
     );
     assert_eq!(
-        config.auto_compact_limit("ai-hub/gpt-6.3-astra", &Value::Null),
+        config.auto_compact_limit("ai-hub/gpt-6.3-astra", &Default::default()),
         Some(500000)
     );
-    assert_eq!(config.auto_compact_limit("other/model", &Value::Null), None);
+    assert_eq!(
+        config.auto_compact_limit("other/model", &Default::default()),
+        None
+    );
 
     config.models =
         vec![json!({"model":"anzhiyu/gpt-6.3-astra","auto_compact_token_limit":400000})];
     assert_eq!(
         config.auto_compact_limit(
             "anzhiyu/gpt-6.3-astra",
-            &json!({"modelAutoCompactTokenLimit":420000})
+            &crate::chat::TokenUsage::parse(&json!({"modelAutoCompactTokenLimit":420000}))
         ),
         Some(420000)
     );
     assert_eq!(
-        config.auto_compact_limit("anzhiyu/gpt-6.3-astra", &Value::Null),
+        config.auto_compact_limit("anzhiyu/gpt-6.3-astra", &Default::default()),
         Some(400000)
     );
     config.values["model_auto_compact_token_limit"] = json!(450000);
     assert_eq!(
         config.auto_compact_limit(
             "anzhiyu/gpt-6.3-astra",
-            &json!({"modelAutoCompactTokenLimit":420000})
+            &crate::chat::TokenUsage::parse(&json!({"modelAutoCompactTokenLimit":420000}))
         ),
         Some(450000)
     );
@@ -161,12 +169,18 @@ fn automatic_compact_limit_uses_the_selected_model_catalog_and_precedence() {
         .unwrap();
     assert!(poll_catalog(&mut state));
     assert_eq!(
-        state.config.auto_compact_limit("new", &Value::Null),
+        state.config.auto_compact_limit("new", &Default::default()),
         Some(12)
     );
-    assert_eq!(state.config.auto_compact_limit("zero", &Value::Null), None);
+    assert_eq!(
+        state.config.auto_compact_limit("zero", &Default::default()),
+        None
+    );
     refresh(&mut state, Value::Null);
-    assert_eq!(state.config.auto_compact_limit("new", &Value::Null), None);
+    assert_eq!(
+        state.config.auto_compact_limit("new", &Default::default()),
+        None
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 

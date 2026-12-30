@@ -91,10 +91,10 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         && s.menu.is_none()
         && s.timeline.near_top
         && s.rpc.ready
-        && !c.loading
-        && !c.failed
-        && c.read
-        && let Some(cursor) = &c.cursor
+        && !c.history.loading
+        && !c.turn_state.failed
+        && c.history.loaded
+        && let Some(cursor) = &c.history.cursor
     {
         if !s
             .timeline

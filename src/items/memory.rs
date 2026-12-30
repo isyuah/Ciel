@@ -133,6 +133,7 @@ impl History {
             + self.rows.capacity() * size_of::<super::Row>()
             + self.headers.capacity() * size_of::<(usize, u8)>()
             + self.prompts.capacity() * size_of::<usize>()
+            + self.cursor.as_ref().map_or(0, String::capacity)
             + self.followed.as_ref().map_or(0, String::capacity)
             + map_bytes(&self.index)
             + map_bytes(&self.turns)

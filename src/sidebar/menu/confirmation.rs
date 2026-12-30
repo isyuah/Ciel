@@ -67,7 +67,7 @@ pub(super) fn confirm(s: &State, target: &Removal) -> El {
                             match &target {
                                 Removal::Chat(id) => sync::lifecycle(s, *id, Request::Delete(*id)),
                                 Removal::Draft(id) => {
-                                    if s.chats[*id].thread.is_none() && !s.chats[*id].busy() {
+                                    if s.chats[*id].meta.thread.is_none() && !s.chats[*id].busy() {
                                         s.remove_drafts(*id);
                                     }
                                 }

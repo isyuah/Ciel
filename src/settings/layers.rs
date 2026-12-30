@@ -16,11 +16,11 @@ pub fn scope_bar(s: &State) -> El {
         .child(
             choice("当前项目", project)
                 .key("scope-project")
-                .disabled(c.writing || s.current().loose)
+                .disabled(c.writing || s.current().workspace.loose)
                 .on_press(|s: &mut State| select(s, Scope::Project)),
         )
         .child(rune::el().grow(1.));
-    if !s.current().loose {
+    if !s.current().workspace.loose {
         line = line.child(
             crate::ui::secondary("打开或创建 AGENTS.md")
                 .h(29.)

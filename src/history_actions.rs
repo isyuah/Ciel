@@ -26,39 +26,39 @@ pub struct Resend {
 }
 impl Chat {
     fn begin_edit(&mut self, key: String, tail: String, draft: Draft) {
-        self.history_edit = Some(HistoryEdit {
-            original: std::mem::replace(&mut self.draft, draft),
+        self.input.history_edit = Some(HistoryEdit {
+            original: std::mem::replace(&mut self.input.draft, draft),
             key,
             tail,
-            height: self.prompt_height.take(),
+            height: self.input.prompt_height.take(),
         });
     }
     pub fn abort_revert(&mut self) {
         if let Some(Resend {
             message,
             edited: Some((key, tail)),
-        }) = self.after_revert.take()
+        }) = self.turn_state.after_revert.take()
         {
             self.begin_edit(key, tail, message.draft);
         }
     }
     fn idle_history(&self) -> bool {
-        self.thread.is_some()
-            && !self.deleted
+        self.meta.thread.is_some()
+            && !self.meta.deleted
             && !self.busy()
-            && !self.loading
-            && self.queue.is_empty()
+            && !self.history.loading
+            && self.outbox.queue.is_empty()
             && !self.waiting()
-            && self.status != "active"
+            && self.meta.status != "active"
     }
     pub fn can_release_history(&self) -> bool {
-        self.history_edit.is_none() && self.idle_history()
+        self.input.history_edit.is_none() && self.idle_history()
     }
     fn available(&self) -> bool {
-        !self.archived && self.idle_history()
+        !self.meta.archived && self.idle_history()
     }
     pub fn can_change_history(&self) -> bool {
-        self.history_edit.is_none() && self.available()
+        self.input.history_edit.is_none() && self.available()
     }
 }
 impl State {
@@ -71,7 +71,7 @@ impl State {
         }
     }
     pub fn edit_message(&mut self, i: usize, tx: &mut Tx) {
-        if !self.current().can_change_history() || self.current().draft.text.is_composing() {
+        if !self.current().can_change_history() || self.current().input.draft.text.is_composing() {
             return;
         }
         let item = &self.current().history.items[i];
@@ -90,9 +90,9 @@ impl State {
     }
     pub fn cancel_history_edit(&mut self, tx: &mut Tx) {
         let c = &mut self.chats[self.active];
-        let edit = c.history_edit.take().unwrap();
-        c.draft = edit.original;
-        c.prompt_height = edit.height;
+        let edit = c.input.history_edit.take().unwrap();
+        c.input.draft = edit.original;
+        c.input.prompt_height = edit.height;
         self.reset_prompt_context(tx);
     }
     pub fn submit_history_edit(&mut self, tx: &mut Tx) {
@@ -101,7 +101,7 @@ impl State {
             self.toast("请等当前会话空闲后重试");
             return;
         }
-        let edit = c.history_edit.as_ref().unwrap();
+        let edit = c.input.history_edit.as_ref().unwrap();
         let Some(i) = c
             .history
             .index_of(&edit.key)
@@ -110,9 +110,9 @@ impl State {
             self.toast("历史已更新，请重新选择要编辑的消息");
             return;
         };
-        let edit = c.history_edit.take().unwrap();
-        let draft = std::mem::replace(&mut c.draft, edit.original);
-        c.prompt_height = edit.height;
+        let edit = c.input.history_edit.take().unwrap();
+        let draft = std::mem::replace(&mut c.input.draft, edit.original);
+        c.input.prompt_height = edit.height;
         self.reset_prompt_context(tx);
         self.resend_after_revert(i, draft, Some((edit.key, edit.tail)));
     }
@@ -133,14 +133,14 @@ impl State {
     }
     fn resend_after_revert(&mut self, i: usize, draft: Draft, edited: Option<(String, String)>) {
         let c = &mut self.chats[self.active];
-        c.next_message += 1;
+        c.outbox.next_message += 1;
         let message = crate::chat::Outgoing {
-            id: c.next_message,
+            id: c.outbox.next_message,
             draft,
-            options: c.options.clone(),
+            options: c.input.options.clone(),
             mode: crate::chat::SendMode::Queue,
         };
-        c.after_revert = Some(Resend { message, edited });
+        c.turn_state.after_revert = Some(Resend { message, edited });
         self.change_history(i, false);
     }
     pub fn change_history(&mut self, item: usize, fork: bool) {
@@ -152,21 +152,22 @@ impl State {
                 .report("请等当前请求结束并处理完队列后再操作会话历史。");
             return;
         }
-        chat.loading = true;
+        chat.history.loading = true;
         let turn = chat.history.items[item].turn();
         if fork {
-            let params = json!({"threadId":chat.thread,"lastTurnId":turn,"excludeTurns":true});
+            let params = json!({"threadId":chat.meta.thread,"lastTurnId":turn,"excludeTurns":true});
             self.request(Request::Fork(id), params);
-        } else if chat.resumed {
+        } else if chat.session.resumed {
             self.revert(id, item);
         } else {
-            let params = json!({"threadId":chat.thread,"excludeTurns":true});
+            let params = json!({"threadId":chat.meta.thread,"excludeTurns":true});
             self.request(Request::BeforeRevert(id, item), params);
         }
     }
     pub fn revert(&mut self, id: usize, item: usize) {
         let chat = &self.chats[id];
-        let params = json!({"threadId":chat.thread,"beforeTurnId":chat.history.items[item].turn()});
+        let params =
+            json!({"threadId":chat.meta.thread,"beforeTurnId":chat.history.items[item].turn()});
         self.request(Request::Revert(id), params);
     }
 }
@@ -268,14 +269,14 @@ pub fn message_actions(s: &State, i: usize, copies: &Copies) -> El {
 fn editing_from_the_timeline_restores_the_draft_on_click_or_escape() {
     let mut rt = crate::app().headless_runtime((1040., 760.), rune::Env::new(true, 1.));
     let c = &mut rt.state.chats[0];
-    c.thread = Some("thread".into());
-    c.draft.text.insert("待发草稿");
+    c.meta.thread = Some("thread".into());
+    c.input.draft.text.insert("待发草稿");
     c.history.snapshot(Item::parse("turn", &json!({"type":"userMessage", "id":"question", "content":[{"type":"text","text":"历史消息"}]}), false).unwrap());
     rt.frame(0.);
     for escape in [false, true] {
         rt.click("edit-0");
         assert_eq!(rt.presented_focus_key(), Some("prompt"));
-        assert_eq!(rt.state.current().draft.text.text, "历史消息");
+        assert_eq!(rt.state.current().input.draft.text.text, "历史消息");
         assert!(rt.find("history-edit").is_some());
         if escape {
             rt.key(rune::Key::Escape.into());
@@ -283,9 +284,9 @@ fn editing_from_the_timeline_restores_the_draft_on_click_or_escape() {
         } else {
             rt.click("cancel-history-edit");
         }
-        assert_eq!(rt.state.current().draft.text.text, "待发草稿");
+        assert_eq!(rt.state.current().input.draft.text.text, "待发草稿");
         assert_eq!(rt.state.current().history.items.len(), 1);
-        assert!(rt.state.current().history_edit.is_none());
+        assert!(rt.state.current().input.history_edit.is_none());
     }
 }
 

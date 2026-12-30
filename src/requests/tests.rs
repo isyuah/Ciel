@@ -10,7 +10,7 @@ fn connected() -> (State, Receiver<Value>) {
     let (server, rx) = Server::in_memory();
     s.rpc.server = Some(server);
     s.rpc.ready = true;
-    s.chats[0].thread = Some("t".into());
+    s.chats[0].meta.thread = Some("t".into());
     s.rpc.threads.insert("t".into(), 0);
     (s, rx)
 }
@@ -33,7 +33,7 @@ fn user() -> Item {
 fn ask_round_trip_keeps_secret_out_of_drafts_and_reloaded_timeline() {
     let mut rt = crate::app().headless_runtime((1040., 800.), rune::Env::new(true, 1.));
     rt.frame(0.);
-    rt.state.chats[0].thread = Some("t".into());
+    rt.state.chats[0].meta.thread = Some("t".into());
     rt.state.chats[0].history.snapshot(user());
     assert!(receive(
         &mut rt.state,
@@ -49,7 +49,7 @@ fn ask_round_trip_keeps_secret_out_of_drafts_and_reloaded_timeline() {
     assert!(rt.find("ask-input").is_some());
     rt.paste("mock value 123");
     rt.frame(0.06);
-    assert!(rt.state.current().draft.empty());
+    assert!(rt.state.current().input.draft.empty());
     let (server, rx) = Server::in_memory();
     rt.state.rpc.server = Some(server);
     rt.state.rpc.ready = true;
@@ -68,8 +68,8 @@ fn ask_round_trip_keeps_secret_out_of_drafts_and_reloaded_timeline() {
         }}})
     );
     let s = &mut rt.state;
-    assert!(s.current().approvals.is_empty());
-    assert!(s.current().draft.empty());
+    assert!(s.current().turn_state.approvals.is_empty());
+    assert!(s.current().input.draft.empty());
     assert!(!s.rpc.logs().contains("mock value"));
     let h = &mut s.chats[0].history;
     assert!(!h.items[1].body.contains("mock value"));
@@ -107,8 +107,8 @@ fn nonblocking_timeout_skips_only_its_own_background_callback() {
         rx.try_recv().unwrap(),
         json!({"id":2,"result":{"answers":{}}})
     );
-    assert_eq!(s.chats[0].approvals.len(), 1);
-    assert_eq!(s.chats[0].approvals[0].id, 1);
+    assert_eq!(s.chats[0].turn_state.approvals.len(), 1);
+    assert_eq!(s.chats[0].turn_state.approvals[0].id, 1);
     assert!(rx.try_recv().is_err());
 }
 #[test]
@@ -261,8 +261,9 @@ fn composing_prompt_cannot_approve_or_interrupt() {
         "item/commandExecution/requestApproval",
         &json!({"availableDecisions":["accept","decline"]}),
     );
-    s.chats[0].turn = Some("turn".into());
+    s.chats[0].turn_state.id = Some("turn".into());
     s.chats[0]
+        .input
         .draft
         .text
         .ime(&rune::Ime::Preedit("yi".into(), None, vec![]));
@@ -279,6 +280,6 @@ fn composing_prompt_cannot_approve_or_interrupt() {
             &mut Tx::default()
         ));
     }
-    assert!(!current(&s).unwrap().collapsed && !s.current().queue_state.stopping());
+    assert!(!current(&s).unwrap().collapsed && !s.current().outbox.state.stopping());
     assert!(rx.try_recv().is_err());
 }

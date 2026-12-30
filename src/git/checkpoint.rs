@@ -136,7 +136,7 @@ fn updates(turn: &Value) -> Vec<Value> {
 }
 pub(super) fn rebuild(s: &mut State, id: usize) {
     let c = &s.chats[id];
-    let project = &c.project;
+    let project = &c.workspace.project;
     let root = s
         .git
         .repo
@@ -160,8 +160,8 @@ pub(super) fn rebuild(s: &mut State, id: usize) {
                 .flatten()
                 .map(String::as_str),
         )
-        .chain(c.completed_turn.as_deref())
-        .chain(c.turn.as_deref())
+        .chain(c.turn_state.completed.as_deref())
+        .chain(c.turn_state.id.as_deref())
     {
         if !seen.insert(turn) {
             continue;
@@ -181,13 +181,13 @@ pub(super) fn rebuild(s: &mut State, id: usize) {
             patch.push('\n');
         }
     }
-    if c.turn.is_none() && c.completed_turn.is_none() {
+    if c.turn_state.id.is_none() && c.turn_state.completed.is_none() {
         history
             .live
             .insert(id, Changes::parse(patch[latest..].to_owned()));
-        s.chats[id].has_diff = latest < patch.len();
-    } else if let Some(turn) = c.completed_turn.as_ref()
-        && c.turn.is_none()
+        s.chats[id].turn_state.has_diff = latest < patch.len();
+    } else if let Some(turn) = c.turn_state.completed.as_ref()
+        && c.turn_state.id.is_none()
         && !history.live.contains_key(&id)
         && let Some(diff) = history.aggregates.get(&(id, turn.clone()))
     {
@@ -236,7 +236,7 @@ pub fn history_bytes(s: &State, id: usize) -> usize {
 pub fn trim_history(s: &mut State, id: usize) {
     let chat = &s.chats[id];
     let history = &mut s.git.history;
-    if chat.read {
+    if chat.history.loaded {
         if let Some(recorded) = history.recorded.get_mut(&id) {
             recorded.retain(|turn, _| chat.history.turns.contains_key(turn));
         }
@@ -268,7 +268,7 @@ pub fn move_history(s: &mut State, old: usize, id: usize) {
 }
 
 fn clear(s: &mut State, id: usize) {
-    s.chats[id].has_diff = false;
+    s.chats[id].turn_state.has_diff = false;
     let history = &mut s.git.history;
     history.live.remove(&id);
     history.order.remove(&id);
@@ -279,7 +279,7 @@ fn clear(s: &mut State, id: usize) {
 pub(super) fn notify(s: &mut State, id: usize, method: &str, p: &Value) {
     match method {
         "turn/started" => {
-            s.chats[id].has_diff = false;
+            s.chats[id].turn_state.has_diff = false;
             s.git.history.live.remove(&id);
         }
         "turn/diff/updated" => {
@@ -295,12 +295,13 @@ pub(super) fn notify(s: &mut State, id: usize, method: &str, p: &Value) {
                 .aggregates
                 .insert((id, turn.into()), patch.into());
             if chat
-                .turn
+                .turn_state
+                .id
                 .as_deref()
-                .or(chat.completed_turn.as_deref())
+                .or(chat.turn_state.completed.as_deref())
                 .is_none_or(|t| t == turn)
             {
-                chat.has_diff = !patch.is_empty();
+                chat.turn_state.has_diff = !patch.is_empty();
                 s.git.history.live.insert(id, Changes::parse(patch.into()));
             }
             rebuild(s, id);
@@ -389,7 +390,7 @@ fn begin(s: &mut State, i: usize, key: &str) {
         item: i,
         turn: item.turn().into(),
         key: key.into(),
-        project: c.project.clone(),
+        project: c.workspace.project.clone(),
         pages: HashSet::new(),
         patches: vec![],
         started: false,
@@ -404,7 +405,7 @@ fn request(s: &mut State, cursor: Value) {
     s.request(
         RpcRequest::Git(Request::History(h.serial)),
         json!({
-            "threadId":s.chats[id].thread, "sortDirection":"desc", "itemsView":"full",
+            "threadId":s.chats[id].meta.thread, "sortDirection":"desc", "itemsView":"full",
             "limit":24, "deferImages":true, "cursor":cursor
         }),
     );
@@ -413,7 +414,7 @@ fn valid(s: &State, reading: &Reading) -> bool {
     let c = &s.chats[reading.id];
     s.active == reading.id
         && s.menu == Some(Menu::Revert(reading.item))
-        && c.project == reading.project
+        && c.workspace.project == reading.project
         && c.can_change_history()
         && c.history
             .items
@@ -830,9 +831,9 @@ mod tests {
         s.rpc.server = Some(server);
         s.rpc.ready = true;
         let c = &mut s.chats[0];
-        c.thread = Some("thread".into());
-        c.resumed = true;
-        c.project = working.0.clone();
+        c.meta.thread = Some("thread".into());
+        c.session.resumed = true;
+        c.workspace.project = working.0.clone();
         let item = crate::items::Item::parse(
             "first",
             &json!({
@@ -881,7 +882,7 @@ mod tests {
             assert_eq!(request["method"], "thread/revert");
             assert_eq!(request["params"]["beforeTurnId"], "first");
             assert_eq!(fs::read_to_string(&path).unwrap(), "last\n");
-            s.chats[0].loading = false;
+            s.chats[0].history.loading = false;
             reverted(&mut s, 0, success);
             if !success {
                 assert!(s.git.job.is_none());

@@ -86,10 +86,10 @@ fn collect(s: &mut State, r: &Value) {
         };
         s.register(t);
         let id = s.rpc.threads[thread];
-        if s.chats[id].deleted || !s.search.seen.insert(id) {
+        if s.chats[id].meta.deleted || !s.search.seen.insert(id) {
             continue;
         }
-        s.chats[id].archived = s.search.archived;
+        s.chats[id].meta.archived = s.search.archived;
         s.search
             .results
             .push((id, hit["snippet"].as_str().unwrap_or_default().into()));
@@ -127,7 +127,8 @@ pub fn failed(s: &mut State, req: Request, error: &Value) {
         Request::Occurrences(id, v) if s.active == id && s.search.generation == v => (),
         _ => return,
     }
-    s.notices.report(error["message"].as_str().unwrap_or("搜索失败"));
+    s.notices
+        .report(error["message"].as_str().unwrap_or("搜索失败"));
 }
 fn filtered(s: &State) -> Vec<usize> {
     let title = s.search.title.text.trim().to_lowercase();
@@ -138,9 +139,14 @@ fn filtered(s: &State) -> Vec<usize> {
         .enumerate()
         .filter_map(|(n, (id, _))| {
             let c = &s.chats[*id];
-            (!c.deleted
+            (!c.meta.deleted
                 && (title.is_empty() || c.title().to_lowercase().contains(&title))
-                && (path.is_empty() || c.project.to_string_lossy().to_lowercase().contains(&path)))
+                && (path.is_empty()
+                    || c.workspace
+                        .project
+                        .to_string_lossy()
+                        .to_lowercase()
+                        .contains(&path)))
             .then_some(n)
         })
         .collect()
@@ -160,7 +166,7 @@ fn choose(s: &mut State, n: usize, tx: &mut Tx) {
     s.search.generation += 1;
     s.request(
         rpc::Request::Search(Request::Occurrences(id, s.search.generation)),
-        json!({"threadId":s.current().thread,"searchTerm":term,"limit":1}),
+        json!({"threadId":s.current().meta.thread,"searchTerm":term,"limit":1}),
     );
 }
 pub fn global(s: &State) -> El {
@@ -279,11 +285,11 @@ pub fn global(s: &State) -> El {
     }
     if q.cursor.is_some() && q.stream.is_none() {
         body = body.child(
-            row()
-                .w_full()
-                .center()
-                .pt(4.)
-                .child(secondary("更多结果").h(30.).on_press(|s: &mut State| run(s, true))),
+            row().w_full().center().pt(4.).child(
+                secondary("更多结果")
+                    .h(30.)
+                    .on_press(|s: &mut State| run(s, true)),
+            ),
         );
     }
     col()
@@ -448,7 +454,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         refresh(s);
         changed = true;
     }
-    if s.search.target.is_some() && !s.current().loading {
+    if s.search.target.is_some() && !s.current().history.loading {
         let key = s.search.target.as_deref().unwrap();
         if let Some(pos) = s
             .search
@@ -459,7 +465,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
             s.search.pos = pos;
             s.search.target = None;
             locate(s, tx);
-        } else if s.current().cursor.is_some() && !s.current().failed {
+        } else if s.current().history.cursor.is_some() && !s.current().turn_state.failed {
             s.earlier();
         } else {
             s.search.target = None;
@@ -516,46 +522,46 @@ pub fn bar(s: &State) -> El {
                 .gap(4.)
                 .child(
                     search(&q.local, "find-text", "查找对话")
-                .grow(1.)
-                .shrink()
-                .on_edit(|s: &mut State| &mut s.search.local)
-                .on_input_change(|s: &mut State, tx| {
-                    s.search.target = None;
-                    s.search.generation += 1;
-                    refresh(s);
-                    locate(s, tx);
-                })
-                .on_input_key(|s: &mut State, k, tx| {
-                    if k.key != Key::Enter || s.search.local.is_composing() {
-                        return false;
-                    }
-                    next(s, k.mods.shift, tx);
-                    true
-                }),
-        )
-        .child(label(
-            format!("{} / {n}", if n > 0 { q.pos + 1 } else { 0 }),
-            12.,
-            480.,
-        ))
-        .child(
-            button("Aa")
-                .help("区分大小写")
-                .fill(Color::WHITE.alpha(if q.case { 0.2 } else { 0. }))
-                .on_press(|s: &mut State, tx: &mut Tx| {
-                    s.search.case = !s.search.case;
-                    refresh(s);
-                    locate(s, tx);
-                }),
-        )
-        .child(
-            icon_button(&ic::ARROW_UP, "上一个")
-                .on_press(|s: &mut State, tx: &mut Tx| next(s, true, tx)),
-        )
-        .child(
-            icon_button(&ic::ARROW_DOWN_TO_LINE, "下一个")
-                .on_press(|s: &mut State, tx: &mut Tx| next(s, false, tx)),
-        )
+                        .grow(1.)
+                        .shrink()
+                        .on_edit(|s: &mut State| &mut s.search.local)
+                        .on_input_change(|s: &mut State, tx| {
+                            s.search.target = None;
+                            s.search.generation += 1;
+                            refresh(s);
+                            locate(s, tx);
+                        })
+                        .on_input_key(|s: &mut State, k, tx| {
+                            if k.key != Key::Enter || s.search.local.is_composing() {
+                                return false;
+                            }
+                            next(s, k.mods.shift, tx);
+                            true
+                        }),
+                )
+                .child(label(
+                    format!("{} / {n}", if n > 0 { q.pos + 1 } else { 0 }),
+                    12.,
+                    480.,
+                ))
+                .child(
+                    button("Aa")
+                        .help("区分大小写")
+                        .fill(Color::WHITE.alpha(if q.case { 0.2 } else { 0. }))
+                        .on_press(|s: &mut State, tx: &mut Tx| {
+                            s.search.case = !s.search.case;
+                            refresh(s);
+                            locate(s, tx);
+                        }),
+                )
+                .child(
+                    icon_button(&ic::ARROW_UP, "上一个")
+                        .on_press(|s: &mut State, tx: &mut Tx| next(s, true, tx)),
+                )
+                .child(
+                    icon_button(&ic::ARROW_DOWN_TO_LINE, "下一个")
+                        .on_press(|s: &mut State, tx: &mut Tx| next(s, false, tx)),
+                )
                 .child(icon_button(&ic::CLOSE, "关闭查找").on_press(close)),
         )
 }

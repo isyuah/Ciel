@@ -110,7 +110,7 @@ fn section(s: &State, id: usize, r: Row, i: usize) -> El {
         let current = steps
             .iter()
             .rev()
-            .find(|step| step.live() && s.chats[id].turn.as_deref() == Some(step.turn()));
+            .find(|step| step.live() && s.chats[id].turn_state.id.as_deref() == Some(step.turn()));
         if item.kind == Kind::Work(Activity::Agent) {
             crate::agents::summary(s, steps)
         } else if steps
@@ -123,7 +123,8 @@ fn section(s: &State, id: usize, r: Row, i: usize) -> El {
         {
             let title = step.activity_text();
             (title.to_owned(), progress(kind, title))
-        } else if end == h.items.len() && s.chats[id].turn.as_deref() == Some(item.turn()) {
+        } else if end == h.items.len() && s.chats[id].turn_state.id.as_deref() == Some(item.turn())
+        {
             let title = steps
                 .last()
                 .and_then(Item::thought_title)

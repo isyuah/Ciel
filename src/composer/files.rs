@@ -35,7 +35,7 @@ fn reveal(s: &mut State, tx: &mut Tx) {
 
 fn paths(s: &mut State, files: &[PathBuf], project: bool, open: OpenProject, tx: &mut Tx) {
     let mut directories = vec![];
-    let draft = &mut s.chats[s.active].draft;
+    let draft = &mut s.chats[s.active].input.draft;
     for path in files {
         if project && path.is_dir() {
             directories.push(path);
@@ -50,7 +50,7 @@ fn paths(s: &mut State, files: &[PathBuf], project: bool, open: OpenProject, tx:
 }
 
 fn insert_url(s: &mut State, source: &str, url: &Url) {
-    let edit = &mut s.chats[s.active].draft.text;
+    let edit = &mut s.chats[s.active].input.draft.text;
     let (a, b) = edit.range();
     let file = Attachment::from(PathBuf::from(url.path()));
     let (mark, title) = match file {
@@ -99,7 +99,7 @@ fn text(s: &mut State, body: &str, project: bool, open: OpenProject, tx: &mut Tx
         }
         paths(s, &local, project, open, tx);
     } else {
-        let edit = &mut s.chats[s.active].draft.text;
+        let edit = &mut s.chats[s.active].input.draft.text;
         if !editing::insert_text(edit, body) {
             edit.insert(body);
         }
@@ -186,14 +186,15 @@ pub fn drop_target(s: &State, mut root: El, sidebar_width: f32, open: OpenProjec
             return;
         };
         let chat = s.active;
-        let editing = s.current().editing.as_ref().map(|e| e.id);
+        let editing = s.current().outbox.editing.as_ref().map(|e| e.id);
         let project = project_zone(tx, sidebar_width);
         tx.read_drop_format(
             id,
             mime.clone(),
             64 * 1024 * 1024,
             move |s: &mut State, result, tx| {
-                if s.active != chat || editing != s.current().editing.as_ref().map(|e| e.id) {
+                if s.active != chat || editing != s.current().outbox.editing.as_ref().map(|e| e.id)
+                {
                     tx.finish_drop(id, None);
                     return;
                 }
@@ -209,7 +210,7 @@ pub fn drop_target(s: &State, mut root: El, sidebar_width: f32, open: OpenProjec
                     Ok(bytes) => {
                         use base64::{Engine, engine::general_purpose::STANDARD};
                         let url = format!("data:{mime};base64,{}", STANDARD.encode(bytes));
-                        let edit = &mut s.chats[chat].draft.text;
+                        let edit = &mut s.chats[chat].input.draft.text;
                         let (a, b) = edit.range();
                         if mime.starts_with("image/") {
                             Inline::Image(&url).insert(edit, a..b, "图片");

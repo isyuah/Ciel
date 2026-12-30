@@ -117,11 +117,11 @@ impl Problem {
                     .h(27.)
                     .key("issue-detail")
                     .on_press(|s: &mut State| {
-                        let p = s.chats[s.active].issue.as_mut().unwrap();
+                        let p = s.chats[s.active].turn_state.issue.as_mut().unwrap();
                         p.expanded = !p.expanded;
                     }),
             );
-        if !self.retrying && !c.busy() && !c.loading && c.retry.is_some() {
+        if !self.retrying && !c.busy() && !c.history.loading && c.turn_state.retry.is_some() {
             header = header.child(
                 primary("继续")
                     .h(27.)
@@ -137,9 +137,9 @@ impl Problem {
                     .size(24., 24.)
                     .on_press(|s: &mut State| {
                         let chat = &mut s.chats[s.active];
-                        chat.issue = None;
-                        chat.retry = None;
-                        chat.failed = false;
+                        chat.turn_state.issue = None;
+                        chat.turn_state.retry = None;
+                        chat.turn_state.failed = false;
                     }),
             );
         }
@@ -174,17 +174,17 @@ impl State {
     pub fn retry(&mut self, tx: &mut Tx) {
         let id = self.active;
         let c = &mut self.chats[id];
-        if let Some(options) = c.retry.take() {
-            c.next_message += 1;
+        if let Some(options) = c.turn_state.retry.take() {
+            c.outbox.next_message += 1;
             let mut draft = crate::chat::Draft::default();
             draft.text.insert("继续");
-            c.queue.push_front(crate::chat::Outgoing {
-                id: c.next_message,
+            c.outbox.queue.push_front(crate::chat::Outgoing {
+                id: c.outbox.next_message,
                 draft,
                 options,
                 mode: crate::chat::SendMode::Queue,
             });
-            c.queue_state.resume();
+            c.outbox.state.resume();
             self.advance(id);
             tx.scroll_to_bottom_instant("timeline");
         }
@@ -194,11 +194,11 @@ impl State {
 pub fn demo(s: &mut State) {
     crate::timeline::demo(s);
     let c = &mut s.chats[0];
-    c.failed = true;
-    c.queue_state.pause();
+    c.turn_state.failed = true;
+    c.outbox.state.pause();
     let problem = serde_json::json!({"message":"HTTP 503 Service Unavailable","additionalDetails":"The upstream service is temporarily unavailable. Please try again later."});
-    c.issue = Some(Problem::new(&problem, false));
-    c.retry = Some(c.options.clone());
+    c.turn_state.issue = Some(Problem::new(&problem, false));
+    c.turn_state.retry = Some(c.input.options.clone());
 }
 #[test]
 fn retry_counts_are_visible_only_while_retrying() {

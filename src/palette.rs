@@ -83,8 +83,8 @@ impl Palette {
             "",
             "new chat 新对话",
         );
-        if !s.current().loose {
-            let dir = &s.current().project;
+        if !s.current().workspace.loose {
+            let dir = &s.current().workspace.project;
             let name = dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy();
             add(
                 Action::NewHere,
@@ -176,7 +176,7 @@ impl Palette {
                     "expand unfold sidebar 展开 项目 分组",
                 );
             }
-            if s.current().thread.is_some() {
+            if s.current().meta.thread.is_some() {
                 add(
                     Action::Export,
                     &ic::FILE_DOCUMENT,
@@ -192,9 +192,9 @@ impl Palette {
             .chats
             .iter()
             .enumerate()
-            .filter(|(_, c)| c.thread.is_some() && !c.deleted)
+            .filter(|(_, c)| c.meta.thread.is_some() && !c.meta.deleted)
             .collect::<Vec<_>>();
-        recent.sort_by_key(|(_, c)| std::cmp::Reverse(c.updated));
+        recent.sort_by_key(|(_, c)| std::cmp::Reverse(c.meta.updated));
         for (id, chat) in recent {
             let project = crate::sidebar::project_name(s, id);
             add(
@@ -206,7 +206,7 @@ impl Palette {
                 } else {
                     &project
                 },
-                &chat.preview,
+                &chat.meta.preview,
             );
         }
         for tab in TABS {
@@ -292,7 +292,11 @@ impl State {
             Action::Diff => self.open_git(self.active),
             Action::Review => self.open_review(),
             Action::Plugins => self.open_plugins(),
-            Action::NewHere => self.new_in(self.current().project.clone(), false, tx),
+            Action::NewHere => self.new_in(
+                self.current().workspace.project.clone(),
+                crate::chat::WorkspaceKind::Project,
+                tx,
+            ),
             Action::Open => open_folder(self, tx),
             Action::Models => self.show_models(tx),
             Action::Sidebar => self.sidebar = !self.sidebar,
@@ -366,7 +370,7 @@ fn entry(s: &State, index: usize) -> El {
         && let Action::Chat(id) = action
     {
         text = text.child(
-            crate::search::excerpt(&s.chats[id].preview, p.query.text.trim())
+            crate::search::excerpt(&s.chats[id].meta.preview, p.query.text.trim())
                 .key("palette-excerpt"),
         );
     }
@@ -511,7 +515,7 @@ fn command_search_jumps_to_a_thread_without_editing_the_draft_or_sidebar_filter(
     rt.key(Key::Enter.into());
     rt.frame(0.02);
     assert_eq!(rt.state.active, 2);
-    assert_eq!(rt.state.chats[0].draft.text.text, "保留草稿");
+    assert_eq!(rt.state.chats[0].input.draft.text.text, "保留草稿");
     assert_eq!(rt.state.nav.query.text, "视频");
     rt.click("clear-threads");
     rt.frame(0.02);

@@ -82,7 +82,7 @@ pub fn header(s: &State) -> El {
         .git
         .repo
         .as_ref()
-        .filter(|_| s.git.scanned.as_ref() == Some(&s.current().project))
+        .filter(|_| s.git.scanned.as_ref() == Some(&s.current().workspace.project))
         .map(|r| r.total)
         .or_else(|| s.git.history.live.get(&s.active).map(Changes::total));
     if let Some(total) = counts {
@@ -343,7 +343,7 @@ fn review(s: &State, width: f32) -> El {
         ),
     };
     form = form.child(ui::divider()).child(heading("审查会话"));
-    if s.chats[d.id].project == d.project {
+    if s.chats[d.id].workspace.project == d.project {
         form = form.child(segments(
             ui::segments(
                 "git-review-mode",
@@ -392,7 +392,11 @@ fn workspace(s: &State) -> El {
                 .w_full()
                 .key("git-new-here")
                 .on_press(|s: &mut State, tx: &mut Tx| {
-                    s.new_in(s.git.drawer.project.clone(), s.git.drawer.loose, tx)
+                    s.new_in(
+                        s.git.drawer.project.clone(),
+                        crate::chat::WorkspaceKind::from_loose(s.git.drawer.loose),
+                        tx,
+                    )
                 }),
         );
     let panel = scroll("git-workspace");
@@ -446,8 +450,8 @@ fn workspace(s: &State) -> El {
                     let project_id = crate::sidebar::project_id(s, &project).or_else(|| {
                         s.chats
                             .get(d.id)
-                            .filter(|c| c.project == project)
-                            .and_then(|c| c.project_id.clone())
+                            .filter(|c| c.workspace.project == project)
+                            .and_then(|c| c.workspace.project_id.clone())
                     });
                     let location = repository(s).unwrap().location.clone();
                     run(s, Kind::Write(s.git.epoch), move || {
@@ -466,7 +470,9 @@ fn workspace(s: &State) -> El {
             ui::secondary(&format!("打开 · {}", path.display()))
                 .key(format!("git-open-{}", path.display()))
                 .w_full()
-                .on_press(move |s: &mut State, tx: &mut Tx| s.new_in(path.clone(), false, tx)),
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.new_in(path.clone(), crate::chat::WorkspaceKind::Project, tx)
+                }),
         );
     }
     panel

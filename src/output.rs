@@ -521,7 +521,9 @@ fn result(s: &State, chat: usize, index: usize, copies: &Copies) -> El {
         Detail::Search(search) => search.action.clone(),
         Detail::Command(cmd) => {
             let cwd = std::path::Path::new(&cmd.cwd);
-            let relative = cwd.strip_prefix(&s.chats[chat].project).unwrap_or(cwd);
+            let relative = cwd
+                .strip_prefix(&s.chats[chat].workspace.project)
+                .unwrap_or(cwd);
             if cmd.cwd.is_empty() {
                 "运行结果".into()
             } else if relative.as_os_str().is_empty() {

@@ -128,23 +128,30 @@ fn group(s: &State, key: &Group, name: &str, count: usize, draft: Option<usize>)
 }
 
 fn status(c: &Chat) -> Option<El> {
-    let (title, symbol, ink) = if c.approvals.front().is_some_and(|a| a.is_question())
-        || c.status == "waitingOnUserInput"
+    let (title, symbol, ink) = if c
+        .turn_state
+        .approvals
+        .front()
+        .is_some_and(|a| a.is_question())
+        || c.meta.status == "waitingOnUserInput"
     {
         ("等待输入", &ic::HELP, Color::srgba(0x95d6ffff))
     } else if c.waiting() {
         ("等待审批", &ic::SHIELD, Color::srgba(0xffcc83ff))
-    } else if c.failed || c.status == "systemError" {
+    } else if c.turn_state.failed || c.meta.status == "systemError" {
         ("出错", &ic::WARNING, Color::srgba(0xff989fff))
-    } else if c.busy() || c.loading || c.status == "active" {
+    } else if c.busy() || c.history.loading || c.meta.status == "active" {
         ("进行中", &ic::REFRESH, accent())
-    } else if c.subagent && c.status == "idle" {
+    } else if c.meta.subagent && c.meta.status == "idle" {
         ("已完成", &ic::CHECK, Color::srgba(0x86dfc2ff))
-    } else if !matches!(c.branch.as_str(), "" | "main" | "master" | "HEAD" | "trunk") || c.has_diff
+    } else if !matches!(
+        c.workspace.branch.as_str(),
+        "" | "main" | "master" | "HEAD" | "trunk"
+    ) || c.turn_state.has_diff
     {
         (
-            if !c.has_diff {
-                c.branch.as_str()
+            if !c.turn_state.has_diff {
+                c.workspace.branch.as_str()
             } else {
                 "存在工作区变更"
             },
@@ -171,13 +178,13 @@ fn chat(s: &State, id: usize, depth: usize, base: usize, has_children: bool, hei
         return el().w_full().h(height).child(rename(s, id));
     }
     let selected = id == s.active && !s.stress;
-    let title = if c.thread.is_none() {
-        c.draft.summary()
-    } else if c.subagent && !c.nickname.is_empty() {
-        if c.agent_role.is_empty() {
-            c.nickname.clone()
+    let title = if c.meta.thread.is_none() {
+        c.input.draft.summary()
+    } else if c.meta.subagent && !c.meta.nickname.is_empty() {
+        if c.meta.agent_role.is_empty() {
+            c.meta.nickname.clone()
         } else {
-            format!("{} · {}", c.nickname, c.agent_role)
+            format!("{} · {}", c.meta.nickname, c.meta.agent_role)
         }
     } else {
         c.title()
@@ -223,7 +230,7 @@ fn chat(s: &State, id: usize, depth: usize, base: usize, has_children: bool, hei
             }),
         );
     }
-    if c.unread {
+    if c.meta.unread {
         line = line.child(
             el().key("unread")
                 .size(6., 6.)
@@ -243,7 +250,7 @@ fn chat(s: &State, id: usize, depth: usize, base: usize, has_children: bool, hei
                 label(
                     title,
                     if child { 12.5 } else { 13. },
-                    if c.unread {
+                    if c.meta.unread {
                         680.
                     } else if selected {
                         590.
@@ -251,7 +258,7 @@ fn chat(s: &State, id: usize, depth: usize, base: usize, has_children: bool, hei
                         470.
                     },
                 )
-                .color(if child && !selected && !c.unread {
+                .color(if child && !selected && !c.meta.unread {
                     Color::WHITE.alpha(0.76)
                 } else {
                     Color::WHITE
@@ -262,7 +269,7 @@ fn chat(s: &State, id: usize, depth: usize, base: usize, has_children: bool, hei
             .key(format!("chat-{id}"))
             .on_press(move |s: &mut State, tx: &mut Tx| s.select(id, tx)),
     );
-    if c.thread.is_some() && s.has_draft(c) {
+    if c.meta.thread.is_some() && s.has_draft(c) {
         line = line.child(
             draft_tag()
                 .key("draft")
@@ -279,7 +286,7 @@ fn chat(s: &State, id: usize, depth: usize, base: usize, has_children: bool, hei
     if let Some(indicator) = status(c) {
         line = line.child(indicator.key("status"));
     }
-    let time = relative(c.updated, now());
+    let time = relative(c.meta.updated, now());
     line = line.child(
         el().key("recency")
             .size(34., 28.)

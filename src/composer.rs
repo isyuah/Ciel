@@ -1,4 +1,4 @@
-use crate::Menu;
+use crate::{Menu, rpc::Request as Rpc};
 mod context;
 mod editing;
 mod files;
@@ -8,12 +8,12 @@ pub use files::drop_target;
 pub use suggestions::{Request, disconnect, failed, notify, ready, response};
 
 use crate::references::{self, Reference};
-use crate::{State, attachments, preferences::Shortcut, rpc::Request as Rpc, ui::*};
+use crate::{State, attachments, preferences::Shortcut, ui::*};
 use rune::{
     Align, Color, El, Key, KeyEvent, ScrollSpec, Side, TextStyle, Tx, auto_grow, col, el, icon, row,
 };
 use rune_theme_opencode::icons as ic;
-use serde_json::json;
+
 use std::ops::Range;
 
 #[derive(Default)]
@@ -95,44 +95,14 @@ impl Command {
     }
 }
 impl State {
-    pub fn compact(&mut self) {
-        self.menu = None;
-        let id = self.active;
-        let Some(thread) = self.chats[id].thread.clone() else {
-            self.toast("当前会话还没有可压缩的上下文");
-            return;
-        };
-        if self.chats[id].compacting {
-            self.toast("正在压缩上下文，请稍候");
-            return;
-        }
-        if self.chats[id].busy() || self.chats[id].waiting() || self.chats[id].status == "active" {
-            self.toast("请等当前回复完成后再压缩上下文");
-            return;
-        }
-        self.chats[id].compacting = true;
-        if self.chats[id].resumed {
-            self.start_compact(id);
-        } else {
-            self.request(
-                Rpc::BeforeCompact(id),
-                json!({"threadId": thread, "excludeTurns": true}),
-            );
-        }
-    }
-    pub fn start_compact(&mut self, id: usize) {
-        if let Some(thread) = &self.chats[id].thread {
-            self.request(Rpc::Compact(id), json!({"threadId": thread}));
-        }
-    }
     pub fn input_changed(&mut self, tx: &mut Tx) {
         self.suggest.recall = None;
-        if self.current().draft.text.text.is_empty() {
-            self.chats[self.active].prompt_height = None;
+        if self.current().input.draft.text.text.is_empty() {
+            self.chats[self.active].input.prompt_height = None;
         }
         self.draft_edited(tx);
         tx.follow_edge();
-        let edit = &self.current().draft.text;
+        let edit = &self.current().input.draft.text;
         let prefix = &edit.text[..edit.focus];
         let after_pill = edit
             .pills()
@@ -173,7 +143,7 @@ impl State {
         let choice = self.suggest.choices[index].clone();
         self.menu = None;
         suggestions::stop(self);
-        let edit = &mut self.chats[self.active].draft.text;
+        let edit = &mut self.chats[self.active].input.draft.text;
         let command = match choice {
             Choice::Diff | Choice::Thread(_) | Choice::Clipboard => {
                 context::begin(self, choice, token.unwrap(), tx);
@@ -228,7 +198,11 @@ impl State {
             Command::Status => self.open_account(),
             Command::Mcp => self.open_hub(),
             Command::Export => crate::sidebar::export(self, self.active, tx),
-            Command::Clear => self.new_in(self.current().project.clone(), self.current().loose, tx),
+            Command::Clear => self.new_in(
+                self.current().workspace.project.clone(),
+                crate::chat::WorkspaceKind::from_loose(self.current().workspace.loose),
+                tx,
+            ),
             Command::File | Command::Skill => unreachable!(),
         }
     }
@@ -247,7 +221,7 @@ impl State {
         self.submit(mode, tx);
     }
     fn input_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
-        if self.current().draft.text.is_composing() {
+        if self.current().input.draft.text.is_composing() {
             return false;
         }
         if event.key == Key::Tab && event.mods.shift {
@@ -291,7 +265,7 @@ impl State {
             self.prefs.enter
         };
         if behavior == Shortcut::Newline {
-            self.chats[self.active].draft.text.insert("\n");
+            self.chats[self.active].input.draft.text.insert("\n");
             self.draft_edited(tx);
             self.menu = None;
         } else {
@@ -356,7 +330,7 @@ fn send_button(key: &'static str, title: &'static str, active: bool) -> El {
 pub fn focus_prompt(s: &mut State, tx: &mut Tx) {
     if !s.settings
         && s.viewer.is_none()
-        && !s.current().draft.text.is_composing()
+        && !s.current().input.draft.text.is_composing()
         && !crate::requests::composing(s)
         && !s.picker.query.is_composing()
     {
@@ -366,7 +340,10 @@ pub fn focus_prompt(s: &mut State, tx: &mut Tx) {
 
 fn controls(s: &State) -> El {
     let c = s.current();
-    let active = !c.draft.empty() && !c.archived && !c.deleted && s.suggest.pending.is_none();
+    let active = !c.input.draft.empty()
+        && !c.meta.archived
+        && !c.meta.deleted
+        && s.suggest.pending.is_none();
     let mut bar = row()
         .key("composer-controls")
         .on_press(focus_prompt)
@@ -391,7 +368,7 @@ fn controls(s: &State) -> El {
         .child(el().key("controls-space").h(32.).grow(1.))
         .child(meter(s))
         .child(crate::picker::trigger(s));
-    let editing = c.editing.is_some();
+    let editing = c.outbox.editing.is_some();
     if editing {
         bar = bar.child(
             icon_button(&ic::CLOSE, "取消编辑")
@@ -401,7 +378,7 @@ fn controls(s: &State) -> El {
                 }),
         );
     }
-    if active && c.busy() && !c.queue_state.stopping() && !c.queue_state.paused() {
+    if active && c.busy() && !c.outbox.state.stopping() && !c.outbox.state.paused() {
         bar = bar.child(
             icon_button(
                 &ic::OUTLINE_STEER,
@@ -430,8 +407,8 @@ fn controls(s: &State) -> El {
             });
         }
         bar = bar.child(save);
-    } else if c.busy() || !c.queue.is_empty() {
-        if !c.draft.empty() {
+    } else if c.busy() || !c.outbox.queue.is_empty() {
+        if !c.input.draft.empty() {
             bar = bar.child(send_button("queue", "排队", active));
         }
     } else {
@@ -453,15 +430,15 @@ fn resize_handle(id: usize, limit: f32) -> El {
         .pin(Some(18.), Some(0.), Some(18.), None)
         .h(9.)
         .cursor(rune::Cursor::ResizeRow)
-        .on_double_press(move |s: &mut State| s.chats[id].prompt_height = None)
+        .on_double_press(move |s: &mut State| s.chats[id].input.prompt_height = None)
         .on_drag(move |s: &mut State, d, _| {
             let chat = &mut s.chats[id];
             if d.phase == rune::Phase::Down {
-                d.data = chat.measured_prompt;
+                d.data = chat.input.measured_prompt;
             }
             if !d.escaped && !d.cancelled && d.dy.abs() >= 1. {
                 let h = (d.data - d.dy).clamp(43., limit);
-                chat.prompt_height = (h > 43.).then_some(h);
+                chat.input.prompt_height = (h > 43.).then_some(h);
             }
         })
 }
@@ -471,7 +448,7 @@ fn quotes(s: &State) -> El {
         .gap(6.)
         .max_h(124.)
         .scroll(ScrollSpec::default());
-    for (i, quote) in s.current().draft.quotes.iter().enumerate() {
+    for (i, quote) in s.current().input.draft.quotes.iter().enumerate() {
         let card = row()
             .key(format!("quote-{i}"))
             .w_full()
@@ -496,7 +473,7 @@ fn quotes(s: &State) -> El {
                 icon_button(&ic::CLOSE_SMALL, "移除引用")
                     .size(24., 24.)
                     .on_press(move |s: &mut State, tx: &mut Tx| {
-                        s.chats[s.active].draft.quotes.remove(i);
+                        s.chats[s.active].input.draft.quotes.remove(i);
                         s.save_draft(s.active);
                         focus_prompt(s, tx);
                     }),
@@ -555,7 +532,7 @@ pub fn view(s: &State, height: f32, scale: f32) -> El {
             .gap(7.)
             .cursor(rune::Cursor::Text)
             .on_press(focus_prompt);
-        if c.compacting {
+        if c.turn_state.compacting {
             let (bg, stroke, ink) = Tone::Accent.colors();
             body = body.child(
                 row()
@@ -583,7 +560,7 @@ pub fn view(s: &State, height: f32, scale: f32) -> El {
                     ),
             );
         }
-        if c.history_edit.is_some() {
+        if c.input.history_edit.is_some() {
             let (bg, stroke, ink) = Tone::Warning.colors();
             body = body.child(
                 row()
@@ -615,7 +592,7 @@ pub fn view(s: &State, height: f32, scale: f32) -> El {
                     ),
             );
         }
-        if c.options.plan {
+        if c.input.options.plan {
             body = body.child(crate::plan::banner());
         }
         if let Some(pending) = &s.suggest.pending {
@@ -636,16 +613,16 @@ pub fn view(s: &State, height: f32, scale: f32) -> El {
                     ),
             );
         }
-        if let Some(issue) = &c.issue {
+        if let Some(issue) = &c.turn_state.issue {
             body = body.child(issue.view(s));
         }
-        if !c.draft.quotes.is_empty() {
+        if !c.input.draft.quotes.is_empty() {
             body = body.child(quotes(s));
         }
-        if !c.draft.files.is_empty() {
+        if !c.input.draft.files.is_empty() {
             body = body.child(attachments::strip(s, scale));
         }
-        let input = crate::ui::editor(&c.draft.text, TextStyle::new(15., 470.).lh(24.))
+        let input = crate::ui::editor(&c.input.draft.text, TextStyle::new(15., 470.).lh(24.))
             .key("prompt")
             .pill_style(references::style)
             .pill_copy_text(references::copy)
@@ -664,12 +641,12 @@ pub fn view(s: &State, height: f32, scale: f32) -> El {
                 },
                 muted(),
             )
-            .on_edit(|s: &mut State| &mut s.chats[s.active].draft.text)
+            .on_edit(|s: &mut State| &mut s.chats[s.active].input.draft.text)
             .on_input_change(State::input_changed)
             .on_input_selection(|s: &mut State, _| {
                 if matches!(s.menu, Some(Menu::Files | Menu::Skills | Menu::Commands))
                     && let Some(token) = &s.suggest.token
-                    && s.current().draft.text.range() != (token.end, token.end)
+                    && s.current().input.draft.text.range() != (token.end, token.end)
                 {
                     s.menu = None;
                     suggestions::stop(s);
@@ -683,12 +660,12 @@ pub fn view(s: &State, height: f32, scale: f32) -> El {
             .px(5.)
             .cursor(rune::Cursor::Text)
             .on_press(focus_prompt);
-        if let Some(h) = c.prompt_height {
+        if let Some(h) = c.input.prompt_height {
             let h = h.min(limit);
             area = area.min_h(h).max_h(h);
         }
         body.child(area.on_layout_tx(move |s: &mut State, [_, _, _, h], tx| {
-            s.chats[id].measured_prompt = h;
+            s.chats[id].input.measured_prompt = h;
             tx.live_only();
         }))
         .child(controls(s))
@@ -697,7 +674,7 @@ pub fn view(s: &State, height: f32, scale: f32) -> El {
     let mut stack = col().w_full().gap(8.).key("composer-stack");
     if !s.stress {
         stack = stack.children(crate::plan::tracker(s));
-        if !s.current().queue.is_empty() {
+        if !s.current().outbox.queue.is_empty() {
             stack = stack.child(crate::queue::view(s));
         }
         if crate::requests::visible(s) {
@@ -742,7 +719,7 @@ fn suggestions_view(s: &State, menu: Menu) -> El {
                 Choice::Diff => (&ic::BRANCH, "@diff".into(), "当前 Git 变更"),
                 Choice::Thread(id) => {
                     let c = &s.chats[*id];
-                    thread = format!("最近 8 轮 · {}", c.project.display());
+                    thread = format!("最近 8 轮 · {}", c.workspace.project.display());
                     (&ic::SPEECH_BUBBLE, c.title(), thread.as_str())
                 }
                 Choice::Command(command) => {
@@ -807,7 +784,7 @@ fn completing_inline_tokens_respects_chinese_text_and_caret_moves() {
     rt.paste("请看@文");
     rt.frame(0.02);
     assert_eq!(rt.state.menu, Some(Menu::Files));
-    let root = rt.state.current().project.clone();
+    let root = rt.state.current().workspace.project.clone();
     rt.state.suggest.choices = vec![Choice::Reference(
         Reference::file(&root.join("文 档.md")),
         String::new(),
@@ -828,7 +805,7 @@ fn completing_inline_tokens_respects_chinese_text_and_caret_moves() {
     rt.state.suggest.picked = 0;
     rt.key(Key::Tab.into());
     rt.frame(0.02);
-    let draft = &rt.state.current().draft;
+    let draft = &rt.state.current().input.draft;
     assert_eq!(draft.text.text, "请看@文 档.md，调用$review");
     assert!(draft.files.is_empty());
     assert_eq!(draft.text.pills().count(), 2);
@@ -844,24 +821,24 @@ fn prompt_resize_tracks_top_edge_and_resets_after_send() {
     let mut rt = crate::app().headless_runtime((1080., 800.), rune::Env::new(true, 1.));
     rt.frame(0.);
     let (x, y) = rt.find("prompt-resize").unwrap();
-    let old = rt.state.current().measured_prompt;
+    let old = rt.state.current().input.measured_prompt;
     rt.pointer_down(x, y);
     rt.pointer_move(x, y - 100.);
     rt.pointer_up(x, y - 100.);
     rt.frame(0.2);
-    assert!(rt.state.current().prompt_height.unwrap() > old + 80.);
-    rt.state.chats[0].turn = Some("running".into());
-    rt.state.chats[0].draft.text.insert("test");
+    assert!(rt.state.current().input.prompt_height.unwrap() > old + 80.);
+    rt.state.chats[0].turn_state.id = Some("running".into());
+    rt.state.chats[0].input.draft.text.insert("test");
     rt.state
         .submit(crate::chat::SendMode::Queue, &mut Tx::default());
-    assert!(rt.state.current().prompt_height.is_none());
+    assert!(rt.state.current().input.prompt_height.is_none());
 }
 #[test]
 fn blank_space_and_picker_actions_return_focus_to_the_prompt() {
     let mut rt = crate::app().headless_runtime((1170., 840.), rune::Env::new(true, 1.));
     crate::picker::demo(&mut rt.state);
     rt.state.menu = None;
-    rt.state.chats[0].prompt_height = Some(110.);
+    rt.state.chats[0].input.prompt_height = Some(110.);
     rt.frame(0.);
     rt.click("search-threads");
     let (x, y) = rt.find("prompt-area").unwrap();
@@ -879,5 +856,8 @@ fn blank_space_and_picker_actions_return_focus_to_the_prompt() {
     rt.click("model");
     rt.click("model-gpt-6.2");
     assert_eq!(rt.presented_focus_key(), Some("prompt"));
-    assert_eq!(rt.state.current().options.model.as_deref(), Some("gpt-6.2"));
+    assert_eq!(
+        rt.state.current().input.options.model.as_deref(),
+        Some("gpt-6.2")
+    );
 }

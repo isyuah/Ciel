@@ -104,7 +104,7 @@ pub(super) fn record(s: &mut State, p: &Value, body: &str) {
 
 pub fn restore(s: &mut State, id: usize) {
     let c = &mut s.chats[id];
-    let Some(thread) = &c.thread else { return };
+    let Some(thread) = &c.meta.thread else { return };
     match s.requests.journal.load(thread) {
         Ok(records) if !records.is_empty() => merge(&mut c.history, records),
         Err(e) => s.toast(format!("读取问答记录失败，{e}")),

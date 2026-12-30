@@ -474,12 +474,17 @@ fn optimistic_message_shows_spinner_and_in_place_retry() {
     let (server, requests) = crate::codex::Server::in_memory();
     rt.state.rpc.server = Some(server);
     rt.state.rpc.ready = true;
-    rt.state.chats[0].thread = Some("t".into());
+    rt.state.chats[0].meta.thread = Some("t".into());
     rt.state.rpc.threads.insert("t".into(), 0);
-    rt.state.chats[0].resumed = true;
-    rt.state.chats[0].generative = Some(rt.state.prefs.generative);
-    rt.state.chats[0].draft.text.insert("帮我看看这段代码");
-    rt.state.submit(crate::chat::SendMode::Queue, &mut Tx::default());
+    rt.state.chats[0].session.resumed = true;
+    rt.state.chats[0].session.generative = Some(rt.state.prefs.generative);
+    rt.state.chats[0]
+        .input
+        .draft
+        .text
+        .insert("帮我看看这段代码");
+    rt.state
+        .submit(crate::chat::SendMode::Queue, &mut Tx::default());
     let first = requests.try_recv().unwrap();
     rt.frame(0.);
     assert!(rt.find("sending-spinner").is_some());

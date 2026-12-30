@@ -153,11 +153,13 @@ pub(super) fn stress_rows(width: f32) -> El {
 pub fn demo(s: &mut State) {
     use serde_json::json;
     let c = &mut s.chats[0];
-    c.preview = EXAMPLE.into();
-    c.thread = Some("preview".into());
-    c.read = true;
-    c.branch = "main".into();
-    c.usage = json!({"modelContextWindow":272000,"last":{"totalTokens":86400,"inputTokens":80000,"cachedInputTokens":52000,"outputTokens":6400}});
+    c.meta.preview = EXAMPLE.into();
+    c.meta.thread = Some("preview".into());
+    c.history.loaded = true;
+    c.workspace.branch = "main".into();
+    c.runtime.usage = Some(crate::chat::TokenUsage::parse(
+        &json!({"modelContextWindow":272000,"last":{"totalTokens":86400,"inputTokens":80000,"cachedInputTokens":52000,"outputTokens":6400}}),
+    ));
     for data in [
         json!({"id":"1","type":"userMessage","content":[{"type":"text","text":EXAMPLE}]}),
         json!({"id":"2","type":"reasoning","summary":["检查视频播放时的重排范围。"]}),
@@ -200,7 +202,7 @@ row
 pub fn progress_demo(s: &mut State) {
     demo(s);
     let c = &mut s.chats[0];
-    c.turn = Some("demo".into());
+    c.turn_state.id = Some("demo".into());
     c.history.items.pop();
     c.history.prepend(Vec::new());
     let data = serde_json::json!({"type":"reasoning","id":"5"});
@@ -239,7 +241,7 @@ pub fn sticky_demo(s: &mut State) {
 pub fn navigation_demo(s: &mut State) {
     use serde_json::json;
     demo(s);
-    let project = s.current().project.clone();
+    let project = s.current().workspace.project.clone();
     let h = &mut s.chats[0].history;
     let mut earlier = Vec::new();
     for i in 1..=80 {
@@ -261,13 +263,14 @@ pub fn navigation_demo(s: &mut State) {
     .iter()
     .enumerate()
     {
-        let mut chat = crate::chat::Chat::new(project.clone(), false);
-        chat.name = title.to_string();
-        chat.thread = Some(format!("example-{i}"));
-        chat.read = true;
-        chat.preview = "我想在 Windows 上测试不同的缩放比例，并检查界面里的中文是否对齐。".into();
+        let mut chat = crate::chat::Chat::new(project.clone(), crate::chat::WorkspaceKind::Project);
+        chat.meta.name = title.to_string();
+        chat.meta.thread = Some(format!("example-{i}"));
+        chat.history.loaded = true;
+        chat.meta.preview =
+            "我想在 Windows 上测试不同的缩放比例，并检查界面里的中文是否对齐。".into();
         if i == 1 {
-            chat.draft.text.insert("把测试结果整理成表格");
+            chat.input.draft.text.insert("把测试结果整理成表格");
         }
         s.chats.push(chat);
     }

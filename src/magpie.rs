@@ -95,7 +95,8 @@ impl Watcher {
 
 pub fn base_url(s: &State, chat: &Chat) -> Option<String> {
     let provider = chat
-        .model_provider
+        .runtime
+        .provider
         .as_deref()
         .filter(|v| !v.is_empty())
         .or_else(|| {
@@ -257,29 +258,29 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     {
         let job = s.magpie.inflight.take().unwrap();
         if let Some(c) = s.chats.get_mut(job.chat)
-            && c.thread.as_deref() == Some(job.thread.as_str())
+            && c.meta.thread.as_deref() == Some(job.thread.as_str())
         {
             match outcome {
                 Outcome::Route(route) => {
-                    c.route_seq = c.route_seq.max(route.seq);
-                    c.route_fetched = true;
+                    c.runtime.route_seq = c.runtime.route_seq.max(route.seq);
+                    c.runtime.route_fetched = true;
                     s.magpie.backoff_until = None;
                     let keep_existing = !c.busy()
                         && route.done
                         && !route.succeeded()
-                        && c.route.as_ref().is_some_and(Route::succeeded);
-                    if !keep_existing && c.route.as_ref() != Some(&route) {
-                        c.route = Some(route);
+                        && c.runtime.route.as_ref().is_some_and(Route::succeeded);
+                    if !keep_existing && c.runtime.route.as_ref() != Some(&route) {
+                        c.runtime.route = Some(route);
                         changed = true;
                     }
                 }
                 Outcome::Empty { seq } => {
-                    c.route_seq = c.route_seq.max(seq);
-                    c.route_fetched = true;
+                    c.runtime.route_seq = c.runtime.route_seq.max(seq);
+                    c.runtime.route_fetched = true;
                     s.magpie.backoff_until = None;
                 }
                 Outcome::Failed => {
-                    c.route_fetched = true;
+                    c.runtime.route_fetched = true;
                     s.magpie.backoff_until = Some(now + ERROR_BACKOFF_SECS);
                 }
             }
@@ -291,7 +292,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         return changed;
     };
     let busy = c.busy();
-    let thread = c.thread.as_ref().filter(|_| !c.deleted).cloned();
+    let thread = c.meta.thread.as_ref().filter(|_| !c.meta.deleted).cloned();
 
     // Detach stale in-flight poll when the user switches chats or the turn finishes.
     if let Some(job) = &s.magpie.inflight {
@@ -331,13 +332,13 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.magpie.final_sync = None;
         s.magpie.inflight = spawn(waker, id, thread, &base, None, None);
     } else if busy {
-        let (after, wait) = if c.route_fetched {
-            (Some(c.route_seq), Some(LONG_POLL_WAIT_SECS))
+        let (after, wait) = if c.runtime.route_fetched {
+            (Some(c.runtime.route_seq), Some(LONG_POLL_WAIT_SECS))
         } else {
             (None, None)
         };
         s.magpie.inflight = spawn(waker, id, thread, &base, after, wait);
-    } else if !c.route_fetched {
+    } else if !c.runtime.route_fetched {
         s.magpie.inflight = spawn(waker, id, thread, &base, None, None);
     }
 
@@ -365,12 +366,12 @@ mod tests {
             }
         });
         assert_eq!(base_url(&s, s.current()), None);
-        s.chats[0].model_provider = Some("magpie".into());
+        s.chats[0].runtime.provider = Some("magpie".into());
         assert_eq!(
             base_url(&s, s.current()).as_deref(),
             Some("http://127.0.0.1:3425/v1")
         );
-        s.chats[0].model_provider = Some("custom-gw".into());
+        s.chats[0].runtime.provider = Some("custom-gw".into());
         assert_eq!(
             base_url(&s, s.current()).as_deref(),
             Some("http://127.0.0.1:4000/v1")
@@ -448,9 +449,9 @@ mod tests {
                 "magpie": { "name": "magpie", "base_url": format!("http://{addr}/v1") }
             }
         });
-        s.chats[0].thread = Some("sess-1".into());
-        s.chats[0].model_provider = Some("magpie".into());
-        s.chats[0].turn = Some("t1".into());
+        s.chats[0].meta.thread = Some("sess-1".into());
+        s.chats[0].runtime.provider = Some("magpie".into());
+        s.chats[0].turn_state.id = Some("t1".into());
 
         let mut tx = Tx::default();
         // 1st poll triggers initial one-shot route query.
@@ -458,16 +459,16 @@ mod tests {
         ready.recv_timeout(Duration::from_secs(5)).unwrap();
         // 2nd poll applies 1st route AND immediately starts long-poll with after=10&wait=12.
         assert!(poll(&mut s, 0.1, &mut tx));
-        let route1 = s.chats[0].route.as_ref().unwrap();
+        let route1 = s.chats[0].runtime.route.as_ref().unwrap();
         assert_eq!(route1.model, "anzhiyu/gpt-6.3-astra");
         assert_eq!(route1.effort.as_deref(), Some("high"));
         assert_eq!(route1.split_model(), (Some("anzhiyu"), "gpt-6.3-astra"));
 
         // Long-poll returns updated route.
         ready.recv_timeout(Duration::from_secs(5)).unwrap();
-        s.chats[0].turn = None;
+        s.chats[0].turn_state.id = None;
         assert!(poll(&mut s, 0.2, &mut tx));
-        let route2 = s.chats[0].route.as_ref().unwrap();
+        let route2 = s.chats[0].runtime.route.as_ref().unwrap();
         assert_eq!(route2.model, "ai-hub/gpt-6.3-astra");
         assert_eq!(route2.effort.as_deref(), Some("xhigh"));
         assert_eq!(route2.served.as_deref(), Some("gpt-6.3-astra-preview"));

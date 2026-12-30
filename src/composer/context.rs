@@ -24,9 +24,9 @@ impl Pending {
     fn current(&self, s: &State) -> bool {
         let c = s.current();
         s.active == self.chat
-            && !c.deleted
-            && c.editing.as_ref().map(|e| e.id) == self.edit
-            && c.draft.text.text.get(self.range.clone()) == Some(&self.token)
+            && !c.meta.deleted
+            && c.outbox.editing.as_ref().map(|e| e.id) == self.edit
+            && c.input.draft.text.text.get(self.range.clone()) == Some(&self.token)
     }
 }
 
@@ -42,8 +42,8 @@ pub(super) fn begin(s: &mut State, choice: Choice, range: Range<usize>, tx: &mut
     let mut pending = Pending {
         id,
         chat: s.active,
-        edit: c.editing.as_ref().map(|e| e.id),
-        token: c.draft.text.text[range.clone()].to_owned(),
+        edit: c.outbox.editing.as_ref().map(|e| e.id),
+        token: c.input.draft.text.text[range.clone()].to_owned(),
         range,
         title,
         diff: None,
@@ -61,11 +61,11 @@ pub(super) fn begin(s: &mut State, choice: Choice, range: Range<usize>, tx: &mut
         Choice::Thread(i) => {
             s.suggest.pending = Some(pending);
             s.request(Rpc::Composer(Request::Thread(id)),json!({
-                "threadId":s.chats[i].thread,"limit":8,"sortDirection":"desc","itemsView":"full","deferImages":true
+                "threadId":s.chats[i].meta.thread,"limit":8,"sortDirection":"desc","itemsView":"full","deferImages":true
             }));
         }
         Choice::Diff => {
-            let dir = c.project.clone();
+            let dir = c.workspace.project.clone();
             let wake = s.waker.clone().unwrap();
             let (send, receive) = mpsc::channel();
             pending.diff = Some(receive);
@@ -105,7 +105,7 @@ pub(super) fn finish(s: &mut State, id: u64, result: Result<String, String>) {
             return;
         }
     };
-    let edit = &mut s.chats[s.active].draft.text;
+    let edit = &mut s.chats[s.active].input.draft.text;
     let (a, b) = edit.range();
     let label = format!("@{}", pending.title);
     let end = pending.range.end;

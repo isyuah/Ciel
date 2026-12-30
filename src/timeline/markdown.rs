@@ -41,7 +41,7 @@ pub(super) fn galleries(s: &State, i: usize, markdown: Markdown, body: &str) -> 
     for (n, group) in groups.iter_mut().enumerate() {
         for part in group.iter_mut() {
             if let UserPart::Image(path) = part {
-                *path = s.current().project.join(&*path);
+                *path = s.current().workspace.project.join(&*path);
             }
         }
         let key = format!(

@@ -14,15 +14,18 @@ pub enum Tip {
 }
 pub fn thread_panel(s: &State, id: usize, panel: El) -> El {
     let c = &s.chats[id];
-    let status = if c.status == "waitingOnUserInput"
-        || c.approvals.iter().any(|request| request.is_question())
+    let status = if c.meta.status == "waitingOnUserInput"
+        || c.turn_state
+            .approvals
+            .iter()
+            .any(|request| request.is_question())
     {
         "等待输入"
     } else if c.waiting() {
         "等待审批"
-    } else if c.failed || c.status == "systemError" {
+    } else if c.turn_state.failed || c.meta.status == "systemError" {
         "出错"
-    } else if c.busy() || c.status == "active" {
+    } else if c.busy() || c.meta.status == "active" {
         "进行中"
     } else if s.has_draft(c) {
         "草稿"
@@ -30,14 +33,14 @@ pub fn thread_panel(s: &State, id: usize, panel: El) -> El {
         "空闲"
     };
     let mut panel = panel.child(heading(&ic::NEW_SESSION, &c.title(), status));
-    if !c.preview.is_empty() && c.preview != c.title() {
-        panel = panel.child(description(&c.preview, 170));
+    if !c.meta.preview.is_empty() && c.meta.preview != c.title() {
+        panel = panel.child(description(&c.meta.preview, 170));
     }
     panel = panel
         .child(rule())
-        .child(detail(&ic::FOLDER, &c.project.to_string_lossy()));
-    if !c.branch.is_empty() {
-        panel = panel.child(detail(&ic::BRANCH, &c.branch));
+        .child(detail(&ic::FOLDER, &c.workspace.project.to_string_lossy()));
+    if !c.workspace.branch.is_empty() {
+        panel = panel.child(detail(&ic::BRANCH, &c.workspace.branch));
     }
     panel
 }
@@ -70,7 +73,11 @@ impl Tip {
                 let count = s
                     .chats
                     .iter()
-                    .filter(|c| c.thread.is_some() && !c.loose && c.project == *path)
+                    .filter(|c| {
+                        c.meta.thread.is_some()
+                            && !c.workspace.loose
+                            && c.workspace.project == *path
+                    })
                     .count();
                 let panel = card()
                     .child(heading(&ic::FOLDER, &name, &format!("{count} 个对话")))
@@ -162,24 +169,24 @@ pub fn cache_hit_rate(cached: u64, input: u64) -> Option<f64> {
     (input > 0).then(|| cached.min(input) as f64 * 100. / input as f64)
 }
 pub fn context(s: &State) -> Context {
-    let usage = &s.current().usage;
-    let last = &usage["last"];
-    let total = &usage["total"];
+    let usage = &s.current().runtime.usage.unwrap_or_default();
+    let last = &usage.last;
+    let total = &usage.total;
     let full = s.config.context_window(s.model_name(), usage);
     let limit = s.config.auto_compact_limit(s.model_name(), usage);
     Context {
         full,
         limit,
         compact: s.prefs.compact_meter && limit.is_some(),
-        used: last["totalTokens"].as_u64(),
-        cached: last["cachedInputTokens"].as_u64().unwrap_or_default(),
-        input: last["inputTokens"].as_u64().unwrap_or_default(),
-        output: last["outputTokens"].as_u64().unwrap_or_default(),
-        reasoning: last["reasoningOutputTokens"].as_u64().unwrap_or_default(),
-        total_input: total["inputTokens"].as_u64().unwrap_or_default(),
-        total_cached: total["cachedInputTokens"].as_u64().unwrap_or_default(),
-        total_output: total["outputTokens"].as_u64().unwrap_or_default(),
-        total_reasoning: total["reasoningOutputTokens"].as_u64().unwrap_or_default(),
+        used: last.total,
+        cached: last.cached.unwrap_or_default(),
+        input: last.input.unwrap_or_default(),
+        output: last.output.unwrap_or_default(),
+        reasoning: last.reasoning.unwrap_or_default(),
+        total_input: total.input.unwrap_or_default(),
+        total_cached: total.cached.unwrap_or_default(),
+        total_output: total.output.unwrap_or_default(),
+        total_reasoning: total.reasoning.unwrap_or_default(),
     }
 }
 impl Context {
@@ -365,7 +372,7 @@ impl Context {
 
 fn last_turn_duration_ms(s: &State) -> Option<u64> {
     let c = s.current();
-    if let Some(ms) = c.metrics.last_duration_ms {
+    if let Some(ms) = c.runtime.metrics.last_duration_ms {
         return Some(ms);
     }
     let answer = c
@@ -395,12 +402,12 @@ fn stat_row(name: &str, value: String, ink: Option<Color>) -> El {
 fn model_panel(s: &State) -> El {
     let summary = crate::picker::current_summary(s);
     let c = s.current();
-    let last = &c.usage["last"];
+    let last = c.runtime.usage.unwrap_or_default().last;
     let last_cache_rate = cache_hit_rate(
-        last["cachedInputTokens"].as_u64().unwrap_or_default(),
-        last["inputTokens"].as_u64().unwrap_or_default(),
+        last.cached.unwrap_or_default(),
+        last.input.unwrap_or_default(),
     );
-    let tps = c.metrics.last_tps;
+    let tps = c.runtime.metrics.last_tps;
     let duration_ms = last_turn_duration_ms(s);
 
     let mut header = row()
@@ -431,7 +438,7 @@ fn model_panel(s: &State) -> El {
                 .truncate(),
         );
     }
-    if let Some(route) = &c.route {
+    if let Some(route) = &c.runtime.route {
         let (provider, short) = route.split_model();
         let actual_name = crate::picker::route_model_display(s, route);
         let mut route_head = row()
@@ -524,7 +531,9 @@ mod tests {
         // 0.5s of final answer streaming
         metrics.on_delta(t0 + Duration::from_secs(11));
         metrics.on_delta(t0 + Duration::from_millis(11_500));
-        metrics.on_usage(&json!({"last": {"outputTokens": 120}}));
+        metrics.on_usage(&crate::chat::TokenUsage::parse(
+            &json!({"last": {"outputTokens": 120}}),
+        ));
         metrics.on_turn_end(t0 + Duration::from_secs(12));
 
         let tps = metrics.last_tps.expect("should compute streaming tps");
@@ -540,9 +549,9 @@ mod tests {
                 json!({"model":"group/auto-route","displayName":"Auto-Route","defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"medium"},{"reasoningEffort":"high"}]}),
                 json!({"model":"anzhiyu/gpt-6.3-astra","displayName":"GPT-6.3 Astra","defaultReasoningEffort":"high","supportedReasoningEfforts":[{"reasoningEffort":"medium"},{"reasoningEffort":"high"}]}),
             ];
-            s.chats[0].options.model = Some("group/auto-route".into());
-            s.chats[0].options.effort = Some("medium".into());
-            s.chats[0].route = Some(crate::magpie::Route {
+            s.chats[0].input.options.model = Some("group/auto-route".into());
+            s.chats[0].input.options.effort = Some("medium".into());
+            s.chats[0].runtime.route = Some(crate::magpie::Route {
                 seq: 42,
                 id: Some(7),
                 model: "anzhiyu/gpt-6.3-astra".into(),
@@ -560,17 +569,20 @@ mod tests {
         assert!(rt.find("model-info-card").is_some());
         // Original user selection must never be overwritten by Magpie route info.
         assert_eq!(
-            rt.state.current().options.model.as_deref(),
+            rt.state.current().input.options.model.as_deref(),
             Some("group/auto-route")
         );
-        assert_eq!(rt.state.current().options.effort.as_deref(), Some("medium"));
+        assert_eq!(
+            rt.state.current().input.options.effort.as_deref(),
+            Some("medium")
+        );
 
         // Manually picking a different model clears stale route display.
         rt.click("model");
         rt.frame(0.05);
         rt.click("model-anzhiyu/gpt-6.3-astra");
         rt.frame(0.05);
-        assert!(rt.state.current().route.is_none());
+        assert!(rt.state.current().runtime.route.is_none());
         assert!(rt.find("model-route-arrow").is_none());
         assert!(rt.find("model-selected").is_some());
     }

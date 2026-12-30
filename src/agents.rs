@@ -160,36 +160,37 @@ fn members<'a>(s: &'a State, steps: &'a [Item]) -> Vec<Member<'a>> {
             }
             if let Some(&idx) = s.rpc.threads.get(id) {
                 let c = &s.chats[idx];
-                m.role = &c.agent_role;
-                if !c.nickname.is_empty() {
-                    m.name = &c.nickname;
-                } else if !c.name.is_empty() {
-                    m.name = &c.name;
+                m.role = &c.meta.agent_role;
+                if !c.meta.nickname.is_empty() {
+                    m.name = &c.meta.nickname;
+                } else if !c.meta.name.is_empty() {
+                    m.name = &c.meta.name;
                 }
                 if m.task.is_empty() {
-                    m.task = &c.preview;
+                    m.task = &c.meta.preview;
                 }
                 if m.model.is_empty() {
                     m.model = c
+                        .runtime
                         .resolved_model
                         .as_deref()
-                        .or(c.options.model.as_deref())
+                        .or(c.input.options.model.as_deref())
                         .unwrap_or_default();
                 }
                 if m.effort.is_empty() {
-                    m.effort = c.options.effort.as_deref().unwrap_or_default();
+                    m.effort = c.input.options.effort.as_deref().unwrap_or_default();
                 }
-                if c.failed || c.status == "systemError" {
+                if c.turn_state.failed || c.meta.status == "systemError" {
                     m.status = "errored";
                 } else if c.waiting() {
-                    m.status = if c.status == "waitingOnUserInput" {
+                    m.status = if c.meta.status == "waitingOnUserInput" {
                         "waitingOnUserInput"
                     } else {
                         "waitingOnApproval"
                     };
-                } else if c.busy() || c.status == "active" {
+                } else if c.busy() || c.meta.status == "active" {
                     m.status = "running";
-                } else if c.status == "idle" && (m.running() || m.status.is_empty()) {
+                } else if c.meta.status == "idle" && (m.running() || m.status.is_empty()) {
                     m.status = "idle";
                 }
                 if let Some(first) = c.history.items.first() {
@@ -198,7 +199,7 @@ fn members<'a>(s: &'a State, steps: &'a [Item]) -> Vec<Member<'a>> {
                 if !m.running() && !c.waiting() {
                     m.end = m.end.or_else(|| c.history.items.last()?.completed_ms);
                 }
-                if let Some(issue) = &c.issue {
+                if let Some(issue) = &c.turn_state.issue {
                     m.update = &issue.detail;
                 } else if let Some(last) = c
                     .history
@@ -262,9 +263,16 @@ pub fn panel(s: &State, steps: &[Item]) -> El {
             .flex_wrap()
             .gap(6.)
             .child(ui::label(a.name, 13., 590.).shrink().truncate())
-            .children((!a.role.is_empty()).then(|| ui::badge(a.role, ui::Tone::Accent).h(19.).px(6.)))
-            .children((!a.model.is_empty()).then(|| ui::badge(a.model, ui::Tone::Neutral).h(19.).px(6.)))
-            .children((!a.effort.is_empty()).then(|| ui::badge(a.effort, ui::Tone::Neutral).h(19.).px(6.)))
+            .children(
+                (!a.role.is_empty()).then(|| ui::badge(a.role, ui::Tone::Accent).h(19.).px(6.)),
+            )
+            .children(
+                (!a.model.is_empty()).then(|| ui::badge(a.model, ui::Tone::Neutral).h(19.).px(6.)),
+            )
+            .children(
+                (!a.effort.is_empty())
+                    .then(|| ui::badge(a.effort, ui::Tone::Neutral).h(19.).px(6.)),
+            )
             .child(
                 ui::label(status, 11.5, 560.)
                     .color(color)

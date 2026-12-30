@@ -154,7 +154,7 @@ impl Panel {
         }
     }
     fn same_chat(&self, s: &State) -> bool {
-        self.chat == s.active && self.thread == s.current().thread
+        self.chat == s.active && self.thread == s.current().meta.thread
     }
 }
 
@@ -171,7 +171,7 @@ fn open(s: &mut State, tab: Tab) {
     s.link_menu = None;
     s.tip = None;
     s.hub.chat = s.active;
-    s.hub.thread = s.current().thread.clone();
+    s.hub.thread = s.current().meta.thread.clone();
     s.hub.tab = tab;
     s.hub.confirm = None;
     s.hub.messages.clear();
@@ -198,7 +198,7 @@ fn string(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
 }
 fn cwds(s: &State) -> Value {
-    let path = &s.current().project;
+    let path = &s.current().workspace.project;
     if path.is_absolute() {
         json!([path])
     } else {
@@ -206,14 +206,15 @@ fn cwds(s: &State) -> Value {
     }
 }
 fn loaded(s: &State) -> Option<&str> {
-    let thread = s.current().thread.as_deref()?;
-    (s.current().resumed || s.hub.memory.loaded.as_deref() == Some(thread)).then_some(thread)
+    let thread = s.current().meta.thread.as_deref()?;
+    (s.current().session.resumed || s.hub.memory.loaded.as_deref() == Some(thread))
+        .then_some(thread)
 }
 fn read_config(s: &mut State) {
     s.hub.version = None;
     let mut params = json!({"includeLayers":true, "excludeOrigins":true});
-    if s.current().project.is_absolute() {
-        params["cwd"] = json!(s.current().project);
+    if s.current().workspace.project.is_absolute() {
+        params["cwd"] = json!(s.current().workspace.project);
     }
     send(s, Op::Config, params);
 }

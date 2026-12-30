@@ -143,7 +143,7 @@ fn top_menu(s: &State, m: Menu) -> El {
 fn title_menu(s: &State) -> El {
     let c = s.current();
     let mut menu = popup("chat-title", Side::Bottom, Align::Start, 248.);
-    if c.thread.is_some() {
+    if c.meta.thread.is_some() {
         let pinned = sidebar::pinned(s, s.active);
         menu = menu
             .child(
@@ -187,7 +187,7 @@ fn title_menu(s: &State) -> El {
                 );
         }
     }
-    if c.thread.is_none() {
+    if c.meta.thread.is_none() {
         menu = menu.child(
             action(&ic::FOLDER, "切换项目目录…", false)
                 .key("switch-project")
@@ -200,8 +200,8 @@ fn title_menu(s: &State) -> El {
         .child(action(&ic::NEW_SESSION, "新建无项目对话", false).on_press(
             |s: &mut State, tx: &mut Tx| {
                 s.new_in(
-                    std::env::home_dir().unwrap_or_else(|| s.current().project.clone()),
-                    true,
+                    std::env::home_dir().unwrap_or_else(|| s.current().workspace.project.clone()),
+                    crate::chat::WorkspaceKind::Loose,
                     tx,
                 )
             },
@@ -212,7 +212,7 @@ fn rename(s: &mut State) {
         s.menu = None;
         s.request(
             Request::Name,
-            serde_json::json!({"threadId":s.current().thread,"name":s.rename.text.trim()}),
+            serde_json::json!({"threadId":s.current().meta.thread,"name":s.rename.text.trim()}),
         );
     }
 }

@@ -146,7 +146,7 @@ fn git_drawer_stages_browses_and_unstages_without_losing_the_draft() {
     rt.state.rpc.server = Some(server);
     rt.state.rpc.ready = true;
     rt.state.waker = Some(std::sync::Arc::new(move || wake.send(()).unwrap()));
-    rt.state.chats[0].project = root.clone();
+    rt.state.chats[0].workspace.project = root.clone();
     rt.frame(0.);
     if rt.find("close-notification").is_some() {
         rt.click("close-notification");
@@ -208,7 +208,7 @@ fn git_drawer_stages_browses_and_unstages_without_losing_the_draft() {
 fn git_drawer_keeps_review_choices_across_workspace_navigation() {
     let mut rt = crate::app().headless_runtime((940., 720.), rune::Env::new(true, 1.));
     rt.state.open_review();
-    rt.state.git.scanned = Some(rt.state.current().project.clone());
+    rt.state.git.scanned = Some(rt.state.current().workspace.project.clone());
     rt.state.git.refresh = false;
     rt.frame(0.);
     rt.click_by_role("radio", "基准分支");
@@ -342,7 +342,7 @@ fn review_creates_a_real_thread_for_independent_delivery() {
     let (server, rx) = crate::codex::Server::in_memory();
     s.rpc.server = Some(server);
     s.rpc.ready = true;
-    s.chats[0].thread = Some("original".into());
+    s.chats[0].meta.thread = Some("original".into());
     s.open_review();
     s.git.drawer.review.separate = true;
     s.git.drawer.review.target = review::Target::Custom;
@@ -366,7 +366,7 @@ fn review_creates_a_real_thread_for_independent_delivery() {
         Request::Review(1),
         &json!({"reviewThreadId":"independent","turn":{"id":"review","status":"inProgress"}}),
     );
-    assert_eq!(s.chats[1].turn.as_deref(), Some("review"));
+    assert_eq!(s.chats[1].turn_state.id.as_deref(), Some("review"));
     assert!(!s.chats[0].busy());
 }
 
@@ -375,7 +375,7 @@ fn latest_turn_replaces_old_diff_and_preserves_prior_turns() {
     let mut s = State::new();
     s.rpc.threads.insert("t".into(), 0);
     for (turn, path) in [("one", "a.txt"), ("two", "old.txt"), ("two", "new.txt")] {
-        s.chats[0].turn = Some(turn.into());
+        s.chats[0].turn_state.id = Some(turn.into());
         let patch = format!(
             "diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+text\n"
         );
@@ -385,7 +385,7 @@ fn latest_turn_replaces_old_diff_and_preserves_prior_turns() {
             &json!({"threadId":"t","turnId":turn,"diff":patch}),
         );
     }
-    assert!(s.chats[0].has_diff);
+    assert!(s.chats[0].turn_state.has_diff);
     assert!(s.git.history.live[&0].patch.contains("new.txt"));
     assert_eq!(s.git.history.sessions[&0].total(), (2, 0, 2));
     assert!(!s.git.history.sessions[&0].patch.contains("old.txt"));
@@ -394,7 +394,7 @@ fn latest_turn_replaces_old_diff_and_preserves_prior_turns() {
         "turn/diff/updated",
         &json!({"threadId":"t","turnId":"two","diff":""}),
     );
-    assert!(!s.chats[0].has_diff);
+    assert!(!s.chats[0].turn_state.has_diff);
     assert!(s.git.history.live[&0].patch.is_empty());
     assert_eq!(s.git.history.sessions[&0].total(), (1, 0, 1));
 }
@@ -404,7 +404,7 @@ fn inline_review_resumes_then_accepts_completion_before_response() {
     let (server, rx) = crate::codex::Server::in_memory();
     s.rpc.server = Some(server);
     s.rpc.ready = true;
-    s.chats[0].thread = Some("existing".into());
+    s.chats[0].meta.thread = Some("existing".into());
     s.open_review();
     s.git.drawer.review.target = review::Target::Base;
     s.git.drawer.review.base = TextEdit::new("main");
@@ -419,14 +419,14 @@ fn inline_review_resumes_then_accepts_completion_before_response() {
         rx.try_recv().unwrap()["params"],
         json!({"target":{"type":"baseBranch","branch":"main"},"delivery":"inline","threadId":"existing"})
     );
-    s.chats[0].completed_turn = Some("done".into());
+    s.chats[0].turn_state.completed = Some("done".into());
     response(
         &mut s,
         Request::Review(0),
         &json!({"reviewThreadId":"existing","turn":{"id":"done","status":"inProgress"}}),
     );
     assert!(!s.current().busy());
-    assert!(!s.current().loading);
+    assert!(!s.current().history.loading);
 }
 
 #[test]
@@ -435,7 +435,7 @@ fn independent_review_failure_preserves_source_loading_and_releases_request() {
     let (server, rx) = crate::codex::Server::in_memory();
     s.rpc.server = Some(server);
     s.rpc.ready = true;
-    s.chats[0].loading = true;
+    s.chats[0].history.loading = true;
     s.open_review();
     s.git.drawer.review.separate = true;
     review::start(&mut s);
@@ -445,10 +445,10 @@ fn independent_review_failure_preserves_source_loading_and_releases_request() {
         Request::Start(0, true),
         &json!({"message":"offline"}),
     );
-    assert!(s.current().loading);
+    assert!(s.current().history.loading);
     review::start(&mut s);
     assert_eq!(rx.try_recv().unwrap()["method"], "thread/start");
     disconnect(&mut s);
-    assert!(s.current().loading);
+    assert!(s.current().history.loading);
     assert!(s.git.reviews.is_empty());
 }

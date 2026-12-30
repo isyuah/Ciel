@@ -405,7 +405,7 @@ fn filter(nav: &Navigation) -> El {
 }
 
 pub fn draft_edited(s: &mut State) {
-    if s.current().thread.is_none()
+    if s.current().meta.thread.is_none()
         && let Some(list) = s.nav.rows.get()
         && list.drafts.contains(&s.active) != s.has_draft(s.current())
     {

@@ -24,6 +24,10 @@ use std::{collections::HashMap, path::PathBuf};
 
 #[derive(Default)]
 pub struct History {
+    pub loading: bool,
+    pub loaded: bool,
+    pub cursor: Option<String>,
+
     pub items: Vec<Item>,
     pub turns: HashMap<String, crate::timing::TurnTime>,
     index: HashMap<String, usize>,

@@ -30,7 +30,7 @@ impl Overrides {
 }
 // turn/start overrides persist on the server. Retain the initial policy so clearing
 // a field can explicitly restore it, including when queued messages differ.
-pub struct SessionPolicy {
+pub struct AccessPolicy {
     profile: Option<String>,
     sandbox: Value,
     approval: Value,
@@ -38,7 +38,7 @@ pub struct SessionPolicy {
     roots: Value,
     pub applied: Overrides,
 }
-impl SessionPolicy {
+impl AccessPolicy {
     pub fn read(r: &Value) -> Self {
         Self {
             profile: r["activePermissionProfile"]["id"]
@@ -85,7 +85,7 @@ impl SessionPolicy {
         }
     }
 }
-pub fn apply(params: &mut Value, options: &Options, policy: Option<&SessionPolicy>, cfg: &Config) {
+pub fn apply(params: &mut Value, options: &Options, policy: Option<&AccessPolicy>, cfg: &Config) {
     let o = &options.controls;
     if let Some(policy) = policy {
         policy.restore_removed(params, o);
@@ -122,7 +122,7 @@ pub fn apply(params: &mut Value, options: &Options, policy: Option<&SessionPolic
     }
 }
 pub fn open(s: &mut State) {
-    if s.config.profiles_cwd.as_ref() != Some(&s.current().project) {
+    if s.config.profiles_cwd.as_ref() != Some(&s.current().workspace.project) {
         crate::config::load_profiles(s);
     }
     s.menu = Some(crate::Menu::Permission);
@@ -148,15 +148,16 @@ const ACCESS: [(&str, &str, &str, &rune::Icon); 3] = [
     ),
 ];
 fn mode(s: &State) -> Option<&str> {
-    let o = &s.current().options.controls;
+    let o = &s.current().input.options.controls;
     o.profile
         .as_deref()
         .or(o.sandbox.as_deref())
         .or_else(|| {
             s.current()
-                .policy
+                .session
+                .access
                 .as_deref()
-                .and_then(SessionPolicy::access)
+                .and_then(AccessPolicy::access)
         })
         .or_else(|| s.config.values["default_permissions"].as_str())
         .or_else(|| s.config.values["sandbox_mode"].as_str())
@@ -223,7 +224,7 @@ fn add_root(s: &mut State, tx: &mut Tx) {
             }
             match result {
                 Ok(Some(dir)) => {
-                    let roots = &mut s.chats[id].options.controls.roots;
+                    let roots = &mut s.chats[id].input.options.controls.roots;
                     let path = dir.to_string_lossy().into_owned();
                     if !roots.contains(&path) {
                         roots.push(path);
@@ -253,7 +254,8 @@ fn segment(
             Some("")
         } else {
             s.current()
-                .policy
+                .session
+                .access
                 .as_ref()
                 .and_then(|policy| match key {
                     "approval_policy" => policy.approval.as_str(),
@@ -275,7 +277,7 @@ fn segment(
             .disabled(!value.is_empty() && !s.config.permits(key, value))
             .fill(Color::WHITE.alpha(if active { 0.16 } else { 0. }))
             .on_press(move |s: &mut State| {
-                let o = &mut s.chats[s.active].options.controls;
+                let o = &mut s.chats[s.active].input.options.controls;
                 let field = match key {
                     "approval_policy" => &mut o.approval,
                     "approvals_reviewer" => &mut o.reviewer,
@@ -295,7 +297,7 @@ fn segment(
         .child(track)
 }
 pub fn menu(s: &State) -> El {
-    let o = &s.current().options.controls;
+    let o = &s.current().input.options.controls;
     let mut panel = popup("permission", rune::Side::Top, rune::Align::Start, 368.)
         .padding(12.)
         .gap(6.)
@@ -329,7 +331,7 @@ pub fn menu(s: &State) -> El {
                 .child(mark)
                 .disabled(!s.config.permits("sandbox_mode", value))
                 .on_press(move |s: &mut State| {
-                    let o = &mut s.chats[s.active].options.controls;
+                    let o = &mut s.chats[s.active].input.options.controls;
                     o.profile = None;
                     o.sandbox = Some(value.to_owned());
                 }),
@@ -365,7 +367,7 @@ pub fn menu(s: &State) -> El {
             action(&ic::SHIELD, title, selected)
                 .disabled(p["allowed"] != true)
                 .on_press(move |s: &mut State| {
-                    let o = &mut s.chats[s.active].options.controls;
+                    let o = &mut s.chats[s.active].input.options.controls;
                     o.sandbox = None;
                     o.profile = Some(id.clone());
                 }),
@@ -410,7 +412,7 @@ pub fn menu(s: &State) -> El {
                     icon_button(&ic::CLOSE_SMALL, "移除目录")
                         .size(24., 24.)
                         .on_press(move |s: &mut State| {
-                            s.chats[s.active].options.controls.roots.remove(i);
+                            s.chats[s.active].input.options.controls.roots.remove(i);
                         }),
                 ),
         );
@@ -451,7 +453,7 @@ pub fn menu(s: &State) -> El {
                 .justify_between()
                 .child(heading("当前会话已自定义"))
                 .child(ghost("恢复默认").on_press(|s: &mut State| {
-                    s.chats[s.active].options.controls = Overrides::default();
+                    s.chats[s.active].input.options.controls = Overrides::default();
                 })),
         );
     }
@@ -465,7 +467,7 @@ fn access_uses_effective_thread_policy_before_global_defaults() {
     assert_eq!(mode(&s), Some("read-only"));
     s.chats[0].resumed_from(&json!({"sandbox":{"type":"workspaceWrite"}}));
     assert_eq!(mode(&s), Some("workspace-write"));
-    s.chats[0].options.controls.profile = Some("custom".into());
+    s.chats[0].input.options.controls.profile = Some("custom".into());
     assert_eq!(mode(&s), Some("custom"));
 }
 #[test]

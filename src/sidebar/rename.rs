@@ -13,19 +13,19 @@ pub(super) fn begin_rename(s: &mut State, id: usize, tx: &mut Tx) {
     s.nav.rename = Some(id);
     s.nav.name = TextEdit::new(s.chats[id].title());
     s.nav.name.set_selection(0, s.nav.name.text.len());
-    s.nav.archived = s.chats[id].archived;
+    s.nav.archived = s.chats[id].meta.archived;
     s.nav.clear_activity();
     s.nav.query = TextEdit::default();
     let mut current = id;
     loop {
         let chat = &s.chats[current];
-        if let Some(project) = &chat.project_id {
+        if let Some(project) = &chat.workspace.project_id {
             s.nav.closed.remove(&Group::Project(project.clone()));
         }
-        if let Some(section) = chat.section["id"].as_str() {
+        if let Some(section) = chat.workspace.section["id"].as_str() {
             s.nav.closed.remove(&Group::Section(section.into()));
         }
-        let Some(&parent) = chat.parent.as_ref().and_then(|p| s.rpc.threads.get(p)) else {
+        let Some(&parent) = chat.meta.parent.as_ref().and_then(|p| s.rpc.threads.get(p)) else {
             break;
         };
         if !s.nav.expanded.insert(parent) {

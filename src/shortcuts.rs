@@ -3,7 +3,7 @@ use rune::{Key, KeyEvent, TextEdit, Tx};
 
 impl State {
     pub fn start_rename(&mut self, tx: &mut Tx) {
-        if self.current().thread.is_none() {
+        if self.current().meta.thread.is_none() {
             self.toast("发送第一条消息后即可重命名");
             return;
         }
@@ -20,17 +20,21 @@ impl State {
         self.panel.search = TextEdit::default();
     }
     pub fn new_here(&mut self, tx: &mut Tx) {
-        self.new_in(self.current().project.clone(), self.current().loose, tx);
+        self.new_in(
+            self.current().workspace.project.clone(),
+            crate::chat::WorkspaceKind::from_loose(self.current().workspace.loose),
+            tx,
+        );
     }
     fn recent_chat(&mut self, back: bool, tx: &mut Tx) {
         let mut ids = self.recent.clone();
-        ids.retain(|&id| !self.chats[id].deleted);
+        ids.retain(|&id| !self.chats[id].meta.deleted);
         if ids.len() < 2 {
             ids = self
                 .chats
                 .iter()
                 .enumerate()
-                .filter(|(_, c)| !c.deleted && !c.archived)
+                .filter(|(_, c)| !c.meta.deleted && !c.meta.archived)
                 .map(|(i, _)| i)
                 .collect();
         }
@@ -76,11 +80,11 @@ fn escape(s: &mut State, tx: &mut Tx) -> bool {
         search::close(s, tx);
         return true;
     }
-    if s.current().history_edit.is_some() {
+    if s.current().input.history_edit.is_some() {
         s.cancel_history_edit(tx);
         return true;
     }
-    if s.current().editing.is_some() {
+    if s.current().outbox.editing.is_some() {
         s.finish_edit(EditAction::Cancel, tx);
         return true;
     }
@@ -107,7 +111,7 @@ fn escape(s: &mut State, tx: &mut Tx) -> bool {
 pub fn handle(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     // Rune suppresses capture for the focused editor. Also guard direct
     // dispatch while an interaction is taking focus from the prompt.
-    if s.current().draft.text.is_composing()
+    if s.current().input.draft.text.is_composing()
         || crate::requests::composing(s)
         || (s.menu == Some(Menu::Rename) && s.rename.is_composing())
         || crate::sidebar::menu_filter_composing(s)
@@ -188,7 +192,7 @@ fn editor<'a>(s: &'a mut State, key: &str) -> Option<&'a mut TextEdit> {
         "settings-search" => Some(&mut s.panel.search),
         "search-threads" => Some(&mut s.nav.query),
         "find-text" => Some(&mut s.search.local),
-        "prompt" => Some(&mut s.chats[s.active].draft.text),
+        "prompt" => Some(&mut s.chats[s.active].input.draft.text),
         _ => None,
     }
 }

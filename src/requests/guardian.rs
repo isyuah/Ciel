@@ -222,6 +222,7 @@ pub fn failed(s: &mut State, req: Request, error: &Value) {
 }
 fn reviews(s: &State) -> &[Review] {
     s.current()
+        .meta
         .thread
         .as_ref()
         .and_then(|id| s.requests.reviews.threads.get(id))
@@ -302,7 +303,7 @@ impl Review {
         ) {
             title = title.child(ui::ghost("关闭").h(28.).on_press(
                 move |s: &mut State, tx: &mut Tx| {
-                    if let Some(thread) = &s.chats[s.active].thread
+                    if let Some(thread) = &s.chats[s.active].meta.thread
                         && let Some(list) = s.requests.reviews.threads.get_mut(thread)
                     {
                         list.retain(|r| r.token != token);

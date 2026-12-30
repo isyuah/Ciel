@@ -99,7 +99,7 @@ impl Attachment {
 
 impl State {
     pub fn paste(&mut self, c: &ClipboardContent, tx: &mut Tx) -> bool {
-        let files = &mut self.chats[self.active].draft.files;
+        let files = &mut self.chats[self.active].input.draft.files;
         if !c.files().is_empty() {
             files.extend(c.files().iter().cloned().map(Attachment::from));
         } else if let Some(image) = c.image() {
@@ -121,6 +121,7 @@ impl State {
                 match result {
                     Ok(paths) => {
                         s.chats[id]
+                            .input
                             .draft
                             .files
                             .extend(paths.into_iter().flatten().map(Attachment::from));
@@ -135,7 +136,10 @@ impl State {
         );
     }
     fn open_image(&mut self, index: usize) {
-        self.viewer = Some(Viewer::new(&self.current().draft.files[index], Some(index)));
+        self.viewer = Some(Viewer::new(
+            &self.current().input.draft.files[index],
+            Some(index),
+        ));
     }
     pub fn close_viewer(&mut self, tx: &mut Tx) {
         self.viewer = None;
@@ -147,7 +151,7 @@ impl State {
             viewer.step(forward);
             return;
         };
-        let files = &self.current().draft.files;
+        let files = &self.current().input.draft.files;
         for offset in 1..files.len() {
             let next = (index
                 + if forward {
@@ -484,7 +488,7 @@ pub fn strip(s: &State, scale: f32) -> El {
         .scroll_x()
         .scroll_x_wheel(true);
     let model = s.config.model(s.model_name());
-    for (index, file) in s.current().draft.files.iter().enumerate() {
+    for (index, file) in s.current().input.draft.files.iter().enumerate() {
         let name = file.name();
         let mut tile = el()
             .size(104., 72.)
@@ -511,7 +515,7 @@ pub fn strip(s: &State, scale: f32) -> El {
                         .h_full()
                         .pixels_fit(image.pixels(), SurfaceFit::Fill)
                         .on_secondary_press(move |s: &mut State, p, tx| {
-                            let file = &s.current().draft.files[index];
+                            let file = &s.current().input.draft.files[index];
                             let full =
                                 crate::media::export(&file.image_part(), s.cache.as_ref().unwrap());
                             let address = match file {
@@ -555,7 +559,7 @@ pub fn strip(s: &State, scale: f32) -> El {
             .pin(None, Some(4.), Some(4.), None)
             .fill(Color::BLACK.alpha(0.68))
             .on_press(move |s: &mut State, tx: &mut Tx| {
-                s.chats[s.active].draft.files.remove(index);
+                s.chats[s.active].input.draft.files.remove(index);
                 crate::composer::focus_prompt(s, tx);
                 s.save_draft(s.active);
             });

@@ -6,22 +6,22 @@ use std::path::PathBuf;
 fn subagents_are_nested_under_known_parents_and_orphans_stay_hidden() {
     let mut state = State::new();
     let root = PathBuf::from("workspace");
-    let mut parent = Chat::new(root.clone(), true);
-    parent.thread = Some("parent".into());
-    parent.updated = 2;
+    let mut parent = Chat::new(root.clone(), crate::chat::WorkspaceKind::Loose);
+    parent.meta.thread = Some("parent".into());
+    parent.meta.updated = 2;
     state.chats.push(parent);
     let parent_index = state.chats.len() - 1;
 
-    let mut child = Chat::new(root.clone(), true);
-    child.thread = Some("child".into());
-    child.parent = Some("parent".into());
-    child.updated = 1;
+    let mut child = Chat::new(root.clone(), crate::chat::WorkspaceKind::Loose);
+    child.meta.thread = Some("child".into());
+    child.meta.parent = Some("parent".into());
+    child.meta.updated = 1;
     state.chats.push(child);
     let child_index = state.chats.len() - 1;
 
-    let mut orphan = Chat::new(root, true);
-    orphan.thread = Some("orphan".into());
-    orphan.parent = Some("missing-parent".into());
+    let mut orphan = Chat::new(root, crate::chat::WorkspaceKind::Loose);
+    orphan.meta.thread = Some("orphan".into());
+    orphan.meta.parent = Some("missing-parent".into());
     state.chats.push(orphan);
     state.rpc.threads.insert("parent".into(), parent_index);
     state.rpc.threads.insert("child".into(), child_index);
@@ -83,7 +83,7 @@ fn disclosures_toggle_nested_agents_without_selecting_a_conversation() {
     ] {
         rt.state
             .register(&serde_json::json!({"id":thread, "name":thread, "parentThreadId":parent}));
-        rt.state.chats.last_mut().unwrap().read = true;
+        rt.state.chats.last_mut().unwrap().history.loaded = true;
     }
     rt.frame(0.);
     assert!(rt.find("chat-2").is_none());
@@ -116,8 +116,11 @@ fn new_project_chat_opens_the_draft_and_focuses_the_prompt() {
     rt.frame(0.);
     assert!(rt.state.menu.is_none());
     assert!(!rt.state.nav.closed.contains(&group));
-    assert_eq!(rt.state.current().project, dir);
-    assert_eq!(rt.state.current().project_id.as_deref(), Some("p"));
+    assert_eq!(rt.state.current().workspace.project, dir);
+    assert_eq!(
+        rt.state.current().workspace.project_id.as_deref(),
+        Some("p")
+    );
     assert!(
         rt.elements()
             .iter()
@@ -147,14 +150,14 @@ fn historical_project_resolves_after_catalog_load_and_respects_explicit_moves() 
             .any(|e| matches!(e, listing::Entry::Chat(1, 1, ..)))
     );
     s.register(&json!({"id":"sibling","cwd":"D:/app2"}));
-    assert!(s.chats[2].loose);
+    assert!(s.chats[2].workspace.loose);
     notify(
         &mut s,
         "thread/project/updated",
         &json!({"threadId":"legacy","projectId":null}),
     );
     s.register(&thread);
-    assert!(s.chats[1].loose);
+    assert!(s.chats[1].workspace.loose);
     s.register(&json!({"id":"legacy","cwd":"D:/app/nested","projectId":"p"}));
     assert_eq!(project_name(&s, 1), "App");
 }
@@ -217,15 +220,15 @@ fn typing_and_selection_only_change_rows_when_draft_presence_changes() {
     s.new_chat(&mut tx);
     let id = s.active;
     assert!(!listing::listing(&s).loose_draft);
-    s.chats[id].draft.text.insert("写");
+    s.chats[id].input.draft.text.insert("写");
     s.draft_edited(&mut tx);
     assert!(listing::listing(&s).loose_draft);
     let entries = listing::entries(&s).clone();
-    s.chats[id].draft.text.insert("下一条消息");
+    s.chats[id].input.draft.text.insert("下一条消息");
     s.draft_edited(&mut tx);
     selected(&mut s, id);
     assert!(std::rc::Rc::ptr_eq(&entries, listing::entries(&s)));
-    s.chats[id].draft = Default::default();
+    s.chats[id].input.draft = Default::default();
     s.draft_edited(&mut tx);
     assert!(!listing::listing(&s).loose_draft);
 }
@@ -321,10 +324,10 @@ fn new_chat_workspace_picker_filters_switches_and_carries_unsent_draft() {
         )
         .unwrap();
         s.new_chat(tx);
-        s.chats[s.active].draft.text.insert("帮我检查路由配置");
+        s.chats[s.active].input.draft.text.insert("帮我检查路由配置");
     });
     rt.frame(0.05);
-    assert!(rt.state.current().loose);
+    assert!(rt.state.current().workspace.loose);
     assert!(rt.find("welcome-project").is_some());
     assert!(rt.find("chat-project").is_some());
 
@@ -346,31 +349,43 @@ fn new_chat_workspace_picker_filters_switches_and_carries_unsent_draft() {
     rt.frame(0.05);
 
     assert_eq!(rt.state.menu, None);
-    assert!(!rt.state.current().loose);
-    assert_eq!(rt.state.current().project, PathBuf::from("D:/Beta/web"));
-    assert_eq!(rt.state.current().project_id.as_deref(), Some("p-beta"));
+    assert!(!rt.state.current().workspace.loose);
+    assert_eq!(
+        rt.state.current().workspace.project,
+        PathBuf::from("D:/Beta/web")
+    );
+    assert_eq!(
+        rt.state.current().workspace.project_id.as_deref(),
+        Some("p-beta")
+    );
     // Unsent draft from the loose new chat was carried over to the empty project slot.
-    assert_eq!(rt.state.current().draft.text.text, "帮我检查路由配置");
+    assert_eq!(rt.state.current().input.draft.text.text, "帮我检查路由配置");
 
     // Pre-populate Alpha with its own draft, then switch via top-bar trigger: both drafts stay safe.
     rt.update(|s, _| {
-        let mut alpha = crate::chat::Chat::new(PathBuf::from("D:/Alpha"), false);
-        alpha.project_id = Some("p-alpha".into());
-        alpha.draft.text.insert("Alpha 原有草稿");
+        let mut alpha = crate::chat::Chat::new(
+            PathBuf::from("D:/Alpha"),
+            crate::chat::WorkspaceKind::Project,
+        );
+        alpha.workspace.project_id = Some("p-alpha".into());
+        alpha.input.draft.text.insert("Alpha 原有草稿");
         s.chats.push(alpha);
     });
     rt.click("chat-project");
     rt.frame(0.05);
     rt.click("pick-workspace-p-alpha-0");
     rt.frame(0.05);
-    assert_eq!(rt.state.current().project, PathBuf::from("D:/Alpha"));
-    assert_eq!(rt.state.current().draft.text.text, "Alpha 原有草稿");
+    assert_eq!(
+        rt.state.current().workspace.project,
+        PathBuf::from("D:/Alpha")
+    );
+    assert_eq!(rt.state.current().input.draft.text.text, "Alpha 原有草稿");
     assert!(
         rt.state
             .chats
             .iter()
-            .any(|c| c.project == PathBuf::from("D:/Beta/web")
-                && c.draft.text.text == "帮我检查路由配置")
+            .any(|c| c.workspace.project == PathBuf::from("D:/Beta/web")
+                && c.input.draft.text.text == "帮我检查路由配置")
     );
 }
 
@@ -445,10 +460,13 @@ fn multi_root_project_form_creates_and_updates_project_roots() {
     // Drain any background requests sent during frame polling.
     let _ = requests.try_iter().count();
     assert_eq!(
-        rt.state.current().project,
+        rt.state.current().workspace.project,
         PathBuf::from("D:/Workspace/frontend")
     );
-    assert_eq!(rt.state.current().project_id.as_deref(), Some("p-multi"));
+    assert_eq!(
+        rt.state.current().workspace.project_id.as_deref(),
+        Some("p-multi")
+    );
 
     // 2. Manage existing project's roots from project group menu.
     rt.update(|s, _| {
@@ -498,10 +516,10 @@ fn activity_view_shows_unread_and_keeps_viewed_chat_until_switched() {
         s.register(&json!({"id":"t-live","cwd":"D:/Work","name":"Live Chat","updatedAt":3}));
         let unread_id = s.rpc.threads["t-unread"];
         let live_id = s.rpc.threads["t-live"];
-        s.chats[unread_id].unread = true;
-        s.chats[unread_id].read = true;
-        s.chats[live_id].read = true;
-        s.chats[live_id].turn = Some("turn-1".into());
+        s.chats[unread_id].meta.unread = true;
+        s.chats[unread_id].history.loaded = true;
+        s.chats[live_id].history.loaded = true;
+        s.chats[live_id].turn_state.id = Some("turn-1".into());
         s.active = live_id;
     });
     rt.frame(0.05);
@@ -520,7 +538,7 @@ fn activity_view_shows_unread_and_keeps_viewed_chat_until_switched() {
 
     // Live chat finishes while user is watching it -> must stay visible instead of vanishing!
     rt.update(|s, _| {
-        s.chats[live_id].turn = None;
+        s.chats[live_id].turn_state.id = None;
         sync::notify(
             s,
             "turn/completed",
@@ -528,7 +546,7 @@ fn activity_view_shows_unread_and_keeps_viewed_chat_until_switched() {
         );
     });
     rt.frame(0.05);
-    assert!(!rt.state.chats[live_id].unread);
+    assert!(!rt.state.chats[live_id].meta.unread);
     assert!(rt.find(&format!("nav-{live_id}")).is_some());
 
     // Click the unread chat -> marks read, yet stays visible while reading; previous t-live leaves.
@@ -544,7 +562,7 @@ fn activity_view_shows_unread_and_keeps_viewed_chat_until_switched() {
         );
     });
     rt.frame(0.05);
-    assert!(!rt.state.chats[unread_id].unread);
+    assert!(!rt.state.chats[unread_id].meta.unread);
     assert!(rt.find(&format!("nav-{unread_id}")).is_some());
     assert!(rt.find(&format!("nav-{live_id}")).is_none());
 }
@@ -559,8 +577,8 @@ fn unread_only_clears_when_window_is_focused_and_loaded_and_startup_restore_pres
         s.rpc.ready = true;
         s.register(&json!({"id":"t-bg","cwd":"D:/Work","name":"Background Task","updatedAt":10}));
         let id = s.rpc.threads["t-bg"];
-        s.chats[id].read = true;
-        s.chats[id].turn = Some("turn-1".into());
+        s.chats[id].history.loaded = true;
+        s.chats[id].turn_state.id = Some("turn-1".into());
         s.active = id;
         // Simulate minimized / unfocused window when the turn completes.
         s.desktop.focused = Some(false);
@@ -575,7 +593,7 @@ fn unread_only_clears_when_window_is_focused_and_loaded_and_startup_restore_pres
 
     let id = rt.state.rpc.threads["t-bg"];
     rt.update(|s, _| {
-        s.chats[id].turn = None;
+        s.chats[id].turn_state.id = None;
         sync::notify(
             s,
             "turn/completed",
@@ -588,7 +606,7 @@ fn unread_only_clears_when_window_is_focused_and_loaded_and_startup_restore_pres
         );
     });
     rt.frame(0.05);
-    assert!(rt.state.chats[id].unread);
+    assert!(rt.state.chats[id].meta.unread);
     assert!(
         !requests
             .try_iter()
@@ -620,7 +638,7 @@ fn unread_only_clears_when_window_is_focused_and_loaded_and_startup_restore_pres
     rt.frame(0.05);
     let _ = requests.try_iter().count();
     rt.frame(0.05);
-    assert!(rt.state.chats[id].unread);
+    assert!(rt.state.chats[id].meta.unread);
     assert!(
         !requests
             .try_iter()
@@ -648,9 +666,9 @@ fn unread_only_clears_when_window_is_focused_and_loaded_and_startup_restore_pres
     let restored_id = restarted.state.rpc.threads["t-restored"];
     assert_eq!(restarted.state.active, restored_id);
     // Turns finish loading -> still must remain unread because it was an automatic startup restore!
-    restarted.update(|s, _| s.chats[restored_id].read = true);
+    restarted.update(|s, _| s.chats[restored_id].history.loaded = true);
     restarted.frame(0.05);
-    assert!(restarted.state.chats[restored_id].unread);
+    assert!(restarted.state.chats[restored_id].meta.unread);
     assert!(
         !requests2
             .try_iter()

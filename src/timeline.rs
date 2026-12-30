@@ -86,6 +86,7 @@ pub fn view(s: &State, width: f32, scale: f32) -> El {
                     };
                     let mut element = work(s, id, row, width);
                     if let Some(i) = c
+                        .input
                         .history_edit
                         .as_ref()
                         .and_then(|e| c.history.index_of(&e.key))

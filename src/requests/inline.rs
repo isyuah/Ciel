@@ -9,7 +9,7 @@ pub(super) struct Reply {
 
 fn active(s: &State, i: usize, key: &str) -> bool {
     let c = s.current();
-    !c.archived
+    !c.meta.archived
         && c.history.items.get(i).is_some_and(|m| m.key == key)
         && c.history.prompts.last().is_none_or(|&last| last < i)
 }
@@ -114,7 +114,7 @@ pub fn inline(s: &State, i: usize) -> El {
                 if let Some(r) = answer(s, i, &key) {
                     r.selected.insert(n, value.clone());
                     if single {
-                        let edit = &mut s.chats[s.active].draft.text;
+                        let edit = &mut s.chats[s.active].input.draft.text;
                         let end = edit.text.len();
                         edit.set_selection(end, end);
                         if end > 0 && !edit.text.ends_with('\n') {

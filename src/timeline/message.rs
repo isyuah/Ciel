@@ -334,7 +334,7 @@ pub(super) fn message_row(s: &State, id: usize, i: usize, width: f32) -> El {
         message = message.child(crate::requests::inline(s, i));
     }
     if item.kind == Kind::Reply {
-        message = if h.is_final(i, c.turn.as_deref()) {
+        message = if h.is_final(i, c.turn_state.id.as_deref()) {
             message
                 .hover_group_focus()
                 .py(if s.prefs.compact { 4. } else { 9. })
@@ -344,7 +344,10 @@ pub(super) fn message_row(s: &State, id: usize, i: usize, width: f32) -> El {
             message.py(if s.prefs.compact { 2. } else { 5. })
         };
     }
-    if i + 1 == h.items.len() && item.kind == Kind::User && c.turn.as_deref() == Some(item.turn()) {
+    if i + 1 == h.items.len()
+        && item.kind == Kind::User
+        && c.turn_state.id.as_deref() == Some(item.turn())
+    {
         message = message.child(
             row()
                 .h(33.)

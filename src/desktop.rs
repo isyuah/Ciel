@@ -261,7 +261,7 @@ pub fn notify(s: &mut State, method: &str, p: &Value) {
         return;
     };
     let chat = &s.chats[id];
-    if chat.deleted || chat.archived {
+    if chat.meta.deleted || chat.meta.archived {
         return;
     }
     s.desktop.feedback.event(thread, chat, method, p);

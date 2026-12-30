@@ -7,7 +7,7 @@ mod tests;
 mod view;
 mod worktree;
 
-use crate::{State, rpc::Request as RpcRequest, type_filter::TypeFilter, shell::Menu};
+use crate::{State, rpc::Request as RpcRequest, shell::Menu, type_filter::TypeFilter};
 use changes::{Changes, File};
 use repo::{Location, Repo, Result};
 use rune::{TextEdit, Tx};
@@ -229,8 +229,8 @@ fn finish(s: &mut State, kind: Kind, result: Result<Outcome>, tx: &mut Tx) {
             };
             let current = &repo.location.current;
             for chat in &mut s.chats {
-                if chat.project == project || chat.project == current.path {
-                    chat.branch = current.name().into();
+                if chat.workspace.project == project || chat.workspace.project == current.path {
+                    chat.workspace.branch = current.name().into();
                 }
             }
             s.git.linked.extend(repo.linked.iter().cloned());
@@ -247,7 +247,7 @@ fn finish(s: &mut State, kind: Kind, result: Result<Outcome>, tx: &mut Tx) {
             s.git.scanned = Some(project);
             s.git.repo = Some(*repo);
             s.git.scan_error = None;
-            if root_changed && s.git.scanned.as_ref() == Some(&s.current().project) {
+            if root_changed && s.git.scanned.as_ref() == Some(&s.current().workspace.project) {
                 checkpoint::rebuild(s, s.active);
             }
         }
@@ -277,12 +277,12 @@ fn finish(s: &mut State, kind: Kind, result: Result<Outcome>, tx: &mut Tx) {
         Outcome::Created(path, branch, project_id) => {
             s.git.linked.insert(path.clone());
             if active {
-                s.new_in(path.clone(), false, tx);
-                if s.current().project == path {
+                s.new_in(path.clone(), crate::chat::WorkspaceKind::Project, tx);
+                if s.current().workspace.project == path {
                     let chat = &mut s.chats[s.active];
-                    chat.branch = branch;
+                    chat.workspace.branch = branch;
                     if project_id.is_some() {
-                        chat.project_id = project_id;
+                        chat.workspace.project_id = project_id;
                         s.nav.invalidate();
                     }
                 }
@@ -291,8 +291,8 @@ fn finish(s: &mut State, kind: Kind, result: Result<Outcome>, tx: &mut Tx) {
         }
         Outcome::Removed(path, main) => {
             s.git.linked.retain(|dir| !dir.starts_with(&path));
-            if active && s.current().project.starts_with(&path) {
-                s.new_in(main, false, tx);
+            if active && s.current().workspace.project.starts_with(&path) {
+                s.new_in(main, crate::chat::WorkspaceKind::Project, tx);
             }
             s.toast("已清理 Worktree，分支已保留");
         }
@@ -315,7 +315,7 @@ fn target(s: &State) -> &Path {
     if s.menu == Some(Menu::Git) {
         &s.git.drawer.project
     } else {
-        &s.current().project
+        &s.current().workspace.project
     }
 }
 fn repository(s: &State) -> Option<&Repo> {
@@ -341,7 +341,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     }
     let open = s.menu == Some(Menu::Git);
     if (rune::is_headless()
-        || s.current().loose && s.current().branch.is_empty()
+        || s.current().workspace.loose && s.current().workspace.branch.is_empty()
         || !tx.window_visible())
         && !open
     {
@@ -362,7 +362,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
 }
 
 pub fn is_worktree(s: &State, id: usize) -> bool {
-    let path = &s.chats[id].project;
+    let path = &s.chats[id].workspace.project;
     s.git.linked.iter().any(|p| path.starts_with(p))
         || path
             .ancestors()
@@ -394,7 +394,7 @@ impl State {
             return;
         }
         let chat = &self.chats[id];
-        let initial = if self.git.scanned.as_ref() == Some(&chat.project)
+        let initial = if self.git.scanned.as_ref() == Some(&chat.workspace.project)
             && self
                 .git
                 .repo
@@ -405,11 +405,21 @@ impl State {
         } else {
             Page::Work
         };
-        self.git_drawer(id, chat.project.clone(), chat.loose, initial);
+        self.git_drawer(
+            id,
+            chat.workspace.project.clone(),
+            chat.workspace.loose,
+            initial,
+        );
     }
     pub fn open_review(&mut self) {
         let chat = self.current();
-        self.git_drawer(self.active, chat.project.clone(), chat.loose, Page::Review);
+        self.git_drawer(
+            self.active,
+            chat.workspace.project.clone(),
+            chat.workspace.loose,
+            Page::Review,
+        );
     }
     pub fn open_workspace(&mut self, project: PathBuf, loose: bool) {
         self.git_drawer(self.active, project, loose, Page::Workspace);
@@ -441,9 +451,10 @@ fn write(s: &mut State, action: impl FnOnce(Location) -> Result<Outcome> + Send 
 }
 
 fn busy(s: &State, root: &Path) -> bool {
-    s.chats
-        .iter()
-        .any(|c| c.project.starts_with(root) && (c.busy() || c.waiting() || c.status == "active"))
+    s.chats.iter().any(|c| {
+        c.workspace.project.starts_with(root)
+            && (c.busy() || c.waiting() || c.meta.status == "active")
+    })
 }
 
 pub fn response(s: &mut State, req: Request, r: &Value) {
@@ -494,9 +505,13 @@ pub fn notify(s: &mut State, method: &str, p: &Value) {
     let file_change = method == "item/fileChange/patchUpdated"
         || (method == "item/completed" && p["item"]["type"] == "fileChange");
     if (file_change || matches!(method, "turn/completed" | "thread/reverted"))
-        && (s.chats[id].project == target(s)
-            || repository(s)
-                .is_some_and(|r| s.chats[id].project.starts_with(&r.location.current.path)))
+        && (s.chats[id].workspace.project == target(s)
+            || repository(s).is_some_and(|r| {
+                s.chats[id]
+                    .workspace
+                    .project
+                    .starts_with(&r.location.current.path)
+            }))
     {
         s.git.refresh = true;
     }
@@ -505,7 +520,7 @@ pub fn disconnect(s: &mut State) {
     s.git.remote = None;
     for (id, pending) in s.git.reviews.drain() {
         if pending.loading {
-            s.chats[id].loading = false;
+            s.chats[id].history.loading = false;
         }
     }
     s.git.history.disconnect();

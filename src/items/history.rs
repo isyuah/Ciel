@@ -76,6 +76,7 @@ impl History {
             ..Self::default()
         };
         std::mem::swap(self, &mut transferred);
+        transferred.loading = false;
         transferred.generation = destination.generation + 1;
         transferred.layout_version = destination.layout_version + 1;
         transferred

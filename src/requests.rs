@@ -92,7 +92,7 @@ pub fn receive(s: &mut State, id: usize, call: &Value, method: &str, p: &Value) 
         _ => return false,
     };
     s.nav.activity_changed();
-    let queue = &mut s.chats[id].approvals;
+    let queue = &mut s.chats[id].turn_state.approvals;
     if queue.iter().any(|entry| entry.id == *call) {
         return true;
     }
@@ -118,11 +118,11 @@ pub fn composing(s: &State) -> bool {
     current(s).is_some_and(|e| matches!(&e.kind, Kind::Ask(ask) if ask.composing()))
 }
 fn current(s: &State) -> Option<&Pending> {
-    let queue = &s.current().approvals;
+    let queue = &s.current().turn_state.approvals;
     queue.get(index(queue))
 }
 fn pending(s: &mut State, token: u64) -> Option<&mut Pending> {
-    let queue = &mut s.chats[s.active].approvals;
+    let queue = &mut s.chats[s.active].turn_state.approvals;
     let i = index(queue);
     queue.get_mut(i).filter(|p| p.token == token)
 }
@@ -144,7 +144,7 @@ fn focus(s: &mut State, tx: &mut Tx) {
 // Only remove the exact callback whose result was accepted by the writer.
 fn send(s: &mut State, id: usize, token: u64, result: Value) -> Option<Pending> {
     s.nav.activity_changed();
-    let queue = &mut s.chats[id].approvals;
+    let queue = &mut s.chats[id].turn_state.approvals;
     let i = queue.iter().position(|entry| entry.token == token)?;
     let server = s.rpc.server.as_mut()?;
     let mut message = json!({"id":queue[i].id});
@@ -180,7 +180,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let shown = current(s).map(|entry| entry.token);
     s.requests.timed.retain(|&id| {
         let mut active = false;
-        for entry in &mut s.chats[id].approvals {
+        for entry in &mut s.chats[id].turn_state.approvals {
             if let Kind::Ask(a) = &mut entry.kind
                 && let Some(deadline) = a.deadline
             {
@@ -213,7 +213,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
             && s.viewer.is_none()
             && (tx.focus_within("interaction")
                 || tx.focused().is_none()
-                || (tx.focused() == Some("prompt") && s.current().draft.empty()))
+                || (tx.focused() == Some("prompt") && s.current().input.draft.empty()))
         {
             focus(s, tx);
         } else {

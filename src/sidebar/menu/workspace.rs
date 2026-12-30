@@ -77,7 +77,8 @@ pub(super) fn workspaces(s: &State) -> El {
     } else {
         for (pos, idx) in matches.into_iter().enumerate() {
             let option = &options[idx];
-            let selected = !c.loose && catalog::same_path(&c.project, &option.path);
+            let selected =
+                !c.workspace.loose && catalog::same_path(&c.workspace.project, &option.path);
             let path = option.path.clone();
             let help = path.to_string_lossy().into_owned();
             let mut item = action(&ic::FOLDER, &option.name, selected)
@@ -85,7 +86,7 @@ pub(super) fn workspaces(s: &State) -> El {
                 .help(help)
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     s.menu = None;
-                    s.switch_workspace(path.clone(), false, tx);
+                    s.switch_workspace(path.clone(), crate::chat::WorkspaceKind::Project, tx);
                 });
             if let Some(detail) = &option.detail {
                 item = item
@@ -102,13 +103,13 @@ pub(super) fn workspaces(s: &State) -> El {
         list = list
             .child(divider())
             .child(
-                action(&ic::NEW_SESSION, "无项目（主目录）", c.loose)
+                action(&ic::NEW_SESSION, "无项目（主目录）", c.workspace.loose)
                     .key("pick-workspace-loose")
                     .on_press(|s: &mut State, tx: &mut Tx| {
                         s.menu = None;
-                        let home =
-                            std::env::home_dir().unwrap_or_else(|| s.current().project.clone());
-                        s.switch_workspace(home, true, tx);
+                        let home = std::env::home_dir()
+                            .unwrap_or_else(|| s.current().workspace.project.clone());
+                        s.switch_workspace(home, crate::chat::WorkspaceKind::Loose, tx);
                     }),
             )
             .child(

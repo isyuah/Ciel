@@ -44,7 +44,7 @@ fn options(s: &State) -> &Options {
         .defaults
         .as_ref()
         .filter(|_| s.settings && s.menu == Some(Menu::Model))
-        .unwrap_or(&s.current().options)
+        .unwrap_or(&s.current().input.options)
 }
 fn model_name(s: &State) -> &str {
     if s.settings {
@@ -161,7 +161,9 @@ pub fn trigger(s: &State) -> El {
     };
     let selected_effort = effort(s);
     let tier = speed(s);
-    let route = (!s.settings).then(|| s.current().route.as_ref()).flatten();
+    let route = (!s.settings)
+        .then(|| s.current().runtime.route.as_ref())
+        .flatten();
     let (model_differs, effort_differs, actual_display, shown_effort) = match route {
         Some(r) => {
             let (_, short) = r.split_model();
@@ -288,7 +290,7 @@ impl State {
         self.picker
             .defaults
             .as_mut()
-            .unwrap_or(&mut self.chats[self.active].options)
+            .unwrap_or(&mut self.chats[self.active].input.options)
     }
     fn save_defaults(&mut self) {
         let defaults = self.picker.defaults.as_ref().unwrap();
@@ -313,7 +315,7 @@ impl State {
         options.effort = effort;
         options.speed = None;
         if !self.settings {
-            self.chats[self.active].route = None;
+            self.chats[self.active].runtime.route = None;
         }
     }
     fn model_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {

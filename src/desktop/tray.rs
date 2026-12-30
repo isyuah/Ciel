@@ -87,7 +87,9 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) {
         if tray.enabled {
             match create(app.clone()) {
                 Ok(icon) => tray.icon = Some(icon),
-                Err(e) => s.notices.report(format!("系统托盘不可用，关闭窗口将退出应用。{e}")),
+                Err(e) => s
+                    .notices
+                    .report(format!("系统托盘不可用，关闭窗口将退出应用。{e}")),
             }
         }
     }
@@ -200,7 +202,7 @@ fn close_and_explicit_exit_protect_busy_threads() {
     assert!(!hide_on_close(&s.prefs.desktop, false));
     s.prefs.desktop.tray = false;
     assert!(!hide_on_close(&s.prefs.desktop, true));
-    s.chats[0].turn = Some("running".into());
+    s.chats[0].turn_state.id = Some("running".into());
     close(&mut s, &mut Tx::default());
     let mut rt = rune::Runtime::new(
         s,

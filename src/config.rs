@@ -320,9 +320,10 @@ impl Config {
         self.catalog = Some(job);
     }
 
-    pub fn context_window(&self, model: &str, usage: &Value) -> Option<u64> {
+    pub fn context_window(&self, model: &str, usage: &crate::chat::TokenUsage) -> Option<u64> {
         let positive = |value: &Value| value.as_u64().filter(|limit| *limit > 0);
-        positive(&usage["modelContextWindow"])
+        usage
+            .context_window
             .or_else(|| positive(&self.values["model_context_window"]))
             .or_else(|| {
                 let metadata = self.model(model);
@@ -341,12 +342,10 @@ impl Config {
             })
     }
 
-    pub fn auto_compact_limit(&self, model: &str, usage: &Value) -> Option<u64> {
+    pub fn auto_compact_limit(&self, model: &str, usage: &crate::chat::TokenUsage) -> Option<u64> {
         let positive = |value: &Value| value.as_u64().filter(|limit| *limit > 0);
         positive(&self.values["model_auto_compact_token_limit"])
-            .or_else(|| positive(&usage["modelAutoCompactTokenLimit"]))
-            .or_else(|| positive(&usage["autoCompactTokenLimit"]))
-            .or_else(|| positive(&usage["model_auto_compact_token_limit"]))
+            .or(usage.auto_compact_limit)
             .or_else(|| {
                 let metadata = self.model(model);
                 positive(&metadata["auto_compact_token_limit"])
@@ -426,8 +425,8 @@ impl State {
             return;
         }
         let mut params = json!({"includeHome":true});
-        if !self.current().loose {
-            params["cwds"] = json!([self.current().project]);
+        if !self.current().workspace.loose {
+            params["cwds"] = json!([self.current().workspace.project]);
         }
         self.config.migration.items.clear();
         self.config.migration.selected.clear();

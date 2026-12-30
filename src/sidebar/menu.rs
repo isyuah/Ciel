@@ -374,7 +374,7 @@ fn filter_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
                 }
                 type_filter::FilterAction::Pick(idx) => {
                     let target = s.nav.catalog.projects[matches[idx]].id.clone();
-                    let current = s.chats[id].project_id.as_deref();
+                    let current = s.chats[id].workspace.project_id.as_deref();
                     s.menu = None;
                     if current != Some(target.as_str()) {
                         sync::assign(s, id, &target);
@@ -393,7 +393,7 @@ fn filter_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
                 }
                 type_filter::FilterAction::Pick(idx) => {
                     let target = s.nav.catalog.sections[matches[idx]].id.clone();
-                    let current = s.chats[id].section["id"].as_str();
+                    let current = s.chats[id].workspace.section["id"].as_str();
                     s.menu = None;
                     if current != Some(target.as_str()) {
                         catalog::move_thread(s, id, Some(target), None);
@@ -413,7 +413,7 @@ fn filter_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
                 type_filter::FilterAction::Pick(idx) => {
                     let path = options[matches[idx]].path.clone();
                     s.menu = None;
-                    s.switch_workspace(path, false, tx);
+                    s.switch_workspace(path, crate::chat::WorkspaceKind::Project, tx);
                 }
                 type_filter::FilterAction::Unhandled => return false,
             }

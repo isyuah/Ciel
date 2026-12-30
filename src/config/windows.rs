@@ -31,8 +31,8 @@ pub(crate) fn start(s: &mut State, mode: &'static str) {
     s.config.windows.mode = Some(mode);
     s.config.windows.result = None;
     let mut params = json!({"mode":mode});
-    if !s.current().loose {
-        params["cwd"] = json!(s.current().project);
+    if !s.current().workspace.loose {
+        params["cwd"] = json!(s.current().workspace.project);
     }
     send(s, Op::Setup, params);
 }

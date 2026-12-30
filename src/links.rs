@@ -128,7 +128,7 @@ pub fn open(s: &mut State, address: &str, tx: &mut Tx) {
         }
         return;
     }
-    let target = Target::resolve(address, &s.current().project).map_err(str::to_owned);
+    let target = Target::resolve(address, &s.current().workspace.project).map_err(str::to_owned);
     if let Ok(Target::Local(path)) = &target
         && path.is_file()
         && matches!(s.prefs.editor.as_str(), "code" | "cursor" | "zed")
@@ -165,7 +165,7 @@ pub struct LinkMenu {
 }
 fn quote(s: &mut State, tx: &mut Tx) {
     let selection = s.link_menu.take().unwrap().selection.unwrap();
-    s.chats[s.active].draft.quotes.push(selection);
+    s.chats[s.active].input.draft.quotes.push(selection);
     s.save_draft(s.active);
     crate::composer::focus_prompt(s, tx);
 }
@@ -225,7 +225,7 @@ impl LinkMenu {
         Self::open_menu(s, address, path, Some(image), press, tx);
     }
     pub fn show(s: &mut State, address: &str, press: PointerPress, tx: &mut Tx) {
-        let path = match Target::resolve(address, &s.current().project) {
+        let path = match Target::resolve(address, &s.current().workspace.project) {
             Ok(Target::Local(path)) => Some(path),
             _ => None,
         };
@@ -561,7 +561,7 @@ fn local_icon(path: &Path) -> Option<&'static rune::Icon> {
 
 pub fn wire(markdown: Markdown, s: &State, index: usize) -> Markdown {
     let cache = s.cache.as_ref().unwrap().clone();
-    let project = s.current().project.clone();
+    let project = s.current().workspace.project.clone();
     let chat = s.active;
     let generation = s.current().history.generation();
     let images = s.inline_images.clone();
@@ -678,8 +678,8 @@ mod tests {
                             ),
                     )
                     .child(
-                        ui::search(&s.current().draft.text, "prompt", "对话输入")
-                            .on_edit(|s: &mut State| &mut s.chats[0].draft.text),
+                        ui::search(&s.current().input.draft.text, "prompt", "对话输入")
+                            .on_edit(|s: &mut State| &mut s.chats[0].input.draft.text),
                     );
                 if let Some(menu) = &s.link_menu {
                     root = root.child(menu.view(s));
@@ -689,7 +689,7 @@ mod tests {
             (600., 400.),
             rune::Env::new(true, 1.),
         );
-        let edit = &mut rt.state.chats[0].draft.text;
+        let edit = &mut rt.state.chats[0].input.draft.text;
         edit.insert("ab");
         edit.set_selection(1, 1);
         rt.frame(0.);
@@ -703,8 +703,8 @@ mod tests {
         assert!(rt.state.link_menu.is_some());
         rt.click("quote-selection");
         rt.frame(0.2);
-        assert_eq!(rt.state.current().draft.text.text, "ab");
-        assert_eq!(rt.state.current().draft.quotes, ["selected text"]);
+        assert_eq!(rt.state.current().input.draft.text.text, "ab");
+        assert_eq!(rt.state.current().input.draft.quotes, ["selected text"]);
         assert_eq!(rt.presented_focus_key(), Some("prompt"));
     }
     #[test]
@@ -770,7 +770,11 @@ mod tests {
         assert!(rt.state.inline_images.pending.borrow().is_empty());
         assert!(rt.state.inline_images.waiting.borrow().is_empty());
         let cache = rt.state.cache.as_ref().unwrap();
-        let icon = cache.file_scaled(rt.state.current().project.join("assets/ciel.png"), 352., 1.);
+        let icon = cache.file_scaled(
+            rt.state.current().workspace.project.join("assets/ciel.png"),
+            352.,
+            1.,
+        );
         assert!(icon.is_ready());
         rt.click_by_role("button", "ciel.png");
         assert!(rt.state.viewer.is_some());
@@ -782,7 +786,7 @@ mod tests {
         crate::timeline::demo(&mut rt.state);
         let project = std::env::temp_dir();
         let path = project.join("ciel-missing-gallery-1.png");
-        rt.state.chats[0].project = project;
+        rt.state.chats[0].workspace.project = project;
         rt.state.chats[0].history.items[3].body =
             "![a](ciel-missing-gallery-1.png)\n\n![b](ciel-missing-gallery-2.png)".into();
         rt.frame(0.);
@@ -841,7 +845,12 @@ mod tests {
         crate::timeline::demo(&mut rt.state);
         rt.state.chats[0].history.items[3].body = "![壁纸](assets/twilight.png)".into();
         rt.frame(0.);
-        let path = rt.state.current().project.join("assets/twilight.png");
+        let path = rt
+            .state
+            .current()
+            .workspace
+            .project
+            .join("assets/twilight.png");
         let image = rt.state.cache.as_ref().unwrap().file_resized(
             path,
             [rt.state.inline_images.side() as f32; 2],
@@ -865,7 +874,7 @@ mod tests {
         let clip = rune::clipboard::memory();
         rt.use_clipboard(&clip);
         crate::timeline::demo(&mut rt.state);
-        let project = rt.state.current().project.clone();
+        let project = rt.state.current().workspace.project.clone();
         rt.state.chats[0].history.items[3].body =
             "[项目文件](Cargo.toml) · [图标](assets/ciel.png) · [文档](https://openai.com/)".into();
         rt.frame(0.);
@@ -885,7 +894,7 @@ mod tests {
         );
         rt.click_by_role("link", "图标");
         assert!(rt.state.viewer.is_some());
-        assert!(rt.state.current().draft.files.is_empty());
+        assert!(rt.state.current().input.draft.files.is_empty());
         rt.click("close-image");
         assert!(rt.state.viewer.is_none());
     }

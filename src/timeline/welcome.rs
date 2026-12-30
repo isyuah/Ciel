@@ -2,11 +2,11 @@ use super::*;
 
 pub(super) fn view(s: &State, width: f32) -> El {
     let c = s.current();
-    let title = if c.loading {
+    let title = if c.history.loading {
         "正在加载对话…"
     } else if c.busy() {
         "正在思考…"
-    } else if c.failed && c.issue.is_none() {
+    } else if c.turn_state.failed && c.turn_state.issue.is_none() {
         "加载失败"
     } else {
         "今天想做点什么？"
@@ -23,11 +23,11 @@ pub(super) fn view(s: &State, width: f32) -> El {
         .gap(15.)
         .child(ui::brand(s, 72.))
         .child(ui::label(title, 26., 580.));
-    if c.failed && c.issue.is_none() && c.thread.is_some() {
+    if c.turn_state.failed && c.turn_state.issue.is_none() && c.meta.thread.is_some() {
         welcome = welcome.child(ui::button("重新加载").on_press(State::earlier));
     }
-    if !c.loading && !c.busy() && c.thread.is_none() && !s.stress {
-        let cwd = c.project.to_string_lossy();
+    if !c.history.loading && !c.busy() && c.meta.thread.is_none() && !s.stress {
+        let cwd = c.workspace.project.to_string_lossy();
         let project = crate::sidebar::project_name(s, s.active);
         let mut trigger = row()
             .key("welcome-project")
@@ -49,12 +49,12 @@ pub(super) fn view(s: &State, width: f32) -> El {
             .on_press(|s: &mut State, tx: &mut Tx| {
                 crate::sidebar::pick_workspace(s, "welcome-project", tx);
             })
-            .child(rune::icon(&ic::FOLDER, 14.).color(if c.loose {
+            .child(rune::icon(&ic::FOLDER, 14.).color(if c.workspace.loose {
                 ui::muted()
             } else {
                 ui::accent()
             }));
-        if !c.loose && !project.is_empty() {
+        if !c.workspace.loose && !project.is_empty() {
             trigger = trigger
                 .child(ui::label(project, 13., 580.).shrink().truncate())
                 .child(
@@ -70,16 +70,16 @@ pub(super) fn view(s: &State, width: f32) -> El {
                     .shrink()
                     .truncate(),
             );
-            if c.loose {
+            if c.workspace.loose {
                 trigger = trigger.child(ui::badge("未选项目", ui::Tone::Neutral).h(19.).px(6.));
             }
         }
         trigger = trigger.child(rune::icon(&ic::CHEVRON_DOWN, 12.).color(ui::muted()));
         let mut location = row().center_y().gap(8.).child(trigger);
-        if !c.branch.is_empty() {
+        if !c.workspace.branch.is_empty() {
             location = location
                 .child(rune::icon(&ic::BRANCH, 14.).color(ui::muted()))
-                .child(ui::label(&c.branch, 13., 530.).color(ui::muted()));
+                .child(ui::label(&c.workspace.branch, 13., 530.).color(ui::muted()));
         }
         let mut starts = row().center_y().gap(8.);
         for (name, prompt) in [
@@ -92,7 +92,7 @@ pub(super) fn view(s: &State, width: f32) -> El {
         ] {
             starts = starts.child(ui::secondary(name).h(32.).px(13.).focusable(true).on_press(
                 move |s: &mut State, tx: &mut Tx| {
-                    let draft = &mut s.chats[s.active].draft;
+                    let draft = &mut s.chats[s.active].input.draft;
                     if draft.text.text.is_empty() {
                         draft.text.insert(prompt);
                         s.save_draft(s.active);

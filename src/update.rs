@@ -159,9 +159,9 @@ fn blocked(s: &State) -> bool {
     s.chats.iter().any(|c| {
         c.busy()
             || c.waiting()
-            || c.compacting
-            || c.status == "active"
-            || (!c.queue_state.paused() && !c.queue.is_empty())
+            || c.turn_state.compacting
+            || c.meta.status == "active"
+            || (!c.outbox.state.paused() && !c.outbox.queue.is_empty())
     }) || s.config.writing
         || s.git.writing()
         || s.desktop.tray.dialog_open()

@@ -111,7 +111,7 @@ fn score(text: &str, query: &str) -> Option<(u8, usize)> {
 
 fn populate(s: &mut State) {
     use Command::*;
-    let thread = s.current().thread.is_some();
+    let thread = s.current().meta.thread.is_some();
     let suggest = &mut s.suggest;
     let query = &suggest.query;
     let choices = &mut suggest.choices;
@@ -175,14 +175,14 @@ fn populate(s: &mut State) {
             .chats
             .iter()
             .enumerate()
-            .filter(|(id, c)| *id != s.active && c.thread.is_some() && !c.deleted)
+            .filter(|(id, c)| *id != s.active && c.meta.thread.is_some() && !c.meta.deleted)
             .filter_map(|(id, c)| {
                 let rank = if query.is_empty() || matches!(query.as_str(), "thread" | "会话") {
                     (0, 0)
                 } else {
                     score(&c.title().to_lowercase(), query)?
                 };
-                Some((rank, std::cmp::Reverse(c.updated), id))
+                Some((rank, std::cmp::Reverse(c.meta.updated), id))
             })
             .collect::<Vec<_>>();
         threads.sort_unstable();
@@ -191,7 +191,7 @@ fn populate(s: &mut State) {
 }
 
 fn reload_skills(s: &mut State, force: bool) {
-    let project = s.current().project.clone();
+    let project = s.current().workspace.project.clone();
     if s.suggest.search.project.as_ref() != Some(&project) {
         s.suggest.search.skills.clear();
     }
@@ -228,7 +228,7 @@ fn start(s: &mut State) {
         revision: 0,
         loading: true,
     };
-    let params = json!({"sessionId":session.name(),"roots":[s.current().project]});
+    let params = json!({"sessionId":session.name(),"roots":[s.current().workspace.project]});
     s.suggest.search.session = Some(session);
     s.request(Rpc::Composer(Request::Start(id)), params);
 }
@@ -256,7 +256,9 @@ impl State {
         {
             stop(self);
         }
-        if self.rpc.ready && self.suggest.search.project.as_ref() != Some(&self.current().project) {
+        if self.rpc.ready
+            && self.suggest.search.project.as_ref() != Some(&self.current().workspace.project)
+        {
             stop(self);
             reload_skills(self, false);
         }
@@ -305,7 +307,7 @@ pub(super) fn poll(s: &mut State) -> bool {
     {
         stop(s);
     }
-    if s.rpc.ready && s.suggest.search.project.as_ref() != Some(&s.current().project) {
+    if s.rpc.ready && s.suggest.search.project.as_ref() != Some(&s.current().workspace.project) {
         stop(s);
         ready(s);
         if matches!(s.menu, Some(Menu::Commands | Menu::Files | Menu::Skills)) {

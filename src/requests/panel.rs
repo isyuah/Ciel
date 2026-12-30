@@ -16,7 +16,7 @@ fn badge(entry: &Pending) -> El {
 }
 
 fn switch(s: &mut State, next: bool, tx: &mut Tx) {
-    let queue = &mut s.chats[s.active].approvals;
+    let queue = &mut s.chats[s.active].turn_state.approvals;
     let i = index(queue);
     let target = (i + if next { 1 } else { queue.len() - 1 }) % queue.len();
     queue[i].selected = false;
@@ -25,14 +25,14 @@ fn switch(s: &mut State, next: bool, tx: &mut Tx) {
     focus(s, tx);
 }
 fn collapse(s: &mut State, tx: &mut Tx) {
-    let queue = &mut s.chats[s.active].approvals;
+    let queue = &mut s.chats[s.active].turn_state.approvals;
     let i = index(queue);
     queue[i].collapsed = !queue[i].collapsed;
     focus(s, tx);
 }
 
 pub fn visible(s: &State) -> bool {
-    !s.current().approvals.is_empty() || guardian::visible(s)
+    !s.current().turn_state.approvals.is_empty() || guardian::visible(s)
 }
 
 pub fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
@@ -48,7 +48,7 @@ pub fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     let in_panel = tx.focus_within("interaction");
     if !in_panel
         && tx.focused().is_some()
-        && (tx.focused() != Some("prompt") || !s.current().draft.empty())
+        && (tx.focused() != Some("prompt") || !s.current().input.draft.empty())
     {
         return false;
     }
@@ -62,7 +62,9 @@ pub fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if entry.collapsed {
         return false;
     }
-    if matches!(event.key, Key::PageUp | Key::PageDown) && s.current().approvals.len() > 1 {
+    if matches!(event.key, Key::PageUp | Key::PageDown)
+        && s.current().turn_state.approvals.len() > 1
+    {
         switch(s, event.key == Key::PageDown, tx);
         return true;
     }
@@ -113,7 +115,7 @@ pub fn view(s: &State) -> El {
     let Some(entry) = current(s) else {
         return panel;
     };
-    let queue = &s.current().approvals;
+    let queue = &s.current().turn_state.approvals;
     let mut header = match &entry.kind {
         Kind::Ask(a) => a.header(),
         _ => row()

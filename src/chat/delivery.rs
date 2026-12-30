@@ -148,17 +148,18 @@ impl QueueState {
 impl Outgoing {
     pub(super) fn params(&self, c: &Chat, cfg: &Config) -> Value {
         let model = if self.mode == SendMode::Steer {
-            c.turn_model.as_deref()
+            c.turn_state.model.as_deref()
         } else {
             self.options
                 .model
                 .as_deref()
-                .or(c.resolved_model.as_deref())
+                .or(c.runtime.resolved_model.as_deref())
         }
         .unwrap_or_else(|| cfg.default_model());
-        let mut params = json!({"threadId":c.thread,"input":self.draft.input(cfg.model(model))});
+        let mut params =
+            json!({"threadId":c.meta.thread,"input":self.draft.input(cfg.model(model))});
         if self.mode == SendMode::Steer {
-            params["expectedTurnId"] = json!(c.turn);
+            params["expectedTurnId"] = json!(c.turn_state.id);
             return params;
         }
         if let Some(m) = &self.options.model {
@@ -170,7 +171,7 @@ impl Outgoing {
         if let Some(speed) = &self.options.speed {
             params["serviceTierForTurn"] = json!(speed);
         }
-        crate::controls::apply(&mut params, &self.options, c.policy.as_deref(), cfg);
+        crate::controls::apply(&mut params, &self.options, c.session.access.as_deref(), cfg);
         if !model.is_empty() && (cfg.collaboration || self.options.plan) {
             let mode = if self.options.plan { "plan" } else { "default" };
             let effort = self

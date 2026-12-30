@@ -79,8 +79,8 @@ fn version_conflict_preserves_the_server_form_and_reloads_the_user_layer() {
 #[test]
 fn scoped_mcp_pages_and_oauth_completion_use_the_selected_registration() {
     let (mut s, requests) = connected();
-    s.chats[0].thread = Some("thread".into());
-    s.chats[0].resumed = true;
+    s.chats[0].meta.thread = Some("thread".into());
+    s.chats[0].session.resumed = true;
     s.open_hub();
     next(&requests, "config/read");
     assert_eq!(
@@ -186,9 +186,9 @@ fn search_replaces_stale_details_and_toggle_only_writes_the_quoted_plugin_id() {
 #[test]
 fn skills_use_paths_and_memory_reset_needs_explicit_confirmation() {
     let (mut s, requests) = connected();
-    s.chats[0].thread = Some("saved".into());
+    s.chats[0].meta.thread = Some("saved".into());
     open(&mut s, Tab::Skills);
-    let path = s.current().project.join("SKILL.md");
+    let path = s.current().workspace.project.join("SKILL.md");
     next(&requests, "skills/list");
     answer(
         &mut s,

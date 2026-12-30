@@ -19,9 +19,10 @@ pub fn server_pins(s: &State) -> bool {
 pub fn pinned(s: &State, id: usize) -> bool {
     let c = &s.chats[id];
     if server_pins(s) {
-        c.section["id"] == PINNED
+        c.workspace.section["id"] == PINNED
     } else {
-        c.thread
+        c.meta
+            .thread
             .as_ref()
             .is_some_and(|key| s.prefs.pinned.contains(key))
     }
@@ -33,7 +34,7 @@ pub fn toggle_pin(s: &mut State, id: usize) {
         let section = (!pinned(s, id)).then(|| PINNED.to_owned());
         move_thread(s, id, section, None);
     } else {
-        let thread = s.chats[id].thread.as_ref().unwrap();
+        let thread = s.chats[id].meta.thread.as_ref().unwrap();
         if !s.prefs.pinned.remove(thread) {
             s.prefs.pinned.insert(thread.clone());
         }
@@ -159,11 +160,16 @@ impl Catalog {
     }
 
     fn resolve(&self, c: &mut crate::chat::Chat, detached: &HashSet<String>) {
-        if c.thread.is_none() && c.loose {
+        if c.meta.thread.is_none() && c.workspace.loose {
             return;
         }
-        let removed = c.thread.as_ref().is_some_and(|id| detached.contains(id));
-        c.project_id = c
+        let removed = c
+            .meta
+            .thread
+            .as_ref()
+            .is_some_and(|id| detached.contains(id));
+        c.workspace.project_id = c
+            .workspace
             .server_project
             .clone()
             .filter(|id| !self.loaded || self.project(id).is_some())
@@ -171,11 +177,12 @@ impl Catalog {
                 if removed {
                     None
                 } else {
-                    self.matching(&c.project, false).map(|p| p.id.clone())
+                    self.matching(&c.workspace.project, false)
+                        .map(|p| p.id.clone())
                 }
             });
-        if c.thread.is_some() {
-            c.loose = c.project_id.is_none();
+        if c.meta.thread.is_some() {
+            c.workspace.loose = c.workspace.project_id.is_none();
         }
     }
 }
@@ -183,9 +190,10 @@ impl Catalog {
 pub fn resolve_project(s: &mut State, id: usize, project: Option<String>) {
     s.nav.invalidate();
     let c = &mut s.chats[id];
-    c.server_project = project.filter(|key| !key.is_empty());
-    let attached = c.server_project.is_some()
-        && c.thread
+    c.workspace.server_project = project.filter(|key| !key.is_empty());
+    let attached = c.workspace.server_project.is_some()
+        && c.meta
+            .thread
             .as_ref()
             .is_some_and(|thread| s.prefs.detached_threads.remove(thread));
     s.nav.catalog.resolve(c, &s.prefs.detached_threads);
@@ -198,7 +206,8 @@ pub fn project_id(s: &State, dir: &Path) -> Option<String> {
 }
 pub fn project_name(s: &State, id: usize) -> String {
     let chat = &s.chats[id];
-    chat.project_id
+    chat.workspace
+        .project_id
         .as_deref()
         .and_then(|id| s.nav.catalog.project(id))
         .map(|p| p.name.clone())
@@ -294,7 +303,7 @@ pub fn reveal_project(s: &mut State, dir: &Path) {
 }
 pub(super) fn new_chat(s: &mut State, dir: PathBuf, tx: &mut Tx) {
     reveal_project(s, &dir);
-    s.new_in(dir, false, tx);
+    s.new_in(dir, crate::chat::WorkspaceKind::Project, tx);
 }
 pub fn open(s: &mut State, dir: PathBuf, tx: &mut Tx) {
     s.menu = None;
@@ -434,8 +443,8 @@ fn sections_loaded(s: &mut State, epoch: u64, r: &Value) -> Result<(), String> {
         .map(|sec| (sec.id.as_str(), json!(sec)))
         .collect();
     for chat in &mut s.chats {
-        if let Some(id) = chat.section["id"].as_str() {
-            chat.section = sections.get(id).cloned().unwrap_or_default();
+        if let Some(id) = chat.workspace.section["id"].as_str() {
+            chat.workspace.section = sections.get(id).cloned().unwrap_or_default();
         }
     }
     catalog.positions.clear();
@@ -480,12 +489,13 @@ pub(super) fn move_thread(
         s.toast("正在移动对话");
         return;
     }
-    let params = json!({"threadId":s.chats[id].thread,"sectionId":section,"beforeThreadId":before});
+    let params =
+        json!({"threadId":s.chats[id].meta.thread,"sectionId":section,"beforeThreadId":before});
     s.nav.catalog.moving.insert(id, section);
     send(s, Request::MoveThread(id), params);
 }
 pub(super) fn set_section(s: &mut State, id: usize, section: Option<&str>) {
-    s.chats[id].section = match section {
+    s.chats[id].workspace.section = match section {
         Some(key) => s
             .nav
             .catalog
@@ -502,8 +512,8 @@ pub(super) fn project_changed(s: &mut State, p: &Value) {
         s.nav.catalog.projects.retain(|project| project.id != key);
         s.nav.catalog.disambiguate();
         for chat in &mut s.chats {
-            if chat.server_project.as_deref() == Some(key) {
-                chat.server_project = None;
+            if chat.workspace.server_project.as_deref() == Some(key) {
+                chat.workspace.server_project = None;
             }
             s.nav.catalog.resolve(chat, &s.prefs.detached_threads);
         }
@@ -549,7 +559,7 @@ pub(super) fn response(s: &mut State, req: Request, r: &Value) -> Result<(), Str
             let id = r["section"]["id"].as_str().ok_or("分组缺少 ID")?;
             sections(s);
             if let Some(chat) = target
-                && !s.chats[chat].deleted
+                && !s.chats[chat].meta.deleted
             {
                 move_thread(s, chat, Some(id.into()), None);
             }

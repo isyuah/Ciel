@@ -1,0 +1,201 @@
+use super::*;
+
+impl State {
+    pub fn earlier(&mut self) {
+        self.load_turns(self.active);
+    }
+    pub fn load_turns(&mut self, id: usize) {
+        let c = &mut self.chats[id];
+        if c.history.loading {
+            return;
+        }
+        c.history.loading = true;
+        let params = json!({"threadId":c.meta.thread,"limit":24,"sortDirection":"desc","itemsView":"full","cursor":c.history.cursor});
+        let generation = c.history.generation();
+        self.request(Request::Turns(id, generation), params);
+    }
+    pub fn submit(&mut self, mode: SendMode, tx: &mut Tx) {
+        let id = self.active;
+        let c = &mut self.chats[id];
+        if c.meta.archived || c.meta.deleted {
+            self.notices.report("请先恢复会话再发送消息");
+            return;
+        }
+        if c.input.draft.empty() || c.input.draft.text.is_composing() {
+            return;
+        }
+        if c.input.history_edit.is_some() {
+            self.submit_history_edit(tx);
+            return;
+        }
+        if c.outbox.editing.is_some() {
+            use crate::queue::EditAction;
+            self.finish_edit(
+                if mode == SendMode::Steer {
+                    EditAction::Steer
+                } else {
+                    EditAction::Save
+                },
+                tx,
+            );
+            return;
+        }
+        let mode = if c.busy() && !c.outbox.state.stopping() {
+            mode
+        } else {
+            SendMode::Queue
+        };
+        c.input.prompt_height = None;
+        c.outbox.delivery.clear_failed();
+        let draft = std::mem::take(&mut c.input.draft);
+        c.input.draft.text.focused = draft.text.focused;
+        tx.focus("prompt", false);
+        c.outbox.next_message += 1;
+        let message = Outgoing {
+            id: c.outbox.next_message,
+            draft,
+            options: c.input.options.clone(),
+            mode,
+        };
+        if mode == SendMode::Steer {
+            let pos = c
+                .outbox
+                .queue
+                .partition_point(|m| m.mode == SendMode::Steer);
+            c.outbox.queue.insert(pos, message);
+        } else {
+            c.outbox.queue.push_back(message);
+        }
+        c.outbox.state.resume();
+        self.menu = None;
+        self.notices.clear_error();
+        if c.meta.unread && c.meta.thread.is_some() {
+            crate::sidebar::mark_read(self, id);
+        }
+        self.save_draft(id);
+        tx.follow_edge();
+        tx.scroll_to_bottom_instant("timeline");
+        self.advance(id);
+    }
+    pub fn advance(&mut self, id: usize) {
+        let c = &mut self.chats[id];
+        if c.outbox.state != QueueState::Running
+            || c.outbox.delivery.sending().is_some()
+            || c.outbox.queue.is_empty()
+            || c.history.loading
+        {
+            return;
+        }
+        if c.outbox
+            .editing
+            .as_ref()
+            .is_some_and(|edit| edit.id == c.outbox.queue[0].id)
+            || c.turn_state.id.is_some() && c.outbox.queue[0].mode != SendMode::Steer
+        {
+            return;
+        }
+        let mut msg = c.outbox.queue.pop_front().unwrap();
+        if c.turn_state.id.is_none() {
+            msg.mode = SendMode::Queue;
+        }
+        if msg.mode != SendMode::Steer {
+            c.turn_state.issue = None;
+            c.turn_state.retry = None;
+        }
+        self.nav.activity_changed();
+        if id == self.active {
+            self.nav.keep_active(id);
+        }
+        let config = msg.options.controls.config();
+        c.outbox.delivery.begin(msg);
+        c.turn_state.failed = false;
+
+        let reconfigure = c.turn_state.id.is_none()
+            && config != c.session.config
+            && (c.session.config.is_object() || config != json!({}));
+        if (!c.session.resumed || reconfigure) && c.meta.thread.is_some() {
+            let mut params = json!({"threadId":c.meta.thread,"excludeTurns":true});
+            if reconfigure || config != json!({}) {
+                params["config"] = config;
+            }
+            self.request(Request::Resume(id), params);
+        } else if !c.session.resumed {
+            self.request(
+                Request::Project(id),
+                json!({"cwd":self.chats[id].workspace.project,"excludeOrigins":true}),
+            );
+        } else {
+            self.dispatch(id);
+        }
+    }
+    pub fn dispatch(&mut self, id: usize) {
+        let c = &mut self.chats[id];
+        if c.outbox.state.stopping() && c.turn_state.id.is_none() {
+            c.restore();
+            c.turn_state.failed = false;
+            self.save_draft(id);
+            return;
+        }
+        if c.turn_state.id.is_none() && c.session.generative != Some(self.prefs.generative) {
+            let mode = self.prefs.generative;
+            let instructions = crate::parts::instructions("", mode);
+            let params = json!({"threadId":c.meta.thread,"items":[{"type":"message","role":"developer","content":[{"type":"input_text","text":instructions}]}]});
+            self.request(Request::Mode(id, mode), params);
+            return;
+        }
+        let message = c.outbox.delivery.sending().unwrap();
+        let params = message.params(c, &self.config);
+        let request = if message.mode == SendMode::Steer {
+            Request::Steer(id)
+        } else {
+            c.turn_state.model = Some(
+                message
+                    .options
+                    .model
+                    .clone()
+                    .or_else(|| c.runtime.resolved_model.clone())
+                    .unwrap_or_else(|| self.config.default_model().into()),
+            );
+            Request::Send(id)
+        };
+        self.request(request, params);
+    }
+    pub fn retry_failed_send(&mut self, tx: &mut Tx) {
+        let id = self.active;
+        let c = &mut self.chats[id];
+        if c.busy() || c.history.loading || c.meta.archived || c.meta.deleted {
+            return;
+        }
+        let Some(failed) = c.outbox.delivery.take_failed() else {
+            return;
+        };
+        c.outbox.state.resume();
+        c.turn_state.failed = false;
+        c.turn_state.issue = None;
+        c.outbox.queue.push_front(failed.message);
+        self.notices.clear_error();
+        self.save_draft(id);
+        tx.scroll_to_bottom_instant("timeline");
+        self.advance(id);
+    }
+    pub fn stop(&mut self) {
+        self.stop_chat(self.active);
+    }
+    pub fn stop_chat(&mut self, id: usize) {
+        if self.chats[id].outbox.state.stopping() {
+            return;
+        }
+        self.chats[id].outbox.state.stop();
+        self.save_draft(id);
+        if self.chats[id].turn_state.id.is_some() {
+            self.interrupt(id);
+        }
+    }
+    pub fn interrupt(&mut self, id: usize) {
+        let c = &self.chats[id];
+        self.request(
+            Request::Stop(id),
+            json!({"threadId":c.meta.thread,"turnId":c.turn_state.id}),
+        );
+    }
+}

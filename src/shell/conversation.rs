@@ -24,10 +24,10 @@ pub(super) fn conversation(s: &State, width: f32, height: f32, scale: f32) -> El
                 .on_press(|s: &mut State| s.menu = Some(Menu::Title)),
         );
     }
-    if c.cursor.is_some() && !s.stress {
+    if c.history.cursor.is_some() && !s.stress {
         header = header.child(button("更早的消息").key("earlier").on_press(State::earlier));
     }
-    if let Some(parent) = &c.parent {
+    if let Some(parent) = &c.meta.parent {
         let parent = parent.clone();
         header = header.child(
             icon_button(&ic::ARROW_LEFT, "返回父会话")
@@ -36,15 +36,16 @@ pub(super) fn conversation(s: &State, width: f32, height: f32, scale: f32) -> El
         );
     }
     let project = sidebar::project_name(s, s.active);
-    if c.thread.is_none() && !s.stress {
+    if c.meta.thread.is_none() && !s.stress {
         let name = if !project.is_empty() {
             project
-        } else if c.loose {
+        } else if c.workspace.loose {
             "选择项目".into()
         } else {
-            c.project
+            c.workspace
+                .project
                 .file_name()
-                .unwrap_or(c.project.as_os_str())
+                .unwrap_or(c.workspace.project.as_os_str())
                 .to_string_lossy()
                 .into_owned()
         };
@@ -60,17 +61,25 @@ pub(super) fn conversation(s: &State, width: f32, height: f32, scale: f32) -> El
                 .role("button")
                 .focusable(true)
                 .label("切换项目目录")
-                .help(c.project.to_string_lossy().into_owned())
+                .help(c.workspace.project.to_string_lossy().into_owned())
                 .hover_fill(Color::WHITE.alpha(0.11))
                 .press_scale(0.97)
                 .motion(motion::SNAPPY)
                 .on_press(|s: &mut State, tx: &mut Tx| {
                     sidebar::pick_workspace(s, "chat-project", tx);
                 })
-                .child(icon(&ic::FOLDER, 13.).color(if c.loose { muted() } else { accent() }))
+                .child(icon(&ic::FOLDER, 13.).color(if c.workspace.loose {
+                    muted()
+                } else {
+                    accent()
+                }))
                 .child(
                     label(name, 12.5, 520.)
-                        .color(if c.loose { muted() } else { Color::WHITE })
+                        .color(if c.workspace.loose {
+                            muted()
+                        } else {
+                            Color::WHITE
+                        })
                         .shrink()
                         .truncate(),
                 )
@@ -84,17 +93,17 @@ pub(super) fn conversation(s: &State, width: f32, height: f32, scale: f32) -> El
                 .max_w(165.)
                 .shrink()
                 .truncate()
-                .help(c.project.to_string_lossy().into_owned()),
+                .help(c.workspace.project.to_string_lossy().into_owned()),
         );
     }
-    if !c.branch.is_empty() {
+    if !c.workspace.branch.is_empty() {
         header = header.child(
             row()
                 .key("chat-branch")
                 .gap(4.)
                 .center_y()
                 .child(icon(&ic::BRANCH, 14.).color(muted()))
-                .child(label(&c.branch, 12., 500.).max_w(125.).truncate()),
+                .child(label(&c.workspace.branch, 12., 500.).max_w(125.).truncate()),
         );
     }
     header = header
@@ -105,7 +114,7 @@ pub(super) fn conversation(s: &State, width: f32, height: f32, scale: f32) -> El
                 .key("find-message")
                 .on_press(crate::search::open),
         );
-    if c.thread.is_some() {
+    if c.meta.thread.is_some() {
         header = header.child(
             icon_button(&ic::FILE_DOCUMENT, "导出 Markdown")
                 .key("export-thread")

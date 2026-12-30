@@ -2,7 +2,7 @@ use super::*;
 use crate::chat::Delivery;
 
 pub(super) fn optimistic_version(c: &crate::chat::Chat) -> (u8, u64, usize) {
-    match &c.delivery {
+    match &c.outbox.delivery {
         Delivery::Sending { message, .. } => (1, message.id, 0),
         Delivery::AwaitingEcho(echo) => (2, echo.id, 0),
         Delivery::Failed(f) => (3, f.message.id, f.error.len()),
@@ -11,7 +11,7 @@ pub(super) fn optimistic_version(c: &crate::chat::Chat) -> (u8, u64, usize) {
 }
 pub(super) fn optimistic_bubble(s: &State) -> El {
     let c = s.current();
-    let (id, draft, sending, failed_error) = match &c.delivery {
+    let (id, draft, sending, failed_error) = match &c.outbox.delivery {
         Delivery::Sending { message, .. } => (message.id, &message.draft, true, None),
         Delivery::AwaitingEcho(echo) => (echo.id, &echo.draft, false, None),
         Delivery::Failed(f) => (

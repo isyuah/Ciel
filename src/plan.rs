@@ -50,14 +50,14 @@ impl State {
             self.toast("此连接尚未提供 Plan 模式");
             return;
         }
-        self.set_plan(self.active, !self.current().options.plan);
+        self.set_plan(self.active, !self.current().input.options.plan);
         crate::composer::focus_prompt(self, tx);
     }
     pub fn set_plan(&mut self, id: usize, enabled: bool) {
         let chat = &mut self.chats[id];
-        chat.options.plan = enabled;
-        if let Some(thread) = &chat.thread
-            && chat.editing.is_none()
+        chat.input.options.plan = enabled;
+        if let Some(thread) = &chat.meta.thread
+            && chat.outbox.editing.is_none()
         {
             if enabled {
                 self.prefs.plan_threads.insert(thread.clone());
@@ -69,30 +69,30 @@ impl State {
     }
     pub fn send_generated(&mut self, id: usize, prompt: String) {
         let c = &mut self.chats[id];
-        c.next_message += 1;
-        c.queue.push_back(Outgoing {
-            id: c.next_message,
+        c.outbox.next_message += 1;
+        c.outbox.queue.push_back(Outgoing {
+            id: c.outbox.next_message,
             draft: Draft {
                 text: TextEdit::new(prompt),
                 ..Default::default()
             },
-            options: c.options.clone(),
+            options: c.input.options.clone(),
             mode: crate::chat::SendMode::Queue,
         });
-        c.queue_state.resume();
+        c.outbox.state.resume();
         self.save_draft(id);
         self.advance(id);
     }
     fn execute_plan(&mut self, i: usize, new: bool) {
         let id = self.active;
         let c = &mut self.chats[id];
-        if !c.can_change_history() || c.plan.creating.is_some() || c.archived {
+        if !c.can_change_history() || c.turn_state.plan.creating.is_some() || c.meta.archived {
             return;
         }
         let markdown = c.history.items[i].body.clone();
         if new {
-            c.plan.creating = Some(markdown);
-            let params = json!({"cwd":c.project,"projectId":c.project_id,"model":c.options.model});
+            c.turn_state.plan.creating = Some(markdown);
+            let params = json!({"cwd":c.workspace.project,"projectId":c.workspace.project_id,"model":c.input.options.model});
             self.request(Request::NewPlan(id), params);
         } else {
             self.set_plan(id, false);
@@ -104,25 +104,25 @@ impl State {
     }
     pub fn prepare_plan(&mut self, id: usize, r: &Value) {
         let Some(thread) = r["thread"]["id"].as_str() else {
-            self.chats[id].plan.cancel();
+            self.chats[id].turn_state.plan.cancel();
             self.notices.report("新会话缺少 ID");
             return;
         };
         self.register(&r["thread"]);
         let dest = self.rpc.threads[thread];
-        let options = self.chats[id].options.clone();
+        let options = self.chats[id].input.options.clone();
         let c = &mut self.chats[dest];
         c.resumed_from(r);
-        c.read = true;
-        c.loading = true;
-        c.options = options;
-        c.options.plan = false;
-        let params = json!({"threadId":thread,"markdown":self.chats[id].plan.creating});
+        c.history.loaded = true;
+        c.history.loading = true;
+        c.input.options = options;
+        c.input.options.plan = false;
+        let params = json!({"threadId":thread,"markdown":self.chats[id].turn_state.plan.creating});
         self.request(Request::PreparePlan(id, dest), params);
     }
     pub fn plan_prepared(&mut self, id: usize, dest: usize, r: &Value) {
-        self.chats[id].plan.cancel();
-        self.chats[dest].loading = false;
+        self.chats[id].turn_state.plan.cancel();
+        self.chats[dest].history.loading = false;
         let Some(prompt) = r["prompt"].as_str().filter(|p| !p.is_empty()) else {
             self.notices.report("未能准备计划执行指令");
             return;
@@ -132,7 +132,7 @@ impl State {
     }
 }
 pub fn toggle(s: &State) -> El {
-    let on = s.current().options.plan;
+    let on = s.current().input.options.plan;
     let tint = if on {
         Color::srgba(0xc2d8ffff)
     } else {
@@ -189,7 +189,7 @@ pub fn banner() -> El {
         )
 }
 pub fn tracker(s: &State) -> Option<El> {
-    let p = &s.current().plan;
+    let p = &s.current().turn_state.plan;
     if p.steps.is_empty() {
         return None;
     }
@@ -242,7 +242,7 @@ pub fn tracker(s: &State) -> Option<El> {
             .color(muted()),
         )
         .on_press(|s: &mut State| {
-            let plan = &mut s.chats[s.active].plan;
+            let plan = &mut s.chats[s.active].turn_state.plan;
             plan.expanded = !plan.expanded;
         });
     let mut card = inline_panel()
@@ -365,14 +365,14 @@ pub fn card(s: &State, i: usize, body: El, copies: &crate::blocks::Copies) -> El
         panel = panel.child(body);
     }
     if !item.live()
-        && !c.archived
+        && !c.meta.archived
         && c.can_change_history()
         && !item.body.is_empty()
         && !c.history.items[i + 1..]
             .iter()
             .any(|m| matches!(m.kind, Kind::User | Kind::Plan))
     {
-        if c.plan.creating.is_some() {
+        if c.turn_state.plan.creating.is_some() {
             return panel.child(label("正在准备新会话…", 13., 500.));
         }
         panel = panel.child(divider()).child(

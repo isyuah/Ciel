@@ -307,18 +307,16 @@ pub fn card(s: &State, id: &str, key: &str, draft: bool) -> El {
             .gap(10.)
             .radius(16.),
     )
-        .help(if id.starts_with("data:") { name } else { id })
-        .child(button)
-        .child(info)
-        .child(
-            text(time)
-                .font(TextStyle::new(11., 500.).mono())
-                .w(94.)
-                .color(ui::muted()),
-        )
-        .on_secondary_press(move |s: &mut State, p, tx| {
-            crate::links::LinkMenu::audio(s, &menu, p, tx)
-        })
+    .help(if id.starts_with("data:") { name } else { id })
+    .child(button)
+    .child(info)
+    .child(
+        text(time)
+            .font(TextStyle::new(11., 500.).mono())
+            .w(94.)
+            .color(ui::muted()),
+    )
+    .on_secondary_press(move |s: &mut State, p, tx| crate::links::LinkMenu::audio(s, &menu, p, tx))
 }
 pub fn menu(s: &State, mut panel: El, id: &str) -> El {
     let playing = s.audio.player(id).is_some_and(Player::is_playing);
@@ -389,6 +387,7 @@ fn missing_audio_keeps_a_copyable_path() {
     rt.use_clipboard(&clip);
     let address = "C:/missing/ciel-test-note.wav";
     rt.state.chats[0]
+        .input
         .draft
         .files
         .push(crate::attachments::Attachment::Audio(address.into()));

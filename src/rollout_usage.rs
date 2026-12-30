@@ -1,4 +1,7 @@
-use serde_json::{Value, json};
+use crate::chat::TokenUsage;
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
@@ -8,32 +11,7 @@ use std::{
 const CHUNK_SIZE: usize = 64 * 1024;
 const MAX_SCAN: u64 = 2 * 1024 * 1024;
 
-fn map_counts(raw: &Value) -> Value {
-    let pick = |snake: &str, camel: &str| raw[snake].as_u64().or_else(|| raw[camel].as_u64());
-    let mut out = serde_json::Map::new();
-    for (dst, snake, camel) in [
-        ("totalTokens", "total_tokens", "totalTokens"),
-        ("inputTokens", "input_tokens", "inputTokens"),
-        (
-            "cachedInputTokens",
-            "cached_input_tokens",
-            "cachedInputTokens",
-        ),
-        ("outputTokens", "output_tokens", "outputTokens"),
-        (
-            "reasoningOutputTokens",
-            "reasoning_output_tokens",
-            "reasoningOutputTokens",
-        ),
-    ] {
-        if let Some(value) = pick(snake, camel) {
-            out.insert(dst.into(), json!(value));
-        }
-    }
-    Value::Object(out)
-}
-
-fn parse_token_count_line(line: &str) -> Option<Value> {
+fn parse_token_count_line(line: &str) -> Option<TokenUsage> {
     if !line.contains("token_count") {
         return None;
     }
@@ -46,22 +24,11 @@ fn parse_token_count_line(line: &str) -> Option<Value> {
         return None;
     }
     let info = payload.get("info").filter(|v| v.is_object())?;
-    let last = map_counts(&info["last_token_usage"]);
-    if last["totalTokens"].as_u64().is_none() {
-        return None;
-    }
-    let mut usage = serde_json::Map::new();
-    usage.insert("last".into(), last);
-    if info["total_token_usage"].is_object() {
-        usage.insert("total".into(), map_counts(&info["total_token_usage"]));
-    }
-    if let Some(window) = info["model_context_window"].as_u64().filter(|&n| n > 0) {
-        usage.insert("modelContextWindow".into(), json!(window));
-    }
-    Some(Value::Object(usage))
+    let usage = TokenUsage::parse(info);
+    usage.last.total?;
+    Some(usage)
 }
-
-fn scan_lines_reverse(buf: &[u8]) -> Option<Value> {
+fn scan_lines_reverse(buf: &[u8]) -> Option<TokenUsage> {
     for raw in buf.rsplit(|&b| b == b'\n') {
         if raw.is_empty() {
             continue;
@@ -77,7 +44,7 @@ fn scan_lines_reverse(buf: &[u8]) -> Option<Value> {
 
 /// Scans backwards from the end of a Codex rollout JSONL file to recover the
 /// most recent `token_count` event without loading the session into `app-server`.
-pub fn read_latest(path: PathBuf) -> Option<Value> {
+pub fn read_latest(path: PathBuf) -> Option<TokenUsage> {
     let mut file = File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
     if len == 0 {
@@ -187,11 +154,11 @@ mod tests {
         std::fs::write(&path, content).unwrap();
 
         let usage = read_latest(path).expect("should recover latest non-null token_count");
-        assert_eq!(usage["modelContextWindow"], 875900);
-        assert_eq!(usage["last"]["totalTokens"], 172886);
-        assert_eq!(usage["last"]["cachedInputTokens"], 150030);
-        assert_eq!(usage["last"]["inputTokens"], 172509);
-        assert_eq!(usage["last"]["outputTokens"], 377);
-        assert_eq!(usage["total"]["totalTokens"], 200500);
+        assert_eq!(usage.context_window, Some(875900));
+        assert_eq!(usage.last.total, Some(172886));
+        assert_eq!(usage.last.cached, Some(150030));
+        assert_eq!(usage.last.input, Some(172509));
+        assert_eq!(usage.last.output, Some(377));
+        assert_eq!(usage.total.total, Some(200500));
     }
 }

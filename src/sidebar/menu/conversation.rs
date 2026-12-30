@@ -8,20 +8,20 @@ pub(super) fn conversation(s: &State, id: usize) -> El {
             s.select(id, tx)
         }));
     }
-    if !c.project.as_os_str().is_empty() {
-        list = directory(list, c.project.clone());
+    if !c.workspace.project.as_os_str().is_empty() {
+        list = directory(list, c.workspace.project.clone());
     }
-    if c.thread.is_none() {
+    if c.meta.thread.is_none() {
         if !c.busy() && s.has_draft(c) {
             list = list.child(remove("清除草稿", Removal::Draft(id)));
         }
         return list;
     };
     let pinned = catalog::pinned(s, id);
-    let unread = c.unread;
-    let archived = c.archived;
-    let running = c.busy() || c.waiting() || c.status == "active";
-    if running && !c.queue_state.stopping() {
+    let unread = c.meta.unread;
+    let archived = c.meta.archived;
+    let running = c.busy() || c.waiting() || c.meta.status == "active";
+    if running && !c.outbox.state.stopping() {
         list = list.child(command(&ic::STOP, "停止生成", move |s, _| {
             sync::stop(s, id)
         }));
@@ -66,7 +66,7 @@ pub(super) fn conversation(s: &State, id: usize) -> El {
             },
         ))
         .child(command(&ic::COPY, "复制会话 ID", move |s, tx| {
-            tx.copy(s.chats[id].thread.clone().unwrap());
+            tx.copy(s.chats[id].meta.thread.clone().unwrap());
             s.toast("已复制会话 ID");
         }))
         .child(command(&ic::DOWNLOAD, "导出 Markdown", move |s, tx| {

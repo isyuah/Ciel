@@ -25,8 +25,8 @@ pub(super) fn recall(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     let c = s.current();
-    let edit = &c.draft.text;
-    let editing = c.editing.as_ref().map(|e| e.id);
+    let edit = &c.input.draft.text;
+    let editing = c.outbox.editing.as_ref().map(|e| e.id);
     let old = s
         .suggest
         .recall
@@ -64,14 +64,14 @@ pub(super) fn recall(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             s.suggest.recall = Some(Recall {
                 chat: s.active,
                 editing,
-                original: std::mem::take(&mut s.chats[s.active].draft),
+                original: std::mem::take(&mut s.chats[s.active].input.draft),
                 key,
             });
         }
         draft
     };
     draft.text.focused = true;
-    s.chats[s.active].draft = draft;
+    s.chats[s.active].input.draft = draft;
     s.save_draft(s.active);
     tx.follow_edge();
     true
@@ -94,7 +94,10 @@ impl State {
             return true;
         }
         if content.has_own_pills()
-            || !insert_text(&mut self.chats[self.active].draft.text, content.text())
+            || !insert_text(
+                &mut self.chats[self.active].input.draft.text,
+                content.text(),
+            )
         {
             return false;
         }
@@ -104,7 +107,7 @@ impl State {
 }
 
 fn replace(s: &mut State, id: &str, text: &str, tx: &mut Tx) -> bool {
-    let edit = &mut s.chats[s.active].draft.text;
+    let edit = &mut s.chats[s.active].input.draft.text;
     let Some(range) = edit
         .pills()
         .find_map(|(span, key)| (key == id).then_some(span))
@@ -143,7 +146,7 @@ pub(super) fn expand(s: &mut State, id: &str, _: PointerPress, tx: &mut Tx) -> b
     let Some(reference) = Reference::decode(id) else {
         return false;
     };
-    if let Err(error) = tx.reveal_path(s.current().project.join(reference.path)) {
+    if let Err(error) = tx.reveal_path(s.current().workspace.project.join(reference.path)) {
         s.toast(error.to_string());
     }
     true

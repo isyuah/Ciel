@@ -42,20 +42,20 @@ struct Bucket<'a> {
 pub(super) fn is_active(c: &Chat) -> bool {
     c.busy()
         || c.waiting()
-        || c.compacting
-        || c.unread
-        || c.failed
-        || matches!(c.status.as_str(), "active" | "systemError")
+        || c.turn_state.compacting
+        || c.meta.unread
+        || c.turn_state.failed
+        || matches!(c.meta.status.as_str(), "active" | "systemError")
 }
 fn matches(c: &Chat, query: &str, group: &str) -> bool {
     query.is_empty()
         || [
-            &c.name,
-            &c.nickname,
-            &c.agent_role,
-            &c.preview,
+            &c.meta.name,
+            &c.meta.nickname,
+            &c.meta.agent_role,
+            &c.meta.preview,
             group,
-            &c.project.to_string_lossy(),
+            &c.workspace.project.to_string_lossy(),
         ]
         .iter()
         .any(|value| value.to_lowercase().contains(query))
@@ -125,6 +125,7 @@ fn add_bucket(
         let positions = &s.nav.catalog.positions;
         bucket.chats.sort_by_key(|&id| {
             s.chats[id]
+                .meta
                 .thread
                 .as_ref()
                 .and_then(|key| positions.get(key))
@@ -220,18 +221,21 @@ impl<'a> Groups<'a> {
         // Include each matching path once, even if only a grandchild matched.
         let mut visible = vec![false; s.chats.len()];
         for (id, c) in s.chats.iter().enumerate() {
-            if c.deleted
-                || nav.archived != c.archived
+            if c.meta.deleted
+                || nav.archived != c.meta.archived
                 || (nav.activity && !is_active(c) && nav.activity_keep != Some(id))
             {
                 continue;
             }
             let group = c
+                .workspace
                 .project_id
                 .as_deref()
                 .and_then(|k| by_project.get(k))
                 .map_or("", |&i| projects[i].name);
-            let section = c.section["id"].as_str().and_then(|k| by_section.get(k));
+            let section = c.workspace.section["id"]
+                .as_str()
+                .and_then(|k| by_section.get(k));
             if !matches(c, query, group)
                 && !section.is_some_and(|&i| sections[i].name.to_lowercase().contains(query))
             {
@@ -241,6 +245,7 @@ impl<'a> Groups<'a> {
             while !visible[node] {
                 visible[node] = true;
                 let Some(&parent) = s.chats[node]
+                    .meta
                     .parent
                     .as_ref()
                     .and_then(|t| s.rpc.threads.get(t))
@@ -305,27 +310,28 @@ fn build(s: &State) -> Listing {
     let mut drafts = HashSet::new();
     let mut loose_draft = false;
     for (id, c) in s.chats.iter().enumerate() {
-        if c.thread.is_none() && s.has_draft(c) {
+        if c.meta.thread.is_none() && s.has_draft(c) {
             drafts.insert(id);
-            loose_draft |= c.loose;
+            loose_draft |= c.workspace.loose;
         }
-        if c.deleted
-            || nav.archived != c.archived
+        if c.meta.deleted
+            || nav.archived != c.meta.archived
             || visible.as_ref().is_some_and(|visible| !visible[id])
         {
             continue;
         }
         let project = c
+            .workspace
             .project_id
             .as_deref()
             .and_then(|p| by_project.get(p))
             .copied();
-        let section = c.section["id"]
+        let section = c.workspace.section["id"]
             .as_str()
             .and_then(|p| by_section.get(p))
             .copied();
-        if c.thread.is_none() && !c.busy() {
-            if !drafts.contains(&id) || c.loose {
+        if c.meta.thread.is_none() && !c.busy() {
+            if !drafts.contains(&id) || c.workspace.loose {
                 continue;
             }
             if let Some(index) = project
@@ -336,8 +342,9 @@ fn build(s: &State) -> Listing {
                 continue;
             }
         }
-        if c.subagent || c.parent.is_some() {
+        if c.meta.subagent || c.meta.parent.is_some() {
             if let Some(&parent) = c
+                .meta
                 .parent
                 .as_ref()
                 .and_then(|thread| s.rpc.threads.get(thread))
@@ -352,13 +359,14 @@ fn build(s: &State) -> Listing {
             continue;
         }
         if let Some(index) = project {
-            projects[index].recent = projects[index].recent.max(c.updated);
+            projects[index].recent = projects[index].recent.max(c.meta.updated);
         }
         if let Some(index) = section {
-            sections[index].recent = sections[index].recent.max(c.updated);
+            sections[index].recent = sections[index].recent.max(c.meta.updated);
         }
         if local_pins
-            && c.thread
+            && c.meta
+                .thread
                 .as_ref()
                 .is_some_and(|thread| s.prefs.pinned.contains(thread))
         {
@@ -376,7 +384,7 @@ fn build(s: &State) -> Listing {
         .chain([&mut loose, &mut pinned])
         .chain(projects.iter_mut().map(|bucket| &mut bucket.chats))
     {
-        ids.sort_by_key(|&id| Reverse(s.chats[id].updated));
+        ids.sort_by_key(|&id| Reverse(s.chats[id].meta.updated));
     }
     let mut rows = vec![];
     if !pinned.is_empty() {
@@ -439,8 +447,10 @@ pub(super) fn neighbor(s: &State, id: usize) -> Option<usize> {
         s.chats
             .iter()
             .enumerate()
-            .filter(|(i, c)| *i != id && !c.deleted && !c.archived && c.thread.is_some())
-            .max_by_key(|(_, c)| c.updated)
+            .filter(|(i, c)| {
+                *i != id && !c.meta.deleted && !c.meta.archived && c.meta.thread.is_some()
+            })
+            .max_by_key(|(_, c)| c.meta.updated)
             .map(|(i, _)| i)
     })
 }

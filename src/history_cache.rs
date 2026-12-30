@@ -42,7 +42,7 @@ impl State {
         }
         self.history_cache.remove(id);
         let chat = &mut self.chats[id];
-        if chat.deleted || (chat.history.items.is_empty() && chat.history.turns.is_empty()) {
+        if chat.meta.deleted || (chat.history.items.is_empty() && chat.history.turns.is_empty()) {
             return false;
         }
         if !chat.can_release_history() {
@@ -76,9 +76,6 @@ impl State {
         self.history_cache.remove(id);
         let chat = &mut self.chats[id];
         chat.history.discard();
-        chat.cursor = None;
-        chat.read = false;
-        chat.loading = false;
         timeline::history_changed(self, id);
     }
 
@@ -88,14 +85,15 @@ impl State {
         self.history_cache.remove(old);
         self.history_cache.remove(id);
         let mut previous = std::mem::take(&mut self.chats[old]);
-        self.chats[old].deleted = true;
-        let replacement=previous.history.take_for(&self.chats[id].history);
- self.chats[old].history=previous.history;
- let chat=&mut self.chats[id];
- chat.history=replacement;
- chat.cursor = previous.cursor;
-        chat.has_diff = previous.has_diff;
-        chat.approvals.append(&mut previous.approvals);
+        self.chats[old].meta.deleted = true;
+        let replacement = previous.history.take_for(&self.chats[id].history);
+        self.chats[old].history = previous.history;
+        let chat = &mut self.chats[id];
+        chat.history = replacement;
+        chat.turn_state.has_diff = previous.turn_state.has_diff;
+        chat.turn_state
+            .approvals
+            .append(&mut previous.turn_state.approvals);
         git::move_history(self, old, id);
         timeline::history_changed(self, old);
         if self.active == old {
@@ -131,7 +129,7 @@ impl State {
             let Some(cursor) = self.chats[id].history.trim_older(budget) else {
                 return false;
             };
-            self.chats[id].cursor = Some(cursor);
+            self.chats[id].history.cursor = Some(cursor);
             timeline::history_changed(self, id);
             git::trim_history(self, id);
             return true;
@@ -147,10 +145,10 @@ mod tests {
     use serde_json::json;
 
     fn loaded(id: usize) -> Chat {
-        let mut chat = Chat::new(Default::default(), false);
-        chat.thread = Some(id.to_string());
-        chat.read = true;
-        chat.cursor = Some("older".into());
+        let mut chat = Chat::new(Default::default(), crate::chat::WorkspaceKind::Project);
+        chat.meta.thread = Some(id.to_string());
+        chat.history.loaded = true;
+        chat.history.cursor = Some("older".into());
         chat.history.snapshot(
             Item::parse(
                 "t",
@@ -167,17 +165,17 @@ mod tests {
         let mut s = State::new();
         s.chats = (0..5).map(loaded).collect();
         s.active = 4;
-        s.chats[1].draft.text.insert("draft");
+        s.chats[1].input.draft.text.insert("draft");
         for i in [0, 1, 2, 3, 0] {
             s.park_history(i);
         }
-        s.chats[2].turn = Some("running".into());
-        s.chats[3].status = "waitingOnApproval".into();
+        s.chats[2].turn_state.id = Some("running".into());
+        s.chats[3].meta.status = "waitingOnApproval".into();
         let budget = s.chats[0].history.heap_bytes();
         assert!(s.trim_cold(budget));
         let chats = &s.chats;
-        assert!(!chats[1].read && chats[1].cursor.is_none());
-        assert_eq!(chats[1].draft.text.text, "draft");
+        assert!(!chats[1].history.loaded && chats[1].history.cursor.is_none());
+        assert_eq!(chats[1].input.draft.text.text, "draft");
         for i in [0, 2, 3, 4] {
             assert_eq!(chats[i].history.items.len(), 1);
         }

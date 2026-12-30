@@ -115,7 +115,7 @@ pub fn refresh_settings(s: &mut State) {
     }
 }
 pub fn load_profiles(s: &mut State) {
-    let root = s.current().project.clone();
+    let root = s.current().workspace.project.clone();
     let cfg = &mut s.config;
     if cfg.profiles_loading && cfg.profiles_cwd.as_ref() == Some(&root) {
         return;
@@ -131,12 +131,12 @@ fn page(s: &mut State, op: Op, r: &Value) -> Result<(), String> {
     let mut params = json!({"limit":100});
     if op == Op::Profiles {
         s.config.profiles_loading = false;
-        if s.config.profiles_cwd.as_ref() != Some(&s.current().project) {
+        if s.config.profiles_cwd.as_ref() != Some(&s.current().workspace.project) {
             s.config.profiles.clear();
             s.config.profiles_cwd = None;
             return Ok(());
         }
-        params["cwd"] = json!(s.current().project);
+        params["cwd"] = json!(s.current().workspace.project);
         for row in rows {
             if !row["id"].is_string() || !row["allowed"].is_boolean() {
                 return Err("无效的权限配置集".into());

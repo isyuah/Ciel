@@ -73,7 +73,7 @@ impl Request {
 struct UsageProbe {
     chat: usize,
     thread: String,
-    job: rune::Latest<Option<Value>>,
+    job: rune::Latest<Option<crate::chat::TokenUsage>>,
 }
 #[derive(Default)]
 pub struct Connection {
@@ -219,32 +219,32 @@ impl State {
         self.config.writing = false;
         self.rpc.loading = false;
         for id in 0..self.chats.len() {
-            if self.chats[id].delivery.sending().is_some() {
+            if self.chats[id].outbox.delivery.sending().is_some() {
                 self.chats[id].fail_send(format!("Codex 连接中断，{error}"));
                 self.save_draft(id);
             } else if self.chats[id].busy() {
                 self.chats[id].restore();
-                self.chats[id].issue = Some(Problem::new(
+                self.chats[id].turn_state.issue = Some(Problem::new(
                     &json!({"message":format!("Codex 连接中断，{error}")}),
                     false,
                 ));
                 self.save_draft(id);
             }
             let c = &mut self.chats[id];
-            c.delivery.clear_echo();
-            if let Some(turn) = c.turn.take() {
+            c.outbox.delivery.clear_echo();
+            if let Some(turn) = c.turn_state.id.take() {
                 c.history.finish_turn(&turn);
             }
-            c.resumed = false;
-            c.usage_loaded = false;
-            c.route_fetched = false;
-            c.metrics.clear_live();
-            c.compacting = false;
-            c.loading = false;
-            c.approvals.clear();
-            c.plan = Default::default();
+            c.session.resumed = false;
+            c.runtime.usage_loaded = false;
+            c.runtime.route_fetched = false;
+            c.runtime.metrics.clear_live();
+            c.turn_state.compacting = false;
+            c.history.loading = false;
+            c.turn_state.approvals.clear();
+            c.turn_state.plan = Default::default();
             c.abort_revert();
-            c.status.clear();
+            c.meta.status.clear();
             self.park_history(id);
         }
         self.notices.report(format!("Codex 连接中断，{error}"));
@@ -263,7 +263,7 @@ impl State {
             | Request::Send(id)
             | Request::Steer(id) => {
                 let c = &mut self.chats[id];
-                if c.delivery.sending().is_some() {
+                if c.outbox.delivery.sending().is_some() {
                     let message = error["message"]
                         .as_str()
                         .filter(|s| !s.is_empty())
@@ -272,7 +272,7 @@ impl State {
                     c.fail_send(message);
                 } else {
                     c.restore();
-                    c.issue = Some(Problem::new(error, false));
+                    c.turn_state.issue = Some(Problem::new(error, false));
                 }
                 self.save_draft(id);
                 self.park_history(id);
@@ -280,25 +280,25 @@ impl State {
             }
             Request::Turns(id, _) => {
                 let c = &mut self.chats[id];
-                c.loading = false;
-                c.failed = true;
-                if !c.queue.is_empty() {
-                    c.queue_state.pause();
+                c.history.loading = false;
+                c.turn_state.failed = true;
+                if !c.outbox.queue.is_empty() {
+                    c.outbox.state.pause();
                 }
                 self.park_history(id);
             }
             Request::BeforeCompact(id) | Request::Compact(id) => {
-                self.chats[id].compacting = false;
+                self.chats[id].turn_state.compacting = false;
             }
             Request::Fork(id) | Request::BeforeRevert(id, _) | Request::Revert(id) => {
                 if !matches!(req, Request::Fork(_)) {
                     crate::git::reverted(self, id, false);
                 }
-                self.chats[id].loading = false;
+                self.chats[id].history.loading = false;
                 self.chats[id].abort_revert();
                 self.advance(id);
             }
-            Request::Stop(id) => self.chats[id].queue_state.finish_stop(),
+            Request::Stop(id) => self.chats[id].outbox.state.finish_stop(),
             Request::Threads => self.rpc.loading = false,
             Request::Read(token) => {
                 let open = self
@@ -312,10 +312,10 @@ impl State {
                 }
                 self.rpc.open = None;
             }
-            Request::NewPlan(id) => self.chats[id].plan.cancel(),
+            Request::NewPlan(id) => self.chats[id].turn_state.plan.cancel(),
             Request::PreparePlan(id, dest) => {
-                self.chats[id].plan.cancel();
-                self.chats[dest].loading = false;
+                self.chats[id].turn_state.plan.cancel();
+                self.chats[dest].history.loading = false;
             }
             Request::Account(r) => return crate::account::failed(self, r, error),
             Request::Settings(r) => return crate::config::failed(self, r, error),
@@ -372,12 +372,12 @@ impl State {
         let Some(c) = self.chats.get(id) else {
             return;
         };
-        if c.resumed || c.usage_loaded || c.deleted {
+        if c.session.resumed || c.runtime.usage_loaded || c.meta.deleted {
             return;
         }
         let (Some(thread), Some(path), Some(waker)) = (
-            c.thread.as_ref(),
-            c.rollout_path.as_ref(),
+            c.meta.thread.as_ref(),
+            c.runtime.rollout_path.as_ref(),
             self.waker.as_ref(),
         ) else {
             return;
@@ -403,13 +403,13 @@ impl State {
         if let Some(result) = self.rpc.usage_probe.as_ref().and_then(|p| p.job.take()) {
             let probe = self.rpc.usage_probe.take().unwrap();
             if let Some(c) = self.chats.get_mut(probe.chat)
-                && c.thread.as_deref() == Some(probe.thread.as_str())
+                && c.meta.thread.as_deref() == Some(probe.thread.as_str())
             {
-                c.usage_loaded = true;
+                c.runtime.usage_loaded = true;
                 if let Some(usage) = result
-                    && (!c.resumed || c.usage.is_null())
+                    && (!c.session.resumed || c.runtime.usage.is_none())
                 {
-                    c.usage = usage;
+                    c.runtime.usage = Some(usage);
                     selected = true;
                 }
             }
@@ -418,7 +418,7 @@ impl State {
             && let Some(&id) = self.rpc.threads.get(thread)
         {
             let restoring = std::mem::take(&mut self.rpc.open_restoring);
-            if self.active == *source && !self.chats[id].deleted {
+            if self.active == *source && !self.chats[id].meta.deleted {
                 self.rpc.restoring_select = restoring;
                 self.select(id, tx);
                 self.rpc.restoring_select = false;
@@ -486,7 +486,7 @@ impl State {
                 if let Some(id) = id
                     && p["turnId"]
                         .as_str()
-                        .is_none_or(|turn| self.chats[id].turn.as_deref() == Some(turn))
+                        .is_none_or(|turn| self.chats[id].turn_state.id.as_deref() == Some(turn))
                 {
                     self.chats[id].clear_retry_notice();
                 }
@@ -502,6 +502,7 @@ impl State {
                         return Ok(false);
                     };
                     let retrying = self.chats[id]
+                        .turn_state
                         .issue
                         .as_ref()
                         .is_some_and(|issue| issue.retrying);
@@ -573,12 +574,12 @@ impl State {
             crate::sidebar::ready(self);
             crate::composer::ready(self);
             if self.rpc.restore_done {
-                if let Some(thread) = self.current().thread.clone() {
+                if let Some(thread) = self.current().meta.thread.clone() {
                     self.request(
                         Request::Read(0),
                         json!({"threadId":thread,"includeTurns":false}),
                     );
-                    if !self.current().read && !self.current().loading {
+                    if !self.current().history.loaded && !self.current().history.loading {
                         self.earlier();
                     }
                 }
@@ -619,63 +620,63 @@ impl State {
             self.chats.len() - 1
         });
         let c = &mut self.chats[id];
-        if c.deleted {
+        if c.meta.deleted {
             return;
         }
-        let fresh = c.thread.is_none();
-        let prev_updated = c.metadata_updated;
+        let fresh = c.meta.thread.is_none();
+        let prev_updated = c.meta.metadata_updated;
         if !fresh
             && t["updatedAt"]
                 .as_i64()
-                .is_some_and(|time| time < c.metadata_updated)
+                .is_some_and(|time| time < c.meta.metadata_updated)
         {
             return;
         }
-        c.metadata_updated = t["updatedAt"].as_i64().unwrap_or(c.metadata_updated);
+        c.meta.metadata_updated = t["updatedAt"].as_i64().unwrap_or(c.meta.metadata_updated);
         if let Some(path) = t["path"]
             .as_str()
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
-            && c.rollout_path.as_ref() != Some(&path)
+            && c.runtime.rollout_path.as_ref() != Some(&path)
         {
-            c.rollout_path = Some(path);
-            c.usage_loaded = false;
+            c.runtime.rollout_path = Some(path);
+            c.runtime.usage_loaded = false;
         }
-        if !fresh && !c.resumed && c.metadata_updated > prev_updated {
-            c.usage_loaded = false;
-            c.route_fetched = false;
+        if !fresh && !c.session.resumed && c.meta.metadata_updated > prev_updated {
+            c.runtime.usage_loaded = false;
+            c.runtime.route_fetched = false;
         }
         if let Some(provider) = string(&t["modelProvider"]).filter(|s| !s.is_empty()) {
-            c.model_provider = Some(provider);
+            c.runtime.provider = Some(provider);
         }
-        c.project = PathBuf::from(t["cwd"].as_str().unwrap_or_default());
-        c.section = t["section"].clone();
-        c.thread = Some(thread.clone());
-        c.preview = string(&t["preview"]).unwrap_or_default();
+        c.workspace.project = PathBuf::from(t["cwd"].as_str().unwrap_or_default());
+        c.workspace.section = t["section"].clone();
+        c.meta.thread = Some(thread.clone());
+        c.meta.preview = string(&t["preview"]).unwrap_or_default();
         let source = &t["source"]["subAgent"];
         let spawn = &source["thread_spawn"];
-        c.parent = string(&t["parentThreadId"])
+        c.meta.parent = string(&t["parentThreadId"])
             .or_else(|| string(&spawn["parent_thread_id"]))
             .or_else(|| string(&t["attachedToThreadId"]));
-        c.subagent = !source.is_null() || c.parent.is_some();
-        c.nickname = string(&t["agentNickname"])
+        c.meta.subagent = !source.is_null() || c.meta.parent.is_some();
+        c.meta.nickname = string(&t["agentNickname"])
             .or_else(|| string(&spawn["agent_nickname"]))
             .unwrap_or_default();
-        c.agent_role = string(&t["agentRole"])
+        c.meta.agent_role = string(&t["agentRole"])
             .or_else(|| string(&spawn["agent_role"]))
             .unwrap_or_default();
-        c.name = string(&t["name"]).unwrap_or_else(|| c.nickname.clone());
-        c.branch = string(&t["gitInfo"]["branch"]).unwrap_or_default();
-        c.updated = t["recencyAt"]
+        c.meta.name = string(&t["name"]).unwrap_or_else(|| c.meta.nickname.clone());
+        c.workspace.branch = string(&t["gitInfo"]["branch"]).unwrap_or_default();
+        c.meta.updated = t["recencyAt"]
             .as_i64()
             .or_else(|| t["updatedAt"].as_i64())
             .unwrap_or_default();
         c.update_status(&t["status"]);
-        c.resolved_model = string(&t["model"]);
+        c.runtime.resolved_model = string(&t["model"]);
         if fresh {
-            c.options.model = string(&t["model"]);
-            c.options.effort = string(&t["reasoningEffort"]);
-            c.options.plan = self.prefs.plan_threads.contains(&thread);
+            c.input.options.model = string(&t["model"]);
+            c.input.options.effort = string(&t["reasoningEffort"]);
+            c.input.options.plan = self.prefs.plan_threads.contains(&thread);
         }
         crate::sidebar::resolve_project(self, id, string(&t["projectId"]));
     }
@@ -686,19 +687,20 @@ impl State {
             Request::Settings(rpc) => crate::config::response(self, rpc, r),
             Request::Project(id) => {
                 let c = &self.chats[id];
-                if c.queue_state.stopping() {
+                if c.outbox.state.stopping() {
                     let c = &mut self.chats[id];
                     c.restore();
-                    c.failed = false;
+                    c.turn_state.failed = false;
                     self.save_draft(id);
                     return Ok(());
                 }
                 let existing = r["config"]["developer_instructions"]
                     .as_str()
                     .unwrap_or_default();
-                self.chats[id].generative = Some(self.prefs.generative);
-                let mut params = json!({"cwd":self.chats[id].project,"projectId":self.chats[id].project_id,"developerInstructions":crate::parts::instructions(existing,self.prefs.generative)});
+                self.chats[id].session.generative = Some(self.prefs.generative);
+                let mut params = json!({"cwd":self.chats[id].workspace.project,"projectId":self.chats[id].workspace.project_id,"developerInstructions":crate::parts::instructions(existing,self.prefs.generative)});
                 let config = self.chats[id]
+                    .outbox
                     .delivery
                     .sending()
                     .unwrap()
@@ -711,7 +713,7 @@ impl State {
                 self.request(Request::Start(id), params);
             }
             Request::Mode(id, mode) => {
-                self.chats[id].generative = Some(mode);
+                self.chats[id].session.generative = Some(mode);
                 self.dispatch(id);
             }
             Request::Models => {
@@ -747,13 +749,13 @@ impl State {
                     .ok_or_else(|| io::Error::other("分支缺少会话 ID"))?;
                 self.register(&r["thread"]);
                 let branch = self.rpc.threads[&thread];
-                self.chats[id].loading = false;
-                let options = self.chats[id].options.clone();
+                self.chats[id].history.loading = false;
+                let options = self.chats[id].input.options.clone();
 
                 let c = &mut self.chats[branch];
 
                 c.resumed_from(r);
-                c.options = options;
+                c.input.options = options;
 
                 self.rpc.select_branch = Some((id, branch));
                 self.advance(id);
@@ -769,26 +771,26 @@ impl State {
             Request::Revert(id) => {
                 self.discard_history(id);
                 let c = &mut self.chats[id];
-                c.generative = None;
-                c.usage = Value::Null;
-                c.metrics = Default::default();
-                c.route = None;
-                c.route_fetched = false;
-                c.usage_loaded = false;
-                c.preview = string(&r["thread"]["preview"]).unwrap_or_default();
-                c.cursor = string(&r["turnsBackwardsCursor"]);
-                c.completed_turn = None;
-                c.delivery = Default::default();
-                c.issue = None;
-                c.retry = None;
+                c.session.generative = None;
+                c.runtime.usage = None;
+                c.runtime.metrics = Default::default();
+                c.runtime.route = None;
+                c.runtime.route_fetched = false;
+                c.runtime.usage_loaded = false;
+                c.meta.preview = string(&r["thread"]["preview"]).unwrap_or_default();
+                c.history.cursor = string(&r["turnsBackwardsCursor"]);
+                c.turn_state.completed = None;
+                c.outbox.delivery = Default::default();
+                c.turn_state.issue = None;
+                c.turn_state.retry = None;
                 if id == self.active {
                     self.menu = None;
                 }
                 crate::git::reverted(self, id, true);
-                if let Some(resend) = self.chats[id].after_revert.take() {
+                if let Some(resend) = self.chats[id].turn_state.after_revert.take() {
                     let c = &mut self.chats[id];
-                    c.queue.push_front(resend.message);
-                    c.queue_state.resume();
+                    c.outbox.queue.push_front(resend.message);
+                    c.outbox.state.resume();
                     self.save_draft(id);
                 }
                 self.load_turns(id);
@@ -806,16 +808,24 @@ impl State {
                             .inspect(|item| timing.observe(item)),
                     );
                 }
-                if !c.read && r["data"][0]["status"] == "failed" {
-                    c.issue = Some(Problem::new(&r["data"][0]["error"], false));
+                if !c.history.loaded && r["data"][0]["status"] == "failed" {
+                    c.turn_state.issue = Some(Problem::new(&r["data"][0]["error"], false));
                 }
-                let cursor = if c.read { c.cursor.take() } else { None };
+                let cursor = if c.history.loaded {
+                    c.history.cursor.take()
+                } else {
+                    None
+                };
                 c.history.prepend_page(items, cursor);
-                c.delivery.clear_echo();
-                c.loading = false;
-                c.read = true;
-                c.failed = c.issue.as_ref().is_some_and(|issue| !issue.retrying);
-                c.cursor = string(&r["nextCursor"]);
+                c.outbox.delivery.clear_echo();
+                c.history.loading = false;
+                c.history.loaded = true;
+                c.turn_state.failed = c
+                    .turn_state
+                    .issue
+                    .as_ref()
+                    .is_some_and(|issue| !issue.retrying);
+                c.history.cursor = string(&r["nextCursor"]);
                 crate::git::turns(self, id, r);
                 crate::requests::restore(self, id);
                 crate::timeline::reindexed(self, id);
@@ -835,7 +845,7 @@ impl State {
                     if self.active == id {
                         self.prefs.last_thread = Some(thread.clone());
                     }
-                    if self.chats[id].options.plan {
+                    if self.chats[id].input.options.plan {
                         self.prefs.plan_threads.insert(thread.clone());
                         self.save_prefs();
                     }
@@ -846,13 +856,20 @@ impl State {
                     .or_else(|| string(&r["modelProvider"]))
                     .filter(|s| !s.is_empty())
                 {
-                    c.model_provider = Some(provider);
+                    c.runtime.provider = Some(provider);
                 }
-                c.thread_config = c.delivery.sending().unwrap().options.controls.config();
-                c.read = true;
-                c.branch = string(&r["thread"]["gitInfo"]["branch"]).unwrap_or_default();
-                if c.preview.is_empty() {
-                    c.preview = c.delivery.sending().unwrap().draft.summary();
+                c.session.config = c
+                    .outbox
+                    .delivery
+                    .sending()
+                    .unwrap()
+                    .options
+                    .controls
+                    .config();
+                c.history.loaded = true;
+                c.workspace.branch = string(&r["thread"]["gitInfo"]["branch"]).unwrap_or_default();
+                if c.meta.preview.is_empty() {
+                    c.meta.preview = c.outbox.delivery.sending().unwrap().draft.summary();
                 }
                 self.rpc.threads.insert(thread.clone(), id);
                 crate::sidebar::resolve_project(self, id, string(&r["thread"]["projectId"]));
@@ -862,26 +879,26 @@ impl State {
                 let c = &mut self.chats[id];
                 let turn =
                     string(&r["turn"]["id"]).ok_or_else(|| io::Error::other("缺少轮次 ID"))?;
-                if let Some(policy) = &mut c.policy {
+                if let Some(policy) = &mut c.session.access {
                     policy
                         .applied
-                        .clone_from(&c.delivery.sending().unwrap().options.controls);
+                        .clone_from(&c.outbox.delivery.sending().unwrap().options.controls);
                 }
-                c.retry = c.delivery.acknowledge();
+                c.turn_state.retry = c.outbox.delivery.acknowledge();
                 self.save_draft(id);
                 let c = &mut self.chats[id];
                 // Completion may precede the response to turn/start on a fast local server.
-                if c.completed_turn.as_ref() == Some(&turn) {
-                    c.delivery.clear_echo();
-                    if !c.failed {
-                        c.retry = None;
+                if c.turn_state.completed.as_ref() == Some(&turn) {
+                    c.outbox.delivery.clear_echo();
+                    if !c.turn_state.failed {
+                        c.turn_state.retry = None;
                     }
                     self.advance(id);
                     self.park_history(id);
                     return Ok(());
                 }
-                let interrupt = c.queue_state.stopping() && c.turn.is_none();
-                c.turn = Some(turn);
+                let interrupt = c.outbox.state.stopping() && c.turn_state.id.is_none();
+                c.turn_state.id = Some(turn);
                 if interrupt {
                     self.interrupt(id);
                 } else {
@@ -890,7 +907,7 @@ impl State {
             }
             Request::Steer(id) => {
                 let c = &mut self.chats[id];
-                c.delivery.acknowledge();
+                c.outbox.delivery.acknowledge();
                 self.save_draft(id);
                 self.advance(id);
                 self.park_history(id);
@@ -918,13 +935,16 @@ impl State {
     fn notification(&mut self, id: usize, method: &str, p: &Value) {
         let c = &mut self.chats[id];
         let turn = p["turnId"].as_str().unwrap_or_default();
-        if (c.turn.as_deref() == Some(turn)
+        if (c.turn_state.id.as_deref() == Some(turn)
             && (method.starts_with("item/")
                 || matches!(method, "turn/plan/updated" | "turn/diff/updated")
                 || method.ends_with("/delta")))
             || method == "turn/started"
             || (method == "serverRequest/resolved"
-                && c.approvals.iter().any(|a| a.id == p["requestId"]))
+                && c.turn_state
+                    .approvals
+                    .iter()
+                    .any(|a| a.id == p["requestId"]))
         {
             c.clear_retry_notice();
         }
@@ -937,14 +957,14 @@ impl State {
                         | crate::items::Kind::Work(crate::items::Activity::Think)
                 )
             {
-                c.metrics.close_burst();
+                c.runtime.metrics.close_burst();
             }
             if method == "item/completed" && matches!(item.detail, crate::items::Detail::Compaction)
             {
-                c.compacting = false;
+                c.turn_state.compacting = false;
             }
             if item.kind == crate::items::Kind::User {
-                c.delivery.observe_echo();
+                c.outbox.delivery.observe_echo();
             }
         }
         if method == "item/completed" {
@@ -954,25 +974,31 @@ impl State {
         let c = &mut self.chats[id];
         match method {
             "thread/status/changed" => c.update_status(&p["status"]),
-            "thread/compacted" => c.compacting = false,
-            "thread/name/updated" => c.name = string(&p["threadName"]).unwrap_or_default(),
+            "thread/compacted" => c.turn_state.compacting = false,
+            "thread/name/updated" => c.meta.name = string(&p["threadName"]).unwrap_or_default(),
             "thread/tokenUsage/updated" => {
-                c.usage = p["tokenUsage"].clone();
-                c.usage_loaded = true;
-                c.metrics.on_usage(&c.usage);
+                let usage = crate::chat::TokenUsage::parse(&p["tokenUsage"]);
+                c.runtime.usage = Some(usage);
+                c.runtime.usage_loaded = true;
+                c.runtime.metrics.on_usage(&usage);
             }
-            "serverRequest/resolved" => c.approvals.retain(|pending| pending.id != p["requestId"]),
-            "error" if c.turn.as_deref() == Some(turn) => {
+            "serverRequest/resolved" => c
+                .turn_state
+                .approvals
+                .retain(|pending| pending.id != p["requestId"]),
+            "error" if c.turn_state.id.as_deref() == Some(turn) => {
                 let retrying = p["willRetry"] == true;
-                c.issue = Some(Problem::new(&p["error"], retrying));
+                c.turn_state.issue = Some(Problem::new(&p["error"], retrying));
             }
-            "turn/plan/updated" if c.turn.as_deref() == Some(turn) => c.plan.update(p),
+            "turn/plan/updated" if c.turn_state.id.as_deref() == Some(turn) => {
+                c.turn_state.plan.update(p)
+            }
             "turn/started" => {
-                c.plan.finish();
-                c.metrics.on_turn_start(std::time::Instant::now());
-                let interrupt = c.queue_state.stopping() && c.turn.is_none();
-                c.turn = string(&p["turn"]["id"]);
-                c.updated = std::time::SystemTime::now()
+                c.turn_state.plan.finish();
+                c.runtime.metrics.on_turn_start(std::time::Instant::now());
+                let interrupt = c.outbox.state.stopping() && c.turn_state.id.is_none();
+                c.turn_state.id = string(&p["turn"]["id"]);
+                c.meta.updated = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap()
                     .as_secs() as i64;
@@ -981,29 +1007,32 @@ impl State {
                 }
             }
             "turn/completed" => {
-                c.compacting = false;
-                if c.turn.as_deref() != p["turn"]["id"].as_str() {
+                c.turn_state.compacting = false;
+                if c.turn_state.id.as_deref() != p["turn"]["id"].as_str() {
                     return;
                 }
-                if let Some(turn) = &c.turn {
+                if let Some(turn) = &c.turn_state.id {
                     c.history.finish_turn(turn);
                 }
-                c.plan.finish();
-                c.metrics.on_turn_end(std::time::Instant::now());
+                c.turn_state.plan.finish();
+                c.runtime.metrics.on_turn_end(std::time::Instant::now());
                 if id == self.active {
                     self.magpie.request_final_sync(id);
                 }
-                c.completed_turn = c.turn.take();
-                c.delivery.clear_echo();
-                c.queue_state.finish_stop();
-                c.approvals.clear();
-                c.failed = p["turn"]["status"] == "failed";
-                if c.failed {
-                    c.queue_state.pause();
-                    c.issue = Some(Problem::finish(&p["turn"]["error"], c.issue.take()));
+                c.turn_state.completed = c.turn_state.id.take();
+                c.outbox.delivery.clear_echo();
+                c.outbox.state.finish_stop();
+                c.turn_state.approvals.clear();
+                c.turn_state.failed = p["turn"]["status"] == "failed";
+                if c.turn_state.failed {
+                    c.outbox.state.pause();
+                    c.turn_state.issue = Some(Problem::finish(
+                        &p["turn"]["error"],
+                        c.turn_state.issue.take(),
+                    ));
                 } else {
-                    c.issue = None;
-                    c.retry = None;
+                    c.turn_state.issue = None;
+                    c.turn_state.retry = None;
                     self.advance(id);
                 }
                 self.save_draft(id);
@@ -1011,7 +1040,7 @@ impl State {
             "item/reasoning/summaryTextDelta"
             | "item/reasoning/textDelta"
             | "item/agentMessage/delta"
-            | "item/plan/delta" => c.metrics.on_delta(std::time::Instant::now()),
+            | "item/plan/delta" => c.runtime.metrics.on_delta(std::time::Instant::now()),
             _ => (),
         }
     }
@@ -1043,9 +1072,9 @@ mod tests {
         state.rpc.server = Some(server);
         state.rpc.ready = true;
         state.rpc.threads.insert("thread".into(), 0);
-        state.chats[0].thread = Some("thread".into());
-        state.chats[0].resumed = true;
-        state.chats[0].generative = Some(state.prefs.generative);
+        state.chats[0].meta.thread = Some("thread".into());
+        state.chats[0].session.resumed = true;
+        state.chats[0].session.generative = Some(state.prefs.generative);
         state.config.models = vec![
             json!({"model":"voice","inputModalities":["audio","text"]}),
             json!({"model":"simple","inputModalities":["text"]}),
@@ -1066,12 +1095,12 @@ mod tests {
         state
             .receive(json!({"id":old["id"],"result":result}))
             .unwrap();
-        assert!(state.current().loading && state.current().history.items.is_empty());
+        assert!(state.current().history.loading && state.current().history.items.is_empty());
         state
             .receive(json!({"id":new["id"],"result":result}))
             .unwrap();
         assert_eq!(state.current().history.items[0].body, "current");
-        assert!(!state.current().loading);
+        assert!(!state.current().history.loading);
     }
 
     #[test]
@@ -1112,7 +1141,7 @@ mod tests {
     }
 
     fn send(state: &mut State, msg: &str, steer: bool) {
-        state.chats[0].draft.text.insert(msg);
+        state.chats[0].input.draft.text.insert(msg);
         state.submit(
             if steer {
                 crate::chat::SendMode::Steer
@@ -1156,13 +1185,13 @@ mod tests {
     fn reset_after_queued_turn_restores_the_session_policy_on_the_server() {
         let (mut state, requests) = connected();
         let c = &mut state.chats[0];
-        c.resumed = false;
+        c.session.resumed = false;
         c.resumed_from(&json!({
             "activePermissionProfile":{"id":":workspace"},
             "approvalPolicy":"on-request", "approvalsReviewer":"user",
             "runtimeWorkspaceRoots":["/project"]
         }));
-        c.options.controls = crate::controls::Overrides {
+        c.input.options.controls = crate::controls::Overrides {
             sandbox: Some("read-only".into()),
             approval: Some("untrusted".into()),
             reviewer: Some("auto_review".into()),
@@ -1177,10 +1206,10 @@ mod tests {
             json!(["/project", "/extra"])
         );
         assert_eq!(
-            state.current().options.controls.sandbox.as_deref(),
+            state.current().input.options.controls.sandbox.as_deref(),
             Some("read-only")
         );
-        state.chats[0].options.controls = Default::default();
+        state.chats[0].input.options.controls = Default::default();
         send(&mut state, "next", false);
         accept(&mut state, &first, "one");
         complete(&mut state, "one");
@@ -1215,8 +1244,8 @@ mod tests {
         let mut rt = crate::app().headless_runtime((1000., 660.), rune::Env::new(true, 1.));
         let s = &mut rt.state;
         s.rpc.threads.insert("thread".into(), 0);
-        s.chats[0].thread = Some("thread".into());
-        s.chats[0].turn = Some("t".into());
+        s.chats[0].meta.thread = Some("thread".into());
+        s.chats[0].turn_state.id = Some("t".into());
         for i in 0..50 {
             let item = json!({"id":i.to_string(),"type":"agentMessage","text":"visible text"});
             s.chats[0]
@@ -1235,7 +1264,7 @@ mod tests {
             &json!({"turnId":"t","willRetry":true,"error":{"message":"Reconnecting... 1/5"}}),
         );
         assert!(rt.state.receive(delta.clone()).unwrap());
-        assert!(rt.state.current().issue.is_none());
+        assert!(rt.state.current().turn_state.issue.is_none());
         rt.update(|_, tx| tx.scroll_to_bottom_instant("timeline"));
         rt.frame(0.);
         assert!(rt.state.receive(delta).unwrap());
@@ -1243,7 +1272,7 @@ mod tests {
     #[test]
     fn retry_clears_on_current_progress_only() {
         let (mut s, _requests) = connected();
-        s.chats[0].turn = Some("live".into());
+        s.chats[0].turn_state.id = Some("live".into());
         for method in [
             "item/started",
             "item/reasoning/summaryTextDelta",
@@ -1252,31 +1281,37 @@ mod tests {
         ] {
             s.notification(0,"error",&json!({"turnId":"live","willRetry":true,"error":{"message":"Reconnecting... 1/5"}}));
             s.notification(0, method, &json!({"turnId":"old"}));
-            assert!(s.current().issue.is_some());
+            assert!(s.current().turn_state.issue.is_some());
             s.notification(0, method, &json!({"turnId":"live","plan":[]}));
-            assert!(s.current().issue.is_none());
+            assert!(s.current().turn_state.issue.is_none());
         }
     }
     #[test]
     fn metadata_refresh_keeps_local_draft_and_rejects_stale_pages() {
         let (mut s, _) = connected();
-        s.chats[0].draft.text.insert("editing");
+        s.chats[0].input.draft.text.insert("editing");
         s.register(&json!({"id":"thread","updatedAt":9,"recencyAt":12,"projectId":"p","section":{"id":"x"},"name":"new","preview":"body","status":{"type":"active"},"gitInfo":{"branch":"main"},"parentThreadId":"parent"}));
         s.register(&json!({"id":"thread","updatedAt":8,"name":"old"}));
         let c = s.current();
         assert_eq!(
-            (&*c.name, &*c.preview, &*c.branch, &*c.status, c.updated),
+            (
+                &*c.meta.name,
+                &*c.meta.preview,
+                &*c.workspace.branch,
+                &*c.meta.status,
+                c.meta.updated
+            ),
             ("new", "body", "main", "active", 12)
         );
         assert_eq!(
             (
-                &c.section["id"],
-                c.project_id.as_deref(),
-                c.parent.as_deref()
+                &c.workspace.section["id"],
+                c.workspace.project_id.as_deref(),
+                c.meta.parent.as_deref()
             ),
             (&json!("x"), Some("p"), Some("parent"))
         );
-        assert_eq!(c.draft.text.text, "editing");
+        assert_eq!(c.input.draft.text.text, "editing");
     }
     #[test]
     fn wake_probes_once_and_a_reply_cancels_restart() {
@@ -1352,7 +1387,7 @@ mod tests {
     fn inline_references_roundtrip_with_utf8_ranges_and_attachments() {
         use crate::references::{Kind, Reference};
         let (mut state, requests) = connected();
-        let draft = &mut state.chats[0].draft;
+        let draft = &mut state.chats[0].input.draft;
         let edit = &mut draft.text;
         edit.insert("请看");
         let path = "D:/项目/文 档.md";
@@ -1397,25 +1432,27 @@ mod tests {
         let mut tx = Tx::default();
         send(&mut state, "first", false);
         accept(&mut state, &requests.try_recv().unwrap(), "one");
-        state.chats[0].options.model = Some("voice".into());
+        state.chats[0].input.options.model = Some("voice".into());
         state.chats[0]
+            .input
             .draft
             .files
             .push(Attachment::Audio("note.wav".into()));
         send(&mut state, "second", false);
         send(&mut state, "third", false);
-        let id = state.current().queue[0].id;
-        state.chats[0].options.model = Some("simple".into());
-        state.chats[0].draft.text.insert("unsent");
+        let id = state.current().outbox.queue[0].id;
+        state.chats[0].input.options.model = Some("simple".into());
+        state.chats[0].input.draft.text.insert("unsent");
         state.chats[0]
+            .input
             .draft
             .files
             .push(Attachment::File("draft.md".into()));
         state.edit_pending(id, &mut tx);
-        state.chats[0].draft.files.clear();
-        state.chats[0].draft.text.insert(" cancelled");
+        state.chats[0].input.draft.files.clear();
+        state.chats[0].input.draft.text.insert(" cancelled");
         state.finish_edit(crate::queue::EditAction::Cancel, &mut tx);
-        assert_eq!(state.current().draft.text.text, "unsent");
+        assert_eq!(state.current().input.draft.text.text, "unsent");
         state.edit_pending(id, &mut tx);
         assert_eq!(state.current().saved_draft().files[0].name(), "draft.md");
         complete(&mut state, "one");
@@ -1425,10 +1462,13 @@ mod tests {
         assert_eq!(second["params"]["input"][0]["text"], "second updated");
         assert_eq!(second["params"]["input"][1]["type"], "localAudio");
         assert_eq!(second["params"]["model"], "voice");
-        assert_eq!(state.current().queue[0].draft.text.text, "third");
-        assert_eq!(state.current().draft.text.text, "unsent");
-        assert_eq!(state.current().options.model.as_deref(), Some("simple"));
-        assert_eq!(state.current().draft.files[0].name(), "draft.md");
+        assert_eq!(state.current().outbox.queue[0].draft.text.text, "third");
+        assert_eq!(state.current().input.draft.text.text, "unsent");
+        assert_eq!(
+            state.current().input.options.model.as_deref(),
+            Some("simple")
+        );
+        assert_eq!(state.current().input.draft.files[0].name(), "draft.md");
     }
     #[test]
     fn promoting_pending_targets_the_right_message_during_a_turn() {
@@ -1437,7 +1477,7 @@ mod tests {
         accept(&mut state, &requests.try_recv().unwrap(), "running");
         send(&mut state, "wait", false);
         send(&mut state, "urgent", false);
-        let id = state.current().queue[1].id;
+        let id = state.current().outbox.queue[1].id;
         state.steer_pending(id);
         state.steer_pending(id);
         let request = requests.try_recv().unwrap();
@@ -1446,12 +1486,12 @@ mod tests {
         assert_eq!(request["params"]["input"][0]["text"], "urgent");
         accept(&mut state, &request, "running");
         assert!(requests.try_recv().is_err());
-        assert_eq!(state.current().queue[0].draft.text.text, "wait");
+        assert_eq!(state.current().outbox.queue[0].draft.text.text, "wait");
     }
     #[test]
     fn steer_uses_running_model_and_queue_keeps_its_own_options() {
         let (mut state, requests) = connected();
-        let options = &mut state.chats[0].options;
+        let options = &mut state.chats[0].input.options;
         options.model = Some("voice".into());
         options.speed = Some("ultrafast".into());
         options.effort = Some("persistent".into());
@@ -1459,14 +1499,14 @@ mod tests {
         let first = requests.try_recv().unwrap();
         assert_eq!(first["params"]["effort"], "persistent");
         assert_eq!(first["params"]["serviceTierForTurn"], "ultrafast");
-        state.chats[0].options = crate::chat::Options {
+        state.chats[0].input.options = crate::chat::Options {
             model: Some("simple".into()),
             ..Default::default()
         };
         let voice = Attachment::Audio("test.wav".into());
-        state.chats[0].draft.files.push(voice.clone());
+        state.chats[0].input.draft.files.push(voice.clone());
         send(&mut state, "queued", false);
-        state.chats[0].draft.files.push(voice);
+        state.chats[0].input.draft.files.push(voice);
         send(&mut state, "interrupting note", true);
         assert!(requests.try_recv().is_err());
         accept(&mut state, &first, "one");
@@ -1490,7 +1530,7 @@ mod tests {
         );
         accept(&mut state, &next, "two");
         complete(&mut state, "one");
-        assert_eq!(state.current().turn.as_deref(), Some("two"));
+        assert_eq!(state.current().turn_state.id.as_deref(), Some("two"));
     }
     #[test]
     fn interrupt_during_start_does_not_start_waiting_messages() {
@@ -1505,50 +1545,51 @@ mod tests {
         complete(&mut state, "a");
         accept(&mut state, &first, "a");
         assert!(!state.current().busy());
-        assert_eq!(state.current().queue.len(), 1);
+        assert_eq!(state.current().outbox.queue.len(), 1);
         assert!(requests.try_recv().is_err());
     }
     #[test]
     fn rejected_send_preserves_attachments_and_new_draft() {
         let (mut state, requests) = connected();
         state.chats[0]
+            .input
             .draft
             .files
             .push(Attachment::File("report.pdf".into()));
         send(&mut state, "queued", false);
         let first = requests.try_recv().unwrap();
-        state.chats[0].draft.text.insert("unsent draft");
+        state.chats[0].input.draft.text.insert("unsent draft");
         state
             .receive(json!({"id":first["id"],"error":{"message":"unavailable"}}))
             .unwrap();
-        assert_eq!(state.current().draft.text.text, "unsent draft");
-        let failed = match &state.current().delivery {
+        assert_eq!(state.current().input.draft.text.text, "unsent draft");
+        let failed = match &state.current().outbox.delivery {
             crate::chat::Delivery::Failed(f) => f,
             _ => panic!("expected failed send"),
         };
         assert_eq!(failed.message.draft.files[0].name(), "report.pdf");
         assert_eq!(failed.error, "unavailable");
-        assert!(state.current().queue_state.paused());
+        assert!(state.current().outbox.state.paused());
         // Retrying re-sends the failed message in place without duplicating or touching draft.
         state.retry_failed_send(&mut Tx::default());
         assert!(!matches!(
-            state.current().delivery,
+            state.current().outbox.delivery,
             crate::chat::Delivery::Failed(_)
         ));
         let retry = requests.try_recv().unwrap();
         assert_eq!(retry["params"]["input"][1]["type"], "mention");
-        assert_eq!(state.current().draft.text.text, "unsent draft");
+        assert_eq!(state.current().input.draft.text.text, "unsent draft");
         // Failing again and sending a brand new message clears the old failed send.
         state
             .receive(json!({"id":retry["id"],"error":{"message":"still down"}}))
             .unwrap();
         assert!(matches!(
-            state.current().delivery,
+            state.current().outbox.delivery,
             crate::chat::Delivery::Failed(_)
         ));
         state.submit(crate::chat::SendMode::Queue, &mut Tx::default());
         assert!(!matches!(
-            state.current().delivery,
+            state.current().outbox.delivery,
             crate::chat::Delivery::Failed(_)
         ));
         let replacement = requests.try_recv().unwrap();
@@ -1556,7 +1597,7 @@ mod tests {
         // Receiving server userMessage clears pending echo cleanly without double bubbles.
         accept(&mut state, &replacement, "t1");
         assert!(matches!(
-            state.current().delivery,
+            state.current().outbox.delivery,
             crate::chat::Delivery::AwaitingEcho(_)
         ));
         state.notification(
@@ -1565,7 +1606,7 @@ mod tests {
             &json!({"turnId":"t1","item":{"id":"u1","type":"userMessage","content":[{"type":"text","text":"unsent draft"}]}}),
         );
         assert!(matches!(
-            state.current().delivery,
+            state.current().outbox.delivery,
             crate::chat::Delivery::Idle
         ));
         assert_eq!(state.current().history.items.len(), 1);
@@ -1601,13 +1642,13 @@ mod tests {
             )
             .unwrap(),
         );
-        s.chats[0].draft.text.insert("unsent");
-        s.chats[0].draft.quotes.push("quote".into());
+        s.chats[0].input.draft.text.insert("unsent");
+        s.chats[0].input.draft.quotes.push("quote".into());
         s.edit_message(0, &mut tx);
-        assert_eq!(s.current().draft.text.text, "old");
+        assert_eq!(s.current().input.draft.text.text, "old");
         assert_eq!(s.current().saved_draft().text.text, "unsent");
         crate::shortcuts::handle(&mut s, &rune::Key::Escape.into(), &mut tx);
-        assert_eq!(s.current().draft.quotes, ["quote"]);
+        assert_eq!(s.current().input.draft.quotes, ["quote"]);
         assert!(requests.try_recv().is_err());
         s.edit_message(0, &mut tx);
         send(&mut s, " edited", false);
@@ -1615,8 +1656,8 @@ mod tests {
         assert_eq!(first["method"], "thread/revert");
         s.receive(json!({"id":first["id"],"error":{"message":"busy"}}))
             .unwrap();
-        assert_eq!(s.current().draft.text.text, "old edited");
-        assert!(s.current().history_edit.is_some());
+        assert_eq!(s.current().input.draft.text.text, "old edited");
+        assert!(s.current().input.history_edit.is_some());
         s.submit(crate::chat::SendMode::Queue, &mut tx);
         let revert = requests.try_recv().unwrap();
         assert_eq!(revert["params"]["beforeTurnId"], "a");
@@ -1631,7 +1672,7 @@ mod tests {
         let start = requests.try_recv().unwrap();
         assert_eq!(start["method"], "turn/start");
         assert_eq!(start["params"]["input"][0]["text"], "old edited");
-        assert_eq!(s.current().draft.text.text, "unsent");
+        assert_eq!(s.current().input.draft.text.text, "unsent");
     }
     #[test]
     fn revert_restores_only_the_server_prefix_and_fork_includes_the_selected_turn() {
@@ -1641,7 +1682,7 @@ mod tests {
                 .history
                 .snapshot(Item::parse(id, &json!({"type":"userMessage","id":"1"}), false).unwrap());
         }
-        state.chats[0].draft.text.insert("unrelated draft");
+        state.chats[0].input.draft.text.insert("unrelated draft");
         state.change_history(0, true);
         let fork = requests.try_recv().unwrap();
         assert_eq!(fork["params"]["lastTurnId"], "a");
@@ -1649,8 +1690,8 @@ mod tests {
             .receive(json!({"id":fork["id"],"result":{"thread":{"id":"copy","cwd":"work"}}}))
             .unwrap();
         assert_eq!(state.rpc.threads["copy"], 1);
-        assert!(state.chats[1].draft.empty());
-        state.chats[0].resumed = false;
+        assert!(state.chats[1].input.draft.empty());
+        state.chats[0].session.resumed = false;
         state.change_history(1, false);
         let load = requests.try_recv().unwrap();
         assert_eq!(load["method"], "thread/resume");
@@ -1666,16 +1707,16 @@ mod tests {
         assert_eq!(page["method"], "thread/turns/list");
         state.receive(json!({"id":page["id"],"result":{"data":[{"id":"a","items":[{"id":"1","type":"userMessage"}]}]}})).unwrap();
         assert_eq!(state.current().history.items.len(), 1);
-        assert_eq!(state.current().draft.text.text, "unrelated draft");
+        assert_eq!(state.current().input.draft.text.text, "unrelated draft");
         assert!(requests.try_recv().is_err());
     }
     #[test]
     fn compact_resumes_unloaded_thread_before_starting_compaction() {
         let (mut state, requests) = connected();
-        state.chats[0].thread = Some("thread-compact".into());
-        state.chats[0].resumed = false;
+        state.chats[0].meta.thread = Some("thread-compact".into());
+        state.chats[0].session.resumed = false;
         state.compact();
-        assert!(state.chats[0].compacting);
+        assert!(state.chats[0].turn_state.compacting);
         let resume = requests.try_recv().unwrap();
         assert_eq!(resume["method"], "thread/resume");
         assert_eq!(resume["params"]["threadId"], "thread-compact");
@@ -1684,8 +1725,8 @@ mod tests {
         state
             .receive(json!({"id":resume["id"],"result":{"thread":{"id":"thread-compact"}}}))
             .unwrap();
-        assert!(state.chats[0].resumed);
-        assert!(state.chats[0].compacting);
+        assert!(state.chats[0].session.resumed);
+        assert!(state.chats[0].turn_state.compacting);
         let compact = requests.try_recv().unwrap();
         assert_eq!(compact["method"], "thread/compact/start");
         assert_eq!(compact["params"]["threadId"], "thread-compact");
@@ -1694,18 +1735,18 @@ mod tests {
         state.compact();
         assert!(requests.try_recv().is_err());
         state.notification(0, "thread/compacted", &json!({"turnId": "t-1"}));
-        assert!(!state.chats[0].compacting);
+        assert!(!state.chats[0].turn_state.compacting);
 
         // Already resumed thread sends compact directly, and error clears compacting.
         state.compact();
-        assert!(state.chats[0].compacting);
+        assert!(state.chats[0].turn_state.compacting);
         let direct = requests.try_recv().unwrap();
         assert_eq!(direct["method"], "thread/compact/start");
         assert_eq!(direct["params"]["threadId"], "thread-compact");
         state
             .receive(json!({"id":direct["id"],"error":{"message":"failed"}}))
             .unwrap();
-        assert!(!state.chats[0].compacting);
+        assert!(!state.chats[0].turn_state.compacting);
     }
     #[test]
     fn rollout_usage_recovers_for_unloaded_thread_without_resuming_and_refreshes_on_update() {
@@ -1754,9 +1795,15 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
         assert!(state.poll_server(&mut tx));
-        assert_eq!(state.chats[id].usage["last"]["totalTokens"], 42000);
-        assert_eq!(state.chats[id].usage["modelContextWindow"], 272000);
-        assert!(state.chats[id].usage_loaded);
+        assert_eq!(
+            state.chats[id].runtime.usage.unwrap().last.total,
+            Some(42000)
+        );
+        assert_eq!(
+            state.chats[id].runtime.usage.unwrap().context_window,
+            Some(272000)
+        );
+        assert!(state.chats[id].runtime.usage_loaded);
 
         // External client appends a newer turn and bumps updatedAt -> refreshes rollout usage.
         std::fs::write(&path, format!("{}\n", line(98000, 875900))).unwrap();
@@ -1766,39 +1813,48 @@ mod tests {
             "path": path.to_string_lossy(),
             "updatedAt": 200
         }));
-        assert!(!state.chats[id].usage_loaded);
+        assert!(!state.chats[id].runtime.usage_loaded);
         state.ensure_usage();
         ready
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
         assert!(state.poll_server(&mut tx));
-        assert_eq!(state.chats[id].usage["last"]["totalTokens"], 98000);
-        assert_eq!(state.chats[id].usage["modelContextWindow"], 875900);
+        assert_eq!(
+            state.chats[id].runtime.usage.unwrap().last.total,
+            Some(98000)
+        );
+        assert_eq!(
+            state.chats[id].runtime.usage.unwrap().context_window,
+            Some(875900)
+        );
     }
     #[test]
     fn automatic_retries_hold_queue_and_continue_sends_only_new_text() {
         let (mut state, requests) = connected();
         state.chats[0]
+            .input
             .draft
             .files
             .push(Attachment::File("example.txt".into()));
-        state.chats[0].draft.quotes.push("quote".into());
-        state.chats[0].options.model = Some("simple".into());
+        state.chats[0].input.draft.quotes.push("quote".into());
+        state.chats[0].input.options.model = Some("simple".into());
         send(&mut state, "first", false);
         let first = requests.try_recv().unwrap();
         accept(&mut state, &first, "one");
-        state.chats[0].options.model = Some("voice".into());
+        state.chats[0].input.options.model = Some("voice".into());
         send(&mut state, "queued", false);
-        state.chats[0].draft.text.insert("new draft");
+        state.chats[0].input.draft.text.insert("new draft");
         state.notification(0,"error",&json!({"turnId":"one","willRetry":true,"error":{"message":"Gateway error","codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":502}}}}));
-        let issue = state.current().issue.as_ref().unwrap();
+        let issue = state.current().turn_state.issue.as_ref().unwrap();
         assert_eq!(issue.code, Some(502));
         assert!(issue.retrying && requests.try_recv().is_err());
         state.notification(0,"turn/completed",&json!({"turn":{"id":"one","status":"failed","error":{"message":"HTTP 503 Service Unavailable"}}}));
-        let issue = state.current().issue.as_ref().unwrap();
+        let issue = state.current().turn_state.issue.as_ref().unwrap();
         assert_eq!(issue.code, Some(503));
         assert!(
-            !issue.retrying && state.current().queue_state.paused() && requests.try_recv().is_err()
+            !issue.retrying
+                && state.current().outbox.state.paused()
+                && requests.try_recv().is_err()
         );
         state.retry(&mut Tx::default());
         let retry = requests.try_recv().unwrap();
@@ -1817,14 +1873,17 @@ mod tests {
             "error",
             &json!({"turnId":"two","willRetry":true,"error":{"message":"HTTP 429"}}),
         );
-        assert_eq!(state.current().issue.as_ref().unwrap().code, Some(429));
+        assert_eq!(
+            state.current().turn_state.issue.as_ref().unwrap().code,
+            Some(429)
+        );
         complete(&mut state, "two");
-        assert!(state.current().issue.is_none());
+        assert!(state.current().turn_state.issue.is_none());
         assert_eq!(
             requests.try_recv().unwrap()["params"]["input"][0]["text"],
             "queued"
         );
-        assert_eq!(state.current().draft.text.text, "new draft");
+        assert_eq!(state.current().input.draft.text.text, "new draft");
         assert!(requests.try_recv().is_err());
     }
 }
