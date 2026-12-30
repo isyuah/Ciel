@@ -326,6 +326,10 @@ fn repository(s: &State) -> Option<&Repo> {
         .filter(|_| s.git.scanned.as_deref() == Some(target(s)))
 }
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    if s.menu != Some(Menu::Git) {
+        s.git.history.sessions.clear();
+        s.git.history.live.clear();
+    }
     let mut changed = false;
     if let Some(job) = &s.git.job {
         let result = match job.rx.try_recv() {

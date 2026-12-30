@@ -44,7 +44,11 @@ pub(super) fn prepare(project: &Path, sources: Vec<Source>) -> Result<Plan> {
     let mut patches = vec![];
     for source in sources {
         let patch = match source {
-            Source::Diff(patch) => patch.to_string(),
+            Source::Diff(diff) => {
+                let mut patch = String::new();
+                diff.append_to(&mut patch)?;
+                patch
+            }
             Source::Change(v) => change(&root, project, &v)?,
         };
         let files = diff::parse(&patch);

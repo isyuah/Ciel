@@ -10,7 +10,42 @@ pub(super) fn updates(turn: &Value) -> Vec<Value> {
         .cloned()
         .collect()
 }
+
+// The drawer is the only consumer of parsed changes. Keep the sidebar flag
+// cheap and discard the joined copies as soon as their source changes.
 pub(in crate::git) fn rebuild(s: &mut State, id: ChatId) {
+    let chat = &mut s.sessions[id];
+    let history = &mut s.git.history;
+    history.sessions.remove(&id);
+    history.live.remove(&id);
+    if chat.turn_state.id.is_none() && chat.turn_state.completed.is_none() {
+        let latest = chat
+            .history
+            .items
+            .last()
+            .map(|item| item.turn())
+            .or_else(|| history.aggregates.order(id).next_back());
+        chat.turn_state.has_diff = latest.is_some_and(|turn| {
+            if let Some(diff) = history.aggregates.get(id, turn) {
+                !diff.is_empty()
+            } else {
+                history
+                    .recorded
+                    .get(&id)
+                    .is_some_and(|turns| turns.contains_key(turn))
+            }
+        });
+    }
+    if s.menu == Some(Menu::Git) && s.git.drawer.id == id {
+        ensure_session(s, id);
+    }
+}
+
+pub(in crate::git) fn ensure_session(s: &mut State, id: ChatId) {
+    let history = &mut s.git.history;
+    if history.sessions.contains_key(&id) {
+        return;
+    }
     let c = &s.sessions[id];
     let project = &c.workspace.project;
     let root = s
@@ -19,33 +54,31 @@ pub(in crate::git) fn rebuild(s: &mut State, id: ChatId) {
         .as_ref()
         .filter(|repo| project.starts_with(&repo.location.current.path))
         .map_or(project, |repo| &repo.location.current.path);
-    let history = &mut s.git.history;
     let mut patch = String::new();
-    let mut latest = 0;
     let mut seen = HashSet::new();
+    let current = c
+        .turn_state
+        .id
+        .as_deref()
+        .or(c.turn_state.completed.as_deref());
+    let mut live = 0..0;
     for turn in c
         .history
         .items
         .iter()
         .map(|item| item.turn())
-        .chain(
-            history
-                .order
-                .get(&id)
-                .into_iter()
-                .flatten()
-                .map(String::as_str),
-        )
-        .chain(c.turn_state.completed.as_deref())
-        .chain(c.turn_state.id.as_deref())
+        .chain(history.aggregates.order(id))
+        .chain(current)
     {
         if !seen.insert(turn) {
             continue;
         }
-        latest = patch.len();
-        let key = (id, turn.to_owned());
-        if let Some(diff) = history.aggregates.get(&key) {
-            patch.push_str(diff);
+        let start = patch.len();
+        if let Some(diff) = history.aggregates.get(id, turn) {
+            if let Err(err) = diff.append_to(&mut patch) {
+                s.git.drawer.error = Some(err);
+                return;
+            }
         } else if let Some(items) = history.recorded.get(&id).and_then(|turns| turns.get(turn)) {
             for item in items {
                 if let Ok(src) = change(root, project, item) {
@@ -56,37 +89,21 @@ pub(in crate::git) fn rebuild(s: &mut State, id: ChatId) {
         if !patch.is_empty() && !patch.ends_with('\n') {
             patch.push('\n');
         }
+        if current.is_none_or(|t| t == turn) {
+            live = start..patch.len();
+        }
     }
-    if c.turn_state.id.is_none() && c.turn_state.completed.is_none() {
-        history
-            .live
-            .insert(id, Changes::parse(patch[latest..].to_owned()));
-        s.sessions[id].turn_state.has_diff = latest < patch.len();
-    } else if let Some(turn) = c.turn_state.completed.as_ref()
-        && c.turn_state.id.is_none()
-        && !history.live.contains_key(&id)
-        && let Some(diff) = history.aggregates.get(&(id, turn.clone()))
-    {
-        history.live.insert(id, Changes::parse(diff.to_string()));
-    }
+    history
+        .live
+        .insert(id, Changes::parse(patch[live].to_owned()));
     history.sessions.insert(id, Changes::parse(patch));
-    history.sessions_dirty.remove(&id);
 }
-pub(in crate::git) fn ensure_session(s: &mut State, id: ChatId) {
-    if s.git.history.sessions_dirty.contains(&id) {
-        rebuild(s, id);
-    }
-}
-fn mark_session_dirty(s: &mut State, id: ChatId) {
-    if s.menu == Some(Menu::Git) && s.git.drawer.id == id {
-        rebuild(s, id);
-    } else {
-        s.git.history.sessions_dirty.insert(id);
-    }
-}
+
 pub fn turns(s: &mut State, id: ChatId, r: &Value) {
     for turn in r["data"].as_array().into_iter().flatten() {
-        if let Some(t) = turn["id"].as_str() {
+        if let Some(t) = turn["id"].as_str()
+            && s.git.history.aggregates.get(id, t).is_none()
+        {
             let changes = updates(turn);
             let recorded = s.git.history.recorded.entry(id).or_default();
             if changes.is_empty() {
@@ -98,7 +115,6 @@ pub fn turns(s: &mut State, id: ChatId, r: &Value) {
     }
     rebuild(s, id);
 }
-const AGGREGATE_BUDGET: usize = 8 * 1024 * 1024;
 
 pub fn history_bytes(s: &State, id: ChatId) -> usize {
     let history = &s.git.history;
@@ -111,16 +127,8 @@ pub fn history_bytes(s: &State, id: ChatId) -> usize {
         .filter_map(|change| change["diff"].as_str())
         .map(str::len)
         .sum::<usize>();
-    let aggregates = history
-        .order
-        .get(&id)
-        .into_iter()
-        .flatten()
-        .filter_map(|turn| history.aggregates.get(&(id, turn.clone())))
-        .map(|diff| diff.len())
-        .sum::<usize>();
     recorded
-        + aggregates
+        + history.aggregates.bytes(id)
         + history
             .sessions
             .get(&id)
@@ -131,47 +139,28 @@ pub fn history_bytes(s: &State, id: ChatId) -> usize {
             .map_or(0, |live| live.patch.capacity())
 }
 
-// Server pages recreate recorded changes. Keep live aggregates within budget:
-// checkpoint rollback prefers them and falls back to server `turns/list` if evicted.
+// Server pages can recreate fileChange items. Keep exact per-turn overrides
+// in the shared, byte-limited patch store even while the history is unloaded.
 pub fn trim_history(s: &mut State, id: ChatId) {
-    let active = s.sessions.active;
     let chat = &s.sessions[id];
     let history = &mut s.git.history;
     if chat.history.loaded {
         if let Some(recorded) = history.recorded.get_mut(&id) {
             recorded.retain(|turn, _| chat.history.turns.contains_key(turn));
         }
-        mark_session_dirty(s, id);
+        rebuild(s, id);
     } else {
         history.recorded.remove(&id);
         history.sessions.remove(&id);
-        history.sessions_dirty.remove(&id);
         history.live.remove(&id);
-        let total_aggregates: usize = history.aggregates.values().map(|v| v.len()).sum();
-        if id != active && total_aggregates > AGGREGATE_BUDGET {
-            if let Some(turns) = history.order.remove(&id) {
-                for turn in turns {
-                    history.aggregates.remove(&(id, turn));
-                }
-            }
-        }
     }
 }
 
 pub fn move_history(s: &mut State, old: ChatId, id: ChatId) {
     let h = &mut s.git.history;
-    if let Some(turns) = h.order.remove(&old) {
-        for turn in &turns {
-            let patch = h.aggregates.remove(&(old, turn.clone())).unwrap();
-            h.aggregates.insert((id, turn.clone()), patch);
-        }
-        h.order.insert(id, turns);
-    }
+    h.aggregates.move_chat(old, id);
     if let Some(recorded) = h.recorded.remove(&old) {
         h.recorded.insert(id, recorded);
-    }
-    if h.sessions_dirty.remove(&old) {
-        h.sessions_dirty.insert(id);
     }
     for cache in [&mut h.live, &mut h.sessions] {
         if let Some(changes) = cache.remove(&old) {
@@ -184,10 +173,8 @@ pub(super) fn clear(s: &mut State, id: ChatId) {
     s.sessions[id].turn_state.has_diff = false;
     let history = &mut s.git.history;
     history.live.remove(&id);
-    history.order.remove(&id);
     history.sessions.remove(&id);
-    history.sessions_dirty.remove(&id);
-    history.aggregates.retain(|(chat, _), _| *chat != id);
+    history.aggregates.remove(id);
     history.recorded.remove(&id);
 }
 pub(in crate::git) fn notify(s: &mut State, id: ChatId, method: &str, p: &Value) {
@@ -201,13 +188,10 @@ pub(in crate::git) fn notify(s: &mut State, id: ChatId, method: &str, p: &Value)
                 return;
             };
             let chat = &mut s.sessions[id];
-            if !s.git.history.aggregates.contains_key(&(id, turn.into())) {
-                s.git.history.order.entry(id).or_default().push(turn.into());
+            s.git.history.aggregates.replace(id, turn, patch);
+            if let Some(recorded) = s.git.history.recorded.get_mut(&id) {
+                recorded.remove(turn);
             }
-            s.git
-                .history
-                .aggregates
-                .insert((id, turn.into()), patch.into());
             if chat
                 .turn_state
                 .id
@@ -216,14 +200,15 @@ pub(in crate::git) fn notify(s: &mut State, id: ChatId, method: &str, p: &Value)
                 .is_none_or(|t| t == turn)
             {
                 chat.turn_state.has_diff = !patch.is_empty();
-                s.git.history.live.insert(id, Changes::parse(patch.into()));
             }
-            mark_session_dirty(s, id);
+            rebuild(s, id);
         }
         "item/completed"
             if p["item"]["type"] == "fileChange" && p["item"]["status"] == "completed" =>
         {
-            if let Some(t) = p["turnId"].as_str() {
+            if let Some(t) = p["turnId"].as_str()
+                && s.git.history.aggregates.get(id, t).is_none()
+            {
                 s.git
                     .history
                     .recorded
@@ -238,13 +223,7 @@ pub(in crate::git) fn notify(s: &mut State, id: ChatId, method: &str, p: &Value)
                             .flatten()
                             .cloned(),
                     );
-                let live_unknown = s.sessions[id].turn_state.id.is_none()
-                    && s.sessions[id].turn_state.completed.is_none();
-                if live_unknown {
-                    rebuild(s, id);
-                } else {
-                    mark_session_dirty(s, id);
-                }
+                rebuild(s, id);
             }
         }
         "thread/deleted" => clear(s, id),

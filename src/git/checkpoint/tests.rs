@@ -6,11 +6,8 @@ use crate::git::{
 };
 use std::fs;
 fn diff(root: &Path) -> Source {
-    Source::Diff(
-        String::from_utf8(local_patch(root, false, &[]).unwrap())
-            .unwrap()
-            .into(),
-    )
+    let text = String::from_utf8(local_patch(root, false, &[]).unwrap()).unwrap();
+    Source::Diff(Patch::new(0, &text))
 }
 #[test]
 fn reverse_later_turns_first_and_preserve_independent_user_staging() {
@@ -191,4 +188,52 @@ fn paginated_checkpoint_waits_for_revert_and_can_retry_after_rejection() {
     }
     finish_job(&mut s);
     assert_eq!(fs::read_to_string(&path).unwrap(), "base\n");
+}
+
+#[test]
+fn active_history_spills_exact_patches_and_reuses_them_for_rollback() {
+    let working = RepoTest::new();
+    let root = &working.0;
+    let path = root.join("主 文件.txt");
+    fs::write(&path, "changed\n").unwrap();
+    let patch = String::from_utf8(local_patch(root, false, &[]).unwrap()).unwrap();
+    let mut s = State::new();
+    let id = s.sessions.active;
+    s.sessions[id].workspace.project = root.clone();
+    s.sessions[id].turn_state.id = Some("work".into());
+    notify(
+        &mut s,
+        id,
+        "turn/diff/updated",
+        &json!({"turnId":"work","diff":patch}),
+    );
+    // A single large replacement in another turn pushes both out of the hot set.
+    let large = "x".repeat(8 * 1024 * 1024 + 1);
+    s.git.history.aggregates.replace(id, "next", &large);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while history_bytes(&s, id) != 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "aggregate memory did not drop"
+        );
+        std::thread::yield_now();
+    }
+    s.git.history.aggregates.replace(id, "next", "");
+    ensure_session(&mut s, id);
+    assert_eq!(s.git.history.sessions[&id].patch, patch);
+    let saved = s.git.history.aggregates.get(id, "work").unwrap().clone();
+    notify(
+        &mut s,
+        id,
+        "turn/diff/updated",
+        &json!({"turnId":"work", "diff":""}),
+    );
+    assert_eq!(history_bytes(&s, id), 0);
+    ensure_session(&mut s, id);
+    assert!(s.git.history.sessions[&id].patch.is_empty());
+    prepare(root, vec![Source::Diff(saved)])
+        .unwrap()
+        .restore()
+        .unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), "base\n");
 }
