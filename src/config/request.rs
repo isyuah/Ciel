@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum Op {
+pub(crate) enum Op {
     UserRead,
     ProjectRead,
     Write,
@@ -46,7 +46,7 @@ impl Request {
     }
 }
 #[derive(Default)]
-pub(super) struct Requests {
+pub(crate) struct Requests {
     serial: u64,
     pub(super) pending: HashMap<Op, u64>,
     errors: HashMap<Op, String>,

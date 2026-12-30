@@ -1,4 +1,3 @@
-mod appearance;
 mod diagnostics;
 mod experiments;
 mod layers;
@@ -16,15 +15,16 @@ use std::{
     path::PathBuf,
 };
 
-pub use appearance::preference_rows;
-pub use diagnostics::diagnostics;
-pub use experiments::experiments;
-pub use layers::{open_file, poll_file, scope_bar};
-pub use migration::import_view;
+pub(crate) use diagnostics::{diagnostics_button, feedback};
+pub(crate) use experiments::{refresh as refresh_features, toggle};
+pub(crate) use layers::{agents, create_config, select};
+pub use layers::{open_file, poll_file};
+pub(crate) use migration::import_selected;
+pub(crate) use request::Op;
 pub use request::load_profiles;
-use request::{Op, Requests, send};
 pub use request::{Request, disconnect, failed, notify, ready, refresh_settings, response};
-pub use windows::sandbox;
+use request::{Requests, send};
+pub(crate) use windows::{allowed, refresh as refresh_sandbox, start};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Tab {
@@ -63,90 +63,151 @@ pub enum Control {
     Model,
     Effort,
     Choice(&'static [&'static str]),
+    Segments {
+        options: &'static [(&'static str, &'static str)],
+        default: &'static str,
+    },
     Toggle,
     Number,
     Text,
 }
-pub struct Setting(pub Tab, pub &'static str, pub &'static str, pub Control);
+pub struct Setting {
+    pub tab: Tab,
+    pub label: &'static str,
+    pub key: &'static str,
+    pub control: Control,
+}
 use Control::*;
 pub const FIELDS: &[Setting] = &[
-    Setting(Tab::Models, "默认模型", "model", Model),
-    Setting(Tab::Models, "代码审查模型", "review_model", Model),
-    Setting(Tab::Models, "推理强度", "model_reasoning_effort", Effort),
-    Setting(Tab::Models, "默认速度", "service_tier", Speed),
-    Setting(
-        Tab::Models,
-        "推理摘要",
-        "model_reasoning_summary",
-        Choice(&["auto", "concise", "detailed", "none"]),
-    ),
-    Setting(
-        Tab::Models,
-        "回答详细程度",
-        "model_verbosity",
-        Choice(&["low", "medium", "high"]),
-    ),
-    Setting(
-        Tab::Models,
-        "模型上下文窗口",
-        "model_context_window",
-        Number,
-    ),
-    Setting(
-        Tab::Models,
-        "自动压缩阈值",
-        "model_auto_compact_token_limit",
-        Number,
-    ),
-    Setting(
-        Tab::Models,
-        "自动压缩计数范围",
-        "model_auto_compact_token_limit_scope",
-        Choice(&["total", "body_after_prefix"]),
-    ),
-    Setting(
-        Tab::Permissions,
-        "沙箱模式",
-        "sandbox_mode",
-        Choice(&["read-only", "workspace-write", "danger-full-access"]),
-    ),
-    Setting(
-        Tab::Permissions,
-        "审批策略",
-        "approval_policy",
-        Choice(&["untrusted", "on-request", "never"]),
-    ),
-    Setting(
-        Tab::Permissions,
-        "审批人",
-        "approvals_reviewer",
-        Choice(&["user", "auto_review", "guardian_subagent"]),
-    ),
-    Setting(
-        Tab::Permissions,
-        "工作区写入时允许联网",
-        "sandbox_workspace_write.network_access",
-        Toggle,
-    ),
-    Setting(
-        Tab::Agent,
-        "网络搜索",
-        "web_search",
-        Choice(&["disabled", "cached", "indexed", "live"]),
-    ),
-    Setting(
-        Tab::Agent,
-        "项目指令最大字节数",
-        "project_doc_max_bytes",
-        Number,
-    ),
-    Setting(
-        Tab::Agent,
-        "工具输出 Token 上限",
-        "tool_output_token_limit",
-        Number,
-    ),
-    Setting(Tab::Agent, "开发者指令", "developer_instructions", Text),
+    Setting {
+        tab: Tab::Models,
+        label: "默认模型",
+        key: "model",
+        control: Model,
+    },
+    Setting {
+        tab: Tab::Models,
+        label: "代码审查模型",
+        key: "review_model",
+        control: Model,
+    },
+    Setting {
+        tab: Tab::Models,
+        label: "推理强度",
+        key: "model_reasoning_effort",
+        control: Effort,
+    },
+    Setting {
+        tab: Tab::Models,
+        label: "默认速度",
+        key: "service_tier",
+        control: Speed,
+    },
+    Setting {
+        tab: Tab::Models,
+        label: "推理摘要",
+        key: "model_reasoning_summary",
+        control: Choice(&["auto", "concise", "detailed", "none"]),
+    },
+    Setting {
+        tab: Tab::Models,
+        label: "回答详细程度",
+        key: "model_verbosity",
+        control: Segments {
+            options: &[("low", "简洁"), ("medium", "适中"), ("high", "详细")],
+            default: "由当前模型决定",
+        },
+    },
+    Setting {
+        tab: Tab::Models,
+        label: "模型上下文窗口",
+        key: "model_context_window",
+        control: Number,
+    },
+    Setting {
+        tab: Tab::Models,
+        label: "自动压缩阈值",
+        key: "model_auto_compact_token_limit",
+        control: Number,
+    },
+    Setting {
+        tab: Tab::Models,
+        label: "自动压缩计数范围",
+        key: "model_auto_compact_token_limit_scope",
+        control: Segments {
+            options: &[("total", "全部"), ("body_after_prefix", "正文")],
+            default: "由 Codex 决定",
+        },
+    },
+    Setting {
+        tab: Tab::Permissions,
+        label: "沙箱模式",
+        key: "sandbox_mode",
+        control: Segments {
+            options: &[
+                ("read-only", "只读"),
+                ("workspace-write", "工作区"),
+                ("danger-full-access", "完全访问"),
+            ],
+            default: "按项目受信任状态和权限集决定",
+        },
+    },
+    Setting {
+        tab: Tab::Permissions,
+        label: "审批策略",
+        key: "approval_policy",
+        control: Segments {
+            options: &[
+                ("untrusted", "不受信任"),
+                ("on-request", "按需"),
+                ("never", "从不"),
+            ],
+            default: "按项目受信任状态和权限集决定",
+        },
+    },
+    Setting {
+        tab: Tab::Permissions,
+        label: "审批人",
+        key: "approvals_reviewer",
+        control: Segments {
+            options: &[
+                ("user", "用户"),
+                ("auto_review", "自动"),
+                ("guardian_subagent", "Guardian"),
+            ],
+            default: "由 Codex 按账户和会话决定",
+        },
+    },
+    Setting {
+        tab: Tab::Permissions,
+        label: "工作区写入时允许联网",
+        key: "sandbox_workspace_write.network_access",
+        control: Toggle,
+    },
+    Setting {
+        tab: Tab::Agent,
+        label: "网络搜索",
+        key: "web_search",
+        control: Choice(&["disabled", "cached", "indexed", "live"]),
+    },
+    Setting {
+        tab: Tab::Agent,
+        label: "项目指令最大字节数",
+        key: "project_doc_max_bytes",
+        control: Number,
+    },
+    Setting {
+        tab: Tab::Agent,
+        label: "工具输出 Token 上限",
+        key: "tool_output_token_limit",
+        control: Number,
+    },
+    Setting {
+        tab: Tab::Agent,
+        label: "开发者指令",
+        key: "developer_instructions",
+        control: Text,
+    },
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -176,11 +237,11 @@ pub struct Config {
     pub profiles_cwd: Option<PathBuf>,
     pub profiles_loading: bool,
     pub profiles_error: Option<String>,
-    requests: Requests,
-    windows: windows::Sandbox,
-    experiments: experiments::Catalog,
-    migration: migration::Migration,
-    diagnostics: diagnostics::Maintenance,
+    pub(crate) requests: Requests,
+    pub(crate) windows: windows::Sandbox,
+    pub(crate) experiments: experiments::Catalog,
+    pub(crate) migration: migration::Migration,
+    pub(crate) diagnostics: diagnostics::Maintenance,
     warnings: VecDeque<String>,
     pub accent_input: rune::TextEdit,
 }
@@ -376,7 +437,7 @@ impl State {
     }
 
     pub fn write_setting(&mut self, index: usize, value: Value) {
-        self.write_settings(&[(FIELDS[index].2, value)]);
+        self.write_settings(&[(FIELDS[index].key, value)]);
     }
     pub fn write_settings(&mut self, values: &[(&str, Value)]) {
         if let Err(error) = self.config.can_edit(self) {
@@ -391,33 +452,5 @@ impl State {
             }
             Err(error) => self.notices.report(error),
         }
-    }
-}
-
-fn note(text: impl Into<String>) -> rune::El {
-    crate::ui::label(text, 13., 460.)
-        .color(crate::ui::muted())
-        .wrap_anywhere()
-        .selectable(true)
-}
-fn bar() -> rune::El {
-    rune::row().w_full().center_y().gap(6.)
-}
-fn column() -> rune::El {
-    rune::col().w_full().gap(8.)
-}
-fn title(text: impl Into<String>) -> rune::El {
-    crate::ui::label(text, 15., 610.).wrap_anywhere()
-}
-fn choice(text: impl Into<String>, selected: bool) -> rune::El {
-    let text = text.into();
-    if selected {
-        crate::ui::secondary(&text)
-            .h(29.)
-            .px(11.)
-            .fill(crate::ui::accent().alpha(0.18))
-            .border(1., crate::ui::accent().alpha(0.42))
-    } else {
-        crate::ui::ghost(&text).h(29.).px(11.)
     }
 }

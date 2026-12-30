@@ -1,6 +1,6 @@
-use super::{Config, FIELDS, Op, Scope, bar, choice, column, note, send};
+use super::{Config, FIELDS, Op, Scope, send};
 use crate::State;
-use rune::{El, Tx};
+use rune::Tx;
 use serde_json::{Value, json};
 use std::{collections::HashMap, fs, io, path::Path};
 
@@ -53,7 +53,7 @@ impl Layer {
         let mut values = json!({"sandbox_workspace_write":config["sandbox_workspace_write"]});
         let mut origins = HashMap::new();
         let mut overrides = json!({});
-        for key in FIELDS.iter().map(|f| f.2).chain([
+        for key in FIELDS.iter().map(|f| f.key).chain([
             "model_provider",
             "default_permissions",
             "model_catalog_json",
@@ -236,7 +236,7 @@ impl Config {
         }
         let mut edits = Vec::new();
         for &(key, ref value) in values {
-            if !FIELDS.iter().any(|f| f.2 == key) {
+            if !FIELDS.iter().any(|f| f.key == key) {
                 return Err(format!("此配置项只读，{key}"));
             }
             if let Some(reason) = self.locked(key) {
@@ -274,7 +274,7 @@ pub(super) fn refresh(s: &mut State) {
         }
     }
 }
-fn select(s: &mut State, scope: Scope) {
+pub(crate) fn select(s: &mut State, scope: Scope) {
     if s.config.writing || s.config.requests.busy(Op::Write) {
         return;
     }
@@ -321,7 +321,7 @@ fn create_empty(path: &Path) -> io::Result<()> {
         Err(e) => Err(e),
     }
 }
-fn agents(s: &mut State, tx: &mut Tx) {
+pub(crate) fn agents(s: &mut State, tx: &mut Tx) {
     let file = s.current().project.join("AGENTS.md");
     if let Err(e) = create_empty(&file) {
         s.notices.report(format!("无法创建 AGENTS.md，{e}"));
@@ -360,7 +360,7 @@ pub fn poll_file(s: &mut State, tx: &mut Tx) -> bool {
     }
     true
 }
-fn create_config(s: &mut State) {
+pub(crate) fn create_config(s: &mut State) {
     let file = s.current().project.join(".codex").join("config.toml");
     if let Err(e) = ensure_config(&file) {
         s.notices.report(e.to_string());
@@ -368,65 +368,14 @@ fn create_config(s: &mut State) {
     }
     refresh(s);
 }
-pub fn scope_bar(s: &State) -> El {
-    let c = &s.config;
-    let project = c.scope == Scope::Project;
-    let mut line = bar()
-        .child(
-            choice("全局用户配置", !project)
-                .key("scope-user")
-                .disabled(c.writing)
-                .on_press(|s: &mut State| select(s, Scope::User)),
-        )
-        .child(
-            choice("当前项目", project)
-                .key("scope-project")
-                .disabled(c.writing || s.current().loose)
-                .on_press(|s: &mut State| select(s, Scope::Project)),
-        )
-        .child(rune::el().grow(1.));
-    if !s.current().loose {
-        line = line.child(
-            crate::ui::secondary("打开或创建 AGENTS.md")
-                .h(29.)
-                .px(11.)
-                .key("open-agents")
-                .on_press(agents),
-        );
-    }
-    let mut panel = column().child(line);
-    if project && let Some(root) = &c.project_root {
-        panel = panel.child(note(
-            root.join(".codex")
-                .join("config.toml")
-                .display()
-                .to_string(),
-        ));
-    }
-    if let Err(reason) = c.can_edit(s) {
-        panel = panel.child(note(reason));
-        if project
-            && c.project_root.as_ref() == Some(&s.current().project)
-            && c.project.version.is_none()
-            && c.project.disabled.is_none()
+impl Config {
+    pub(crate) fn can_create_project_config(&self, s: &State) -> bool {
+        self.scope == Scope::Project
+            && self.project_root.as_ref() == Some(&s.current().project)
+            && self.project.version.is_none()
+            && self.project.disabled.is_none()
             && s.rpc.ready
-            && !c.requests.busy(Op::ProjectRead)
-            && c.requests.error(Op::ProjectRead).is_none()
-        {
-            panel = panel.child(
-                crate::ui::secondary("创建或重新读取 .codex/config.toml")
-                    .h(29.)
-                    .px(11.)
-                    .on_press(create_config),
-            );
-        }
+            && !self.requests.busy(Op::ProjectRead)
+            && self.requests.error(Op::ProjectRead).is_none()
     }
-    if let Some(error) = c.requests.error(if project {
-        Op::ProjectRead
-    } else {
-        Op::UserRead
-    }) {
-        panel = panel.child(note(error));
-    }
-    panel
 }

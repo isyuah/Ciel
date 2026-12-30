@@ -1,4 +1,5 @@
 use super::column;
+use super::field;
 use crate::{State, ui};
 use rune::El;
 use rune_kit::Slider;
@@ -108,15 +109,6 @@ pub fn preference_rows(s: &State, query: &str) -> Option<El> {
         .child(scale(s, "代码字号", p.code_size * 100. / 13., 200., "code"))
         .child(field("消息密度", density));
     Some(panel)
-}
-fn field(title: &str, control: El) -> El {
-    rune::row()
-        .w_full()
-        .center_y()
-        .gap(12.)
-        .min_h(43.)
-        .child(ui::label(title, 14., 520.).grow(1.).shrink().truncate())
-        .child(control)
 }
 fn parse_color(input: &str) -> Option<u32> {
     let raw = input
