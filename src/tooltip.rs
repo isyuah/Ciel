@@ -153,10 +153,7 @@ pub struct Context {
 pub fn context(s: &State) -> Context {
     let usage = &s.current().usage;
     let last = &usage["last"];
-    let full = usage["modelContextWindow"]
-        .as_u64()
-        .or(s.config.values["model_context_window"].as_u64())
-        .filter(|&n| n > 0);
+    let full = s.config.context_window(s.model_name(), usage);
     let limit = s.config.auto_compact_limit(s.model_name(), usage);
     Context {
         full,

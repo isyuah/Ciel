@@ -36,6 +36,7 @@ mod queue;
 mod rail;
 mod references;
 mod requests;
+mod rollout_usage;
 mod rpc;
 mod search;
 mod settings;

@@ -61,8 +61,9 @@ fn automatic_compact_limit_uses_the_selected_model_catalog_and_precedence() {
     std::fs::write(
         dir.join("models.json"),
         serde_json::to_vec(&json!({"models":[
-            {"slug":"anzhiyu/gpt-6.3-astra","auto_compact_token_limit":272000},
-            {"slug":"ai-hub/gpt-6.3-astra","auto_compact_token_limit":500000}
+            {"slug":"anzhiyu/gpt-6.3-astra","auto_compact_token_limit":272000,"context_window":922000},
+            {"slug":"ai-hub/gpt-6.3-astra","auto_compact_token_limit":500000,"context_window":1000000},
+            {"slug":"window-only","context_window":400000}
         ]}))
         .unwrap(),
     )
@@ -98,6 +99,22 @@ fn automatic_compact_limit_uses_the_selected_model_catalog_and_precedence() {
         Some(13600000. / 875900.)
     );
     let config = &mut state.config;
+    assert_eq!(
+        config.context_window("anzhiyu/gpt-6.3-astra", &Value::Null),
+        Some(922000)
+    );
+    assert_eq!(
+        config.context_window(
+            "anzhiyu/gpt-6.3-astra",
+            &json!({"modelContextWindow":875900})
+        ),
+        Some(875900)
+    );
+    assert_eq!(
+        config.context_window("window-only", &Value::Null),
+        Some(400000)
+    );
+    assert_eq!(config.auto_compact_limit("window-only", &Value::Null), None);
     assert_eq!(
         config.auto_compact_limit("anzhiyu/gpt-6.3-astra", &Value::Null),
         Some(272000)

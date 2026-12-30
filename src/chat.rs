@@ -170,6 +170,8 @@ pub struct Chat {
     pub measured_prompt: f32,
     pub options: Options,
     pub usage: Value,
+    pub rollout_path: Option<PathBuf>,
+    pub usage_loaded: bool,
     pub approvals: VecDeque<crate::requests::Pending>,
     pub server_project: Option<String>,
     pub project_id: Option<String>,
@@ -318,6 +320,7 @@ impl State {
         if self.current().thread.is_some() && !self.current().read {
             self.earlier();
         }
+        self.ensure_usage();
         crate::sidebar::selected(self, id);
         tx.focus("prompt", false);
     }

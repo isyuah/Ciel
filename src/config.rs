@@ -163,8 +163,8 @@ pub struct Config {
     pub home: Option<PathBuf>,
     pub opening: rune::Latest<std::io::Result<PathBuf>>,
     pub models: Vec<Value>,
-    compact_limits: CompactLimits,
-    catalog: Option<rune::Latest<std::io::Result<CompactLimits>>>,
+    catalog_limits: CatalogLimits,
+    catalog: Option<rune::Latest<std::io::Result<CatalogLimits>>>,
     pub collaboration: bool,
     pub requirements: Value,
     pub writing: bool,
@@ -185,9 +185,15 @@ pub struct Config {
     pub accent_input: rune::TextEdit,
 }
 
-type CompactLimits = HashMap<String, u64>;
+#[derive(Clone, Copy, Default)]
+struct ModelLimits {
+    auto_compact: Option<u64>,
+    context_window: Option<u64>,
+}
 
-fn read_limits(path: PathBuf) -> std::io::Result<CompactLimits> {
+type CatalogLimits = HashMap<String, ModelLimits>;
+
+fn read_limits(path: PathBuf) -> std::io::Result<CatalogLimits> {
     #[derive(serde::Deserialize)]
     struct Catalog {
         models: Vec<Model>,
@@ -196,14 +202,19 @@ fn read_limits(path: PathBuf) -> std::io::Result<CompactLimits> {
     struct Model {
         slug: String,
         auto_compact_token_limit: Option<u64>,
+        context_window: Option<u64>,
     }
     let catalog: Catalog = serde_json::from_slice(&std::fs::read(path)?)?;
     Ok(catalog
         .models
         .into_iter()
         .filter_map(|model| {
-            let limit = model.auto_compact_token_limit.filter(|&n| n > 0)?;
-            Some((model.slug, limit))
+            let limits = ModelLimits {
+                auto_compact: model.auto_compact_token_limit.filter(|&n| n > 0),
+                context_window: model.context_window.filter(|&n| n > 0),
+            };
+            (limits.auto_compact.is_some() || limits.context_window.is_some())
+                .then_some((model.slug, limits))
         })
         .collect())
 }
@@ -217,7 +228,7 @@ pub fn poll_catalog(s: &mut State) -> bool {
     };
     s.config.catalog = None;
     match result {
-        Ok(limits) => s.config.compact_limits = limits,
+        Ok(limits) => s.config.catalog_limits = limits,
         Err(error) => warnings::push(s, format!("无法读取模型目录，{error}")),
     }
     true
@@ -231,7 +242,7 @@ impl Config {
 
     fn load_catalog(&mut self, waker: rune::Waker) {
         self.catalog = None;
-        self.compact_limits.clear();
+        self.catalog_limits.clear();
         let Some(path) = self.values["model_catalog_json"]
             .as_str()
             .filter(|v| !v.is_empty())
@@ -248,6 +259,27 @@ impl Config {
         self.catalog = Some(job);
     }
 
+    pub fn context_window(&self, model: &str, usage: &Value) -> Option<u64> {
+        let positive = |value: &Value| value.as_u64().filter(|limit| *limit > 0);
+        positive(&usage["modelContextWindow"])
+            .or_else(|| positive(&self.values["model_context_window"]))
+            .or_else(|| {
+                let metadata = self.model(model);
+                positive(&metadata["context_window"])
+                    .or_else(|| positive(&metadata["contextWindow"]))
+                    .or_else(|| {
+                        self.catalog_limits
+                            .get(model)
+                            .and_then(|limits| limits.context_window)
+                    })
+                    .or_else(|| {
+                        self.catalog_limits
+                            .get(metadata["model"].as_str()?)
+                            .and_then(|limits| limits.context_window)
+                    })
+            })
+    }
+
     pub fn auto_compact_limit(&self, model: &str, usage: &Value) -> Option<u64> {
         let positive = |value: &Value| value.as_u64().filter(|limit| *limit > 0);
         positive(&self.values["model_auto_compact_token_limit"])
@@ -258,11 +290,15 @@ impl Config {
                 let metadata = self.model(model);
                 positive(&metadata["auto_compact_token_limit"])
                     .or_else(|| positive(&metadata["autoCompactTokenLimit"]))
-                    .or_else(|| self.compact_limits.get(model).copied())
                     .or_else(|| {
-                        self.compact_limits
+                        self.catalog_limits
+                            .get(model)
+                            .and_then(|limits| limits.auto_compact)
+                    })
+                    .or_else(|| {
+                        self.catalog_limits
                             .get(metadata["model"].as_str()?)
-                            .copied()
+                            .and_then(|limits| limits.auto_compact)
                     })
             })
     }

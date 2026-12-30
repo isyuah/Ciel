@@ -70,6 +70,11 @@ impl Request {
         }
     }
 }
+struct UsageProbe {
+    chat: usize,
+    thread: String,
+    job: rune::Latest<Option<Value>>,
+}
 #[derive(Default)]
 pub struct Connection {
     pub server: Option<Server>,
@@ -89,6 +94,7 @@ pub struct Connection {
     pub cursor: Option<String>,
     pub loading: bool,
     pub select_branch: Option<(usize, usize)>,
+    usage_probe: Option<UsageProbe>,
 }
 impl Connection {
     pub fn logs(&self) -> String {
@@ -195,6 +201,7 @@ impl State {
         self.rpc.reading.clear();
         self.rpc.open = None;
         self.rpc.select_branch = None;
+        self.rpc.usage_probe = None;
         crate::requests::disconnect(self);
         crate::composer::disconnect(self);
         crate::sidebar::disconnect(self);
@@ -225,6 +232,7 @@ impl State {
                 c.history.finish_turn(&turn);
             }
             c.resumed = false;
+            c.usage_loaded = false;
             c.compacting = false;
             c.loading = false;
             c.approvals.clear();
@@ -353,8 +361,53 @@ impl State {
         }
         false
     }
+    pub fn ensure_usage(&mut self) {
+        let id = self.active;
+        let Some(c) = self.chats.get(id) else {
+            return;
+        };
+        if c.resumed || c.usage_loaded || c.deleted {
+            return;
+        }
+        let (Some(thread), Some(path), Some(waker)) = (
+            c.thread.as_ref(),
+            c.rollout_path.as_ref(),
+            self.waker.as_ref(),
+        ) else {
+            return;
+        };
+        if self
+            .rpc
+            .usage_probe
+            .as_ref()
+            .is_some_and(|p| p.chat == id && p.thread == *thread)
+        {
+            return;
+        }
+        let job = rune::Latest::new(waker.clone());
+        job.request(path.clone(), crate::rollout_usage::read_latest);
+        self.rpc.usage_probe = Some(UsageProbe {
+            chat: id,
+            thread: thread.clone(),
+            job,
+        });
+    }
     pub fn poll_server(&mut self, tx: &mut Tx) -> bool {
         let mut selected = false;
+        if let Some(result) = self.rpc.usage_probe.as_ref().and_then(|p| p.job.take()) {
+            let probe = self.rpc.usage_probe.take().unwrap();
+            if let Some(c) = self.chats.get_mut(probe.chat)
+                && c.thread.as_deref() == Some(probe.thread.as_str())
+            {
+                c.usage_loaded = true;
+                if let Some(usage) = result
+                    && (!c.resumed || c.usage.is_null())
+                {
+                    c.usage = usage;
+                    selected = true;
+                }
+            }
+        }
         if let Some((source, thread)) = &self.rpc.open
             && let Some(&id) = self.rpc.threads.get(thread)
         {
@@ -375,11 +428,13 @@ impl State {
                 break;
             }
             let Some(server) = self.rpc.server.as_ref() else {
+                self.ensure_usage();
                 return selected;
             };
             let event = match server.events.try_recv() {
                 Ok(v) => v,
                 Err(TryRecvError::Empty) => {
+                    self.ensure_usage();
                     return self.health(SystemTime::now(), tx) || selected;
                 }
                 Err(TryRecvError::Disconnected) => Err(io::Error::other("本地进程已退出")),
@@ -400,6 +455,7 @@ impl State {
                 selected = true;
             }
         }
+        self.ensure_usage();
         tx.request_poll();
         selected
     }
@@ -561,6 +617,7 @@ impl State {
             return;
         }
         let fresh = c.thread.is_none();
+        let prev_updated = c.metadata_updated;
         if !fresh
             && t["updatedAt"]
                 .as_i64()
@@ -569,6 +626,18 @@ impl State {
             return;
         }
         c.metadata_updated = t["updatedAt"].as_i64().unwrap_or(c.metadata_updated);
+        if let Some(path) = t["path"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            && c.rollout_path.as_ref() != Some(&path)
+        {
+            c.rollout_path = Some(path);
+            c.usage_loaded = false;
+        }
+        if !fresh && !c.resumed && c.metadata_updated > prev_updated {
+            c.usage_loaded = false;
+        }
         c.project = PathBuf::from(t["cwd"].as_str().unwrap_or_default());
         c.section = t["section"].clone();
         c.thread = Some(thread.clone());
@@ -692,6 +761,7 @@ impl State {
                 let c = &mut self.chats[id];
                 c.generative = None;
                 c.usage = Value::Null;
+                c.usage_loaded = false;
                 c.preview = string(&r["thread"]["preview"]).unwrap_or_default();
                 c.cursor = string(&r["turnsBackwardsCursor"]);
                 c.completed_turn = None;
@@ -872,7 +942,10 @@ impl State {
             "thread/status/changed" => c.update_status(&p["status"]),
             "thread/compacted" => c.compacting = false,
             "thread/name/updated" => c.name = string(&p["threadName"]).unwrap_or_default(),
-            "thread/tokenUsage/updated" => c.usage = p["tokenUsage"].clone(),
+            "thread/tokenUsage/updated" => {
+                c.usage = p["tokenUsage"].clone();
+                c.usage_loaded = true;
+            }
             "serverRequest/resolved" => c.approvals.retain(|pending| pending.id != p["requestId"]),
             "error" if c.turn.as_deref() == Some(turn) => {
                 let retrying = p["willRetry"] == true;
@@ -1583,6 +1656,74 @@ mod tests {
             .receive(json!({"id":direct["id"],"error":{"message":"failed"}}))
             .unwrap();
         assert!(!state.chats[0].compacting);
+    }
+    #[test]
+    fn rollout_usage_recovers_for_unloaded_thread_without_resuming_and_refreshes_on_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout.jsonl");
+        let line = |total: u64, window: u64| {
+            json!({
+                "type": "event_msg",
+                "payload": {
+                    "type": "token_count",
+                    "info": {
+                        "last_token_usage": {
+                            "input_tokens": total,
+                            "cached_input_tokens": total / 2,
+                            "output_tokens": 0,
+                            "total_tokens": total
+                        },
+                        "model_context_window": window
+                    }
+                }
+            })
+            .to_string()
+        };
+        std::fs::write(&path, format!("{}\n", line(42000, 272000))).unwrap();
+
+        let (mut state, requests) = connected();
+        let (wake, ready) = std::sync::mpsc::channel();
+        state.waker = Some(std::sync::Arc::new(move || {
+            let _ = wake.send(());
+        }));
+        state.register(&json!({
+            "id": "history-thread",
+            "cwd": ".",
+            "path": path.to_string_lossy(),
+            "updatedAt": 100
+        }));
+        let id = state.rpc.threads["history-thread"];
+        let mut tx = Tx::default();
+        state.select(id, &mut tx);
+        // Should only request turns, never thread/resume.
+        let req = requests.try_recv().unwrap();
+        assert_eq!(req["method"], "thread/turns/list");
+        assert!(requests.try_recv().is_err());
+
+        ready
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert!(state.poll_server(&mut tx));
+        assert_eq!(state.chats[id].usage["last"]["totalTokens"], 42000);
+        assert_eq!(state.chats[id].usage["modelContextWindow"], 272000);
+        assert!(state.chats[id].usage_loaded);
+
+        // External client appends a newer turn and bumps updatedAt -> refreshes rollout usage.
+        std::fs::write(&path, format!("{}\n", line(98000, 875900))).unwrap();
+        state.register(&json!({
+            "id": "history-thread",
+            "cwd": ".",
+            "path": path.to_string_lossy(),
+            "updatedAt": 200
+        }));
+        assert!(!state.chats[id].usage_loaded);
+        state.ensure_usage();
+        ready
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert!(state.poll_server(&mut tx));
+        assert_eq!(state.chats[id].usage["last"]["totalTokens"], 98000);
+        assert_eq!(state.chats[id].usage["modelContextWindow"], 875900);
     }
     #[test]
     fn automatic_retries_hold_queue_and_continue_sends_only_new_text() {

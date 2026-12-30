@@ -393,6 +393,7 @@ fn reverted(s: &mut State, id: usize) {
     c.completed_turn = None;
     c.generative = None;
     c.usage = Value::Null;
+    c.usage_loaded = false;
     c.issue = None;
     c.retry = None;
     if s.active == id {
