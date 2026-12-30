@@ -10,17 +10,19 @@ mod model;
 mod parse;
 #[cfg(test)]
 mod tests;
+mod user;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 pub use change::Change;
 pub use content::image_part;
-use content::{heading, output_parts, strings, text_list, user_content, without_heading};
+use content::{heading, output_parts, strings, text_list, without_heading};
 pub use layout::Row;
 use model::Progress;
 pub use model::*;
 use serde_json::Value;
 use std::sync::Arc;
 use std::{collections::HashMap, path::PathBuf};
+use user::user_content;
 
 #[derive(Default)]
 pub struct History {

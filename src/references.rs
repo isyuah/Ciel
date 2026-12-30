@@ -35,7 +35,7 @@ impl Reference {
     pub fn decode(id: &str) -> Option<Self> {
         serde_json::from_str(id).ok()
     }
-    fn plain(&self) -> String {
+    pub(crate) fn plain(&self) -> String {
         match self.kind {
             Kind::Mention => format!("@{}", self.path),
             Kind::Skill => format!("${}", self.name),

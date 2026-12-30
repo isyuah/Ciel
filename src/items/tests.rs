@@ -58,6 +58,22 @@ fn user_message_keeps_markdown_and_separates_manifest_attachments() {
 }
 
 #[test]
+fn manifest_removal_keeps_inline_reference_ranges_relative_to_the_message() {
+    let text = "请看@D:/项目/说明.md";
+    let input = serde_json::json!({"type":"userMessage", "id":"u", "content":[
+        {"type":"text", "text":"# Files pasted by the user:\r\n## 图.png: D:/图.png\r\n## My request:\r\n"},
+        {"type":"text", "text":text, "text_elements":[{
+            "placeholder":"@说明.md", "byteRange":{"start":"请看".len(),"end":text.len()}
+        }]},
+        {"type":"mention", "path":"D:/项目/说明.md", "name":"说明.md"}
+    ]});
+    let item = Item::parse("turn", &input, false).unwrap();
+    assert_eq!(item.user_parts, [UserPart::Image("D:/图.png".into())]);
+    assert_eq!(item.body, "请看@说明.md");
+    assert_eq!(&item.body[item.references[0].0.clone()], "@说明.md");
+}
+
+#[test]
 fn user_message_accepts_structured_image_and_audio_urls() {
     use serde_json::json;
 
