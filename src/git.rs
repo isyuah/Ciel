@@ -148,6 +148,7 @@ fn run(s: &mut State, kind: Kind, work: impl FnOnce() -> Result<Outcome> + Send 
     match thread::Builder::new()
         .name("ciel-git".into())
         .spawn(move || {
+            crate::crash::register_thread();
             let _ = tx.send(work());
             if let Some(wake) = wake {
                 wake();

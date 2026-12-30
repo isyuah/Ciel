@@ -10,29 +10,13 @@ use std::{
 #[derive(Clone, Default)]
 pub struct Logs(Arc<Mutex<VecDeque<String>>>);
 impl Logs {
-    fn push(&self, line: String) {
+    fn push(&self, line: &str) {
+        let line = crate::logging::message(line).to_owned();
         let mut logs = self.0.lock().unwrap();
         if logs.len() == 200 {
             logs.pop_front();
         }
-        let lower = line.to_ascii_lowercase();
-        let secret = [
-            "api_key",
-            "apikey",
-            "sk-",
-            "authorization:",
-            "bearer ",
-            "token=",
-            "password",
-            "secret",
-            "requestuserinput",
-            "answers",
-        ];
-        logs.push_back(if secret.iter().any(|s| lower.contains(s)) {
-            "[已隐藏敏感日志]".into()
-        } else {
-            line.chars().take(4096).collect()
-        });
+        logs.push_back(line);
     }
     pub fn text(&self) -> String {
         self.0
@@ -100,11 +84,12 @@ impl Server {
         thread::Builder::new()
             .name("codex-stderr".into())
             .spawn(move || {
+                crate::crash::register_thread();
                 for line in BufReader::new(stderr).split(b'\n') {
                     match line {
-                        Ok(bytes) => logs.push(String::from_utf8_lossy(&bytes).trim_end().into()),
+                        Ok(bytes) => logs.push(String::from_utf8_lossy(&bytes).trim_end()),
                         Err(e) => {
-                            logs.push(e.to_string());
+                            logs.push(&e.to_string());
                             break;
                         }
                     }
@@ -115,6 +100,7 @@ impl Server {
         thread::Builder::new()
             .name("codex-input".into())
             .spawn(move || {
+                crate::crash::register_thread();
                 for message in writes {
                     if let Err(error) = writeln!(stdin, "{message}").and_then(|_| stdin.flush()) {
                         let _ = errors.send(Err(error));
@@ -126,6 +112,7 @@ impl Server {
         thread::Builder::new()
             .name("codex-events".into())
             .spawn(move || {
+                crate::crash::register_thread();
                 for line in BufReader::new(output).lines() {
                     let event =
                         line.and_then(|line| serde_json::from_str(&line).map_err(io::Error::from));
@@ -173,14 +160,30 @@ mod tests {
     fn ring_retains_recent_redacted_lines() {
         let logs = Logs::default();
         for i in 0..210 {
-            logs.push(i.to_string())
+            logs.push(&i.to_string())
         }
-        logs.push("password field should be hidden".into());
+        logs.push("password field should be hidden");
         let text = logs.text();
         assert_eq!(text.lines().count(), 200);
         assert!(text.starts_with("11\n"));
         assert!(!text.contains("field should be hidden"));
     }
+
+    #[test]
+    fn logs_limit_unicode_and_redact_the_whole_message_across_chunk_boundaries() {
+        let logs = Logs::default();
+        let text = "界".repeat(4096);
+        logs.push(&format!("{text}尾"));
+        logs.push(&format!("{}ReQuEsTUsErInPuT", "a".repeat(16 * 1024 - 4)));
+        logs.push("request failed\nAuThOrIzAtIoN: synthetic-marker");
+        let response = r#"{"access_token":"synthetic-marker"}"#;
+        logs.push(&format!("request failed: {response:?}"));
+        assert_eq!(
+            logs.text(),
+            format!("{text}\n[已隐藏敏感日志]\n[已隐藏敏感日志]\n[已隐藏敏感日志]")
+        );
+    }
+
     #[test]
     #[ignore = "Requires the installed Codex CLI"]
     fn local_server_handshake() {

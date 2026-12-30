@@ -21,6 +21,7 @@ mod history_cache;
 mod hub;
 mod items;
 mod links;
+mod logging;
 mod media;
 #[cfg(feature = "memory-profile")]
 mod memory_profile;

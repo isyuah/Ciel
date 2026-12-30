@@ -73,6 +73,7 @@ pub(super) fn begin(s: &mut State, choice: Choice, range: Range<usize>, tx: &mut
             if let Err(e) = std::thread::Builder::new()
                 .name("composer-diff".into())
                 .spawn(move || {
+                    crate::crash::register_thread();
                     if send.send(diff(&dir)).is_ok() {
                         wake();
                     }

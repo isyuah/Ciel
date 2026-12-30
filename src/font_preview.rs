@@ -31,6 +31,7 @@ impl Previews {
         std::thread::Builder::new()
             .name("font-preview".into())
             .spawn(move || {
+                crate::crash::register_thread();
                 if publish.send(rune::text::installed_families()).is_err() {
                     return;
                 }
