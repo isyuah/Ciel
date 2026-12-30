@@ -562,10 +562,8 @@ fn prompt_body(s: &State, id: usize, i: usize, body: El) -> El {
                 "展开全部"
             })
             .key(format!("prompt-fold-{i}"))
-            .on_press(move |s: &mut State| {
-                let item = &mut s.chats[id].history.items[i];
-                item.expanded = !item.expanded;
-                item.revision += 1;
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                toggle_row(s, id, Row::Message(i), tx);
             }),
         ),
     )
@@ -933,7 +931,14 @@ fn summary(s: &State, items: &[Item]) -> (String, El) {
     (labels.join("，"), line)
 }
 
-fn reveal_work(anchor: String, end: String, offset: f32, inset: f32, epoch: u64, tx: &mut Tx) {
+fn reveal_row(
+    anchor: String,
+    end: Option<String>,
+    offset: f32,
+    inset: f32,
+    epoch: u64,
+    tx: &mut Tx,
+) {
     // The next read sees the new rows' final layout while the fold is still opening.
     tx.read_elements(move |s: &mut State, els, tx| {
         tx.live_only();
@@ -948,9 +953,12 @@ fn reveal_work(anchor: String, end: String, offset: f32, inset: f32, epoch: u64,
             return;
         };
         // An end marker beyond the virtual window already exceeds the viewport.
-        let height = find(&end).map_or(view.rect[3], |e| {
-            e.target[1] + e.target[3] - header.target[1]
-        });
+        let height = match end {
+            None => header.target[3],
+            Some(key) => find(&key).map_or(view.rect[3], |e| {
+                e.target[1] + e.target[3] - header.target[1]
+            }),
+        };
         let target = (view.rect[3] - height - BOTTOM_FADE).min(offset).max(inset);
         if (target - offset).abs() <= 0.5 {
             return;
@@ -976,28 +984,54 @@ fn reveal_work(anchor: String, end: String, offset: f32, inset: f32, epoch: u64,
     });
 }
 
-fn toggle_work(s: &mut State, id: usize, row: Row, open: bool, tx: &mut Tx) {
+fn toggle_row(s: &mut State, id: usize, row: Row, tx: &mut Tx) {
     let h = &mut s.chats[id].history;
     let i = row.first_item();
-    let group = matches!(row, Row::Group(..));
     let anchor = row.key(h);
-    let last = if group { Row::End(i) } else { Row::Output(i) };
-    let end = last.key(h);
+    let (open, end, inset) = match row {
+        Row::Message(_) => (h.items[i].expanded, None, 0.),
+        Row::Group(..) => (h.items[i].group_open, Some(Row::End(i).key(h)), 0.),
+        Row::Detail(_) => (h.items[i].expanded, Some(Row::Output(i).key(h)), 33.),
+        _ => unreachable!(),
+    };
     s.timeline.reveal_epoch += 1;
     let epoch = s.timeline.reveal_epoch;
-    let inset = if group { 0. } else { 33. };
     tx.stop_scroll("timeline");
-    h.toggle_work(i, group);
-    tx.read_elements(move |_: &mut State, els, tx| {
+    let toggle = move |s: &mut State| {
+        let history = &mut s.chats[id].history;
+        if matches!(row, Row::Message(_)) {
+            history.items[i].expanded = !open;
+            history.items[i].revision += 1;
+            history.layout_version += 1;
+        } else {
+            history.toggle_work(i, matches!(row, Row::Group(..)));
+        }
+    };
+    tx.read_elements(move |s: &mut State, els, tx| {
         let find = |key: &str| {
             els.iter()
                 .find(|e| !e.exiting && e.key.as_deref() == Some(key))
         };
         let (Some(view), Some(header)) = (find("timeline"), find(&anchor)) else {
+            toggle(s);
             tx.keep_on_screen(anchor);
             return;
         };
         let offset = header.rect[1] - view.rect[1];
+        if open && end.is_none() && offset < 0. {
+            // Rebase while the full row is mounted. Rune skips the part of a fold above the viewport.
+            tx.release_stick_bottom("timeline");
+            tx.scroll_key_to(&anchor, 0.);
+            tx.read_presented(anchor.clone(), move |s: &mut State, rect, tx| {
+                if s.timeline.reveal_epoch == epoch && rect.is_some() {
+                    tx.animated();
+                    tx.keep_on_screen(anchor);
+                    toggle(s);
+                }
+            });
+            return;
+        }
+        toggle(s);
         if open && header.stuck > 0. {
             // Rebase a stuck header before the virtual list drops the rows under it.
             tx.instant();
@@ -1006,7 +1040,7 @@ fn toggle_work(s: &mut State, id: usize, row: Row, open: bool, tx: &mut Tx) {
         }
         tx.keep_on_screen(&anchor);
         if !open {
-            reveal_work(anchor, end, offset, inset, epoch, tx);
+            reveal_row(anchor, end, offset, inset, epoch, tx);
         }
     });
 }
@@ -1197,7 +1231,7 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
                 .hover_brightness(1.32)
                 .motion(rune::tok::motion::SNAPPY)
                 .on_press(move |s: &mut State, tx: &mut Tx| {
-                    toggle_work(s, id, r, open, tx);
+                    toggle_row(s, id, r, tx);
                 });
             if !group || open {
                 bar = bar.sticky_top(0.);
@@ -1339,10 +1373,11 @@ pub fn view(s: &State, width: f32, scale: f32) -> El {
                             element = element.opacity(0.46);
                         }
                     }
-                    match row {
-                        Row::Message(_) => element,
-                        // Disclosures arrive complete. Streaming text alone needs a speed cap.
-                        _ => element.fold_glide(FOLD).fold_feather(8.),
+                    // Streaming messages use Rune's speed cap. Disclosures have a fixed duration.
+                    if matches!(row, Row::Message(i) if !c.history.items[i].long_prompt) {
+                        element
+                    } else {
+                        element.fold_glide(FOLD).fold_feather(8.)
                     }
                 },
             )
@@ -1809,8 +1844,114 @@ fn visually_long_prompt_folds_without_truncating_history() {
     rt.frame(0.2);
     assert!(rt.state.current().history.items[0].expanded);
     assert_eq!(rt.state.current().history.items[0].body, text);
+    rt.settle_all();
+    rt.update(|_, tx| tx.scroll_into_view("prompt-fold-0"));
+    rt.frame(0.1);
+    rt.settle_all();
     rt.click("prompt-fold-0");
+    // Closing from below the first screen rebases the viewport before folding.
+    rt.frame(1. / 60.);
     assert!(!rt.state.current().history.items[0].expanded);
+    assert_eq!(rt.state.current().history.items[0].body, text);
+}
+
+#[test]
+fn long_prompt_expands_and_collapses_with_a_visible_row_anchor() {
+    use serde_json::json;
+    let mut rt = crate::app().headless_runtime((1040., 760.), rune::Env::new(true, 1.));
+    let h = &mut rt.state.chats[0].history;
+    let reply = |i| {
+        Item::parse(
+            "t",
+            &json!({"type":"agentMessage","id":format!("a{i}"),"text":"回复"}),
+            false,
+        )
+        .unwrap()
+    };
+    for i in 0..20 {
+        h.snapshot(reply(i));
+    }
+    let prompt = "详细的日志内容 1234567890 ".repeat(240);
+    h.snapshot(
+        Item::parse(
+            "t",
+            &json!({"type":"userMessage","id":"u","content":[{"type":"text","text":prompt}]}),
+            false,
+        )
+        .unwrap(),
+    );
+    for i in 20..48 {
+        h.snapshot(reply(i));
+    }
+    rt.frame(0.);
+    rt.settle_all();
+    let key = "message-t/u";
+    let button = "prompt-fold-20";
+    rt.update(|_, tx| tx.scroll_key_to(key, 90.));
+    // Mount the virtual row, then deliver its layout observer and commit the disclosure.
+    rt.frame(1. / 60.);
+    rt.frame(1. / 60.);
+    rt.settle_all();
+    assert!(rt.state.current().history.items[20].long_prompt);
+    assert_eq!(rt.scroll_pinned("timeline"), Some(false));
+    let view = rt.presented("timeline").unwrap().0;
+    let initial = rt.presented(key).unwrap().0;
+    let (x, y) = rt.find(button).unwrap();
+    assert!((view[1]..view[1] + view[3]).contains(&y));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    let mut expanded_heights = [0.; 54];
+    for height in &mut expanded_heights {
+        rt.frame(1. / 60.);
+        *height = rt.presented(key).unwrap().0[3];
+    }
+    let expanded = rt.presented(key).unwrap().0;
+    assert!(
+        (expanded[1] - view[1]).abs() < 1. && expanded[3] > view[3],
+        "{expanded:?} {view:?}"
+    );
+    assert!(
+        expanded_heights
+            .windows(2)
+            .filter(|pair| pair[1] > pair[0] + 1.)
+            .count()
+            >= 5,
+        "{expanded_heights:?}"
+    );
+
+    // Scroll through the message to its lower edge, leaving later replies below it.
+    let distance = expanded[3] - view[3] + 140.;
+    rt.wheel(view[0] + view[2] / 2., view[1] + 240., -distance);
+    rt.frame(1. / 60.);
+    let (x, y) = rt.find(button).unwrap();
+    assert!(rt.presented(key).unwrap().0[1] < view[1] - view[3]);
+    assert!((view[1]..view[1] + view[3]).contains(&y), "{y} {view:?}");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    let mut collapsed_heights = [0.; 54];
+    for height in &mut collapsed_heights {
+        rt.frame(1. / 60.);
+        let rect = rt.presented(key).unwrap().0;
+        assert!((rect[1] - view[1]).abs() < 1., "{rect:?} {view:?}");
+        *height = rect[3];
+    }
+    assert!(
+        collapsed_heights
+            .windows(2)
+            .filter(|pair| pair[1] < pair[0] - 1.)
+            .count()
+            >= 5,
+        "{collapsed_heights:?}"
+    );
+    let view = rt.presented("timeline").unwrap().0;
+    let collapsed = rt.presented(key).unwrap().0;
+    assert!(
+        (collapsed[1] - view[1]).abs() < 1.,
+        "{collapsed:?} {view:?}"
+    );
+    assert!((collapsed[3] - initial[3]).abs() < 1.);
+    let next = rt.presented("message-t/a20").unwrap().0;
+    assert!((next[1] - collapsed[1] - collapsed[3]).abs() < 1.);
 }
 
 #[test]
