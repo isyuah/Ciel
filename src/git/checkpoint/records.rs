@@ -70,6 +70,19 @@ pub(in crate::git) fn rebuild(s: &mut State, id: ChatId) {
         history.live.insert(id, Changes::parse(diff.to_string()));
     }
     history.sessions.insert(id, Changes::parse(patch));
+    history.sessions_dirty.remove(&id);
+}
+pub(in crate::git) fn ensure_session(s: &mut State, id: ChatId) {
+    if s.git.history.sessions_dirty.contains(&id) {
+        rebuild(s, id);
+    }
+}
+fn mark_session_dirty(s: &mut State, id: ChatId) {
+    if s.menu == Some(Menu::Git) && s.git.drawer.id == id {
+        rebuild(s, id);
+    } else {
+        s.git.history.sessions_dirty.insert(id);
+    }
 }
 pub fn turns(s: &mut State, id: ChatId, r: &Value) {
     for turn in r["data"].as_array().into_iter().flatten() {
@@ -128,10 +141,11 @@ pub fn trim_history(s: &mut State, id: ChatId) {
         if let Some(recorded) = history.recorded.get_mut(&id) {
             recorded.retain(|turn, _| chat.history.turns.contains_key(turn));
         }
-        rebuild(s, id);
+        mark_session_dirty(s, id);
     } else {
         history.recorded.remove(&id);
         history.sessions.remove(&id);
+        history.sessions_dirty.remove(&id);
         history.live.remove(&id);
         let total_aggregates: usize = history.aggregates.values().map(|v| v.len()).sum();
         if id != active && total_aggregates > AGGREGATE_BUDGET {
@@ -156,6 +170,9 @@ pub fn move_history(s: &mut State, old: ChatId, id: ChatId) {
     if let Some(recorded) = h.recorded.remove(&old) {
         h.recorded.insert(id, recorded);
     }
+    if h.sessions_dirty.remove(&old) {
+        h.sessions_dirty.insert(id);
+    }
     for cache in [&mut h.live, &mut h.sessions] {
         if let Some(changes) = cache.remove(&old) {
             cache.insert(id, changes);
@@ -169,6 +186,7 @@ pub(super) fn clear(s: &mut State, id: ChatId) {
     history.live.remove(&id);
     history.order.remove(&id);
     history.sessions.remove(&id);
+    history.sessions_dirty.remove(&id);
     history.aggregates.retain(|(chat, _), _| *chat != id);
     history.recorded.remove(&id);
 }
@@ -200,7 +218,7 @@ pub(in crate::git) fn notify(s: &mut State, id: ChatId, method: &str, p: &Value)
                 chat.turn_state.has_diff = !patch.is_empty();
                 s.git.history.live.insert(id, Changes::parse(patch.into()));
             }
-            rebuild(s, id);
+            mark_session_dirty(s, id);
         }
         "item/completed"
             if p["item"]["type"] == "fileChange" && p["item"]["status"] == "completed" =>
@@ -220,7 +238,13 @@ pub(in crate::git) fn notify(s: &mut State, id: ChatId, method: &str, p: &Value)
                             .flatten()
                             .cloned(),
                     );
-                rebuild(s, id);
+                let live_unknown = s.sessions[id].turn_state.id.is_none()
+                    && s.sessions[id].turn_state.completed.is_none();
+                if live_unknown {
+                    rebuild(s, id);
+                } else {
+                    mark_session_dirty(s, id);
+                }
             }
         }
         "thread/deleted" => clear(s, id),

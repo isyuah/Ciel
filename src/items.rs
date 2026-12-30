@@ -33,6 +33,7 @@ pub struct History {
     pub items: Vec<Item>,
     pub turns: HashMap<String, crate::timing::TurnTime>,
     index: HashMap<String, usize>,
+    scratch_key: String,
     older: Vec<memory::OlderPage>,
     first_visible: Option<usize>,
     pub rows: Vec<Row>,

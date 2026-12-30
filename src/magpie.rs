@@ -178,21 +178,29 @@ fn parse_response(bytes: &[u8], fallback_seq: u64) -> Option<Outcome> {
     }))
 }
 
+fn shared_agent() -> &'static Agent {
+    static AGENT: std::sync::OnceLock<Agent> = std::sync::OnceLock::new();
+    AGENT.get_or_init(|| {
+        Agent::config_builder()
+            .tls_config(
+                TlsConfig::builder()
+                    .provider(TlsProvider::NativeTls)
+                    .build(),
+            )
+            .http_status_as_error(false)
+            .max_redirects(2)
+            .timeout_connect(Some(Duration::from_secs(3)))
+            .build()
+            .into()
+    })
+}
+
 fn fetch(url: &str, timeout_secs: u64, fallback_seq: u64) -> Outcome {
-    let agent: Agent = Agent::config_builder()
-        .tls_config(
-            TlsConfig::builder()
-                .provider(TlsProvider::NativeTls)
-                .build(),
-        )
-        .http_status_as_error(false)
-        .max_redirects(2)
-        .timeout_connect(Some(Duration::from_secs(3)))
+    let Ok(response) = shared_agent()
+        .get(url)
+        .config()
         .timeout_global(Some(Duration::from_secs(timeout_secs)))
         .build()
-        .into();
-    let Ok(response) = agent
-        .get(url)
         .header("User-Agent", concat!("Ciel/", env!("CARGO_PKG_VERSION")))
         .header("Accept", "application/json")
         .call()

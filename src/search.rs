@@ -36,6 +36,12 @@ pub struct Local {
     revision: u64,
     generation: u64,
 }
+
+impl Local {
+    pub fn highlight_key(&self) -> (bool, &str, bool, usize) {
+        (self.finding, self.query.text.as_str(), self.case, self.pos)
+    }
+}
 #[derive(Default)]
 struct Global {
     query: TextEdit,

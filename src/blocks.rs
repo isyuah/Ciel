@@ -143,7 +143,14 @@ pub fn wire(
                 Part::Fence(frame.index),
             )
         })
-        .code_frame_key((native_ui, width.to_bits(), copies))
+        .code_frame_key((
+            native_ui,
+            width.to_bits(),
+            &copies.id,
+            &copies.checked,
+            &copies.wrapped,
+            &copies.folded,
+        ))
         .diff_frame(move |_, frame| {
             with_copy(
                 crate::output::fragment(frame.source),
@@ -154,10 +161,26 @@ pub fn wire(
             )
         })
         .diagram_frame(move |card, frame| {
-            if !frame.open
-                && let Some(drawing) = mermaid::drawing(frame.source, &style, width)
-            {
-                return charts.canvas(drawing, &diagram, frame.index, frame.source, &style, width);
+            if !frame.open {
+                if let Some(drawing) = mermaid::drawing(frame.source, &style, width) {
+                    return charts.canvas(
+                        drawing,
+                        &diagram,
+                        frame.index,
+                        frame.source,
+                        &style,
+                        width,
+                    );
+                }
+                if mermaid::may_draw(frame.source) {
+                    return with_copy(
+                        diagram::raw_source(frame.source),
+                        "Mermaid",
+                        frame.source,
+                        &diagram,
+                        Part::Fence(frame.index),
+                    );
+                }
             }
             with_copy(
                 card,

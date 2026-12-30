@@ -180,7 +180,15 @@ fn status(c: &Chat) -> Option<El> {
         badge
     })
 }
-fn chat(s: &State, id: ChatId, depth: usize, base: usize, has_children: bool, height: f32) -> El {
+fn chat(
+    s: &State,
+    id: ChatId,
+    depth: usize,
+    base: usize,
+    has_children: bool,
+    height: f32,
+    now_secs: i64,
+) -> El {
     let child = depth > base;
     let indent = |n: usize| 8. + base as f32 * 14. + (n - base) as f32 * 20.;
     let limit = base + ((super::width(s) - 164.) / 20.) as usize;
@@ -294,7 +302,7 @@ fn chat(s: &State, id: ChatId, depth: usize, base: usize, has_children: bool, he
     if let Some(indicator) = status(c) {
         line = line.child(indicator.key("status"));
     }
-    let time = relative(c.meta.updated, now());
+    let time = relative(c.meta.updated, now_secs);
     line = line.child(
         el().key("recency")
             .size(34., 28.)
@@ -324,7 +332,7 @@ fn chat(s: &State, id: ChatId, depth: usize, base: usize, has_children: bool, he
     }
     Tip::Thread(id).bind(slot.child(line.absolute(0., 1.)))
 }
-fn entry(s: &State, item: &Entry) -> El {
+fn entry(s: &State, item: &Entry, now_secs: i64) -> El {
     match item {
         Entry::Heading(name) => row()
             .px(9.)
@@ -333,7 +341,7 @@ fn entry(s: &State, item: &Entry) -> El {
             .child(label(*name, 12., 540.).color(muted())),
         Entry::Group(key, name, count, draft) => group(s, key, name, *count, *draft),
         Entry::Chat(id, depth, base, children, height) => {
-            chat(s, *id, *depth, *base, *children, *height)
+            chat(s, *id, *depth, *base, *children, *height, now_secs)
         }
         Entry::More if s.nav.archived => button(if s.nav.sessions.loading {
             "加载中…"
@@ -355,6 +363,7 @@ pub(super) fn view(s: &State) -> El {
     let rows = entries(s).clone();
     let keys = rows.clone();
     let heights = rows.clone();
+    let now_secs = now();
     scroll(
         col()
             .key("history")
@@ -371,7 +380,7 @@ pub(super) fn view(s: &State) -> El {
                         rows.len(),
                         ROW,
                         move |_: &State, i| keys[i].key().into(),
-                        move |s: &State, i| entry(s, &rows[i]),
+                        move |s: &State, i| entry(s, &rows[i], now_secs),
                     )
                     .virtual_rows_version(s.nav.rows_version)
                     .virtual_row_heights(move |_: &State, i| heights[i].height())

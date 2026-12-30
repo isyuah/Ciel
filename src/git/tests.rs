@@ -407,6 +407,7 @@ fn latest_turn_replaces_old_diff_and_preserves_prior_turns() {
     }
     assert!(s.sessions[ChatId(0)].turn_state.has_diff);
     assert!(s.git.history.live[&ChatId(0)].patch.contains("new.txt"));
+    checkpoint::ensure_session(&mut s, ChatId(0));
     assert_eq!(s.git.history.sessions[&ChatId(0)].total(), (2, 0, 2));
     assert!(!s.git.history.sessions[&ChatId(0)].patch.contains("old.txt"));
     notify(
@@ -416,6 +417,7 @@ fn latest_turn_replaces_old_diff_and_preserves_prior_turns() {
     );
     assert!(!s.sessions[ChatId(0)].turn_state.has_diff);
     assert!(s.git.history.live[&ChatId(0)].patch.is_empty());
+    checkpoint::ensure_session(&mut s, ChatId(0));
     assert_eq!(s.git.history.sessions[&ChatId(0)].total(), (1, 0, 1));
 }
 #[test]

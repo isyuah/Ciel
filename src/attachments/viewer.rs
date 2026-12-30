@@ -43,7 +43,29 @@ pub struct Mermaid {
     pub source: Rc<str>,
     pub style: Rc<rune_kit::MarkdownStyle>,
     pub width: f32,
-    pub svg: Rc<String>,
+    svg: Rc<std::cell::OnceCell<Rc<String>>>,
+}
+
+impl Mermaid {
+    pub fn new(source: Rc<str>, style: Rc<rune_kit::MarkdownStyle>, width: f32) -> Self {
+        Self {
+            source,
+            style,
+            width,
+            svg: Rc::new(std::cell::OnceCell::new()),
+        }
+    }
+
+    pub fn svg(&self) -> Rc<String> {
+        self.svg
+            .get_or_init(|| {
+                let text = rune_kit::mermaid::drawing(&self.source, &self.style, self.width)
+                    .map(|drawing| drawing.to_svg())
+                    .unwrap_or_default();
+                Rc::new(text)
+            })
+            .clone()
+    }
 }
 
 enum Pictures {

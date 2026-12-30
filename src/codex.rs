@@ -89,9 +89,21 @@ impl Server {
             .name("codex-stderr".into())
             .spawn(move || {
                 crate::crash::register_thread();
-                for line in BufReader::new(stderr).split(b'\n') {
-                    match line {
-                        Ok(bytes) => logs.push(String::from_utf8_lossy(&bytes).trim_end()),
+                let mut reader = BufReader::new(stderr);
+                let mut buf = Vec::with_capacity(512);
+                loop {
+                    buf.clear();
+                    match reader.read_until(b'\n', &mut buf) {
+                        Ok(0) => break,
+                        Ok(_) => {
+                            if buf.last() == Some(&b'\n') {
+                                buf.pop();
+                            }
+                            logs.push(String::from_utf8_lossy(&buf).trim_end());
+                            if buf.capacity() > 64 * 1024 {
+                                buf.shrink_to(8 * 1024);
+                            }
+                        }
                         Err(e) => {
                             logs.push(&e.to_string());
                             break;
@@ -117,9 +129,19 @@ impl Server {
             .name("codex-events".into())
             .spawn(move || {
                 crate::crash::register_thread();
-                for line in BufReader::new(output).lines() {
-                    let event =
-                        line.and_then(|line| serde_json::from_str(&line).map_err(io::Error::from));
+                let mut reader = BufReader::new(output);
+                let mut line = String::with_capacity(4096);
+                loop {
+                    line.clear();
+                    let event = match reader.read_line(&mut line) {
+                        Ok(0) => break,
+                        Ok(_) => serde_json::from_str(line.trim_end_matches(['\r', '\n']))
+                            .map_err(io::Error::from),
+                        Err(err) => Err(err),
+                    };
+                    if line.capacity() > 64 * 1024 {
+                        line.shrink_to(8 * 1024);
+                    }
                     if sender.send(event).is_err() {
                         return;
                     }

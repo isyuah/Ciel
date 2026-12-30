@@ -29,13 +29,14 @@ use changes::{change, relative};
 use preflight::prepare;
 use records::{clear, updates};
 pub use records::{history_bytes, move_history, trim_history, turns};
-pub(super) use records::{notify, rebuild};
+pub(super) use records::{ensure_session, notify, rebuild};
 pub use restore::reverted;
 pub(super) use restore::{recovery, restore_failed, restored};
 #[derive(Default)]
 pub(super) struct History {
     pub live: HashMap<ChatId, Changes>,
     pub sessions: HashMap<ChatId, Changes>,
+    sessions_dirty: HashSet<ChatId>,
     // The server can replace a turn's aggregate multiple times, including with
     // an empty diff. Keep that separate from reconstructed historical changes.
     aggregates: HashMap<(ChatId, String), Arc<str>>,

@@ -109,15 +109,12 @@ fn mermaid_fullscreen_renders_vector_canvas_without_svg_rasterization() {
     let mut rt = crate::app().headless_runtime((1080., 760.), rune::Env::new(true, 1.));
     let source = "flowchart TD\n  A[创建或恢复会话] --> B{modelProvider 是 magpie?}\n  B -->|是| C[读取 base_url]";
     let style = rune_kit::MarkdownStyle::from_kit(rune_theme_opencode::kit(true));
-    let drawing = rune_kit::mermaid::drawing(source, &style, 760.).expect("valid mermaid");
-    let svg = Rc::new(drawing.to_svg());
     rt.update(|s, _| {
-        s.viewer = Some(Viewer::mermaid(Mermaid {
-            source: source.into(),
-            style: Rc::new(style),
-            width: 760.,
-            svg,
-        }));
+        s.viewer = Some(Viewer::mermaid(Mermaid::new(
+            source.into(),
+            Rc::new(style),
+            760.,
+        )));
     });
     rt.frame(0.05);
     assert!(rt.find("lightbox").is_some());

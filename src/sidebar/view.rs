@@ -1,5 +1,5 @@
 use super::{
-    Navigation, collapse_all_groups, collapsible_groups, expand_all_groups, listing, menu, rows,
+    Navigation, collapse_all_groups, expand_all_groups, group_fold_state, listing, menu, rows,
     sync,
 };
 use crate::{Menu, shell::open_folder};
@@ -182,9 +182,7 @@ fn project_actions() -> El {
 
 fn group_actions(s: &State) -> El {
     let nav = &s.nav;
-    let mut groups = collapsible_groups(s).peekable();
-    let has_groups = groups.peek().is_some();
-    let all_closed = has_groups && groups.all(|group| nav.closed.contains(&group));
+    let (has_groups, all_closed) = group_fold_state(s);
     let can_fold_all =
         has_groups && !nav.archived && !nav.activity && nav.query.text.trim().is_empty();
     row()

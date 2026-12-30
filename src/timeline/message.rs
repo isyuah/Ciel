@@ -300,7 +300,7 @@ pub(super) fn message_row(s: &State, id: ChatId, i: usize, width: f32) -> El {
                 s.prefs.compact,
                 s.prefs.accent,
                 ui::is_solid(),
-                (item.kind == Kind::User).then(|| chrono::Local::now().date_naive()),
+                (item.kind == Kind::User).then(ui::today),
             ),
             c.can_change_history(),
             math::version(&key),

@@ -89,14 +89,41 @@ pub(super) fn work(s: &State, id: ChatId, r: Row, width: f32) -> El {
         Row::Agents(start, end) => {
             crate::agents::panel(s, &s.sessions[id].history.items[start..end])
         }
-        Row::Output(i) => col()
-            .w_full()
-            .key(format!("detail-{i}"))
-            .sticky_top_showing(0.)
-            .pl(46.)
-            .pr(8.)
-            .py(6.)
-            .child(crate::output::view(s, id, i)),
+        Row::Output(i) => {
+            let h = &s.sessions[id].history;
+            let item = &h.items[i];
+            let content = if item.changes.is_empty() {
+                let copies = s.copies.message(format!("{id}/{}", item.key));
+                let detail_flag = match &item.detail {
+                    Detail::Command(cmd) => cmd.show_all,
+                    Detail::Tool { show_input, .. } => *show_input,
+                    _ => false,
+                };
+                memo(
+                    format!("output-{id}-{}-{i}", h.generation()),
+                    (
+                        item.revision(),
+                        detail_flag,
+                        s.prefs.font_size.to_bits(),
+                        s.prefs.code_size.to_bits(),
+                        ui::is_solid(),
+                        s.search.local.highlight_key(),
+                        &copies,
+                    ),
+                    || crate::output::view(s, id, i),
+                )
+            } else {
+                crate::output::view(s, id, i)
+            };
+            col()
+                .w_full()
+                .key(format!("detail-{i}"))
+                .sticky_top_showing(0.)
+                .pl(46.)
+                .pr(8.)
+                .py(6.)
+                .child(content)
+        }
     }
 }
 fn section(s: &State, id: ChatId, r: Row, i: usize) -> El {
