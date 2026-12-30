@@ -37,6 +37,7 @@ flowchart LR
 
 pub const STRESS_ROWS: usize = 10_000;
 const FOLD: rune::Spring = rune::Spring::new(0.25, 0.);
+const BOTTOM_FADE: f32 = 12.;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Page {
@@ -185,6 +186,7 @@ pub struct Navigation {
     anchors: HashMap<usize, (String, f32)>,
     distance: f32,
     near_top: bool,
+    reveal_epoch: u64,
     requested: Option<(usize, String)>,
 }
 
@@ -229,6 +231,7 @@ pub fn select(s: &mut State, id: usize, tx: &mut Tx) {
     s.timeline.viewport = StreamViewport::default();
     s.timeline.near_top = false;
     s.timeline.distance = 0.;
+    s.timeline.reveal_epoch += 1;
     if let Some((key, offset)) = s.timeline.anchors.get(&id) {
         tx.scroll_key_to(key.clone(), *offset);
     } else {
@@ -237,6 +240,7 @@ pub fn select(s: &mut State, id: usize, tx: &mut Tx) {
 }
 
 pub fn jump(s: &mut State, i: usize, tx: &mut Tx) {
+    s.timeline.reveal_epoch += 1;
     let h = &mut s.chats[s.active].history;
     let (row, inset) = match h.items[i].kind {
         Kind::Work(Activity::Agent) => {
@@ -358,6 +362,12 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
 }
 
 fn scrolled(s: &mut State, pos: rune::ScrollPos, tx: &mut Tx) {
+    if matches!(
+        pos.source,
+        rune::ScrollSource::Direct | rune::ScrollSource::Momentum
+    ) {
+        s.timeline.reveal_epoch += 1;
+    }
     let distance = (pos.max[1] - pos.offset[1]).max(0.);
     let near_top = pos.offset[1] <= 140. && pos.max[1] > 0. && distance > 12.;
     let changed = (distance > 160.) != (s.timeline.distance > 160.);
@@ -922,6 +932,85 @@ fn summary(s: &State, items: &[Item]) -> (String, El) {
     }
     (labels.join("，"), line)
 }
+
+fn reveal_work(anchor: String, end: String, offset: f32, inset: f32, epoch: u64, tx: &mut Tx) {
+    // The next read sees the new rows' final layout while the fold is still opening.
+    tx.read_elements(move |s: &mut State, els, tx| {
+        tx.live_only();
+        if s.timeline.reveal_epoch != epoch {
+            return;
+        }
+        let find = |key: &str| {
+            els.iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        };
+        let (Some(view), Some(header)) = (find("timeline"), find(&anchor)) else {
+            return;
+        };
+        // An end marker beyond the virtual window already exceeds the viewport.
+        let height = find(&end).map_or(view.rect[3], |e| {
+            e.target[1] + e.target[3] - header.target[1]
+        });
+        let target = (view.rect[3] - height - BOTTOM_FADE).min(offset).max(inset);
+        if (target - offset).abs() <= 0.5 {
+            return;
+        }
+        tx.release_stick_bottom("timeline");
+        // Resolving the key can correct estimated heights above the visible rows.
+        // Keep the header in place for that correction, then glide from its real position.
+        tx.scroll_key_glide(
+            &anchor,
+            rune::ScrollAlign::Start(offset),
+            rune::ScrollGlide::new().curve(rune::Curve::Instant),
+        );
+        tx.read_presented(anchor.clone(), move |s: &mut State, rect, tx| {
+            if s.timeline.reveal_epoch == epoch && rect.is_some() {
+                tx.animated();
+                tx.scroll_key_glide(
+                    anchor,
+                    rune::ScrollAlign::Start(target),
+                    rune::ScrollGlide::new().spring(FOLD),
+                );
+            }
+        });
+    });
+}
+
+fn toggle_work(s: &mut State, id: usize, row: Row, open: bool, tx: &mut Tx) {
+    let h = &mut s.chats[id].history;
+    let i = row.first_item();
+    let group = matches!(row, Row::Group(..));
+    let anchor = row.key(h);
+    let last = if group { Row::End(i) } else { Row::Output(i) };
+    let end = last.key(h);
+    s.timeline.reveal_epoch += 1;
+    let epoch = s.timeline.reveal_epoch;
+    let inset = if group { 0. } else { 33. };
+    tx.stop_scroll("timeline");
+    h.toggle_work(i, group);
+    tx.read_elements(move |_: &mut State, els, tx| {
+        let find = |key: &str| {
+            els.iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        };
+        let (Some(view), Some(header)) = (find("timeline"), find(&anchor)) else {
+            tx.keep_on_screen(anchor);
+            return;
+        };
+        let offset = header.rect[1] - view.rect[1];
+        if open && header.stuck > 0. {
+            // Rebase a stuck header before the virtual list drops the rows under it.
+            tx.instant();
+            tx.scroll_key_to(anchor, offset.max(inset));
+            return;
+        }
+        tx.keep_on_screen(&anchor);
+        if !open {
+            reveal_work(anchor, end, offset, inset, epoch, tx);
+        }
+    });
+}
+
 fn work(s: &State, id: usize, r: Row, width: f32) -> El {
     let h = &s.chats[id].history;
     match r {
@@ -1108,31 +1197,7 @@ fn work(s: &State, id: usize, r: Row, width: f32) -> El {
                 .hover_brightness(1.32)
                 .motion(rune::tok::motion::SNAPPY)
                 .on_press(move |s: &mut State, tx: &mut Tx| {
-                    let h = &mut s.chats[id].history;
-                    tx.stop_scroll("timeline");
-                    let anchor = r.key(h);
-                    // Sticky positions include the parent's header. Read the last drawn frame
-                    // before the virtual list drops its rows and clamps the old scroll offset.
-                    tx.read_elements(move |_: &mut State, els, tx| {
-                        let find = |key: &str| {
-                            els.iter()
-                                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
-                        };
-                        if open
-                            && let (Some(view), Some(header)) = (find("timeline"), find(&anchor))
-                            && header.stuck > 0.
-                        {
-                            let inset = if group { 0. } else { 33. };
-                            let offset = header.rect[1] - view.rect[1];
-                            // Rebase a stuck header without fading its output over the next row.
-                            tx.instant();
-                            tx.scroll_key_to(anchor, offset.max(inset));
-                        } else {
-                            // Hold the header during layout so unpinned rows can spring open.
-                            tx.keep_on_screen(anchor);
-                        }
-                    });
-                    h.toggle_work(i, group);
+                    toggle_work(s, id, r, open, tx);
                 });
             if !group || open {
                 bar = bar.sticky_top(0.);
@@ -1306,7 +1371,7 @@ fn scroller(s: &State, rows: El) -> El {
         .min_h(0.)
         .scroll(ScrollSpec { stick_bottom: true })
         .maintain_visible_content_position(rune::MaintainVisibleContentPosition::follow_bottom(12.))
-        .clip_fade(0., 3., 0., 12.)
+        .clip_fade(0., 3., 0., BOTTOM_FADE)
         .child(rows);
     if !s.stress {
         pane = pane.on_scroll_offset_state(scrolled);
@@ -1333,7 +1398,10 @@ fn navigation(s: &State) -> El {
                 .size(36., 36.)
                 .radius(18.)
                 .fill(Color::srgba(0x28282eef))
-                .on_press(|_: &mut State, tx: &mut Tx| tx.scroll_to_bottom("timeline")),
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    s.timeline.reveal_epoch += 1;
+                    tx.scroll_to_bottom("timeline");
+                }),
         ));
     }
     controls
@@ -1494,6 +1562,115 @@ fn active_group_keeps_the_completed_thought_until_the_next_step() {
         rt.frame(1. / 60.);
         assert_eq!(title(&rt), expected);
     }
+}
+
+#[test]
+fn expanding_work_reveals_the_output_without_losing_its_start() {
+    use serde_json::json;
+    for (group, pinned, offset, lines) in [
+        (false, false, 460., 6),
+        (false, false, 110., 60),
+        (false, true, 0., 60),
+        (false, true, 0., 6),
+        (true, false, 470., 6),
+        (true, true, 0., 60),
+        (false, false, 33., 60),
+        (true, false, 0., 60),
+    ] {
+        let mut rt = crate::app().headless_runtime((1040., 760.), rune::Env::new(true, 1.));
+        let history = &mut rt.state.chats[0].history;
+        for i in 0..26 {
+            history.snapshot(
+                Item::parse(
+                    "t",
+                    &json!({"id":i.to_string(),"type":"agentMessage","text":"before"}),
+                    false,
+                )
+                .unwrap(),
+            );
+        }
+        let summary = format!("**标题**\n{}", "正文\n\n".repeat(lines));
+        let reasoning = json!({"id":"r","type":"reasoning","summary":[summary]});
+        let mut item = Item::parse("t", &reasoning, false).unwrap();
+        item.group_open = !group;
+        item.expanded = group;
+        history.snapshot(item);
+        if !pinned {
+            for i in 30..58 {
+                history.snapshot(
+                    Item::parse(
+                        "t",
+                        &json!({"id":i.to_string(),"type":"agentMessage","text":"after"}),
+                        false,
+                    )
+                    .unwrap(),
+                );
+            }
+        }
+        rt.frame(0.);
+        rt.settle_all();
+        let key = if group { "group-t/r" } else { "detail-t/r" };
+        if !pinned {
+            rt.update(|_, tx| tx.scroll_key_to(key, offset));
+        }
+        rt.frame(1. / 60.);
+        assert_eq!(rt.scroll_pinned("timeline"), Some(pinned));
+        let view = rt.presented("timeline").unwrap().0;
+        let top = view[1] + if group { 0. } else { 33. };
+        let initial = rt.presented(key).unwrap().0[1];
+        let (x, y) = rt.find(key).unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        let mut positions = [0.; 54];
+        for position in &mut positions {
+            rt.frame(1. / 60.);
+            *position = rt.presented(key).unwrap().0[1];
+        }
+        let output = rt.presented("output-t/r").unwrap().0;
+        let header = rt.presented(key).unwrap().0;
+        assert!(
+            (positions[0] - initial).abs() < 1.,
+            "{key} {pinned} {lines} {initial} -> {positions:?}"
+        );
+        assert!(
+            positions.windows(2).all(|p| p[1] <= p[0] + 0.5),
+            "{key}: {positions:?}"
+        );
+        if initial > top + 1. {
+            assert!(positions.windows(2).filter(|p| p[0] - p[1] > 0.5).count() >= 5);
+        }
+        assert!(header[1] >= top - 1. && output[1] >= header[1] + header[3] - 1.);
+        if lines > 10 {
+            assert!((header[1] - top).abs() < 1.);
+        } else {
+            let gap = view[1] + view[3] - (output[1] + output[3]);
+            assert!((-1.0..=14.0).contains(&gap), "{key}: {gap}");
+        }
+    }
+}
+
+#[test]
+fn scrolling_during_reveal_takes_over_the_timeline() {
+    let mut rt = crate::app().headless_runtime((1040., 760.), rune::Env::new(true, 1.));
+    sticky_demo(&mut rt.state);
+    rt.frame(0.);
+    rt.settle_all();
+    let key = "detail-demo/5";
+    rt.update(|_, tx| tx.scroll_key_to(key, 420.));
+    rt.frame(1. / 60.);
+    let (x, y) = rt.find(key).unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..5 {
+        rt.frame(1. / 60.);
+    }
+    let moving = rt.find(key).unwrap().1;
+    assert!(moving < y);
+    rt.wheel(x, y, 60.);
+    for _ in 0..54 {
+        rt.frame(1. / 60.);
+    }
+    assert!(rt.find(key).unwrap().1 > moving);
 }
 
 #[test]
