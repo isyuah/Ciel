@@ -454,7 +454,7 @@ fn group(s: &State, key: &Group, name: &str, count: usize, draft: Option<usize>)
         .child(label(count.to_string(), 11., 500.).color(muted().alpha(0.72)))
         .on_press(move |s: &mut State, tx: &mut Tx| {
             s.tip = None;
-            s.nav.toggle(&target, tx);
+            super::toggle_group(s, &target, tx);
         });
     let target = key.clone();
     let more = key.clone();
@@ -533,6 +533,7 @@ pub(super) fn begin_rename(s: &mut State, id: usize, tx: &mut Tx) {
         current = parent;
     }
     s.nav.folds.clear();
+    super::persist_closed(s);
     s.nav.invalidate();
     let y = entries(s)
         .iter()

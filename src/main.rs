@@ -192,6 +192,7 @@ impl State {
             match preferences::Preferences::read() {
                 Ok(prefs) => {
                     self.prefs = prefs;
+                    sidebar::restore_closed(self);
                     self.apply_fonts = true;
                 }
                 Err(e) => self.error = Some(e.to_string()),

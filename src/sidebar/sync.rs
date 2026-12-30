@@ -145,18 +145,27 @@ pub fn selected(s: &mut State, id: usize) {
         s.nav.invalidate();
         s.nav.archived = false;
     }
-    let c = &s.chats[id];
-    if let Some(project) = &c.project_id
-        && s.nav.closed.remove(&Group::Project(project.clone()))
-    {
-        s.nav.invalidate();
-    }
-    if let Some(section) = c.section["id"].as_str()
-        && s.nav.closed.remove(&Group::Section(section.to_owned()))
-    {
-        s.nav.invalidate();
-    }
-    if c.unread && !c.deleted && c.thread.is_some() {
+    let unread = {
+        let c = &s.chats[id];
+        let mut reopened = false;
+        if let Some(project) = &c.project_id
+            && s.nav.closed.remove(&Group::Project(project.clone()))
+        {
+            reopened = true;
+        }
+        if let Some(section) = c.section["id"].as_str()
+            && s.nav.closed.remove(&Group::Section(section.to_owned()))
+        {
+            reopened = true;
+        }
+        let unread = c.unread && !c.deleted && c.thread.is_some();
+        if reopened {
+            s.nav.invalidate();
+            super::persist_closed(s);
+        }
+        unread
+    };
+    if unread {
         mark(s, id, false);
     }
 }

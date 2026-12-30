@@ -226,3 +226,79 @@ fn typing_and_selection_only_change_rows_when_draft_presence_changes() {
     s.draft_edited(&mut tx);
     assert!(!rows::listing(&s).loose_draft);
 }
+
+#[test]
+fn fold_all_toggles_projects_and_sections_without_touching_pinned_and_persists() {
+    use serde_json::json;
+    let mut rt = crate::app().headless_runtime((1080., 800.), rune::Env::new(true, 1.));
+    rt.update(|s, _| {
+        catalog::response(
+            s,
+            Request::Projects(0),
+            &json!({"data":[
+                {"id":"p1","name":"Alpha","roots":[{"path":"D:/Alpha"}]},
+                {"id":"p2","name":"Beta","roots":[{"path":"D:/Beta"}]}
+            ]}),
+        )
+        .unwrap();
+        catalog::response(
+            s,
+            Request::Sections(0),
+            &json!({"data":[
+                {"id":catalog::PINNED,"name":"置顶"},
+                {"id":"s1","name":"日常"}
+            ]}),
+        )
+        .unwrap();
+    });
+    rt.frame(0.05);
+
+    // Click smart toggle button: collapses all projects & regular sections, leaves pinned untouched.
+    rt.click("nav-toggle-folds");
+    rt.frame(0.05);
+    assert!(rt.state.nav.closed.contains(&Group::Project("p1".into())));
+    assert!(rt.state.nav.closed.contains(&Group::Project("p2".into())));
+    assert!(rt.state.nav.closed.contains(&Group::Section("s1".into())));
+    assert!(
+        !rt.state
+            .nav
+            .closed
+            .contains(&Group::Section(catalog::PINNED.into()))
+    );
+    assert_eq!(
+        rt.state.prefs.closed_groups,
+        HashSet::from([
+            "project:p1".to_owned(),
+            "project:p2".to_owned(),
+            "section:s1".to_owned()
+        ])
+    );
+
+    // Roundtrip persistence via Preferences JSON.
+    let raw = serde_json::to_string(&rt.state.prefs).unwrap();
+    let mut restored = State::new();
+    restored.prefs = serde_json::from_str(&raw).unwrap();
+    restore_closed(&mut restored);
+    assert_eq!(restored.nav.closed, rt.state.nav.closed);
+
+    // Manually collapsing pinned must stay untouched when clicking "expand all".
+    rt.update(|s, _| {
+        s.nav.closed.insert(Group::Section(catalog::PINNED.into()));
+    });
+    rt.frame(0.05);
+    rt.click("nav-toggle-folds");
+    rt.frame(0.05);
+    assert!(!rt.state.nav.closed.contains(&Group::Project("p1".into())));
+    assert!(!rt.state.nav.closed.contains(&Group::Project("p2".into())));
+    assert!(!rt.state.nav.closed.contains(&Group::Section("s1".into())));
+    assert!(
+        rt.state
+            .nav
+            .closed
+            .contains(&Group::Section(catalog::PINNED.into()))
+    );
+    assert_eq!(
+        rt.state.prefs.closed_groups,
+        HashSet::from([format!("section:{}", catalog::PINNED)])
+    );
+}

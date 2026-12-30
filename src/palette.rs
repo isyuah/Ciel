@@ -20,6 +20,8 @@ enum Action {
     Open,
     Models,
     Sidebar,
+    CollapseGroups,
+    ExpandGroups,
     Settings,
     Tab(Tab),
     Chat(usize),
@@ -157,6 +159,22 @@ impl Palette {
                 "",
                 "plugins mcp skills",
             );
+            if crate::sidebar::has_collapsible_groups(s) {
+                add(
+                    Action::CollapseGroups,
+                    &ic::COLLAPSE,
+                    "全部折叠侧边栏分组",
+                    "",
+                    "collapse fold sidebar 折叠 收起 项目 分组",
+                );
+                add(
+                    Action::ExpandGroups,
+                    &ic::EXPAND,
+                    "全部展开侧边栏分组",
+                    "",
+                    "expand unfold sidebar 展开 项目 分组",
+                );
+            }
             if s.current().thread.is_some() {
                 add(
                     Action::Export,
@@ -277,6 +295,8 @@ impl State {
             Action::Open => open_folder(self, tx),
             Action::Models => self.show_models(tx),
             Action::Sidebar => self.sidebar = !self.sidebar,
+            Action::CollapseGroups => crate::sidebar::collapse_all_groups(self, tx),
+            Action::ExpandGroups => crate::sidebar::expand_all_groups(self, tx),
             Action::Chat(id) => self.select(id, tx),
             Action::Settings | Action::Tab(_) => {
                 if !self.settings {

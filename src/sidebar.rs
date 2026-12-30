@@ -53,6 +53,117 @@ enum Group {
     Project(String),
     Section(String),
 }
+impl Group {
+    fn storage_key(&self) -> String {
+        match self {
+            Self::Project(id) => format!("project:{id}"),
+            Self::Section(id) => format!("section:{id}"),
+        }
+    }
+    fn from_storage_key(raw: &str) -> Option<Self> {
+        if let Some(id) = raw.strip_prefix("project:").filter(|s| !s.is_empty()) {
+            Some(Self::Project(id.to_owned()))
+        } else if let Some(id) = raw.strip_prefix("section:").filter(|s| !s.is_empty()) {
+            Some(Self::Section(id.to_owned()))
+        } else {
+            None
+        }
+    }
+}
+
+pub fn restore_closed(s: &mut State) {
+    s.nav.closed = s
+        .prefs
+        .closed_groups
+        .iter()
+        .filter_map(|raw| Group::from_storage_key(raw))
+        .collect();
+    s.nav.folds.clear();
+    s.nav.invalidate();
+}
+
+fn persist_closed(s: &mut State) {
+    let next: HashSet<String> = s.nav.closed.iter().map(Group::storage_key).collect();
+    if s.prefs.closed_groups != next {
+        s.prefs.closed_groups = next;
+        s.save_prefs();
+    }
+}
+
+fn collapsible_groups(s: &State) -> Vec<Group> {
+    let mut groups =
+        Vec::with_capacity(s.nav.catalog.projects.len() + s.nav.catalog.sections.len());
+    for section in &s.nav.catalog.sections {
+        if section.id != catalog::PINNED {
+            groups.push(Group::Section(section.id.clone()));
+        }
+    }
+    for project in &s.nav.catalog.projects {
+        groups.push(Group::Project(project.id.clone()));
+    }
+    groups
+}
+
+pub fn has_collapsible_groups(s: &State) -> bool {
+    !collapsible_groups(s).is_empty()
+}
+
+fn toggle_group(s: &mut State, path: &Group, tx: &mut Tx) {
+    s.nav.toggle(path, tx);
+    persist_closed(s);
+}
+
+fn set_all_groups(s: &mut State, collapse: bool, tx: &mut Tx) {
+    let groups = collapsible_groups(s);
+    if groups.is_empty() {
+        return;
+    }
+    let clock = tx.clock();
+    let mut changed = false;
+    for group in groups {
+        let updated = if collapse {
+            s.nav.closed.insert(group.clone())
+        } else {
+            s.nav.closed.remove(&group)
+        };
+        if updated {
+            let to = if collapse { 0. } else { 1. };
+            let from = s.nav.folds.get(&group).map_or(1. - to, |f| f.progress);
+            s.nav.folds.insert(
+                group,
+                Fold {
+                    start: clock,
+                    from,
+                    to,
+                    progress: from,
+                },
+            );
+            changed = true;
+        }
+    }
+    if changed {
+        s.nav.invalidate();
+        tx.request_poll();
+        persist_closed(s);
+    }
+}
+
+pub fn collapse_all_groups(s: &mut State, tx: &mut Tx) {
+    s.tip = None;
+    set_all_groups(s, true, tx);
+}
+
+pub fn expand_all_groups(s: &mut State, tx: &mut Tx) {
+    s.tip = None;
+    set_all_groups(s, false, tx);
+}
+
+fn toggle_all_groups(s: &mut State, tx: &mut Tx) {
+    s.tip = None;
+    let groups = collapsible_groups(s);
+    let all_closed = !groups.is_empty() && groups.iter().all(|g| s.nav.closed.contains(g));
+    set_all_groups(s, !all_closed, tx);
+}
 
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Sort {
@@ -304,6 +415,10 @@ pub fn view(s: &State) -> El {
     if nav.activity {
         activity = activity.fill(Color::WHITE.alpha(0.22));
     }
+    let groups = collapsible_groups(s);
+    let all_closed = !groups.is_empty() && groups.iter().all(|g| nav.closed.contains(g));
+    let can_fold_all =
+        !groups.is_empty() && !nav.archived && !nav.activity && nav.query.text.trim().is_empty();
     let mut content = col()
         .w(width(s))
         .h_full()
@@ -340,6 +455,23 @@ pub fn view(s: &State) -> El {
                         .key("archives")
                         .grow(1.)
                         .on_press(sync::toggle_archives),
+                )
+                .child(
+                    icon_button(
+                        if all_closed {
+                            &ic::EXPAND
+                        } else {
+                            &ic::COLLAPSE
+                        },
+                        if all_closed {
+                            "全部展开"
+                        } else {
+                            "全部折叠"
+                        },
+                    )
+                    .key("nav-toggle-folds")
+                    .disabled(!can_fold_all)
+                    .on_press(toggle_all_groups),
                 )
                 .child(
                     icon_button(&ic::GRID_PLUS, "新建分组")

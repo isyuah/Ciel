@@ -54,6 +54,8 @@ pub struct Preferences {
     pub accent: u32,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<PathBuf>,
+    #[serde(skip_serializing_if = "HashSet::is_empty")]
+    pub closed_groups: HashSet<String>,
     pub compact_meter: bool,
     pub enter: Shortcut,
     pub ctrl_enter: Shortcut,
@@ -86,6 +88,7 @@ impl Default for Preferences {
             editor: String::new(),
             accent: 0xffffffff,
             folders: vec![],
+            closed_groups: HashSet::new(),
             compact_meter: false,
             enter: Shortcut::Queue,
             ctrl_enter: Shortcut::Steer,

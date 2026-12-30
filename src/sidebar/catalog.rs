@@ -286,6 +286,7 @@ pub(super) fn new_chat(s: &mut State, dir: PathBuf, tx: &mut Tx) {
         let group = Group::Project(project);
         s.nav.closed.remove(&group);
         s.nav.folds.remove(&group);
+        super::persist_closed(s);
     }
     s.new_in(dir, false, tx);
 }
