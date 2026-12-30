@@ -1,6 +1,8 @@
 use super::{Op, bar, note, send, title};
 use crate::State;
 use rune::{Align, El, FileDialogOptions, ScrollSpec, Side, TextEdit};
+use rune_kit::{AnsiLog, AnsiPalette};
+use rune_theme_opencode::kit;
 use serde_json::{Value, json};
 
 #[derive(Default)]
@@ -22,11 +24,29 @@ impl Maintenance {
 fn diagnostics_button(s: &mut State) {
     send(s, Op::Diagnostics, Value::Null);
 }
+const DISPLAY_LOG_LINES: usize = 40;
+
 fn logs(s: &State) -> String {
     s.rpc.logs()
 }
+
+fn parse_ansi_logs(raw: &str) -> AnsiLog {
+    let mut parsed = AnsiLog::new().overwrite_cr(true);
+    parsed.push(raw);
+    parsed.finish();
+    parsed
+}
+
+fn plain_logs(raw: &str) -> String {
+    parse_ansi_logs(raw)
+        .lines()
+        .map(|line| line.text())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn save_logs(s: &mut State, tx: &mut rune::Tx) {
-    let text = logs(s);
+    let text = plain_logs(&logs(s));
     if text.is_empty() {
         s.toast("暂无 Codex 日志");
         return;
@@ -176,7 +196,7 @@ pub fn diagnostics(s: &State, query: &str) -> Option<El> {
                     .px(10.)
                     .disabled(text.is_empty())
                     .on_press(|s: &mut State, tx: &mut rune::Tx| {
-                        tx.copy(logs(s));
+                        tx.copy(plain_logs(&logs(s)));
                         s.toast("日志已复制");
                     }),
             )
@@ -192,25 +212,39 @@ pub fn diagnostics(s: &State, query: &str) -> Option<El> {
         let recent = text
             .lines()
             .rev()
-            .take(8)
+            .take(DISPLAY_LOG_LINES)
             .collect::<Vec<_>>()
             .into_iter()
             .rev()
             .collect::<Vec<_>>()
             .join("\n");
+        let parsed = parse_ansi_logs(&recent);
+        let palette = AnsiPalette::from_kit(kit(true));
+        let font = rune::TextStyle::new(12., 460.).mono().lh(17.5);
+        let mut lines = rune::col()
+            .w_full()
+            .px(4.)
+            .py(4.)
+            .gap(2.)
+            .selection_group(true);
+        for line in parsed.lines() {
+            lines = lines.child(
+                rune::rich(line.text().to_owned(), line.resolve_spans(&palette))
+                    .font(font)
+                    .color(crate::ui::muted())
+                    .wrap_anywhere()
+                    .selectable(true),
+            );
+        }
         panel = panel.child(
-            crate::ui::inset(rune::col())
-                .w_full()
-                .max_h(120.)
-                .padding(10.)
-                .scroll(ScrollSpec::default())
-                .child(
-                    crate::ui::label(recent, 12., 460.)
-                        .font(rune::TextStyle::new(12., 460.).mono())
-                        .color(crate::ui::muted())
-                        .wrap_anywhere()
-                        .selectable(true),
-                ),
+            crate::ui::inset(rune::col()).w_full().padding(6.).child(
+                rune::col()
+                    .key("diagnostics-stderr")
+                    .w_full()
+                    .max_h(184.)
+                    .scroll(ScrollSpec { stick_bottom: true })
+                    .child(lines),
+            ),
         );
     }
     let has_drafts = s.drafts.is_some();
@@ -244,7 +278,9 @@ pub fn diagnostics(s: &State, query: &str) -> Option<El> {
                 .padding(12.)
                 .gap(8.)
                 .child(crate::ui::label("确认清除草稿数据库", 13.5, 600.))
-                .child(note("此操作会删除所有会话的本地草稿、附件与待发队列，无法撤销。"))
+                .child(note(
+                    "此操作会删除所有会话的本地草稿、附件与待发队列，无法撤销。",
+                ))
                 .child(confirm)
                 .child(
                     bar()
@@ -306,4 +342,68 @@ pub fn diagnostics(s: &State, query: &str) -> Option<El> {
         );
     }
     Some(panel)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ansi_logs_keep_color_spans_and_strip_escape_codes_for_plain_export() {
+        let raw = "\x1b[2m2026-12-30T05:51:44Z\x1b[0m \x1b[31mERROR\x1b[0m \x1b[2mcodex_core:\x1b[0m failed";
+        let parsed = parse_ansi_logs(raw);
+        let palette = AnsiPalette::from_kit(kit(true));
+        let lines: Vec<_> = parsed.lines().collect();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(
+            lines[0].text(),
+            "2026-12-30T05:51:44Z ERROR codex_core: failed"
+        );
+        assert!(
+            !lines[0].resolve_spans(&palette).is_empty(),
+            "ANSI color spans must be preserved for UI rendering"
+        );
+        let exported = plain_logs(raw);
+        assert!(!exported.contains('\x1b'));
+        assert_eq!(exported, "2026-12-30T05:51:44Z ERROR codex_core: failed");
+    }
+
+    #[test]
+    fn diagnostics_stderr_container_is_bounded_without_overlapping_following_controls() {
+        let mut rt = crate::app().headless_runtime((1100., 800.), rune::Env::new(true, 1.));
+        let (server, _rx) = crate::codex::Server::in_memory();
+        rt.state.rpc.server = Some(server);
+        rt.state.rpc.ready = true;
+        for i in 0..25 {
+            rt.state.rpc.diagnostics.push_test(&format!(
+                "\x1b[2m2026-12-30T05:51:{i:02}Z\x1b[0m \x1b[31mERROR\x1b[0m line {i}: {}",
+                "long-stderr-payload ".repeat(12)
+            ));
+        }
+        rt.update(|s, tx| {
+            s.settings = true;
+            s.tab(crate::config::Tab::Diagnostics, tx);
+        });
+        rt.frame(0.05);
+        let elems = rt.elements();
+        let stderr_box = elems
+            .iter()
+            .find(|e| e.path.ends_with("diagnostics-stderr"))
+            .expect("stderr scroll box should render");
+        let clear_btn = elems
+            .iter()
+            .find(|e| e.path.ends_with("clear-drafts"))
+            .expect("clear-drafts button should render below stderr");
+        assert!(
+            stderr_box.rect[3] <= 196.5,
+            "stderr box height must stay bounded by max_h(196), got {}",
+            stderr_box.rect[3]
+        );
+        assert!(
+            clear_btn.rect[1] >= stderr_box.rect[1] + stderr_box.rect[3] - 1.0,
+            "following controls must stay below stderr box: stderr={:?}, clear={:?}",
+            stderr_box.rect,
+            clear_btn.rect
+        );
+    }
 }

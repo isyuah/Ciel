@@ -10,7 +10,7 @@ pub use catalog::{
     open, pinned, project_id, project_name, resolve_project, server_pins, toggle_pin,
 };
 pub use export::export;
-pub use menu::{context, menu};
+pub use menu::{clear_menu_filter, context, menu, menu_filter_composing};
 pub use sync::{Request, disconnect, failed, notify, ready, receipt, receipts, response, selected};
 
 use crate::{State, ui::*};

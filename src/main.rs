@@ -45,6 +45,7 @@ mod timeline;
 mod timing;
 mod tooltip;
 mod turn_error;
+mod type_filter;
 mod ui;
 mod update;
 mod wallpaper;

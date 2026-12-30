@@ -51,6 +51,12 @@ fn escape(s: &mut State, tx: &mut Tx) -> bool {
         s.close_palette(tx);
         return true;
     }
+    if crate::sidebar::clear_menu_filter(s, tx)
+        || crate::git::clear_filter(s, tx)
+        || crate::settings::clear_filter(s, tx)
+    {
+        return true;
+    }
     if s.menu.take().is_some() {
         tx.focus(
             if s.settings {
@@ -104,6 +110,9 @@ pub fn handle(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     if s.current().draft.text.is_composing()
         || crate::requests::composing(s)
         || (s.menu == Some(Menu::Rename) && s.rename.is_composing())
+        || crate::sidebar::menu_filter_composing(s)
+        || crate::git::filter_composing(s)
+        || crate::settings::filter_composing(s)
     {
         return false;
     }

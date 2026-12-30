@@ -1,15 +1,22 @@
 use super::{Group, Request, Sort, catalog, export, rows, scroll, send, sync};
-use crate::{State, ui::*};
-use rune::{Align, El, Icon, ScrollSpec, Side, TextEdit, Tx, col, row};
+use crate::{
+    State,
+    type_filter::{self, TypeFilter},
+    ui::*,
+};
+use rune::{Align, El, Icon, KeyEvent, ScrollSpec, Side, TextEdit, Tx, col, row};
 use rune_theme_opencode::icons as ic;
 use serde_json::json;
 use std::path::PathBuf;
+
+const FILTER_KEY: &str = "sidebar-menu-filter";
 
 #[derive(Default)]
 pub(super) struct Panel {
     anchor: String,
     page: Page,
     name: TextEdit,
+    filter: TypeFilter,
 }
 
 #[derive(Default)]
@@ -39,8 +46,26 @@ enum Removal {
 
 fn show(s: &mut State, page: Page) {
     s.tip = None;
+    s.nav.menu.filter.reset();
     s.nav.menu.page = page;
     s.menu = Some(Menu::Sidebar);
+}
+
+pub fn menu_filter_composing(s: &State) -> bool {
+    s.menu == Some(Menu::Sidebar)
+        && matches!(s.nav.menu.page, Page::Projects(_) | Page::Sections(_))
+        && s.nav.menu.filter.is_composing()
+}
+
+pub fn clear_menu_filter(s: &mut State, tx: &mut Tx) -> bool {
+    if s.menu == Some(Menu::Sidebar)
+        && matches!(s.nav.menu.page, Page::Projects(_) | Page::Sections(_))
+        && s.nav.menu.filter.clear()
+    {
+        tx.focus(FILTER_KEY, false);
+        return true;
+    }
+    false
 }
 
 pub(super) fn chat(s: &mut State, id: usize) {
@@ -119,11 +144,56 @@ pub fn menu(s: &State, m: Menu) -> El {
     } else {
         Side::Right
     };
-    popup(&panel.anchor, side, Align::Start, 254.).child(scroll(
+    let mut pop = popup(&panel.anchor, side, Align::Start, 254.);
+    match &panel.page {
+        Page::Projects(_) => {
+            let total = s.nav.catalog.projects.len();
+            let matched = filtered_projects(s).len();
+            pop = pop.child(type_filter::bar(
+                &panel.filter,
+                FILTER_KEY,
+                "筛选项目",
+                matched,
+                total,
+                |s| &mut s.nav.menu.filter.query,
+                filter_changed,
+                filter_key,
+                clear_filter_click,
+            ));
+        }
+        Page::Sections(_) => {
+            let total = s
+                .nav
+                .catalog
+                .sections
+                .iter()
+                .filter(|sec| sec.id != catalog::PINNED)
+                .count();
+            let matched = filtered_sections(s).len();
+            pop = pop.child(type_filter::bar(
+                &panel.filter,
+                FILTER_KEY,
+                "筛选分组",
+                matched,
+                total,
+                |s| &mut s.nav.menu.filter.query,
+                filter_changed,
+                filter_key,
+                clear_filter_click,
+            ));
+        }
+        _ => {}
+    }
+    let max_h = if matches!(panel.page, Page::Projects(_) | Page::Sections(_)) {
+        404.
+    } else {
+        444.
+    };
+    pop.child(scroll(
         body.w_full()
             .shrink()
             .min_h(0.)
-            .max_h(444.)
+            .max_h(max_h)
             .scroll(ScrollSpec::default()),
     ))
 }
@@ -214,13 +284,20 @@ fn conversation(s: &State, id: usize) -> El {
             },
             move |s, _| sync::mark(s, id, !unread),
         ))
-        .child(command(&ic::FOLDER, "移动到项目…", move |s, _| {
-            show(s, Page::Projects(id))
-        }))
+        .child(
+            command(&ic::FOLDER, "移动到项目…", move |s, tx| {
+                show(s, Page::Projects(id));
+                tx.focus(FILTER_KEY, false);
+            })
+            .key("move-to-project"),
+        )
         .child(command(
             &ic::BULLET_LIST,
             "移动到分组…",
-            move |s, _| show(s, Page::Sections(id)),
+            move |s, tx| {
+                show(s, Page::Sections(id));
+                tx.focus(FILTER_KEY, false);
+            },
         ))
         .child(command(&ic::COPY, "复制会话 ID", move |s, tx| {
             tx.copy(s.chats[id].thread.clone().unwrap());
@@ -253,37 +330,169 @@ fn back(id: usize) -> El {
     ))
 }
 
+fn filtered_projects(s: &State) -> Vec<usize> {
+    let filter = &s.nav.menu.filter;
+    s.nav
+        .catalog
+        .projects
+        .iter()
+        .enumerate()
+        .filter(|(_, project)| {
+            let roots: Vec<String> = project
+                .roots
+                .iter()
+                .map(|r| r.path.to_string_lossy().into_owned())
+                .collect();
+            let mut fields: Vec<&str> = Vec::with_capacity(roots.len() + 1);
+            fields.push(project.name.as_str());
+            for root in &roots {
+                fields.push(root.as_str());
+            }
+            filter.matches(&fields)
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+fn filtered_sections(s: &State) -> Vec<usize> {
+    let filter = &s.nav.menu.filter;
+    s.nav
+        .catalog
+        .sections
+        .iter()
+        .enumerate()
+        .filter(|(_, section)| section.id != catalog::PINNED && filter.matches(&[&section.name]))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+fn clear_filter_click(s: &mut State, tx: &mut Tx) {
+    s.nav.menu.filter.reset();
+    tx.focus(FILTER_KEY, false);
+}
+
+fn filter_changed(s: &mut State, tx: &mut Tx) {
+    s.nav.menu.filter.cursor = 0;
+    let key = match s.nav.menu.page {
+        Page::Projects(_) => "project-list",
+        Page::Sections(_) => "section-list",
+        _ => return,
+    };
+    tx.scroll_to_y(key, 0.);
+}
+
+fn filter_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
+    match s.nav.menu.page {
+        Page::Projects(id) => {
+            let matches = filtered_projects(s);
+            let mut picked = None;
+            let mut moved = None;
+            let handled = type_filter::handle_key(
+                &mut s.nav.menu.filter,
+                key,
+                matches.len(),
+                |idx| moved = Some(idx),
+                |idx| picked = Some(idx),
+            );
+            if let Some(idx) = moved {
+                let project = &s.nav.catalog.projects[matches[idx]];
+                tx.scroll_key_to(format!("move-project-{}", project.id), 0.5);
+            }
+            if let Some(idx) = picked {
+                let target = s.nav.catalog.projects[matches[idx]].id.clone();
+                let current = s.chats[id].project_id.as_deref();
+                s.menu = None;
+                if current != Some(target.as_str()) {
+                    sync::assign(s, id, &target);
+                }
+            }
+            handled
+        }
+        Page::Sections(id) => {
+            let matches = filtered_sections(s);
+            let mut picked = None;
+            let mut moved = None;
+            let handled = type_filter::handle_key(
+                &mut s.nav.menu.filter,
+                key,
+                matches.len(),
+                |idx| moved = Some(idx),
+                |idx| picked = Some(idx),
+            );
+            if let Some(idx) = moved {
+                let section = &s.nav.catalog.sections[matches[idx]];
+                tx.scroll_key_to(format!("move-section-{}", section.id), 0.5);
+            }
+            if let Some(idx) = picked {
+                let target = s.nav.catalog.sections[matches[idx]].id.clone();
+                let current = s.chats[id].section["id"].as_str();
+                s.menu = None;
+                if current != Some(target.as_str()) {
+                    catalog::move_thread(s, id, Some(target), None);
+                }
+            }
+            handled
+        }
+        _ => false,
+    }
+}
+
 fn projects(s: &State, id: usize) -> El {
     let current = s.chats[id].project_id.as_deref();
-    let mut list = back(id).key("project-list");
-    if current.is_some() {
+    let active = s.nav.menu.filter.active();
+    let matches = filtered_projects(s);
+    let highlighted = s.nav.menu.filter.highlighted(matches.len());
+    let mut list = if active {
+        col().key("project-list")
+    } else {
+        back(id).key("project-list")
+    };
+    if !active && current.is_some() {
         list = list.child(command(&ic::MINUS, "移出项目", move |s, _| {
             sync::assign(s, id, "")
         }));
     }
-    for project in &s.nav.catalog.projects {
+    if matches.is_empty() && active {
+        return list.child(type_filter::empty("没有匹配的项目"));
+    }
+    for (pos, idx) in matches.into_iter().enumerate() {
+        let project = &s.nav.catalog.projects[idx];
         let key = project.id.clone();
         let selected = current == Some(&key);
-        list = list.child(action(&ic::FOLDER, &project.name, selected).on_press(
-            move |s: &mut State| {
+        let mut item = action(&ic::FOLDER, &project.name, selected)
+            .key(format!("move-project-{}", project.id))
+            .on_press(move |s: &mut State| {
                 s.menu = None;
                 if !selected {
                     sync::assign(s, id, &key);
                 }
-            },
-        ));
+            });
+        if highlighted == Some(pos) {
+            item = item.fill(accent().alpha(0.16));
+        }
+        list = list.child(item);
     }
-    list.child(action(&ic::FOLDER_ADD_LEFT, "打开项目…", false).on_press(open_folder))
+    if !active {
+        list = list.child(action(&ic::FOLDER_ADD_LEFT, "打开项目…", false).on_press(open_folder));
+    }
+    list
 }
 
 fn sections(s: &State, id: usize) -> El {
     let current = s.chats[id].section["id"].as_str();
-    let mut list = back(id).key("section-list").child(command(
-        &ic::GRID_PLUS,
-        "新建分组并移入",
-        move |s, tx| edit(s, Edit::Create(Some(id)), "", tx),
-    ));
-    if let Some(section) = current {
+    let active = s.nav.menu.filter.active();
+    let matches = filtered_sections(s);
+    let highlighted = s.nav.menu.filter.highlighted(matches.len());
+    let mut list = if active {
+        col().key("section-list")
+    } else {
+        back(id).key("section-list").child(command(
+            &ic::GRID_PLUS,
+            "新建分组并移入",
+            move |s, tx| edit(s, Edit::Create(Some(id)), "", tx),
+        ))
+    };
+    if !active && let Some(section) = current {
         list = list.child(command(&ic::MINUS, "移出分组", move |s, _| {
             catalog::move_thread(s, id, None, None)
         }));
@@ -306,20 +515,25 @@ fn sections(s: &State, id: usize) -> El {
             });
         }
     }
-    for section in &s.nav.catalog.sections {
-        if section.id == catalog::PINNED {
-            continue;
-        }
+    if matches.is_empty() && active {
+        return list.child(type_filter::empty("没有匹配的分组"));
+    }
+    for (pos, idx) in matches.into_iter().enumerate() {
+        let section = &s.nav.catalog.sections[idx];
         let key = section.id.clone();
         let selected = current == Some(&key);
-        list = list.child(action(&ic::BULLET_LIST, &section.name, selected).on_press(
-            move |s: &mut State| {
+        let mut item = action(&ic::BULLET_LIST, &section.name, selected)
+            .key(format!("move-section-{}", section.id))
+            .on_press(move |s: &mut State| {
                 s.menu = None;
                 if !selected {
                     catalog::move_thread(s, id, Some(key.clone()), None);
                 }
-            },
-        ));
+            });
+        if highlighted == Some(pos) {
+            item = item.fill(accent().alpha(0.16));
+        }
+        list = list.child(item);
     }
     list
 }

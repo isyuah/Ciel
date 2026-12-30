@@ -7,7 +7,7 @@ mod tests;
 mod view;
 mod worktree;
 
-use crate::{State, rpc::Request as RpcRequest, ui::Menu};
+use crate::{State, rpc::Request as RpcRequest, type_filter::TypeFilter, ui::Menu};
 use changes::{Changes, File};
 use repo::{Location, Repo, Result};
 use rune::{TextEdit, Tx};
@@ -22,6 +22,25 @@ use std::{
 
 pub use checkpoint::{checkpoint, history_bytes, move_history, reverted, trim_history, turns};
 pub use view::{header, view};
+
+pub(super) const BRANCH_FILTER_KEY: &str = "git-branch-filter";
+
+pub fn filter_composing(s: &State) -> bool {
+    s.menu == Some(Menu::Git)
+        && s.git.drawer.page == Page::Branches
+        && s.git.drawer.branch_filter.is_composing()
+}
+
+pub fn clear_filter(s: &mut State, tx: &mut Tx) -> bool {
+    if s.menu == Some(Menu::Git)
+        && s.git.drawer.page == Page::Branches
+        && s.git.drawer.branch_filter.clear()
+    {
+        tx.focus(BRANCH_FILTER_KEY, false);
+        return true;
+    }
+    false
+}
 
 #[derive(Clone, Copy, Debug)]
 pub enum Request {
@@ -65,6 +84,7 @@ struct Drawer {
     commit: TextEdit,
     base: TextEdit,
     branch: TextEdit,
+    branch_filter: TypeFilter,
     sha: TextEdit,
     review: review::Draft,
     remote: Option<(String, Changes)>,
@@ -91,6 +111,7 @@ impl Drawer {
     }
     fn select(&mut self, page: Page) {
         self.page = page;
+        self.branch_filter.reset();
         self.detail = None;
         self.confirm = None;
         self.error = None;

@@ -18,6 +18,10 @@ impl Logs {
         }
         logs.push_back(line);
     }
+    #[cfg(test)]
+    pub fn push_test(&self, line: &str) {
+        self.push(line);
+    }
     pub fn text(&self) -> String {
         self.0
             .lock()

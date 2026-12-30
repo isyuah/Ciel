@@ -1,17 +1,17 @@
 mod files;
 
 use super::{
-    Changes, Kind, Outcome, Page, checkpoint, page, repo, repository,
+    BRANCH_FILTER_KEY, Changes, Kind, Outcome, Page, checkpoint, page, repo, repository,
     review::{self, Target},
     run,
     worktree::{self, Action},
     write,
 };
 use crate::{
-    State,
+    State, type_filter,
     ui::{self, label},
 };
-use rune::{Color, El, Icon, ScrollSpec, TextEdit, TextStyle, Tx, col, el, icon, row};
+use rune::{Color, El, Icon, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, col, el, icon, row};
 use rune_theme_opencode::icons as ic;
 use std::path::Path;
 
@@ -187,40 +187,118 @@ fn navigation(s: &State, width: f32) -> El {
     nav
 }
 
-fn branches(s: &State) -> El {
-    let repo = repository(s).unwrap();
-    let mut panel = card("本地分支");
-    for name in &repo.branches {
-        let branch = name.clone();
-        let selected = name == &repo.location.current.branch;
-        let ink = if selected { Color::WHITE } else { subdued() };
-        let mut entry = ui::option_card(selected)
-            .role("button")
-            .label(name.clone())
-            .focusable(true)
-            .child(icon(&ic::BRANCH, 15.).color(ink))
-            .child(
-                label(name, 13., 540.)
-                    .color(ink)
-                    .grow(1.)
-                    .shrink()
-                    .truncate(),
-            );
-        if selected {
-            entry = entry.child(label("当前", 12., 500.).color(subdued()));
-        }
-        panel = panel.child(entry.disabled(selected).on_press(move |s: &mut State| {
-            let branch = branch.clone();
+fn filtered_branches(s: &State) -> Vec<String> {
+    let Some(repo) = repository(s) else {
+        return Vec::new();
+    };
+    let filter = &s.git.drawer.branch_filter;
+    repo.branches
+        .iter()
+        .filter(|name| filter.matches(&[name.as_str()]))
+        .cloned()
+        .collect()
+}
+
+fn branch_filter_clear(s: &mut State, tx: &mut Tx) {
+    s.git.drawer.branch_filter.reset();
+    tx.focus(BRANCH_FILTER_KEY, false);
+}
+
+fn branch_filter_changed(s: &mut State, tx: &mut Tx) {
+    s.git.drawer.branch_filter.cursor = 0;
+    tx.scroll_to_y("git-branches", 0.);
+}
+
+fn branch_filter_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
+    let matches = filtered_branches(s);
+    let mut moved = None;
+    let mut picked = None;
+    let handled = type_filter::handle_key(
+        &mut s.git.drawer.branch_filter,
+        key,
+        matches.len(),
+        |idx| moved = Some(idx),
+        |idx| picked = Some(idx),
+    );
+    if let Some(idx) = moved {
+        tx.scroll_key_to(format!("git-branch-{idx}"), 0.5);
+    }
+    if let Some(idx) = picked {
+        let branch = matches[idx].clone();
+        let is_current = repository(s).is_some_and(|r| r.location.current.branch == branch);
+        if !is_current {
             write(s, move |location| {
                 repo::switch(&location.current.path, &branch)?;
                 Ok(Outcome::Done(format!("已切换至 {branch}")))
             });
-        }));
+        }
     }
+    handled
+}
+
+fn branches(s: &State) -> El {
+    let repo = repository(s).unwrap();
+    let filter = &s.git.drawer.branch_filter;
+    let active = filter.active();
+    let matches = filtered_branches(s);
+    let highlighted = filter.highlighted(matches.len());
+    let mut panel = card("本地分支");
     if repo.branches.is_empty() {
         panel = panel.child(note("首次提交后可切换分支。"));
+    } else if matches.is_empty() && active {
+        panel = panel.child(type_filter::empty("没有匹配的本地分支"));
+    } else {
+        for (pos, name) in matches.iter().enumerate() {
+            let branch = name.clone();
+            let selected = name == &repo.location.current.branch;
+            let ink = if selected { Color::WHITE } else { subdued() };
+            let mut entry = ui::option_card(selected)
+                .key(format!("git-branch-{pos}"))
+                .role("button")
+                .label(name.clone())
+                .focusable(true)
+                .child(icon(&ic::BRANCH, 15.).color(ink))
+                .child(
+                    label(name, 13., 540.)
+                        .color(ink)
+                        .grow(1.)
+                        .shrink()
+                        .truncate(),
+                );
+            if highlighted == Some(pos) && !selected {
+                entry = entry.fill(ui::accent().alpha(0.16));
+            }
+            if selected {
+                entry = entry.child(label("当前", 12., 500.).color(subdued()));
+            }
+            panel = panel.child(entry.disabled(selected).on_press(move |s: &mut State| {
+                let branch = branch.clone();
+                write(s, move |location| {
+                    repo::switch(&location.current.path, &branch)?;
+                    Ok(Outcome::Done(format!("已切换至 {branch}")))
+                });
+            }));
+        }
     }
-    scroll("git-branches").child(panel)
+    let bar = type_filter::bar(
+        filter,
+        BRANCH_FILTER_KEY,
+        "筛选本地分支",
+        matches.len(),
+        repo.branches.len(),
+        |s| &mut s.git.drawer.branch_filter.query,
+        branch_filter_changed,
+        branch_filter_key,
+        branch_filter_clear,
+    );
+    col()
+        .w_full()
+        .grow(1.)
+        .shrink()
+        .min_h(0.)
+        .gap(8.)
+        .child(bar)
+        .child(scroll("git-branches").child(panel))
 }
 
 fn review(s: &State, width: f32) -> El {
@@ -517,7 +595,10 @@ fn titlebar(s: &State) -> El {
                 .help(branch.to_owned())
                 .child(icon(&ic::BRANCH, 14.).color(Color::WHITE))
                 .child(label(branch, 12.5, 560.).truncate().shrink().min_w(0.))
-                .on_press(|s: &mut State| page(s, Page::Branches)),
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    page(s, Page::Branches);
+                    tx.focus(BRANCH_FILTER_KEY, false);
+                }),
         )
         .child(el().grow(1.))
         .child(
