@@ -19,6 +19,7 @@ impl State {
             c.outbox.delivery.clear_echo();
             if let Some(turn) = c.turn_state.id.take() {
                 c.history.finish_turn(&turn);
+                c.turn_state.plan.finish("interrupted");
             }
             c.session.resumed = false;
             c.runtime.usage_loaded = false;
@@ -27,7 +28,7 @@ impl State {
             c.turn_state.compacting = false;
             c.history.loading = false;
             c.turn_state.approvals.clear();
-            c.turn_state.plan = Default::default();
+            c.turn_state.plan.cancel();
             c.abort_revert();
             c.meta.status.clear();
             self.park_history(id);

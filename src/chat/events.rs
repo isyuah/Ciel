@@ -74,7 +74,7 @@ impl State {
     }
     fn turn_started(&mut self, id: ChatId, p: &Value) {
         let c = &mut self.sessions[id];
-        c.turn_state.plan.finish();
+        c.turn_state.plan.clear_progress();
         c.runtime.metrics.on_turn_start(std::time::Instant::now());
         let interrupt = c.outbox.state.stopping() && c.turn_state.id.is_none();
         c.turn_state.id = string(&p["turn"]["id"]);
@@ -96,7 +96,9 @@ impl State {
         if let Some(turn) = &c.turn_state.id {
             c.history.finish_turn(turn);
         }
-        c.turn_state.plan.finish();
+        c.turn_state
+            .plan
+            .finish(p["turn"]["status"].as_str().unwrap_or_default());
         c.runtime.metrics.on_turn_end(std::time::Instant::now());
         if active {
             self.magpie.request_final_sync(id);

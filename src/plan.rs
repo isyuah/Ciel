@@ -1,3 +1,6 @@
+mod tracker;
+pub use tracker::tracker;
+
 use crate::ChatId;
 use crate::{
     State,
@@ -6,15 +9,13 @@ use crate::{
     preferences::Generative,
     ui::*,
 };
-use rune::{Color, El, FileDialogOptions, ScrollSpec, TextEdit, Tx, col, row};
+use rune::{Color, El, FileDialogOptions, TextEdit, Tx, col, row};
 use rune_theme_opencode::icons as ic;
 use serde_json::{Value, json};
 
 #[derive(Default)]
 pub struct Plan {
-    steps: Vec<Step>,
-    explanation: Option<String>,
-    expanded: bool,
+    progress: Option<tracker::Progress>,
     creating: Option<Execution>,
 }
 struct Execution {
@@ -22,29 +23,7 @@ struct Execution {
     options: Options,
     generative: Generative,
 }
-#[derive(serde::Deserialize)]
-struct Step {
-    step: String,
-    status: Status,
-}
-#[derive(serde::Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-enum Status {
-    Pending,
-    InProgress,
-    Completed,
-}
 impl Plan {
-    pub fn update(&mut self, p: &Value) {
-        if let Ok(steps) = serde_json::from_value(p["plan"].clone()) {
-            self.steps = steps;
-            self.explanation = p["explanation"].as_str().map(str::to_owned);
-        }
-    }
-    pub fn finish(&mut self) {
-        self.steps.clear();
-        self.explanation = None;
-    }
     pub fn cancel(&mut self) {
         self.creating = None;
     }
@@ -164,7 +143,7 @@ pub fn toggle(s: &State) -> El {
         .role("button")
         .label("Plan")
         .hover_fill(Color::WHITE.alpha(0.10))
-        .help("切换 Plan 规划模式 · Shift+Tab")
+        .help("切换 Plan 规划模式（Shift+Tab）")
         .child(rune::icon(&ic::CHECKLIST, 16.).color(tint))
         .child(label("Plan", 12.5, 560.).color(tint))
         .on_press(State::toggle_plan);
@@ -203,116 +182,6 @@ pub fn banner() -> El {
                 .child(keycap("Shift+Tab"))
                 .on_press(State::toggle_plan),
         )
-}
-pub fn tracker(s: &State) -> Option<El> {
-    let p = &s.current().turn_state.plan;
-    if p.steps.is_empty() {
-        return None;
-    }
-    let done = p
-        .steps
-        .iter()
-        .filter(|st| st.status == Status::Completed)
-        .count();
-    let label_text = p
-        .steps
-        .iter()
-        .find(|st| st.status == Status::InProgress)
-        .map(|st| st.step.as_str())
-        .unwrap_or_default();
-    let progress = done as f32 / p.steps.len() as f32;
-    let bar = row()
-        .size(58., 5.)
-        .radius(3.)
-        .fill(Color::WHITE.alpha(0.12))
-        .child(
-            rune::el()
-                .size(58. * progress, 5.)
-                .radius(3.)
-                .fill(Color::srgba(0xa8bfffff)),
-        );
-    let head = row()
-        .key("plan-progress")
-        .role("button")
-        .label("任务进度")
-        .focusable(true)
-        .w_full()
-        .center_y()
-        .gap(10.)
-        .child(bar)
-        .child(
-            rune::text(format!("{done} / {}", p.steps.len()))
-                .font(rune::TextStyle::new(12., 540.).mono())
-                .color(Color::WHITE),
-        )
-        .child(label(label_text, 13., 520.).truncate().shrink().grow(1.))
-        .child(
-            rune::icon(
-                if p.expanded {
-                    &ic::CHEVRON_DOWN
-                } else {
-                    &ic::CHEVRON_RIGHT
-                },
-                14.,
-            )
-            .color(muted()),
-        )
-        .on_press(|s: &mut State| {
-            let plan = &mut s.sessions.current_mut().turn_state.plan;
-            plan.expanded = !plan.expanded;
-        });
-    let mut card = inline_panel()
-        .px(12.)
-        .py(8.)
-        .radius(12.)
-        .gap(8.)
-        .child(head);
-    if p.expanded {
-        let mut steps = col()
-            .w_full()
-            .gap(4.)
-            .max_h(150.)
-            .scroll(ScrollSpec::default());
-        if let Some(note) = &p.explanation {
-            steps = steps.child(label(note, 13., 480.).wrap_anywhere().color(muted()));
-        }
-        for st in &p.steps {
-            let active = st.status == Status::InProgress;
-            let marker = match st.status {
-                Status::Completed => rune::icon(&ic::CHECK, 14.).color(Color::srgba(0x9de4baff)),
-                Status::InProgress => rune::el().size(8., 8.).radius(4.).fill(accent()).shadow(
-                    0.,
-                    6.,
-                    accent().alpha(0.75),
-                ),
-                Status::Pending => rune::el()
-                    .size(8., 8.)
-                    .radius(4.)
-                    .border(1., Color::WHITE.alpha(0.48)),
-            };
-            steps = steps.child(
-                row()
-                    .w_full()
-                    .gap(8.)
-                    .py(2.)
-                    .center_y()
-                    .opacity(if st.status == Status::Completed {
-                        0.68
-                    } else {
-                        1.
-                    })
-                    .child(rune::el().size(16., 18.).center().child(marker))
-                    .child(
-                        label(&st.step, 13., if active { 590. } else { 480. })
-                            .color(if active { Color::WHITE } else { muted() })
-                            .shrink()
-                            .wrap_anywhere(),
-                    ),
-            );
-        }
-        card = card.child(divider()).child(steps);
-    }
-    Some(card)
 }
 pub fn card(s: &State, i: usize, body: El, copies: &crate::blocks::Copies) -> El {
     let c = s.current();
@@ -413,12 +282,4 @@ pub fn card(s: &State, i: usize, body: El, copies: &crate::blocks::Copies) -> El
         );
     }
     panel
-}
-#[test]
-fn progress_is_scoped_to_turn() {
-    let mut p = Plan::default();
-    p.update(&json!({"plan":[{"step":"构建","status":"inProgress"}]}));
-    assert_eq!(p.steps.len(), 1);
-    p.finish();
-    assert!(p.steps.is_empty());
 }
