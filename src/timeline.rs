@@ -86,6 +86,9 @@ pub fn view(s: &State, width: f32, height: f32, scale: f32) -> El {
                         return optimistic_bubble(s);
                     };
                     let mut element = work(s, id, row, width);
+                    if let Some(key) = &s.search.local.source_row && *key == row.key(&c.history) {
+                        element = col().w_full().child(element.key("source-result")).child(crate::search::source_match(s).key("source-excerpt"));
+                    }
                     if let Some(i) = c
                         .input
                         .history_edit

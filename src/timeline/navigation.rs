@@ -68,16 +68,29 @@ pub fn select(s: &mut State, id: ChatId, tx: &mut Tx) {
     }
 }
 
-pub fn jump(s: &mut State, i: usize, tx: &mut Tx) {
+pub fn jump(s: &mut State, i: usize, mark: String, tx: &mut Tx) {
     s.timeline.reveal_epoch += 1;
+    let epoch = s.timeline.reveal_epoch;
     let h = &mut s.sessions.current_mut().history;
     let row = h.reveal(i);
-    let inset = match row {
-        Row::Agents(..) => 35.,
-        Row::Output(_) => 70.,
-        _ => 8.,
-    };
-    tx.scroll_key_to(row.key(h), inset);
+    let key = row.key(h);
+    tx.release_stick_bottom("timeline");
+    tx.scroll_center_in_instant("timeline", format!("{key}/{mark}"));
+    tx.read_highlights_after_layout(
+        "timeline",
+        [mark.clone()],
+        move |s: &mut State, batch, tx| {
+            if epoch != s.timeline.reveal_epoch
+                || !s.search.local.finding
+                || batch.highlights[0].is_some()
+            {
+                tx.live_only();
+                return;
+            }
+            tx.scroll_center_in_instant("timeline", format!("{key}/source-{mark}"));
+            s.search.local.source_row = Some(key);
+        },
+    );
 }
 
 fn earlier_cursor(s: &State) -> Option<&str> {

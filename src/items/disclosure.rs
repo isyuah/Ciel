@@ -114,7 +114,7 @@ impl History {
                 if !self.items[i].expanded {
                     self.set_message_expanded(i, true);
                 }
-                Row::PlanHeader(i)
+                Row::Message(i)
             }
             _ => Row::Message(i),
         };

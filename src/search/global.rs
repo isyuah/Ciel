@@ -126,6 +126,7 @@ fn choose(s: &mut State, n: usize, tx: &mut Tx) {
         return;
     }
     s.search.local.query = TextEdit::new(&term);
+    s.search.local.target = None;
     s.search.local.finding = true;
     s.search.local.case = false;
     local::refresh(s);

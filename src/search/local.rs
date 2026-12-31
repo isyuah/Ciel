@@ -22,19 +22,26 @@ pub(super) fn refresh(s: &mut State) {
     }
     q.revision = h.generation();
     q.pos = 0;
+    q.selected = None;
+    q.source_row = None;
 }
 fn locate(s: &mut State, tx: &mut Tx) {
-    let Some(&(i, _)) = s.search.local.matches.get(s.search.local.pos) else {
+    let Some(&(i, start)) = s.search.local.matches.get(s.search.local.pos) else {
         return;
     };
-    crate::timeline::jump(s, i, tx);
+    let key = s.current().history.items[i].key.clone();
+    s.search.local.selected = Some((key, start));
+    s.search.local.source_row = None;
+    crate::timeline::jump(s, i, mark(i, start), tx);
 }
-fn next(s: &mut State, back: bool, tx: &mut Tx) {
+pub(super) fn next(s: &mut State, back: bool, tx: &mut Tx) {
     let n = s.search.local.matches.len();
     if n == 0 {
         return;
     }
     let old = s.search.local.matches[s.search.local.pos].0;
+    s.search.local.target = None;
+    s.search.local.generation += 1;
     s.sessions.current_mut().history.invalidate(old);
     s.search.local.pos = (s.search.local.pos + if back { n - 1 } else { 1 }) % n;
     locate(s, tx);
@@ -65,7 +72,17 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         return changed;
     }
     if s.search.local.revision != s.current().history.generation() {
+        let selected = s.search.local.selected.take();
+        let source = s.search.local.source_row.take();
         refresh(s);
+        if let Some((key, start)) = selected
+            && let Some(i) = s.current().history.index_of(&key)
+            && let Ok(pos) = s.search.local.matches.binary_search(&(i, start))
+        {
+            s.search.local.pos = pos;
+            s.search.local.selected = Some((key, start));
+            s.search.local.source_row = source;
+        }
         changed = true;
     }
     if s.search.local.target.is_some() && !s.current().history.loading {
@@ -90,6 +107,65 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     }
     changed
 }
+fn mark(i: usize, start: usize) -> String {
+    format!("find-{i}-{start}")
+}
+
+// A link destination or a rendered diagram may have no visible text span.
+pub fn source_match(s: &State) -> El {
+    let q = &s.search.local;
+    let (i, start) = q.matches[q.pos];
+    let body = &s.current().history.items[i].body;
+    let from = body.floor_char_boundary(start.saturating_sub(100));
+    let Some(span) = matches(body, &q.query.text, q.case)
+        .into_iter()
+        .find(|r| r.start == start)
+    else {
+        return rune::el();
+    };
+    let to = body.ceil_char_boundary((span.end + 100).min(body.len()));
+    let key = format!("source-{}", mark(i, start));
+    inline_panel()
+        .w_full()
+        .padding(10.)
+        .gap(4.)
+        .child(label("源码匹配", 12., 500.).color(muted()))
+        .child(
+            label(&body[from..to], s.prefs.font_size, 450.)
+                .wrap_anywhere()
+                .selectable(true)
+                .highlight_texts(|_| {
+                    vec![
+                        rune::text::TextHighlight::new(
+                            start - from..span.end - from,
+                            Color::srgba(0xfc9635cb),
+                        )
+                        .key(&key),
+                    ]
+                }),
+        )
+}
+
+pub fn markdown(s: &State, i: usize, body: &str, md: rune_kit::Markdown) -> rune_kit::Markdown {
+    use rune_kit::markdown::Highlight;
+    let q = &s.search.local;
+    if !q.finding || q.query.text.is_empty() {
+        return md;
+    }
+    let active = q.matches.get(q.pos).copied();
+    md.highlights(
+        matches(body, &q.query.text, q.case)
+            .into_iter()
+            .map(|span| {
+                let current = active == Some((i, span.start));
+                let style = Highlight::new()
+                    .current_match(current)
+                    .key(mark(i, span.start));
+                (vec![span], style)
+            }),
+    )
+}
+
 pub fn highlight(s: &State, i: usize, body: &str) -> Option<El> {
     let q = &s.search.local;
     if !q.finding || q.query.text.is_empty() {
@@ -108,14 +184,19 @@ pub fn highlight(s: &State, i: usize, body: &str) -> Option<El> {
                 spans
                     .iter()
                     .map(|r| {
-                        rune::text::TextHighlight::new(
+                        let hit = rune::text::TextHighlight::new(
                             r.clone(),
                             Color::srgba(if active == Some((i, r.start)) {
                                 0xfc9635cb
                             } else {
                                 0xf3cc5066
                             }),
-                        )
+                        );
+                        if active == Some((i, r.start)) {
+                            hit.key(mark(i, r.start))
+                        } else {
+                            hit
+                        }
                     })
                     .collect::<Vec<_>>()
             }),
@@ -164,6 +245,8 @@ pub fn bar(s: &State) -> El {
                         .help("区分大小写")
                         .fill(Color::WHITE.alpha(if q.case { 0.2 } else { 0. }))
                         .on_press(|s: &mut State, tx: &mut Tx| {
+                            s.search.local.target = None;
+                            s.search.local.generation += 1;
                             s.search.local.case = !s.search.local.case;
                             refresh(s);
                             locate(s, tx);

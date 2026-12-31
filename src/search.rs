@@ -32,6 +32,8 @@ pub struct Local {
     case: bool,
     matches: Vec<(usize, usize)>,
     pos: usize,
+    selected: Option<(String, usize)>,
+    pub(crate) source_row: Option<String>,
     target: Option<String>,
     revision: u64,
     generation: u64,
@@ -62,7 +64,7 @@ mod matching;
 #[cfg(test)]
 mod tests;
 pub use global::{failed, global, notify, response};
-pub use local::{bar, close, highlight, open, switch};
+pub use local::{bar, close, highlight, markdown, open, source_match, switch};
 pub use matching::excerpt;
 use matching::matches;
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {

@@ -75,11 +75,10 @@ pub(super) fn render_message(
         Page::Chat(_) => galleries(s, i, crate::links::wire(markdown, s, i), &body),
     };
     let content = || {
-        if let Page::Chat(_) = page
-            && let Some(text) = crate::search::highlight(s, i, &body)
-        {
-            return text;
-        }
+        let markdown = match page {
+            Page::Chat(_) => crate::search::markdown(s, i, &body, markdown),
+            Page::Stress => markdown,
+        };
         let md = crate::blocks::wire(markdown, !user && native, width, copies, s, i, &style)
             .hard_breaks(user)
             .selectable(true)

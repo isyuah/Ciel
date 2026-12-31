@@ -11,18 +11,27 @@ pub(super) fn result(s: &State, chat: ChatId, index: usize, copies: &Copies) -> 
         )
         .text(ui::muted());
     if matches!(item.detail, Detail::Reasoning { .. }) {
+        if s.search.local.finding && !s.search.local.query.text.is_empty() {
+            return crate::search::markdown(
+                s,
+                index,
+                &item.body,
+                crate::links::wire(Markdown::borrowed(), s, index),
+            )
+            .wrap_anywhere(true)
+            .selectable(true)
+            .render_str(&style, &item.body);
+        }
         let mut panel = col().w_full().gap(7.);
         let mut sections = item.reasoning_sections().peekable();
         if sections.peek().is_none() {
             return empty(item);
         }
         for value in sections {
-            let text = crate::search::highlight(s, index, value).unwrap_or_else(|| {
-                crate::links::wire(Markdown::borrowed(), s, index)
-                    .wrap_anywhere(true)
-                    .selectable(true)
-                    .render_str(&style, value)
-            });
+            let text = crate::links::wire(Markdown::borrowed(), s, index)
+                .wrap_anywhere(true)
+                .selectable(true)
+                .render_str(&style, value);
             panel = panel.child(text);
         }
         return panel;
