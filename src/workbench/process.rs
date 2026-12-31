@@ -1,0 +1,279 @@
+use super::*;
+use crate::terminal::Size;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde_json::json;
+
+#[derive(Clone, Copy)]
+pub enum Request {
+    Spawn(u64),
+    Write(u64),
+    Resize(u64),
+    Kill(u64),
+    List(ChatId),
+    Terminate(ChatId),
+    Clean(ChatId),
+}
+impl Request {
+    pub fn method(self) -> &'static str {
+        match self {
+            Self::Spawn(_) => "process/spawn",
+            Self::Write(_) => "process/writeStdin",
+            Self::Resize(_) => "process/resizePty",
+            Self::Kill(_) => "process/kill",
+            Self::List(_) => "thread/backgroundTerminals/list",
+            Self::Terminate(_) => "thread/backgroundTerminals/terminate",
+            Self::Clean(_) => "thread/backgroundTerminals/clean",
+        }
+    }
+}
+fn handle(id: u64) -> String {
+    format!("ciel-{id}")
+}
+
+pub fn resize(s: &mut State, id: u64, size: Size) {
+    let Some(term) = s.workbench.terminal(id) else {
+        return;
+    };
+    if size != term.screen.size {
+        term.screen.resize(size);
+    } else if !matches!(term.status, Status::New) {
+        return;
+    }
+    match term.status {
+        Status::New => {
+            term.status = Status::Starting;
+            term.sent_size = size;
+            let params = json!({
+                "processHandle": handle(id),
+                "command": term.command,
+                "cwd": term.cwd,
+                "tty": true,
+                "size": size,
+                "timeoutMs": null,
+                "outputBytesCap": null,
+                "env": {"TERM": "xterm-256color", "COLORTERM": "truecolor"}
+            });
+            s.request(rpc::Request::Workbench(Request::Spawn(id)), params);
+        }
+        Status::Running => send_resize(s, id, size),
+        _ => (),
+    }
+}
+fn send_resize(s: &mut State, id: u64, size: Size) {
+    let term = s.workbench.terminal(id).unwrap();
+    if term.resizing {
+        return;
+    }
+    term.resizing = true;
+    term.sent_size = size;
+    s.request(
+        rpc::Request::Workbench(Request::Resize(id)),
+        json!({"processHandle":handle(id),"size":size}),
+    );
+}
+
+// Keep writes ordered even when app-server dispatches RPCs concurrently.
+pub fn write(s: &mut State, id: u64, text: String) {
+    if text.is_empty() {
+        return;
+    }
+    let Some(term) = s.workbench.terminal(id) else {
+        return;
+    };
+    if matches!(term.status, Status::New | Status::Starting) || term.writing {
+        term.pending.push_str(&text);
+    } else if matches!(term.status, Status::Running) {
+        term.writing = true;
+        s.request(
+            rpc::Request::Workbench(Request::Write(id)),
+            json!({"processHandle":handle(id),"deltaBase64":STANDARD.encode(text)}),
+        );
+    }
+}
+
+pub(super) fn close(s: &mut State, chat: ChatId, id: u64) {
+    let Some(term) = s.workbench.terminal(id) else {
+        return;
+    };
+    term.pending.clear();
+    match term.status {
+        Status::Starting => term.status = Status::Closing(chat),
+        Status::Running => {
+            term.status = Status::Closing(chat);
+            s.request(
+                rpc::Request::Workbench(Request::Kill(id)),
+                json!({"processHandle":handle(id)}),
+            );
+        }
+        _ => {
+            s.workbench.terminals.remove(&id);
+        }
+    }
+}
+
+pub fn response(s: &mut State, req: Request, r: &Value) {
+    match req {
+        Request::List(chat) | Request::Terminate(chat) | Request::Clean(chat) => {
+            activity::response(s, chat, req, r)
+        }
+        Request::Spawn(id) => {
+            let Some(term) = s.workbench.terminal(id) else {
+                return;
+            };
+            if matches!(term.status, Status::Closing(_)) {
+                s.request(
+                    rpc::Request::Workbench(Request::Kill(id)),
+                    json!({"processHandle":handle(id)}),
+                );
+            } else if matches!(term.status, Status::Starting) {
+                term.status = Status::Running;
+                let text = std::mem::take(&mut term.pending);
+                let size = term.screen.size;
+                if term.sent_size != size {
+                    send_resize(s, id, size);
+                }
+                write(s, id, text);
+            }
+        }
+        Request::Write(id) => {
+            if let Some(term) = s.workbench.terminal(id) {
+                term.writing = false;
+                let text = std::mem::take(&mut term.pending);
+                write(s, id, text);
+            }
+        }
+        Request::Resize(id) => {
+            if let Some(term) = s.workbench.terminal(id) {
+                term.resizing = false;
+                let size = term.screen.size;
+                if term.sent_size != size && matches!(term.status, Status::Running) {
+                    send_resize(s, id, size);
+                }
+            }
+        }
+        Request::Kill(id) => {
+            s.workbench.terminals.remove(&id);
+            s.workbench.remove_terminal(id);
+            s.notices.clear_error_from(req.method());
+        }
+    }
+}
+
+pub fn failed(s: &mut State, req: Request, error: &Value) {
+    let message = error["message"].as_str().unwrap_or("请求失败");
+    match req {
+        Request::List(chat) | Request::Terminate(chat) | Request::Clean(chat) => {
+            activity::failed(s, chat, message)
+        }
+        Request::Spawn(id) => {
+            if let Some(term) = s.workbench.terminal(id) {
+                if matches!(term.status, Status::Closing(_)) {
+                    s.workbench.terminals.remove(&id);
+                    s.workbench.remove_terminal(id);
+                } else {
+                    term.finish(format!("启动失败，{message}"));
+                }
+            }
+        }
+        Request::Resize(id) | Request::Write(id) => {
+            if let Some(term) = s.workbench.terminal(id) {
+                if matches!(req, Request::Resize(_)) {
+                    term.resizing = false;
+                } else {
+                    term.writing = false;
+                    term.pending.clear();
+                }
+                if matches!(term.status, Status::Running) {
+                    s.notices.report_from(req.method(), message);
+                }
+            }
+        }
+        Request::Kill(id) => {
+            if let Some(term) = s.workbench.terminals.get_mut(&id)
+                && let Status::Closing(chat) = term.status
+            {
+                if let Some(panel) = s.workbench.panels.get_mut(&chat) {
+                    term.status = Status::Running;
+                    panel.tabs.push(id);
+                    panel.selected.get_or_insert(id);
+                    panel.open = true;
+                }
+                s.notices
+                    .report_from(req.method(), format!("终端 {id} 关闭失败，{message}"));
+            }
+        }
+    }
+}
+
+pub fn notify(s: &mut State, method: &str, p: &Value) -> bool {
+    let Some(id) = p["processHandle"]
+        .as_str()
+        .and_then(|h| h.strip_prefix("ciel-"))
+        .and_then(|n| n.parse().ok())
+    else {
+        return false;
+    };
+    let Some(term) = s.workbench.terminal(id) else {
+        return false;
+    };
+    if matches!(term.status, Status::Closing(_)) && method == "process/exited" {
+        s.workbench.terminals.remove(&id);
+        s.workbench.remove_terminal(id);
+        return false;
+    }
+    match method {
+        "process/outputDelta" => {
+            let Some(data) = p["deltaBase64"]
+                .as_str()
+                .and_then(|data| STANDARD.decode(data).ok())
+            else {
+                s.notices.report("无法解码终端输出".to_owned());
+                return true;
+            };
+            let reply = term.screen.feed(&data);
+            write(s, id, reply);
+        }
+        "process/exited" => {
+            term.finish(format!("已退出，退出码 {}", p["exitCode"]));
+            return s.workbench.open(s.sessions.active) && !s.settings;
+        }
+        _ => return false,
+    }
+    s.workbench.active(s.sessions.active) == Some(id) && !s.settings
+}
+
+// Drain only during teardown. The normal RPC pump has stopped at this point.
+pub fn shutdown(s: &mut State) {
+    use std::time::{Duration, Instant};
+    let Some(server) = s.rpc.server.as_mut() else {
+        return;
+    };
+    let mut pending = std::collections::HashSet::new();
+    for (&id, term) in &s.workbench.terminals {
+        if matches!(
+            term.status,
+            Status::Running | Status::Starting | Status::Closing(_)
+        ) {
+            let token = handle(id);
+            if server
+                .send(json!({"id":token,"method":"process/kill","params":{"processHandle":token}}))
+                .is_err()
+            {
+                return;
+            }
+            pending.insert(token);
+        }
+    }
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while !pending.is_empty() && Instant::now() < deadline {
+        let Ok(Ok(event)) = server
+            .events
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        else {
+            break;
+        };
+        if let Some(token) = event["id"].as_str() {
+            pending.remove(token);
+        }
+    }
+}

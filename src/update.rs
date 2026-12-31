@@ -162,7 +162,8 @@ fn blocked(s: &State) -> bool {
             || c.turn_state.compacting
             || c.meta.status == "active"
             || (!c.outbox.state.paused() && !c.outbox.queue.is_empty())
-    }) || s.config.writing
+    }) || s.workbench.running()
+        || s.config.writing
         || s.git.writing()
         || s.desktop.tray.dialog_open()
 }

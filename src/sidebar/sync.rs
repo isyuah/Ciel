@@ -443,6 +443,7 @@ fn deleted(s: &mut State, id: ChatId) {
     closed(s, id);
     s.remove_drafts(id);
     s.discard_history(id);
+    crate::workbench::discard(s, id);
     let c = &mut s.sessions[id];
     c.meta.deleted = true;
     c.turn_state.retry = None;

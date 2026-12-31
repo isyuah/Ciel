@@ -33,6 +33,7 @@ pub enum Generative {
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    pub workbench: crate::workbench::Preferences,
     pub desktop: crate::desktop::Preferences,
     pub updates: crate::update::Preferences,
     pub auto_title: crate::auto_title::Preferences,
@@ -75,6 +76,7 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            workbench: Default::default(),
             desktop: Default::default(),
             updates: Default::default(),
             auto_title: Default::default(),

@@ -2,6 +2,7 @@ use super::*;
 
 #[derive(Clone, Copy)]
 pub enum Request {
+    Workbench(crate::workbench::Request),
     Account(crate::account::Request),
     AutoTitle(crate::auto_title::Request),
     Settings(crate::config::Request),
@@ -19,6 +20,7 @@ pub enum Request {
 impl Request {
     fn method(self) -> &'static str {
         match self {
+            Self::Workbench(r) => r.method(),
             Self::Account(r) => r.method(),
             Self::AutoTitle(r) => r.method(),
             Self::Settings(r) => r.method(),
@@ -78,6 +80,7 @@ impl State {
         }
         self.nav.activity_changed();
         match req {
+            Request::Workbench(r) => return crate::workbench::failed(self, r, error),
             Request::Probe => {
                 self.rpc.probe = None;
                 return;
@@ -99,6 +102,7 @@ impl State {
     }
     pub(super) fn response(&mut self, req: Request, r: &Value) -> io::Result<()> {
         match req {
+            Request::Workbench(req) => crate::workbench::response(self, req, r),
             Request::Probe => self.rpc.probe = None,
             Request::Account(rpc) => crate::account::response(self, rpc, r),
             Request::AutoTitle(req) => crate::auto_title::response(self, req, r),

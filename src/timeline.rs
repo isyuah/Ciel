@@ -48,7 +48,7 @@ enum Page {
     Stress,
     Chat(ChatId),
 }
-pub fn view(s: &State, width: f32, scale: f32) -> El {
+pub fn view(s: &State, width: f32, height: f32, scale: f32) -> El {
     s.inline_images.set_width(width * scale);
     let c = s.current();
     let h = &c.history;
@@ -58,7 +58,7 @@ pub fn view(s: &State, width: f32, scale: f32) -> El {
     let rows = if s.stress {
         scenes::stress_rows(width)
     } else if h.rows.is_empty() && !has_optimistic {
-        return welcome::view(s, width);
+        return welcome::view(s, width, height);
     } else {
         let base_len = h.rows.len();
         let total = base_len + usize::from(has_optimistic);

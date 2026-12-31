@@ -135,7 +135,7 @@ pub(super) fn conversation(s: &State, width: f32, height: f32, scale: f32) -> El
         .shrink()
         .min_h(0.)
         .items_center()
-        .child(timeline::view(s, width, scale))
+        .child(timeline::view(s, width, height, scale))
         .child(
             col()
                 .w_full()

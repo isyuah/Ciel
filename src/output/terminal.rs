@@ -1,7 +1,7 @@
 use super::*;
 
 impl Command {
-    pub(super) fn log(&self, item: &Item) -> &AnsiLog {
+    pub(crate) fn log(&self, item: &Item) -> &AnsiLog {
         self.log.get_or_init(|| {
             let mut log = AnsiLog::new().overwrite_cr(true);
             log.push(&item.body);

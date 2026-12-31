@@ -1,0 +1,401 @@
+use super::*;
+use crate::{
+    terminal::{FOCUS, Screen, Size},
+    test_support,
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use rune::{Env, Ime, Key};
+use serde_json::json;
+
+fn output(id: u64, text: &str) -> Value {
+    json!({"method":"process/outputDelta","params":{"processHandle":format!("ciel-{id}"),"deltaBase64":STANDARD.encode(text)}})
+}
+
+#[test]
+fn screen_handles_split_utf8_cursor_queries_selection_and_alternate_buffer() {
+    let mut screen = Screen::new();
+    for byte in "\x1b[31m中文\x1b[0m abc".bytes() {
+        screen.feed(&[byte]);
+    }
+    assert_eq!(screen.feed(b"\x1b[6n"), "\x1b[1;9R");
+    screen.select(0., 0., Some(1));
+    screen.select(3.9, 0., None);
+    assert_eq!(screen.output(), "中文");
+    screen.start_input();
+    screen.feed(b"\x1b[?1049hALT\x1b[?1049l");
+    assert_eq!(screen.output(), "中文 abc");
+}
+
+#[test]
+fn close_during_spawn_kills_only_that_shell_and_ignores_late_events() {
+    let (mut s, requests) = test_support::connected();
+    let mut tx = Tx::default();
+    new_terminal(&mut s, &mut tx);
+    resize(&mut s, 1, Size::default());
+    let spawn = requests.try_recv().unwrap();
+    close(&mut s, 1, &mut tx);
+    new_terminal(&mut s, &mut tx);
+    s.receive(json!({"id":spawn["id"],"result":{}})).unwrap();
+    let kill = requests.try_recv().unwrap();
+    assert_eq!(kill["method"], "process/kill");
+    assert_eq!(
+        kill["params"]["processHandle"],
+        spawn["params"]["processHandle"]
+    );
+    s.receive(json!({"id":kill["id"],"result":{}})).unwrap();
+    assert_eq!(s.workbench.panels[&s.sessions.active].tabs, [2]);
+    assert!(!s.receive(output(1, "late")).unwrap());
+    assert_eq!(s.workbench.active(s.sessions.active), Some(2));
+    assert!(s.workbench.terminals[&2].screen.output().is_empty());
+}
+
+#[test]
+fn failed_kill_keeps_the_terminal_available_for_retry() {
+    let (mut s, requests) = test_support::connected();
+    let mut tx = Tx::default();
+    new_terminal(&mut s, &mut tx);
+    resize(&mut s, 1, Size::default());
+    let spawn = requests.try_recv().unwrap();
+    s.receive(json!({"id":spawn["id"],"result":{}})).unwrap();
+    close(&mut s, 1, &mut tx);
+    let kill = requests.try_recv().unwrap();
+    s.receive(json!({"id":kill["id"],"error":{"message":"进程仍在运行"}}))
+        .unwrap();
+    assert!(matches!(
+        s.workbench.terminals[&1].status,
+        crate::terminal::Status::Running
+    ));
+    assert_eq!(s.workbench.active(s.sessions.active), Some(1));
+    close(&mut s, 1, &mut tx);
+    let retry = requests.try_recv().unwrap();
+    assert_eq!(retry["method"], "process/kill");
+    assert_eq!(retry["params"], kill["params"]);
+    s.receive(json!({"id":retry["id"],"result":{}})).unwrap();
+    assert!(!s.workbench.running());
+    assert!(!s.workbench.open(s.sessions.active));
+}
+
+#[test]
+fn adoption_preserves_commands_and_routes_pending_closes_to_the_new_chat() {
+    let (mut s, requests) = test_support::connected();
+    let mut tx = Tx::default();
+    let dest = s.sessions.active;
+    show_commands(&mut s, &mut tx);
+    let old = s.sessions.push(crate::chat::Chat::new(
+        std::env::current_dir().unwrap(),
+        crate::chat::WorkspaceKind::Project,
+    ));
+    s.select(old, &mut tx);
+    new_terminal(&mut s, &mut tx);
+    resize(&mut s, 1, Size::default());
+    let spawn = requests
+        .try_iter()
+        .find(|r| r["method"] == "process/spawn")
+        .unwrap();
+    s.receive(json!({"id":spawn["id"],"result":{}})).unwrap();
+    close(&mut s, 1, &mut tx);
+    let kill = requests.try_recv().unwrap();
+    s.select(dest, &mut tx);
+    s.workbench.adopt(old, dest);
+    assert!(s.workbench.panel(dest).unwrap().activity);
+    s.receive(json!({"id":kill["id"],"error":{"message":"busy"}}))
+        .unwrap();
+    assert!(s.workbench.panel(dest).unwrap().activity);
+    assert_eq!(s.workbench.panel(dest).unwrap().tabs, [1]);
+    assert!(!s.workbench.open(old));
+}
+
+#[test]
+fn terminal_focus_routes_ime_and_control_keys_and_quote_returns_to_prompt() {
+    let mut rt = crate::app().headless_runtime((1340., 840.), Env::new(true, 1.));
+    let requests = test_support::connect(&mut rt.state);
+    rt.frame(0.);
+    rt.click("toggle-terminal");
+    rt.frame(0.05);
+    rt.frame(0.10);
+    let spawn = requests
+        .try_iter()
+        .find(|e| e["method"] == "process/spawn")
+        .unwrap();
+    assert_eq!(spawn["params"]["tty"], true);
+    assert_eq!(
+        spawn["params"]["cwd"],
+        json!(rt.state.current().workspace.project)
+    );
+    assert_eq!(rt.presented_focus_key(), Some(FOCUS));
+    rt.ime(Ime::Preedit("ni".into(), None, vec![]));
+    rt.ime(Ime::Commit("你".into()));
+    rt.key(Key::Tab.into());
+    rt.key(Key::Command('c').into());
+    rt.key(Key::Escape.into());
+    rt.frame(0.12);
+    rt.state
+        .receive(json!({"id":spawn["id"],"result":{}}))
+        .unwrap();
+    let write = requests
+        .try_iter()
+        .find(|e| e["method"] == "process/writeStdin")
+        .unwrap();
+    assert_eq!(
+        write["params"]["deltaBase64"],
+        STANDARD.encode("你\t\x03\x1b")
+    );
+    rt.state
+        .receive(output(1, "\x1b[32m测试完成\x1b[0m"))
+        .unwrap();
+    rt.frame(0.15);
+    rt.click("terminal-quote");
+    rt.frame(0.2);
+    assert_eq!(rt.presented_focus_key(), Some("prompt"));
+    let edit = &rt.state.current().input.draft.text;
+    assert_eq!(edit.pills().count(), 1);
+    assert_eq!(crate::references::input(edit, &[]).0, "测试完成");
+    rt.key(Key::Command('\u{60}').into());
+    rt.frame(0.25);
+    assert!(rt.find(FOCUS).is_none());
+    assert!(!rt.state.receive(output(1, "!")).unwrap());
+    rt.key(Key::Command('\u{60}').into());
+    rt.frame(0.3);
+    assert_eq!(
+        rt.state.workbench.terminals[&1].screen.output(),
+        "测试完成!"
+    );
+    let (x, y) = rt.find("workbench-resize").unwrap();
+    let before = rt.state.workbench.terminals[&1].screen.size.rows;
+    rt.pointer_down(x, y);
+    rt.pointer_move(x, y - 60.);
+    rt.pointer_up(x, y - 60.);
+    rt.frame(0.32);
+    // Rune delivers the new viewport bounds on the frame after layout.
+    rt.frame(0.33);
+    assert!(rt.state.workbench.terminals[&1].screen.size.rows > before);
+    rt.click("workbench-dock");
+    rt.frame(0.35);
+    assert!(rt.state.prefs.workbench.right);
+    assert!(
+        requests
+            .try_iter()
+            .any(|e| e["method"] == "process/resizePty")
+    );
+    rt.click("workbench-maximize");
+    rt.frame(0.4);
+    assert!(rt.find("prompt").is_none());
+    rt.click("terminal-new");
+    rt.frame(0.45);
+    assert_eq!(rt.state.workbench.active(rt.state.sessions.active), Some(2));
+    rt.click("terminal-close-2");
+    rt.frame(0.5);
+    assert_eq!(rt.state.workbench.active(rt.state.sessions.active), Some(1));
+}
+
+#[test]
+fn background_commands_survive_turn_end_and_are_scoped_to_the_original_chat() {
+    let mut rt = crate::app().headless_runtime((840., 590.), Env::new(true, 1.));
+    let requests = test_support::connect(&mut rt.state);
+    let chat = rt.state.sessions.active;
+    rt.state.sessions[chat].meta.thread = Some("thread".into());
+    rt.state.sessions[chat].history.event("item/completed",&json!({"turnId":"turn","item":{"type":"commandExecution","id":"cmd","command":"cargo check","aggregatedOutput":"\x1b[32mOK\x1b[0m","status":"completed"}}),false);
+    rt.frame(0.);
+    rt.update(show_commands);
+    rt.frame(0.1);
+    let list = requests
+        .try_iter()
+        .find(|e| e["method"] == "thread/backgroundTerminals/list")
+        .unwrap();
+    rt.state.receive(json!({"id":list["id"],"result":{"data":[{"processId":"42","itemId":"cmd","cwd":"dir","command":"cargo check"}],"nextCursor":"more"}})).unwrap();
+    let more = requests.try_recv().unwrap();
+    assert_eq!(more["params"]["cursor"], "more");
+    rt.update(|s, _| {
+        s.receive(json!({"id":more["id"],"result":{"data":[]}}))
+            .unwrap();
+    });
+    rt.frame(0.2);
+    assert!(rt.find("job-42").is_some());
+    rt.click("terminate-42");
+    rt.frame(0.21);
+    let stop = requests
+        .try_iter()
+        .find(|e| e["method"] == "thread/backgroundTerminals/terminate")
+        .unwrap();
+    assert_eq!(
+        stop["params"],
+        json!({"threadId":"thread","processId":"42"})
+    );
+    rt.update(|s, _| {
+        s.receive(json!({"id":stop["id"],"result":{"terminated":true}}))
+            .unwrap();
+    });
+    let refresh = requests.try_recv().unwrap();
+    rt.update(|s, _| {
+        s.receive(json!({"id":refresh["id"],"result":{"data":[]}}))
+            .unwrap();
+    });
+    rt.frame(0.23);
+    assert!(rt.find("job-42").is_none());
+    rt.click("show-command-turn/cmd");
+    rt.frame(0.3);
+    rt.click("quote-command");
+    rt.frame(0.4);
+    assert_eq!(
+        crate::references::input(&rt.state.current().input.draft.text, &[]).0,
+        "OK"
+    );
+    assert!(rt.state.workbench.terminals.is_empty());
+}
+
+#[test]
+fn switching_chats_preserves_shell_and_coalesces_resize_requests() {
+    let (mut s, requests) = test_support::connected();
+    let mut tx = Tx::default();
+    let chat = s.sessions.active;
+    new_terminal(&mut s, &mut tx);
+    resize(&mut s, 1, Size::default());
+    let spawn = requests.try_recv().unwrap();
+    s.receive(json!({"id":spawn["id"],"result":{}})).unwrap();
+    resize(
+        &mut s,
+        1,
+        Size {
+            cols: 100,
+            rows: 30,
+        },
+    );
+    resize(
+        &mut s,
+        1,
+        Size {
+            cols: 110,
+            rows: 30,
+        },
+    );
+    resize(
+        &mut s,
+        1,
+        Size {
+            cols: 120,
+            rows: 30,
+        },
+    );
+    let first = requests.try_recv().unwrap();
+    assert!(requests.try_recv().is_err());
+    let other = s.sessions.push(crate::chat::Chat::new(
+        std::env::current_dir().unwrap(),
+        crate::chat::WorkspaceKind::Project,
+    ));
+    s.select(other, &mut tx);
+    assert!(!s.workbench.open(other));
+    s.receive(json!({"id":first["id"],"result":{}})).unwrap();
+    let last = requests
+        .try_iter()
+        .find(|r| r["method"] == "process/resizePty")
+        .unwrap();
+    assert_eq!(last["params"]["size"]["cols"], 120);
+    assert!(!s.receive(output(1, "running")).unwrap());
+    s.select(chat, &mut tx);
+    assert_eq!(s.workbench.active(chat), Some(1));
+    assert_eq!(s.workbench.terminals[&1].screen.output(), "running");
+    discard(&mut s, chat);
+    assert!(requests.try_iter().any(|r| r["method"] == "process/kill"));
+    s.workbench.disconnect();
+    assert!(!s.workbench.running());
+}
+
+#[test]
+#[cfg(windows)]
+#[ignore = "Requires the installed Codex CLI and PowerShell"]
+fn live_terminal() {
+    use std::time::{Duration, Instant};
+    let mut rt = crate::app().headless_runtime((1340., 840.), Env::new(true, 1.));
+    let mut server =
+        crate::codex::Server::start(std::sync::Arc::new(|| {}), "codex", Default::default())
+            .unwrap();
+    loop {
+        let message = server
+            .events
+            .recv_timeout(Duration::from_secs(12))
+            .unwrap()
+            .unwrap();
+        if message["id"] == "initialize" {
+            assert!(message["result"].is_object());
+            break;
+        }
+    }
+    server.send(json!({"method":"initialized"})).unwrap();
+    rt.state.rpc.server = Some(server);
+    rt.state.rpc.ready = true;
+    rt.frame(0.);
+    rt.click("toggle-terminal");
+    rt.frame(0.05);
+    rt.frame(0.10);
+    let deadline = Instant::now() + Duration::from_secs(18);
+    let receive = |rt: &mut rune::Runtime<State>| {
+        let message = rt
+            .state
+            .rpc
+            .server
+            .as_ref()
+            .unwrap()
+            .events
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap()
+            .unwrap();
+        rt.update(|s, _| {
+            s.receive(message).unwrap();
+        });
+    };
+    while !matches!(
+        rt.state.workbench.terminals[&1].status,
+        crate::terminal::Status::Running
+    ) {
+        assert!(!matches!(
+            rt.state.workbench.terminals[&1].status,
+            crate::terminal::Status::Finished(_)
+        ));
+        receive(&mut rt);
+    }
+    let initial_cols = rt.state.workbench.terminals[&1].screen.size.cols;
+    rt.click("workbench-dock");
+    rt.frame(0.15);
+    rt.frame(0.16);
+    while rt.state.workbench.terminals[&1].resizing {
+        receive(&mut rt);
+    }
+    let cols = rt.state.workbench.terminals[&1].screen.size.cols;
+    assert!(cols < initial_cols);
+    assert_eq!(rt.presented_focus_key(), Some(FOCUS));
+    let command = format!(
+        "if ([Console]::WindowWidth -eq {cols}) {{ Write-Output (21*2); exit 7 }} else {{exit 8}}"
+    );
+    rt.key(Key::Text(command).into());
+    rt.key(Key::Enter.into());
+    rt.frame(0.2);
+    loop {
+        receive(&mut rt);
+        if let crate::terminal::Status::Finished(message) = &rt.state.workbench.terminals[&1].status
+        {
+            assert_eq!(message, "已退出，退出码 7");
+            assert!(
+                rt.state.workbench.terminals[&1]
+                    .screen
+                    .output()
+                    .contains("42")
+            );
+            break;
+        }
+    }
+    rt.frame(0.25);
+    rt.click("terminal-restart");
+    rt.frame(0.3);
+    while !matches!(
+        rt.state.workbench.terminals[&2].status,
+        crate::terminal::Status::Running
+    ) {
+        receive(&mut rt);
+    }
+    rt.click("terminal-close-2");
+    rt.frame(0.35);
+    while rt.state.workbench.running() {
+        receive(&mut rt);
+    }
+    rt.state.rpc.server.as_mut().unwrap().shutdown().unwrap();
+}

@@ -96,6 +96,22 @@ fn top_menu(s: &State, m: Menu) -> El {
         }
         Menu::View => {
             panel = panel
+                .child(
+                    action(
+                        &ic::TERMINAL,
+                        "终端工作区     Ctrl+`",
+                        s.workbench.open(s.sessions.active),
+                    )
+                    .on_press(crate::workbench::toggle),
+                )
+                .child(
+                    action(&ic::PLUS, "新建终端     Ctrl+Shift+`", false)
+                        .on_press(crate::workbench::new_terminal),
+                )
+                .child(
+                    action(&ic::CONSOLE, "Agent 命令与后台进程", false)
+                        .on_press(crate::workbench::show_commands),
+                )
                 .child(action(&ic::SIDEBAR, "切换侧栏     Ctrl+B", false).on_press(
                     |s: &mut State| {
                         s.sidebar = !s.sidebar;

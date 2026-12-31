@@ -22,13 +22,23 @@ impl State {
                 return Ok(true);
             } else {
                 self.response(request, &event["result"])?;
-                return Ok(!matches!(request, Request::Probe));
+                return Ok(!matches!(
+                    request,
+                    Request::Probe
+                        | Request::Workbench(
+                            crate::workbench::Request::Write(_)
+                                | crate::workbench::Request::Resize(_)
+                        )
+                ));
             }
         }
         Ok(false)
     }
     fn handle_event(&mut self, method: &str, event: &Value) -> io::Result<bool> {
         let p = &event["params"];
+        if matches!(method, "process/outputDelta" | "process/exited") {
+            return Ok(crate::workbench::notify(self, method, p));
+        }
         let thread = p["threadId"]
             .as_str()
             .or_else(|| p["conversationId"].as_str());

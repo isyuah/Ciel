@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn view(s: &State, width: f32) -> El {
+pub(super) fn view(s: &State, width: f32, height: f32) -> El {
     let c = s.current();
     let title = if c.history.loading {
         "正在加载对话…"
@@ -11,6 +11,7 @@ pub(super) fn view(s: &State, width: f32) -> El {
     } else {
         "今天想做点什么？"
     };
+    let compact = height < 455.;
     let mut welcome = col()
         .w_full()
         .max_w(width + 60.)
@@ -20,9 +21,12 @@ pub(super) fn view(s: &State, width: f32) -> El {
         .min_h(0.)
         .clip_rounded(0.)
         .center()
-        .gap(15.)
-        .child(ui::brand(s, 72.))
-        .child(ui::label(title, 26., 580.));
+        .gap(if compact { 8. } else { 15. });
+    if !compact {
+        welcome = welcome.child(ui::brand(s, 72.).key("welcome-brand"));
+    }
+    welcome =
+        welcome.child(ui::label(title, if compact { 19. } else { 26. }, 580.).key("welcome-title"));
     if c.turn_state.failed && c.turn_state.issue.is_none() && c.meta.thread.is_some() {
         welcome = welcome.child(ui::button("重新加载").on_press(State::earlier));
     }
@@ -101,7 +105,10 @@ pub(super) fn view(s: &State, width: f32) -> El {
                 },
             ));
         }
-        welcome = welcome.child(location).child(starts);
+        welcome = welcome.child(location.key("welcome-location"));
+        if height >= 335. {
+            welcome = welcome.child(starts.key("welcome-actions"));
+        }
     }
     welcome
 }

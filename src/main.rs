@@ -47,6 +47,7 @@ mod shell;
 
 mod sessions;
 mod sidebar;
+mod terminal;
 #[cfg(test)]
 mod test_support;
 mod timeline;
@@ -57,6 +58,7 @@ mod type_filter;
 mod ui;
 mod update;
 mod wallpaper;
+mod workbench;
 use app::{State, app, benchmarking};
 use rune::{App, AppSpec};
 use sessions::ChatId;

@@ -3,7 +3,7 @@ use super::*;
 fn approve(button: &str) -> (State, Receiver<Value>) {
     let mut rt = rune::Runtime::new(
         State::new(),
-        |s, _| crate::timeline::view(s, 720., 1.),
+        |s, _| crate::timeline::view(s, 720., 600., 1.),
         (820., 600.),
         rune::Env::new(true, 1.),
     );

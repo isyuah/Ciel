@@ -72,8 +72,25 @@ pub(super) fn titlebar(s: &State, cx: &mut Cx<State>) -> El {
             .child(label("Codex", 12.5, 560.))
             .child(label(conn_text, 12., 520.).color(conn_ink)),
     );
+    bar = bar.child(el().grow(1.));
+    if !s.settings {
+        let active = s.workbench.open(s.sessions.active);
+        bar = bar.child(
+            icon_button(
+                if active {
+                    &ic::TERMINAL_ACTIVE
+                } else {
+                    &ic::TERMINAL
+                },
+                "切换终端工作区  Ctrl+`",
+            )
+            .key("toggle-terminal")
+            .no_window_drag()
+            .on_press(crate::workbench::toggle),
+        );
+    }
     if let Some(update) = crate::update::title(s) {
-        bar = bar.child(el().grow(1.)).child(update).child(el().w(8.));
+        bar = bar.child(update).child(el().w(8.));
     }
     bar
 }

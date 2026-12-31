@@ -7,6 +7,7 @@ use crate::{
 use rune::{TextEdit, Waker};
 
 pub(crate) struct State {
+    pub(crate) workbench: crate::workbench::Workbench,
     pub(crate) audio: audio::Playback,
     pub(crate) auto_title: crate::auto_title::Titles,
     pub(crate) desktop: desktop::Desktop,
@@ -55,6 +56,7 @@ pub(crate) struct State {
 impl State {
     pub(crate) fn new() -> Self {
         Self {
+            workbench: Default::default(),
             audio: Default::default(),
             auto_title: Default::default(),
             desktop: Default::default(),

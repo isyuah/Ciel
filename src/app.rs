@@ -42,6 +42,7 @@ pub(crate) fn app() -> App<State> {
     };
     let app = App::new(spec)
         .on_key_capture(shortcuts::capture)
+        .on_ime(crate::terminal::ime)
         .on_modifiers(shortcuts::modifiers)
         .titlebar(rune::Titlebar::new(ui::TITLEBAR_HEIGHT).own_frame(true))
         .color_scheme(rune::ColorScheme::Dark)
@@ -58,6 +59,7 @@ pub(crate) fn app() -> App<State> {
             #[cfg(feature = "memory-profile")]
             memory_profile::report(Some(s));
             s.close_drafts();
+            crate::workbench::shutdown(s);
             if let Some(mut server) = s.rpc.server.take()
                 && let Err(error) = server.shutdown()
             {

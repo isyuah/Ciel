@@ -26,6 +26,8 @@ impl State {
         }
     }
     pub fn disconnect(&mut self, error: io::Error) {
+        crate::workbench::shutdown(self);
+        self.workbench.disconnect();
         self.nav.invalidate();
         self.rpc.ready = false;
         self.rpc.probe = None;

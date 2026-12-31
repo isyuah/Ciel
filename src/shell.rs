@@ -34,18 +34,19 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.settings {
         workspace = workspace.child(settings::tabs(s)).child(settings::view(s));
     } else {
-        workspace = workspace.child(sidebar::view(s)).child(conversation(
-            s,
-            (cx.window_size().0 - 78. - if s.sidebar { sidebar::width(s) } else { 0. }).min(
-                match s.prefs.reading_width {
-                    0 => 788.,
-                    1 => 1080.,
-                    _ => f32::MAX,
-                },
-            ),
-            cx.window_size().1,
-            cx.env().scale,
-        ));
+        let size = cx.window_size();
+        let layout = crate::workbench::Layout::new(s, size);
+        let (right, bottom) = layout.occupied();
+        let left = if s.sidebar { sidebar::width(s) } else { 0. };
+        let width = (size.0 - 78. - left - right).min(match s.prefs.reading_width {
+            0 => 788.,
+            1 => 1080.,
+            _ => f32::MAX,
+        });
+        let scale = cx.env().scale;
+        workspace = workspace
+            .child(sidebar::view(s))
+            .child(layout.build(s, scale, || conversation(s, width, size.1 - bottom, scale)));
     }
     let mut root = col()
         .w_full()

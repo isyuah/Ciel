@@ -137,7 +137,7 @@ pub fn handle(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     {
         return false;
     }
-    if crate::requests::key(s, key, tx) {
+    if crate::terminal::key(s, key, tx) || crate::requests::key(s, key, tx) {
         return true;
     }
     let shift = key.mods.shift;

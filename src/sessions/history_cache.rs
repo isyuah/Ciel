@@ -99,6 +99,7 @@ impl State {
             .approvals
             .append(&mut previous.turn_state.approvals);
         git::move_history(self, old, id);
+        self.workbench.adopt(old, id);
         timeline::history_changed(self, old);
         if self.sessions.active == old {
             crate::search::switch(self, id);
