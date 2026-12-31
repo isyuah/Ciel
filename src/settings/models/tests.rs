@@ -9,9 +9,10 @@ fn title_picker_uses_model_capabilities_and_keeps_session_and_defaults_separate(
     let defaults = json!({"model":"luna", "model_reasoning_effort":"high"});
     rt.state.config.values = defaults.clone();
     rt.state.config.models = vec![
-        json!({"model":"deepseek", "supportedReasoningEfforts":[{"reasoningEffort":"none"}]}),
+        json!({"model":"deepseek", "inputModalities":["text"], "supportedReasoningEfforts":[{"reasoningEffort":"none"}]}),
         json!({
             "model":"luna", "defaultReasoningEffort":"high",
+            "inputModalities":["text","image"],
             "supportedReasoningEfforts":[{"reasoningEffort":"low"}, {"reasoningEffort":"high"}]
         }),
     ];
@@ -27,6 +28,8 @@ fn title_picker_uses_model_capabilities_and_keeps_session_and_defaults_separate(
     rt.click("model-deepseek");
     assert_eq!(rt.state.prefs.auto_title.model, "deepseek");
     assert_eq!(rt.state.prefs.auto_title.effort, None);
+    rt.click("auto-title-images");
+    assert!(!rt.state.prefs.auto_title.images);
     rt.click("auto-title-effort-none");
     assert_eq!(rt.state.prefs.auto_title.effort.as_deref(), Some("none"));
 
@@ -38,6 +41,8 @@ fn title_picker_uses_model_capabilities_and_keeps_session_and_defaults_separate(
     assert_eq!(rt.state.prefs.auto_title.model, "luna");
     assert_eq!(rt.state.prefs.auto_title.effort, None);
     assert!(rt.find("auto-title-effort-none").is_none());
+    rt.click("auto-title-images");
+    assert!(rt.state.prefs.auto_title.images);
     rt.click("auto-title-effort-low");
     rt.click("auto-title-enabled");
     assert!(!rt.state.prefs.auto_title.enabled);
@@ -50,6 +55,10 @@ fn title_picker_uses_model_capabilities_and_keeps_session_and_defaults_separate(
     assert_eq!(rt.state.prefs.auto_title.effort.as_deref(), Some("low"));
     rt.click("auto-title-default");
     assert_eq!(rt.state.prefs.auto_title.effort, None);
+    assert!(rt.state.prefs.auto_title.images);
+    rt.click("auto-title-model");
+    rt.click("model-deepseek");
+    assert!(!rt.state.prefs.auto_title.images);
 
     let chat = &rt.state.current().input.options;
     assert_eq!(chat.model.as_deref(), Some("deepseek"));

@@ -1,7 +1,15 @@
 use super::*;
+use crate::attachments::Attachment;
 use crate::chat::{Chat, Request as ChatRequest, SendMode};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::json;
-use std::sync::mpsc::Receiver;
+use std::{
+    sync::{
+        Arc,
+        mpsc::{self, Receiver},
+    },
+    time::Duration,
+};
 
 fn connected() -> (State, Receiver<Value>) {
     let (mut s, rx) = crate::test_support::connected();
@@ -9,6 +17,7 @@ fn connected() -> (State, Receiver<Value>) {
         enabled: true,
         model: "deepseek".into(),
         effort: Some("none".into()),
+        images: false,
     };
     (s, rx)
 }
@@ -58,6 +67,125 @@ fn generate(s: &mut State, rx: &Receiver<Value>) -> Value {
 fn answer(s: &mut State, title: &str) {
     s.receive(json!({"method":"item/completed","params":{"threadId":"worker","turnId":"title","item":{"type":"agentMessage","phase":"final_answer","text":title}}})).unwrap();
     complete(s, "worker", "title", "completed");
+}
+
+fn picture(width: u32, height: u32) -> Arc<[u8]> {
+    let pixels = vec![255; (width * height * 4) as usize];
+    rune::image::encode_png_rgba8(width, height, &pixels)
+        .unwrap()
+        .into()
+}
+
+fn with_images(
+    modes: Value,
+    enabled: bool,
+    files: Vec<Attachment>,
+    text: &str,
+) -> (State, Receiver<Value>) {
+    let (mut s, rx) = connected();
+    let (wake, events) = mpsc::channel();
+    let waker: rune::Waker = Arc::new(move || {
+        let _ = wake.send(());
+    });
+    s.cache = Some(rune::ImageCache::new(waker.clone()).into());
+    s.waker = Some(waker);
+    s.prefs.auto_title.images = enabled;
+    s.config.models = vec![json!({"model":"deepseek", "inputModalities":modes})];
+    let count = files.len();
+    s.sessions.current_mut().input.draft.files = files;
+    let req = create(&mut s, &rx, json!({"id":"new"}), text);
+    assert!(req["params"]["input"].as_array().unwrap().len() >= count);
+    reply(&mut s, &req, json!({"turn":{"id":"a"}}));
+    assert!(rx.try_recv().is_err());
+    complete(&mut s, "new", "a", "completed");
+    loop {
+        poll(&mut s, 1., &mut Tx::default());
+        if s.auto_title.queue.is_empty() {
+            break;
+        }
+        events.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+    (s, rx)
+}
+
+#[test]
+fn only_two_scaled_image_payloads_and_typed_text_reach_the_title_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("original.png");
+    std::fs::write(&path, picture(1536, 64)).unwrap();
+    let files = vec![
+        Attachment::File("document.txt".into()),
+        Attachment::Image(path),
+        Attachment::Audio("music.wav".into()),
+        Attachment::screenshot(picture(2, 3)),
+        Attachment::screenshot(picture(4, 5)),
+    ];
+    let (mut s, rx) = with_images(json!(["text", "image"]), true, files, "请看看");
+    let turn = generate(&mut s, &rx);
+    let input = turn["params"]["input"].as_array().unwrap();
+    assert_eq!(input.len(), 3);
+    assert_eq!(input[0], json!({"type":"text", "text":"请看看"}));
+    for (item, expected) in input[1..].iter().zip([(768, 32), (2, 3)]) {
+        assert_eq!(item["type"], "image");
+        assert_eq!(item.as_object().unwrap().len(), 2);
+        let data = item["url"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("data:image/png;base64,")
+            .unwrap();
+        let png = STANDARD.decode(data).unwrap();
+        assert_eq!(rune::image::png_rgba8(&png).unwrap().dimensions(), expected);
+    }
+}
+
+#[test]
+fn image_only_input_respects_model_modalities_and_skips_unreadable_images() {
+    let good = Attachment::screenshot(picture(4, 5));
+    let bad = Attachment::screenshot(Arc::from([0u8; 8]));
+    for (modes, text) in [
+        (json!(["text", "image"]), ""),
+        (json!(["image"]), "仅主会话可见"),
+    ] {
+        let (mut s, rx) = with_images(modes, true, vec![bad.clone(), good.clone()], text);
+        let turn = generate(&mut s, &rx);
+        let input = turn["params"]["input"].as_array().unwrap();
+        assert_eq!(input.len(), 1);
+        assert_eq!(input[0]["type"], "image");
+    }
+    let (_, rx) = with_images(json!(["text", "image"]), true, vec![bad.clone()], "");
+    assert!(rx.try_recv().is_err());
+    let (_, rx) = with_images(json!(["image"]), false, vec![good.clone()], "仅主会话可见");
+    assert!(rx.try_recv().is_err());
+    for (modes, enabled, file) in [
+        (json!(["text", "image"]), false, good.clone()),
+        (json!(["text"]), true, good.clone()),
+        (Value::Null, true, good),
+        (json!(["text", "image"]), true, bad),
+    ] {
+        let (mut s, rx) = with_images(modes, enabled, vec![file], "文字");
+        let turn = generate(&mut s, &rx);
+        assert_eq!(
+            turn["params"]["input"],
+            json!([{"type":"text","text":"文字"}])
+        );
+    }
+}
+
+#[test]
+fn image_permission_and_capabilities_are_rechecked_at_turn_start() {
+    for revoke in [true, false] {
+        let files = vec![Attachment::screenshot(picture(4, 5))];
+        let (mut s, rx) = with_images(json!(["text", "image"]), true, files, "");
+        let start = next(&rx, "thread/start");
+        if revoke {
+            s.prefs.auto_title.images = false;
+        } else {
+            s.config.models.clear();
+        }
+        reply(&mut s, &start, start_result("worker", "deepseek"));
+        next(&rx, "thread/unsubscribe");
+        assert!(rx.try_recv().is_err());
+    }
 }
 
 #[test]
@@ -123,6 +251,7 @@ fn first_success_runs_once_with_isolated_tools_and_persists_to_the_original_thre
 #[test]
 fn disabled_unselected_named_child_and_unsuccessful_turns_skip_generation() {
     let defaults: Preferences = serde_json::from_value(json!({})).unwrap();
+    assert!(!defaults.images);
     assert!(!defaults.enabled && defaults.model.is_empty() && defaults.effort.is_none());
     for (thread, status) in [
         (json!({"id":"disabled"}), "completed"),

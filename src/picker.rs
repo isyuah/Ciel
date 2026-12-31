@@ -332,6 +332,7 @@ impl State {
             if self.prefs.auto_title.model != *id {
                 self.prefs.auto_title.model.clone_from(id);
                 self.prefs.auto_title.effort = None;
+                self.prefs.auto_title.images = false;
                 self.save_prefs();
             }
             self.menu = None;

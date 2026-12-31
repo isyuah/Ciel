@@ -1,4 +1,5 @@
 mod generation;
+mod images;
 mod protocol;
 #[cfg(test)]
 mod tests;
@@ -20,6 +21,24 @@ pub(crate) struct Preferences {
     pub enabled: bool,
     pub model: String,
     pub effort: Option<String>,
+    pub images: bool,
+}
+
+pub(crate) struct Modalities {
+    pub text: bool,
+    pub images: bool,
+}
+
+impl Modalities {
+    pub(crate) fn for_model(model: &Value) -> Self {
+        let modes = model["inputModalities"]
+            .as_array()
+            .filter(|m| !m.is_empty());
+        Self {
+            text: modes.is_none_or(|m| m.iter().any(|v| v == "text")),
+            images: modes.is_some_and(|m| m.iter().any(|v| v == "image")),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -55,6 +74,7 @@ struct Job {
     thread: String,
     prefs: Preferences,
     prompt: String,
+    images: images::Images,
 }
 
 impl Job {
@@ -138,8 +158,18 @@ pub(crate) fn created(s: &mut State, id: ChatId, thread: &Value) {
         return;
     }
     let draft = &chat.outbox.delivery.sending().unwrap().draft;
-    let text = draft.text.text.trim();
-    if text.is_empty() {
+    let modes = Modalities::for_model(s.config.model(&prefs.model));
+    let text = if modes.text {
+        draft.text.text.trim()
+    } else {
+        ""
+    };
+    let images = if prefs.images && modes.images {
+        images::Images::load(s.cache.as_deref().unwrap(), &draft.files)
+    } else {
+        images::Images::Ready(Vec::new())
+    };
+    if text.is_empty() && images.is_empty() {
         return;
     }
     let job = Job {
@@ -147,6 +177,7 @@ pub(crate) fn created(s: &mut State, id: ChatId, thread: &Value) {
         thread: key.to_owned(),
         prefs: prefs.clone(),
         prompt: text.chars().take(1024).collect(),
+        images,
     };
     s.auto_title.first.insert(
         id,
@@ -250,12 +281,17 @@ pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     {
         generation::stop(s);
     }
+    // Prepare images independently so a slow file never blocks other chats.
+    for job in &mut s.auto_title.queue {
+        job.images.poll(s.waker.as_ref(), now, tx);
+    }
     // Keep only one auxiliary turn in flight across all chats.
     while s.rpc.ready && s.auto_title.active.is_none() {
-        let Some(job) = s.auto_title.queue.pop_front() else {
+        let Some(index) = s.auto_title.queue.iter().position(|job| job.images.ready()) else {
             break;
         };
-        if job.valid(s) {
+        let job = s.auto_title.queue.remove(index).unwrap();
+        if job.valid(s) && (!job.prompt.is_empty() || !job.images.is_empty()) {
             let params = protocol::start(&job, &s.config);
             let id = job.id;
             s.auto_title.active = Some(Active {

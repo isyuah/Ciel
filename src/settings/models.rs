@@ -2,7 +2,7 @@
 mod tests;
 
 use super::*;
-use crate::picker;
+use crate::{auto_title::Modalities, picker};
 
 fn title_efforts(s: &State, levels: Vec<String>) -> El {
     let selected = s.prefs.auto_title.effort.as_deref();
@@ -58,7 +58,7 @@ fn auto_title(s: &State) -> El {
             ),
     );
     card = card.child(note(
-        "新会话首轮完成后，单独调用所选模型，根据首条消息的前 1024 个字符拟定标题。",
+        "新会话首轮成功后，单独调用所选模型拟定标题。首条消息的文字最多发送 1024 个字符。",
     ));
     if !prefs.enabled {
         return card;
@@ -80,14 +80,42 @@ fn auto_title(s: &State) -> El {
         )
         .key("auto-title-model-row"),
     );
-    if prefs.model.is_empty() {
-        return card;
-    }
     let levels = s.config.efforts(&prefs.model);
     if !levels.is_empty() || prefs.effort.is_some() {
         card = card.child(title_efforts(s, levels));
     }
-    card
+    let model = s.config.model(&prefs.model);
+    let modes = Modalities::for_model(model);
+    let hint = if prefs.model.is_empty() {
+        "选择支持图片输入的标题模型后可开启。"
+    } else if !modes.images {
+        if model["inputModalities"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+        {
+            "尚未确认标题模型支持图片输入，仅发送文字。"
+        } else {
+            "当前标题模型不支持图片输入。"
+        }
+    } else if !modes.text {
+        "此模型仅接收图片。开启后使用首条消息的前两张图片，最长边缩至 768 像素。"
+    } else {
+        "开启后，首条消息的前两张图片也会发给标题模型，最长边缩至 768 像素。"
+    };
+    card.child(
+        field(
+            "允许发送图片",
+            toggle(prefs.images && modes.images, !modes.images)
+                .key("auto-title-images")
+                .label("允许发送图片给标题模型")
+                .on_press(|s: &mut State| {
+                    s.prefs.auto_title.images = !s.prefs.auto_title.images;
+                    s.save_prefs();
+                }),
+        )
+        .key("auto-title-images-row"),
+    )
+    .child(note(hint).key("auto-title-images-hint"))
 }
 
 pub(super) fn rows(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec<El>) {
@@ -123,7 +151,7 @@ pub(super) fn rows(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec<El
                 .child(badge("由 Magpie 管理", Tone::Neutral)),
         ));
     }
-    if matches("自动生成会话标题 自动生成标题 标题模型 推理强度 不思考 auto_title")
+    if matches("自动生成会话标题 自动生成标题 标题模型 允许发送图片 推理强度 不思考 auto_title")
     {
         rows.push(auto_title(s));
     }

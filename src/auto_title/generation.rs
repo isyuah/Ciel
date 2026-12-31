@@ -164,29 +164,28 @@ fn started(s: &mut State, id: ChatId, result: &Value) {
     };
     // Older servers can silently ignore experimental flags. Only disclose
     // the prompt once the host confirms the isolated, ephemeral policy.
-    if result["isolatedDynamicTools"] != true
-        || thread["ephemeral"] != true
-        || result["model"] != active.job.prefs.model.trim()
-        || !active.job.valid(s)
-    {
+    let authorized = result["isolatedDynamicTools"] == true
+        && thread["ephemeral"] == true
+        && result["model"] == active.job.prefs.model.trim()
+        && active.job.valid(s);
+    let active = s.auto_title.active.as_mut().unwrap();
+    if authorized && let Some(params) = protocol::turn(&mut active.job, key, &s.config) {
+        active.phase = Phase::Generating {
+            worker: Worker {
+                owner: id,
+                thread: key.to_owned(),
+                turn: None,
+            },
+            title: None,
+            progress: Progress::Pending,
+        };
+        s.request(Rpc::AutoTitle(Request::Turn(id)), params);
+    } else {
         stop(s);
         if !s.auto_title.retired.iter().any(|w| w.thread == key) {
             unsubscribe(s, key);
         }
-        return;
     }
-    let params = protocol::turn(&active.job, key);
-    let worker = Worker {
-        owner: id,
-        thread: key.to_owned(),
-        turn: None,
-    };
-    s.auto_title.active.as_mut().unwrap().phase = Phase::Generating {
-        worker,
-        title: None,
-        progress: Progress::Pending,
-    };
-    s.request(Rpc::AutoTitle(Request::Turn(id)), params);
 }
 
 fn finished(s: &mut State) {
