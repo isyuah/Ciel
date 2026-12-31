@@ -56,6 +56,14 @@ impl Images {
                     .filter(|image| image.is_ready())
                     .map(|image| image.pixels().clone())
                     .collect();
+                if pixels.len() < items.len() {
+                    tracing::warn!(
+                        loaded = pixels.len(),
+                        total = items.len(),
+                        timeout = now >= deadline,
+                        "自动标题图片加载不完整"
+                    );
+                }
                 if pixels.is_empty() {
                     *self = Self::Ready(Vec::new());
                     return;
@@ -64,7 +72,13 @@ impl Images {
                 encoder.request(pixels, |pixels| {
                     pixels
                         .into_iter()
-                        .filter_map(|p| p.to_png().ok())
+                        .filter_map(|p| {
+                            p.to_png()
+                                .inspect_err(|err| {
+                                    tracing::warn!(error = %err, "自动标题图片编码失败");
+                                })
+                                .ok()
+                        })
                         .map(|png| {
                             let mut url = String::from("data:image/png;base64,");
                             STANDARD.encode_string(png, &mut url);

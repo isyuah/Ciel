@@ -8,29 +8,50 @@ impl State {
         if event["id"] == "initialize" {
             return self.initialized(&event);
         }
-        if let Some(request) = event["id"]
-            .as_u64()
-            .and_then(|i| self.rpc.pending.remove(&i))
+        if let Some(request_id) = event["id"].as_u64()
+            && let Some((request, started)) = self.rpc.pending.remove(&request_id)
         {
+            let method = request.method();
+            let elapsed_ms = started.elapsed().as_millis() as u64;
             if let Request::Chat(ChatRequest::Turns(id, generation)) = request
                 && self.sessions[id].history.generation() != generation
             {
+                tracing::debug!(
+                    request_id,
+                    method,
+                    elapsed_ms,
+                    chat = id.0,
+                    "忽略过期的历史记录响应"
+                );
                 return Ok(false);
             }
             if let Some(error) = event.get("error").filter(|v| v.is_object()) {
+                // Account and configuration errors in particular can echo user input.
+                tracing::warn!(
+                    request_id,
+                    method,
+                    elapsed_ms,
+                    code = error["code"].as_i64(),
+                    origin = request.origin(),
+                    "RPC 请求失败"
+                );
                 self.failed_request(request, error);
                 return Ok(true);
-            } else {
-                self.response(request, &event["result"])?;
-                return Ok(!matches!(
-                    request,
-                    Request::Probe
-                        | Request::Workbench(
-                            crate::workbench::Request::Write(_)
-                                | crate::workbench::Request::Resize(_)
-                        )
-                ));
             }
+            self.response(request, &event["result"]).inspect_err(|error| {
+                tracing::error!(request_id, method, elapsed_ms, origin = request.origin(), %error, "RPC 响应处理失败");
+            })?;
+            if request.background_ack() {
+                return Ok(false);
+            }
+            tracing::debug!(
+                request_id,
+                method,
+                elapsed_ms,
+                origin = request.origin(),
+                "RPC 请求完成"
+            );
+            return Ok(true);
         }
         Ok(false)
     }

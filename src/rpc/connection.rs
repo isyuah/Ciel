@@ -26,6 +26,7 @@ impl State {
         }
     }
     pub fn disconnect(&mut self, error: io::Error) {
+        tracing::warn!(%error, pending = self.rpc.pending.len(), "Codex 连接断开");
         crate::workbench::shutdown(self);
         self.workbench.disconnect();
         self.nav.invalidate();
@@ -35,7 +36,7 @@ impl State {
         self.rpc.handshake = None;
         self.rpc.server = None;
         self.rpc.pending.clear();
-        self.auto_title = Default::default();
+        self.auto_title.disconnect();
         self.sessions.reading.clear();
         self.sessions.open = None;
         self.sessions.open_restoring = false;
@@ -58,6 +59,10 @@ impl State {
     }
     pub(super) fn initialized(&mut self, event: &Value) -> io::Result<bool> {
         if event["error"].is_object() {
+            tracing::error!(
+                code = event["error"]["code"].as_i64(),
+                "Codex 初始化请求失败"
+            );
             return Err(io::Error::other("初始化失败"));
         }
         self.rpc
@@ -70,6 +75,7 @@ impl State {
         self.rpc.ready = true;
         self.rpc.handshake = None;
         self.rpc.version = string(&event["result"]["userAgent"]).unwrap_or_default();
+        tracing::info!(version = self.rpc.version.as_str(), "Codex 服务已连接");
         self.config.home = event["result"]["codexHome"].as_str().map(PathBuf::from);
         self.toast("Codex 已连接");
         self.request(Request::Models, json!({}));

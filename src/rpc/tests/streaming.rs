@@ -12,7 +12,7 @@ fn background_deltas_and_health_checks_do_not_redraw_an_idle_chat() {
     assert_eq!(s.sessions[ChatId(1)].history.items[0].body, "hello");
     s.sessions.active = ChatId(1);
     assert!(s.receive(delta).unwrap());
-    s.rpc.pending.insert(1, Request::Probe);
+    s.request(Request::Probe, json!({"limit":1}));
     assert!(!s.receive(json!({"id":1,"result":{}})).unwrap());
 }
 #[test]

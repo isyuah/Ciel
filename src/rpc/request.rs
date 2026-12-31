@@ -18,7 +18,26 @@ pub enum Request {
     Search(crate::search::Request),
 }
 impl Request {
-    fn method(self) -> &'static str {
+    // Different callers share methods such as thread/start and turn/start.
+    pub(super) fn origin(self) -> &'static str {
+        match self {
+            Self::Workbench(_) => "workbench",
+            Self::Account(_) => "account",
+            Self::AutoTitle(_) => "auto_title",
+            Self::Settings(_) => "settings",
+            Self::Chat(_) => "chat",
+            Self::Probe => "health",
+            Self::Models | Self::Modes => "models",
+            Self::Interaction(_) => "interaction",
+            Self::Sidebar(_) => "sidebar",
+            Self::Composer(_) => "composer",
+            Self::Hub(_) => "hub",
+            Self::Git(_) => "git",
+            Self::Search(_) => "search",
+        }
+    }
+
+    pub(super) fn method(self) -> &'static str {
         match self {
             Self::Workbench(r) => r.method(),
             Self::Account(r) => r.method(),
@@ -36,6 +55,16 @@ impl Request {
             Self::Search(r) => r.method(),
         }
     }
+
+    pub(super) fn background_ack(self) -> bool {
+        matches!(
+            self,
+            Self::Probe
+                | Self::Workbench(
+                    crate::workbench::Request::Write(_) | crate::workbench::Request::Resize(_)
+                )
+        )
+    }
 }
 impl State {
     pub fn request(&mut self, req: Request, params: Value) {
@@ -48,11 +77,12 @@ impl State {
             }
             Request::Chat(ChatRequest::Revert(id))
             | Request::Sidebar(crate::sidebar::Request::Lifecycle(id, _)) => {
-                crate::auto_title::cancel(self, id);
+                crate::auto_title::cancel(self, id, req.method());
             }
             _ => (),
         }
         if !self.rpc.ready {
+            tracing::warn!(method = req.method(), "Codex 尚未连接，请求未发送");
             self.failed_request(req, &json!({"message":"Codex 尚未连接，请重新连接。"}));
             return;
         }
@@ -60,10 +90,23 @@ impl State {
         let id = self.rpc.serial;
         if matches!(req, Request::AutoTitle(_))
             && let Some(expired) = self.auto_title.track_request(id)
+            && let Some((request, _)) = self.rpc.pending.remove(&expired)
         {
-            self.rpc.pending.remove(&expired);
+            tracing::warn!(
+                request_id = expired,
+                method = request.method(),
+                "清理未收到回复的标题请求"
+            );
         }
-        self.rpc.pending.insert(id, req);
+        if !req.background_ack() {
+            tracing::debug!(
+                request_id = id,
+                method = req.method(),
+                origin = req.origin(),
+                "发送 RPC 请求"
+            );
+        }
+        self.rpc.pending.insert(id, (req, Instant::now()));
         if let Err(e) = self
             .rpc
             .server
@@ -86,7 +129,7 @@ impl State {
                 return;
             }
             Request::Chat(r) => return self.chat_failed(r, error),
-            Request::AutoTitle(r) => return crate::auto_title::response(self, r, &Value::Null),
+            Request::AutoTitle(r) => return crate::auto_title::failed(self, r, error),
             Request::Account(r) => return crate::account::failed(self, r, error),
             Request::Settings(r) => return crate::config::failed(self, r, error),
             Request::Interaction(r) => return crate::requests::failed(self, r, error),

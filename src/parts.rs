@@ -37,11 +37,50 @@ pub fn instructions(existing: &str, mode: Generative) -> String {
     )
 }
 
+fn report_fallback(source: &str, line: usize, reason: &str) {
+    use std::{
+        cell::RefCell,
+        collections::VecDeque,
+        hash::{DefaultHasher, Hash, Hasher},
+    };
+    // Rebuilding the same Markdown block during resize must not flood the journal.
+    thread_local! {
+        static REPORTED: RefCell<VecDeque<u64>> = const { RefCell::new(VecDeque::new()) };
+    }
+    let mut hasher = DefaultHasher::new();
+    source.hash(&mut hasher);
+    let key = hasher.finish();
+    REPORTED.with_borrow_mut(|recent| {
+        if recent.contains(&key) {
+            return;
+        }
+        if recent.len() == 64 {
+            recent.pop_front();
+        }
+        recent.push_back(key);
+        // Unknown part names may contain arbitrary assistant output.
+        let reason = if reason.starts_with("unknown part") {
+            "未知组件"
+        } else {
+            reason
+        };
+        tracing::warn!(line, reason, "Rune Parts 校验失败，显示源码");
+    });
+}
+
 pub fn render(source: &str, width: f32, fallback: El) -> El {
     let budget = BudgetProfile::CHAT;
-    if source.lines().filter(|l| !l.trim().is_empty()).count() > budget.nodes
-        || !check_outline(source, &budget).is_empty()
+    if let Some((index, _)) = source
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| !line.trim().is_empty())
+        .nth(budget.nodes)
     {
+        report_fallback(source, index + 1, "超过聊天界面节点上限");
+        return fallback;
+    }
+    if let Some(issue) = check_outline(source, &budget).first() {
+        report_fallback(source, issue.line, &issue.msg);
         return fallback;
     }
     let theme = PartsTheme {
@@ -61,10 +100,12 @@ pub fn render(source: &str, width: f32, fallback: El) -> El {
         working: Color::srgba(0xb7b8ffff),
         accent: ui::accent(),
     };
-    ui::code_surface()
-        .padding(12.)
-        .radius(15.)
-        .child(outline(&parse_outline(source), width - 24., &theme, &Plain))
+    ui::code_surface().padding(12.).radius(15.).child(outline(
+        &parse_outline(source),
+        width - 24.,
+        &theme,
+        &Plain,
+    ))
 }
 #[test]
 fn skill_examples_match_the_bundled_renderer() {

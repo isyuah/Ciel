@@ -60,7 +60,9 @@ impl Store {
     pub(super) fn open(path: &Path, wake: Waker) -> rusqlite::Result<Self> {
         let mut writer = open_writer(path)?;
         let reader = Connection::open(path)?;
-        let _ = reader.execute_batch("PRAGMA cache_size=-512;");
+        if let Err(error) = reader.execute_batch("PRAGMA cache_size=-512;") {
+            tracing::warn!(%error, "设置草稿读取缓存上限失败");
+        }
         let unloaded = reader
             .prepare("SELECT scope FROM drafts")?
             .query_map([], |r| r.get(0))?
@@ -160,8 +162,12 @@ impl Store {
             .map_err(|_| "无法写入草稿，存储已关闭".to_owned())
     }
     pub(super) fn trim(&self) {
-        let _ = self.reader.execute_batch("PRAGMA shrink_memory;");
-        let _ = self.updates.send(Update::Trim);
+        if let Err(error) = self.reader.execute_batch("PRAGMA shrink_memory;") {
+            tracing::warn!(%error, "释放草稿读取缓存失败");
+        }
+        if self.updates.send(Update::Trim).is_err() {
+            tracing::warn!("草稿写入线程已关闭，无法执行存储维护");
+        }
     }
     pub(super) fn finish(self) -> Result<(), String> {
         drop(self.updates);

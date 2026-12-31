@@ -5,7 +5,7 @@ use crate::rpc::list;
 use serde_json::{Value, json};
 use std::io;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Request {
     Start(ChatId),
     Turn(ChatId),
@@ -80,6 +80,28 @@ pub(super) fn stop(s: &mut State) {
     wake_queue(s);
 }
 
+pub(crate) fn failed(s: &mut State, req: Request, error: &Value) {
+    let owner = match req {
+        Request::Start(id) | Request::Turn(id) | Request::Name(id) => Some(id),
+        Request::Interrupt | Request::Unsubscribe => None,
+    };
+    tracing::error!(
+        chat = owner.map(|id| id.0),
+        method = req.method(),
+        code = error["code"].as_i64(),
+        error = error["message"].as_str(),
+        "自动标题请求失败"
+    );
+    if let Some(active) = &s.auto_title.active
+        && active.request() == req
+    {
+        if let Request::Name(id) = req {
+            s.auto_title.echoes.retain(|(chat, _)| *chat != id);
+        }
+        stop(s);
+    }
+}
+
 pub(crate) fn response(s: &mut State, req: Request, result: &Value) {
     match req {
         Request::Start(id) => started(s, id, result),
@@ -95,12 +117,16 @@ pub(crate) fn response(s: &mut State, req: Request, result: &Value) {
             }) = &mut s.auto_title.active
                 && job.id == id
             {
-                let Some(turn) = turn else { return stop(s) };
+                let Some(turn) = turn else {
+                    tracing::warn!(chat = id.0, "标题生成响应缺少轮次 ID");
+                    return stop(s);
+                };
                 if worker
                     .turn
                     .as_deref()
                     .is_some_and(|observed| observed != turn)
                 {
+                    tracing::warn!(chat = id.0, "标题生成轮次与通知不匹配");
                     stop(s);
                 } else if matches!(progress, Progress::CompletedBeforeReply) {
                     finished(s);
@@ -129,6 +155,14 @@ pub(crate) fn response(s: &mut State, req: Request, result: &Value) {
                 if result.is_object() && manual.is_empty() && active.job.valid(s) {
                     s.sessions[id].meta.name.clone_from(title);
                     s.nav.invalidate();
+                    tracing::info!(chat = id.0, "自动标题已保存");
+                } else {
+                    tracing::warn!(
+                        chat = id.0,
+                        valid_response = result.is_object(),
+                        manual = !manual.is_empty(),
+                        "跳过自动标题本地更新"
+                    );
                 }
                 if !result.is_object() {
                     s.auto_title.echoes.retain(|(chat, _)| *chat != id);
@@ -159,17 +193,20 @@ fn started(s: &mut State, id: ChatId, result: &Value) {
         return;
     };
     let Some(key) = key else {
+        tracing::warn!(chat = id.0, "标题会话 ID 缺失或已占用");
         stop(s);
         return;
     };
     // Older servers can silently ignore experimental flags. Only disclose
     // the prompt once the host confirms the isolated, ephemeral policy.
-    let authorized = result["isolatedDynamicTools"] == true
-        && thread["ephemeral"] == true
-        && result["model"] == active.job.prefs.model.trim()
-        && active.job.valid(s);
+    let isolated = result["isolatedDynamicTools"] == true;
+    let ephemeral = thread["ephemeral"] == true;
+    let model_matches = result["model"] == active.job.prefs.model.trim();
+    let valid = active.job.valid(s);
+    let authorized = isolated && ephemeral && model_matches && valid;
     let active = s.auto_title.active.as_mut().unwrap();
     if authorized && let Some(params) = protocol::turn(&mut active.job, key, &s.config) {
+        tracing::info!(chat = id.0, "提交标题生成请求");
         active.phase = Phase::Generating {
             worker: Worker {
                 owner: id,
@@ -181,6 +218,14 @@ fn started(s: &mut State, id: ChatId, result: &Value) {
         };
         s.request(Rpc::AutoTitle(Request::Turn(id)), params);
     } else {
+        tracing::warn!(
+            chat = id.0,
+            isolated,
+            ephemeral,
+            model_matches,
+            valid,
+            "标题会话校验失败或缺少有效输入"
+        );
         stop(s);
         if !s.auto_title.retired.iter().any(|w| w.thread == key) {
             unsubscribe(s, key);
@@ -194,11 +239,13 @@ fn finished(s: &mut State) {
         unreachable!()
     };
     retire(s, worker, false);
+    let id = active.job.id;
+    let has_title = title.is_some();
     if let Some(title) = title
         && s.rpc.ready
         && active.job.valid(s)
     {
-        let id = active.job.id;
+        tracing::debug!(chat = id.0, "提交自动标题保存请求");
         let params = json!({"threadId":active.job.thread, "name":title});
         s.auto_title.echoes.push_front((id, title.clone()));
         s.auto_title.echoes.truncate(RECENT_JOBS);
@@ -208,6 +255,13 @@ fn finished(s: &mut State) {
         };
         s.auto_title.active = Some(active);
         s.request(Rpc::AutoTitle(Request::Name(id)), params);
+    } else {
+        tracing::warn!(
+            chat = id.0,
+            has_title,
+            connected = s.rpc.ready,
+            "未取得有效标题或目标会话已改变"
+        );
     }
     wake_queue(s);
 }
@@ -246,6 +300,7 @@ pub(crate) fn event(
     if let Some(call) = event.get("id") {
         s.rpc.server.as_mut().unwrap().send(json!({"id":call,"error":{"code":-32601,"message":"No tools available for title generation"}}))?;
         if running {
+            tracing::warn!("标题会话请求了不可用的工具，终止生成");
             stop(s);
         }
     } else if running && matches!(phase, Some(Phase::Generating { .. })) {
@@ -282,6 +337,12 @@ fn notify(s: &mut State, method: &str, p: &Value) {
         }
         "turn/completed" if turn.is_some() => {
             if p["turn"]["status"] != "completed" {
+                tracing::warn!(
+                    chat = worker.owner.0,
+                    status = p["turn"]["status"].as_str(),
+                    error = p["turn"]["error"]["message"].as_str(),
+                    "标题生成轮次未成功完成"
+                );
                 *title = None;
                 return finished(s);
             }
@@ -295,10 +356,22 @@ fn notify(s: &mut State, method: &str, p: &Value) {
             }
         }
         "thread/closed" | "thread/deleted" => {
+            tracing::warn!(chat = worker.owner.0, method, "标题会话提前关闭");
             s.auto_title.active = None;
             wake_queue(s);
         }
-        "error" if p["willRetry"] != true => stop(s),
+        "error" => {
+            let retrying = p["willRetry"] == true;
+            tracing::warn!(
+                chat = worker.owner.0,
+                retrying,
+                error = p["error"]["message"].as_str(),
+                "标题模型返回错误"
+            );
+            if !retrying {
+                stop(s);
+            }
+        }
         _ => (),
     }
 }

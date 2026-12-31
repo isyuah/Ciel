@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 
-pub(crate) use generation::{Request, event, response};
+pub(crate) use generation::{Request, event, failed, response};
 
 const GENERATION_TIMEOUT: f64 = 60.;
 const RECENT_JOBS: usize = 16;
@@ -53,6 +53,18 @@ pub(crate) struct Titles {
 }
 
 impl Titles {
+    pub(crate) fn disconnect(&mut self) {
+        if self.active.is_some() || !self.first.is_empty() || !self.queue.is_empty() {
+            tracing::warn!(
+                waiting = self.first.len(),
+                queued = self.queue.len(),
+                stage = self.active.as_ref().map(|active| active.request().method()),
+                "Codex 连接断开，已取消标题任务"
+            );
+        }
+        *self = Self::default();
+    }
+
     // Keep late replies routable for cleanup even after cancellation, but
     // bound pending RPCs if a server repeatedly drops individual responses.
     pub(crate) fn track_request(&mut self, serial: u64) -> Option<u64> {
@@ -98,6 +110,16 @@ struct Active {
     phase: Phase,
 }
 
+impl Active {
+    fn request(&self) -> Request {
+        match self.phase {
+            Phase::Starting { .. } => Request::Start(self.job.id),
+            Phase::Generating { .. } => Request::Turn(self.job.id),
+            Phase::Saving { .. } => Request::Name(self.job.id),
+        }
+    }
+}
+
 enum Phase {
     Starting {
         announced: Option<String>,
@@ -131,30 +153,48 @@ pub(crate) fn created(s: &mut State, id: ChatId, thread: &Value) {
     let prefs = &s.prefs.auto_title;
     let chat = &s.sessions[id];
     let key = thread["id"].as_str().unwrap();
-    if !prefs.enabled
-        || prefs.model.trim().is_empty()
-        || chat.meta.thread.is_some()
-        || chat.outbox.state.stopping()
-        || thread["ephemeral"] == true
-        || !thread["source"]["subAgent"].is_null()
+    if !prefs.enabled || prefs.model.trim().is_empty() {
+        tracing::debug!(
+            chat = id.0,
+            enabled = prefs.enabled,
+            model_selected = !prefs.model.trim().is_empty(),
+            "自动标题未启用或未选择模型"
+        );
+        return;
+    }
+    let linked = !thread["source"]["subAgent"].is_null()
         || !thread["parentThreadId"].is_null()
         || !thread["attachedToThreadId"].is_null()
-        || !thread["forkedFromId"].is_null()
-        || thread["name"]
-            .as_str()
-            .is_some_and(|name| !name.trim().is_empty())
-        || thread["turns"]
-            .as_array()
-            .is_some_and(|turns| !turns.is_empty())
-        || s.sessions.threads.get(key).is_some_and(|&other| {
-            let meta = &s.sessions[other].meta;
-            meta.deleted
-                || meta.archived
-                || meta.subagent
-                || !meta.name.is_empty()
-                || s.nav.deleting(other)
-        })
-    {
+        || !thread["forkedFromId"].is_null();
+    let named = thread["name"]
+        .as_str()
+        .is_some_and(|name| !name.trim().is_empty());
+    let has_turns = thread["turns"]
+        .as_array()
+        .is_some_and(|turns| !turns.is_empty());
+    let ineligible_slot = s.sessions.threads.get(key).is_some_and(|&other| {
+        let meta = &s.sessions[other].meta;
+        meta.deleted
+            || meta.archived
+            || meta.subagent
+            || !meta.name.is_empty()
+            || s.nav.deleting(other)
+    });
+    let bound = chat.meta.thread.is_some();
+    let stopping = chat.outbox.state.stopping();
+    let ephemeral = thread["ephemeral"] == true;
+    if bound || stopping || ephemeral || linked || named || has_turns || ineligible_slot {
+        tracing::debug!(
+            chat = id.0,
+            bound,
+            stopping,
+            ephemeral,
+            linked,
+            named,
+            has_turns,
+            ineligible_slot,
+            "会话不符合首次自动命名条件"
+        );
         return;
     }
     let draft = &chat.outbox.delivery.sending().unwrap().draft;
@@ -170,8 +210,16 @@ pub(crate) fn created(s: &mut State, id: ChatId, thread: &Value) {
         images::Images::Ready(Vec::new())
     };
     if text.is_empty() && images.is_empty() {
+        tracing::warn!(chat = id.0, model = %prefs.model, "标题模型没有可用的文字或图片输入");
         return;
     }
+    tracing::info!(
+        chat = id.0,
+        model = %prefs.model,
+        effort = prefs.effort.as_deref(),
+        images = !images.is_empty(),
+        "已登记标题任务，等待首轮完成"
+    );
     let job = Job {
         id,
         thread: key.to_owned(),
@@ -199,16 +247,23 @@ pub(crate) fn accepted(s: &mut State, id: ChatId, turn: &str) {
 }
 
 pub(crate) fn send_failed(s: &mut State, id: ChatId) {
-    s.auto_title.first.remove(&id);
+    if s.auto_title.first.remove(&id).is_some() {
+        tracing::warn!(chat = id.0, "首轮发送失败，取消标题任务");
+    }
 }
 
 pub(crate) fn completed(s: &mut State, id: ChatId, turn: &str, success: bool) {
     let first = &mut s.auto_title.first;
     if !success {
-        first.remove(&id);
+        if first.remove(&id).is_some() {
+            tracing::info!(chat = id.0, "首轮未成功完成，取消标题任务");
+        }
     } else if first.get(&id).and_then(|f| f.accepted.as_deref()) == Some(turn) {
+        tracing::debug!(chat = id.0, "首轮完成，标题任务入队");
         s.auto_title.queue.push_back(first.remove(&id).unwrap().job);
         wake_queue(s);
+    } else if first.contains_key(&id) {
+        tracing::debug!(chat = id.0, "正在等待首轮发送确认或对应轮次完成");
     }
 }
 
@@ -231,17 +286,27 @@ pub(crate) fn name_echo(s: &mut State, id: ChatId, name: &Value) -> bool {
         echoes.remove(index);
         return true;
     }
-    cancel(s, id);
+    cancel(s, id, "thread/name/updated");
     false
 }
 
-pub(crate) fn cancel(s: &mut State, id: ChatId) {
-    s.auto_title.first.remove(&id);
+pub(crate) fn cancel(s: &mut State, id: ChatId, reason: &str) {
+    let waiting = s.auto_title.first.remove(&id).is_some();
+    let queued = s.auto_title.queue.len();
     s.auto_title.queue.retain(|job| job.id != id);
+    if waiting || s.auto_title.queue.len() != queued {
+        tracing::info!(chat = id.0, reason, "取消待处理的标题任务");
+    }
     if let Some(active) = &s.auto_title.active
         && active.job.id == id
         && !matches!(active.phase, Phase::Saving { .. })
     {
+        tracing::info!(
+            chat = id.0,
+            stage = active.request().method(),
+            reason,
+            "取消正在执行的标题任务"
+        );
         generation::stop(s);
     }
 }
@@ -255,7 +320,7 @@ pub(crate) fn manual(s: &mut State, req: Rpc, params: &Value) -> bool {
     else {
         return false;
     };
-    cancel(s, id);
+    cancel(s, id, "手动保存标题");
     if let Some(active) = &mut s.auto_title.active
         && active.job.id == id
         && let Phase::Saving { manual, .. } = &mut active.phase
@@ -271,14 +336,25 @@ pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         return false;
     }
     let prefs = &s.prefs.auto_title;
-    s.auto_title
-        .first
-        .retain(|_, first| first.job.prefs == *prefs);
-    s.auto_title.queue.retain(|job| job.prefs == *prefs);
+    let unchanged = |job: &Job| {
+        if job.prefs == *prefs {
+            return true;
+        }
+        tracing::info!(chat = job.id.0, "自动标题设置已更改，取消原任务");
+        false
+    };
+    s.auto_title.first.retain(|_, first| unchanged(&first.job));
+    s.auto_title.queue.retain(unchanged);
     if let Some(active) = &s.auto_title.active
         && (now >= active.deadline
             || (!matches!(active.phase, Phase::Saving { .. }) && !active.job.valid(s)))
     {
+        tracing::warn!(
+            chat = active.job.id.0,
+            stage = active.request().method(),
+            timeout = now >= active.deadline,
+            "标题任务超时或会话状态已改变"
+        );
         generation::stop(s);
     }
     // Prepare images independently so a slow file never blocks other chats.
@@ -292,6 +368,7 @@ pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         };
         let job = s.auto_title.queue.remove(index).unwrap();
         if job.valid(s) && (!job.prompt.is_empty() || !job.images.is_empty()) {
+            tracing::info!(chat = job.id.0, model = %job.prefs.model, "启动标题生成会话");
             let params = protocol::start(&job, &s.config);
             let id = job.id;
             s.auto_title.active = Some(Active {
@@ -300,6 +377,12 @@ pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 phase: Phase::Starting { announced: None },
             });
             s.request(Rpc::AutoTitle(Request::Start(id)), params);
+        } else {
+            tracing::warn!(
+                chat = job.id.0,
+                valid = job.valid(s),
+                "跳过失效或输入为空的标题任务"
+            );
         }
     }
     if let Some(active) = &s.auto_title.active {

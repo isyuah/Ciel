@@ -30,6 +30,7 @@ impl State {
         }
         if let Some(deadline) = self.rpc.probe.or(self.rpc.next_check) {
             if now >= deadline {
+                tracing::warn!("Codex 心跳超时，正在重连");
                 self.reconnect();
                 tx.request_poll();
                 return true;

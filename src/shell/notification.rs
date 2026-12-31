@@ -14,14 +14,19 @@ struct AppError {
 }
 
 impl Notifications {
+    #[track_caller]
     pub(crate) fn report(&mut self, message: impl Into<String>) {
+        let message = message.into();
+        tracing::error!(location = %std::panic::Location::caller(), error = %message, "客户端操作失败");
         self.error = Some(AppError {
             source: None,
-            message: message.into(),
+            message,
         });
     }
 
+    #[track_caller]
     pub(crate) fn report_from(&mut self, source: &'static str, message: impl Into<String>) {
+        tracing::error!(location = %std::panic::Location::caller(), source, "操作失败，已显示错误详情");
         self.error = Some(AppError {
             source: Some(source),
             message: message.into(),

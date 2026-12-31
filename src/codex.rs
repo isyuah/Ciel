@@ -13,7 +13,7 @@ use std::{
 pub struct Logs(Arc<Mutex<VecDeque<String>>>);
 impl Logs {
     fn push(&self, line: &str) {
-        let line = crate::logging::message(line).to_owned();
+        let line = crate::logging::stderr(line).to_owned();
         let mut logs = self.0.lock().unwrap();
         if logs.len() == 200 {
             logs.pop_front();
@@ -86,6 +86,7 @@ impl Server {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
+        tracing::info!(server_pid = child.id(), "Codex 服务已启动");
         let stderr = child.stderr.take().unwrap();
         let output = child.stdout.take().unwrap();
         let mut stdin = child.stdin.take().unwrap();
@@ -119,7 +120,7 @@ impl Server {
                             }
                         }
                         Err(e) => {
-                            logs.push(&e.to_string());
+                            logs.push(&format!("ERROR 读取 Codex 标准错误失败，{e}"));
                             break;
                         }
                     }
@@ -133,6 +134,7 @@ impl Server {
                 crate::crash::register_thread();
                 for message in writes {
                     if let Err(error) = writeln!(stdin, "{message}").and_then(|_| stdin.flush()) {
+                        tracing::error!(%error, "写入 Codex 请求失败");
                         let _ = errors.send(Err(error));
                         notify();
                         break;
@@ -197,6 +199,7 @@ impl Server {
             }
             thread::sleep(Duration::from_millis(10));
         }
+        tracing::info!(server_pid = child.id(), "Codex 服务已停止");
         self.child = None;
         Ok(())
     }

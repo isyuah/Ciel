@@ -70,6 +70,12 @@ impl State {
             }
             self.discard_history(id);
             git::trim_history(self, id);
+            tracing::debug!(
+                chat = id.0,
+                bytes = cost,
+                remaining_bytes = self.sessions.history_cache.bytes,
+                "已回收后台会话历史"
+            );
             released = true;
         }
         released
@@ -147,6 +153,7 @@ impl State {
                 return false;
             };
             self.sessions[id].history.cursor = Some(cursor);
+            tracing::debug!(chat = id.0, budget, "已裁剪当前会话的历史分页");
             timeline::history_changed(self, id);
             git::trim_history(self, id);
             return true;

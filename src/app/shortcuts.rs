@@ -12,7 +12,7 @@ impl State {
             self.toast("发送第一条消息后即可重命名");
             return;
         }
-        crate::auto_title::cancel(self, self.sessions.active);
+        crate::auto_title::cancel(self, self.sessions.active, "打开重命名窗口");
         self.rename = TextEdit::new(self.current().title());
         self.menu = Some(Menu::Rename);
         tx.focus("rename", false);

@@ -9,6 +9,14 @@ use rune::Tx;
 impl State {
     pub(crate) fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         let mut changed = queue::expire(self, now, tx);
+        if self.settings
+            && (self.panel.tab == crate::config::Tab::Diagnostics
+                || !self.panel.search.text.is_empty())
+        {
+            let revision = crate::logging::revision();
+            changed |= self.panel.log_revision != revision;
+            self.panel.log_revision = revision;
+        }
         changed |= self.notices.poll(now, tx);
         #[cfg(feature = "memory-profile")]
         memory_profile::sample();

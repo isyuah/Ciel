@@ -153,9 +153,11 @@ impl Update {
     }
     pub(super) fn write(&self, db: &mut Connection) -> rusqlite::Result<()> {
         if matches!(self, Self::Trim) {
-            let _ = db.execute_batch(
+            if let Err(error) = db.execute_batch(
                 "PRAGMA shrink_memory; PRAGMA wal_checkpoint(PASSIVE); PRAGMA incremental_vacuum(64);",
-            );
+            ) {
+                tracing::warn!(%error, "草稿数据库维护失败");
+            }
             return Ok(());
         }
         let tx = db.transaction()?;

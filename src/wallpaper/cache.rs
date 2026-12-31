@@ -32,7 +32,9 @@ impl Cancellation {
         let mut phase = self.0.lock().unwrap();
         if matches!(*phase, Phase::Cancelled) {
             drop(phase);
-            let _ = action();
+            if let Err(error) = action() {
+                tracing::warn!(%error, "取消刚启动的视频转码失败");
+            }
         } else {
             *phase = Phase::Running(Box::new(action));
         }
@@ -47,8 +49,10 @@ impl Cancellation {
 
     fn cancel(&self) {
         let previous = std::mem::replace(&mut *self.0.lock().unwrap(), Phase::Cancelled);
-        if let Phase::Running(action) = previous {
-            let _ = action();
+        if let Phase::Running(action) = previous
+            && let Err(error) = action()
+        {
+            tracing::warn!(%error, "取消视频转码失败");
         }
     }
 }
@@ -131,7 +135,7 @@ impl VideoCache {
         if let Err(err) = std::fs::remove_file(&target)
             && err.kind() != std::io::ErrorKind::NotFound
         {
-            eprintln!("ciel: 无法清理损坏的视频缓存，{err}");
+            tracing::warn!(error = %err, "无法清理损坏的视频缓存");
             return;
         }
         if self.repaired.as_ref() != Some(&target) {
@@ -158,7 +162,7 @@ impl VideoCache {
                 .name("ciel-wallpaper-cache".into())
                 .spawn(move || worker(rx))
             {
-                eprintln!("ciel: 无法启动视频转码，{err}");
+                tracing::error!(error = %err, "无法启动视频转码");
                 return;
             }
             self.queue = Some(tx);
@@ -173,6 +177,7 @@ impl VideoCache {
             wake: wake.clone(),
         };
         if self.queue.as_ref().unwrap().send(request).is_err() {
+            tracing::warn!("视频转码队列已关闭");
             self.queue = None;
             return;
         }
@@ -202,7 +207,7 @@ impl VideoCache {
                 });
             }
             Ok(false) => (),
-            Err(err) => eprintln!("ciel: 视频缓存生成失败，{err}"),
+            Err(err) => tracing::warn!(error = %err, "视频缓存生成失败"),
         }
         Some(Outcome::Finished)
     }

@@ -9,7 +9,7 @@ use crate::ChatId;
 use crate::{State, codex::Server};
 use rune::Tx;
 use serde_json::{Value, json};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use std::{collections::HashMap, io, path::PathBuf, sync::mpsc::TryRecvError};
 
 use crate::chat::Request as ChatRequest;
@@ -26,7 +26,7 @@ pub struct Connection {
     next_check: Option<SystemTime>,
     probe: Option<SystemTime>,
     handshake: Option<SystemTime>,
-    pending: HashMap<u64, Request>,
+    pending: HashMap<u64, (Request, Instant)>,
 }
 impl Connection {
     pub fn logs(&self) -> String {
@@ -35,7 +35,7 @@ impl Connection {
 }
 impl State {
     pub fn fetching_history(&self, id: ChatId) -> bool {
-        self.rpc.pending.values().any(|req| {
+        self.rpc.pending.values().any(|(req, _)| {
             matches!(req, Request::Chat(ChatRequest::Turns(chat, generation))
             if *chat == id && *generation == self.sessions[id].history.generation())
         })

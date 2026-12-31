@@ -63,6 +63,10 @@ pub fn install() {
         {
             let _ = writeln!(io::stderr(), "Ciel crash.log: {error}");
         }
+        // Keep the synchronous crash report independent of the asynchronous journal.
+        if let Some(location) = info.location() {
+            tracing::error!(%location, thread_id = thread_id(), "发生 panic，详见 crash.log");
+        }
         prev(info);
     }));
 }

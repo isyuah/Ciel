@@ -51,7 +51,7 @@ impl State {
                 }
             }
             "thread/archived" | "thread/deleted" | "thread/closed" | "thread/reverted" => {
-                crate::auto_title::cancel(self, id);
+                crate::auto_title::cancel(self, id, method);
             }
             "thread/tokenUsage/updated" => {
                 let usage = crate::chat::TokenUsage::parse(&p["tokenUsage"]);
@@ -65,7 +65,14 @@ impl State {
                 .retain(|pending| pending.id != p["requestId"]),
             "error" if c.turn_state.id.as_deref() == Some(turn) => {
                 let retrying = p["willRetry"] == true;
-                c.turn_state.issue = Some(Problem::new(&p["error"], retrying));
+                let issue = Problem::new(&p["error"], retrying);
+                tracing::warn!(
+                    chat = id.0,
+                    retrying,
+                    code = issue.code,
+                    "Codex 轮次返回错误"
+                );
+                c.turn_state.issue = Some(issue);
             }
             "turn/plan/updated" if c.turn_state.id.as_deref() == Some(turn) => {
                 c.turn_state.plan.update(p)
@@ -80,6 +87,7 @@ impl State {
         }
     }
     fn turn_started(&mut self, id: ChatId, p: &Value) {
+        tracing::info!(chat = id.0, "会话轮次开始");
         let c = &mut self.sessions[id];
         c.turn_state.plan.clear_progress();
         c.runtime.metrics.on_turn_start(std::time::Instant::now());
@@ -98,8 +106,14 @@ impl State {
         let c = &mut self.sessions[id];
         c.turn_state.compacting = false;
         if c.turn_state.id.as_deref() != p["turn"]["id"].as_str() {
+            tracing::debug!(chat = id.0, "忽略非当前轮次的结束通知");
             return;
         }
+        tracing::info!(
+            chat = id.0,
+            status = p["turn"]["status"].as_str(),
+            "会话轮次结束"
+        );
         if let Some(turn) = &c.turn_state.id {
             c.history.finish_turn(turn);
         }
@@ -117,10 +131,13 @@ impl State {
         c.turn_state.failed = p["turn"]["status"] == "failed";
         if c.turn_state.failed {
             c.outbox.state.pause();
-            c.turn_state.issue = Some(Problem::finish(
-                &p["turn"]["error"],
-                c.turn_state.issue.take(),
-            ));
+            let issue = Problem::finish(&p["turn"]["error"], c.turn_state.issue.take());
+            tracing::error!(
+                chat = id.0,
+                code = issue.code,
+                "会话轮次失败，已暂停发送队列"
+            );
+            c.turn_state.issue = Some(issue);
         } else {
             c.turn_state.issue = None;
             c.turn_state.retry = None;

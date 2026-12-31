@@ -38,6 +38,9 @@ const SETTING_FILTER_KEY: &str = "setting-choice-filter";
 pub struct Panel {
     pub tab: Tab,
     pub search: TextEdit,
+    log_search: TextEdit,
+    log_level: usize,
+    pub(crate) log_revision: u64,
     font_search: TextEdit,
     setting_filter: TypeFilter,
     previews: Option<crate::font_preview::Previews>,

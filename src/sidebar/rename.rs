@@ -8,7 +8,7 @@ use crate::{State, ui::search};
 use rune::{El, Key, TextEdit, Tx};
 
 pub(super) fn begin_rename(s: &mut State, id: ChatId, tx: &mut Tx) {
-    crate::auto_title::cancel(s, id);
+    crate::auto_title::cancel(s, id, "侧栏重命名");
     s.menu = None;
     s.tip = None;
     s.sidebar = true;

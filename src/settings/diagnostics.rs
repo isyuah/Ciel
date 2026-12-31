@@ -1,28 +1,16 @@
+mod journal;
+
 use super::{bar, note, title};
 use crate::State;
 use crate::config::{Op, diagnostics_button, feedback};
+use crate::logging::{ansi as parse_ansi_logs, plain as plain_logs};
 use rune::{Align, El, FileDialogOptions, ScrollSpec, Side, TextEdit};
-use rune_kit::{AnsiLog, AnsiPalette};
+use rune_kit::AnsiPalette;
 use rune_theme_opencode::kit;
 const DISPLAY_LOG_LINES: usize = 40;
 
 fn logs(s: &State) -> String {
     s.rpc.logs()
-}
-
-fn parse_ansi_logs(raw: &str) -> AnsiLog {
-    let mut parsed = AnsiLog::new().overwrite_cr(true);
-    parsed.push(raw);
-    parsed.finish();
-    parsed
-}
-
-fn plain_logs(raw: &str) -> String {
-    parse_ansi_logs(raw)
-        .lines()
-        .map(|line| line.text())
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 fn save_logs(s: &mut State, tx: &mut rune::Tx) {
@@ -31,10 +19,16 @@ fn save_logs(s: &mut State, tx: &mut rune::Tx) {
         s.toast("暂无 Codex 日志");
         return;
     }
+    export(
+        tx,
+        text,
+        FileDialogOptions::new().filter("日志", &["log", "txt"]),
+    );
+}
+
+fn export(tx: &mut rune::Tx, text: String, options: FileDialogOptions) {
     tx.save_file(
-        FileDialogOptions::new()
-            .filter("日志", &["log", "txt"])
-            .name_field_label("文件名"),
+        options.name_field_label("文件名"),
         move |s: &mut State, r, _| match r {
             Ok(Some(path)) => match std::fs::write(path, text) {
                 Ok(()) => s.toast("日志已导出"),
@@ -48,7 +42,8 @@ fn save_logs(s: &mut State, tx: &mut rune::Tx) {
 pub fn diagnostics(s: &State, query: &str) -> Option<El> {
     let c = &s.config;
     if !query.is_empty()
-        && !"诊断维护重启服务日志日志导出清理草稿版本server stderr feedback".contains(query)
+        && !"诊断与维护 重启服务 运行日志 日志导出 清理草稿 版本 server stderr feedback jsonl rpc"
+            .contains(query)
         && c.diagnostics.result.is_none()
     {
         return None;
@@ -123,6 +118,7 @@ pub fn diagnostics(s: &State, query: &str) -> Option<El> {
         }
         panel = panel.child(metrics);
     }
+    panel = panel.child(crate::ui::divider()).child(journal::view(s));
     panel = log_panel(s, panel);
     panel = drafts_panel(s, panel);
     Some(feedback_panel(s, panel))

@@ -105,7 +105,7 @@ fn writer() -> io::Result<mpsc::SyncSender<Vec<Pending>>> {
                 if let Some(body) = pending.upgrade()
                     && let Err(err) = spool.spill(&body)
                 {
-                    eprintln!("ciel: 轮次补丁暂存失败，保留内存副本，{err}");
+                    tracing::warn!(error = %err, "轮次补丁暂存失败，保留内存副本");
                 }
             }
         })?;
@@ -165,7 +165,7 @@ impl Aggregates {
             chat.order.push(turn);
         }
         if let Err(err) = self.trim() {
-            eprintln!("ciel: 无法暂存轮次补丁，{err}");
+            tracing::warn!(error = %err, "无法暂存轮次补丁");
         }
     }
 

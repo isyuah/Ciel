@@ -43,6 +43,14 @@ pub(super) fn cache_path_in(dir: &Path, source: &Path) -> io::Result<PathBuf> {
     Ok(dir.join(format!("{}.mp4", cache_key(source)?)))
 }
 
+fn remove_cached(path: &Path) {
+    if let Err(error) = fs::remove_file(path)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        tracing::warn!(%error, "删除视频缓存文件失败");
+    }
+}
+
 pub(super) fn lookup(target: &Path) -> bool {
     let Ok(meta) = fs::metadata(target) else {
         return false;
@@ -51,12 +59,16 @@ pub(super) fn lookup(target: &Path) -> bool {
         return false;
     }
     if meta.len() == 0 || meta.len() > MAX_CACHE_BYTES {
-        let _ = fs::remove_file(target);
+        remove_cached(target);
         return false;
     }
     // Persist recency across app restarts before the player opens the file.
-    if let Ok(file) = fs::File::options().write(true).open(target) {
-        let _ = file.set_modified(SystemTime::now());
+    if let Err(error) = fs::File::options()
+        .write(true)
+        .open(target)
+        .and_then(|file| file.set_modified(SystemTime::now()))
+    {
+        tracing::debug!(%error, "无法更新视频缓存使用时间");
     }
     true
 }
@@ -107,7 +119,7 @@ fn prune_dir(dir: &Path, keep: &Path, max_files: usize, max_bytes: u64) {
         let modified = meta.modified().unwrap_or(UNIX_EPOCH);
         if name.ends_with(".tmp.mp4") {
             if now.duration_since(modified).unwrap_or_default() > Duration::from_secs(3600) {
-                let _ = fs::remove_file(&path);
+                remove_cached(&path);
             }
             continue;
         }
@@ -129,7 +141,7 @@ fn prune_dir(dir: &Path, keep: &Path, max_files: usize, max_bytes: u64) {
             kept_files += 1;
             kept_bytes = kept_bytes.saturating_add(len);
         } else {
-            let _ = fs::remove_file(path);
+            remove_cached(&path);
         }
     }
 }

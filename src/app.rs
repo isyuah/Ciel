@@ -63,7 +63,7 @@ pub(crate) fn app() -> App<State> {
             if let Some(mut server) = s.rpc.server.take()
                 && let Err(error) = server.shutdown()
             {
-                eprintln!("退出时无法停止 Codex 服务，{error}");
+                tracing::error!(%error, "退出时无法停止 Codex 服务");
             }
             desktop::close(s);
             if s.settings {

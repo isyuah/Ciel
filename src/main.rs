@@ -107,10 +107,22 @@ fn main() -> std::io::Result<()> {
         };
         Some(lock)
     };
+    let _logs = if _instance.is_some() {
+        let guard = logging::install();
+        tracing::info!(
+            version = env!("CARGO_PKG_VERSION"),
+            revision = env!("CIEL_GIT_REVISION"),
+            "Ciel 启动"
+        );
+        guard
+    } else {
+        None
+    };
     #[cfg(windows)]
     rune::set_app_icon_resource(1);
     #[cfg(not(windows))]
     rune::set_app_icon(ui::LOGO).expect("无法设置 Ciel 图标");
     run(app());
+    tracing::info!("Ciel 退出");
     Ok(())
 }
