@@ -71,6 +71,33 @@ fn version_conflict_preserves_the_server_form_and_reloads_the_user_layer() {
 }
 
 #[test]
+fn mcp_inventory_places_the_next_entry_below_the_full_tool_description() {
+    let (mut s, _requests) = connected();
+    s.open_hub();
+    let description = "Search for a library by name, then choose its version. ".repeat(6);
+    answer(
+        &mut s,
+        Op::Servers,
+        json!({"data":[{
+            "name":"docs", "tools":{"lookup":{"description":description}},
+            "resources":[{"name":"reference","uri":"docs://index"}]
+        }]}),
+    );
+    let mut rt = runtime(s);
+    rt.frame(0.05);
+    let elements = rt.elements();
+    let bounds = |text: &str| {
+        elements
+            .iter()
+            .find(|e| e.text.as_deref() == Some(text))
+            .unwrap()
+            .rect
+    };
+    let [_, top, _, height] = bounds(&description);
+    assert!(bounds("reference")[1] >= top + height);
+}
+
+#[test]
 fn scoped_mcp_pages_and_oauth_completion_use_the_selected_registration() {
     let (mut s, requests) = connected();
     s.sessions[ChatId(0)].meta.thread = Some("thread".into());

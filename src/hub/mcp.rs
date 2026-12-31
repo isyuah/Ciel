@@ -16,18 +16,46 @@ impl Id {
             environment: v["environmentId"].as_str().map(str::to_owned),
         }
     }
+    // The effective configuration can fill in "local" for an omitted environment.
+    // Match these scopes only when binding config, never between registrations.
+    fn alternate_default(&self) -> Option<Self> {
+        let environment = match self.environment.as_deref() {
+            None => Some("local".into()),
+            Some("local") => None,
+            Some(_) => return None,
+        };
+        Some(Self {
+            name: self.name.clone(),
+            environment,
+        })
+    }
+}
+#[derive(Clone, Copy)]
+struct Config {
+    user: bool,
+    disabled: bool,
 }
 #[derive(Default)]
 struct Server {
     status: Value,
     startup: Value,
     live: bool,
-    configured: bool,
-    disabled: bool,
+    config: Option<Config>,
 }
 impl Server {
+    fn cached(id: &Id, scope: Option<&str>, events: &VecDeque<Value>) -> Self {
+        let cached = events.iter().find(|event| {
+            event["threadId"].as_str() == scope
+                && event["name"] == id.name
+                && event["environmentId"].as_str() == id.environment.as_deref()
+        });
+        Self {
+            startup: cached.cloned().unwrap_or_default(),
+            ..Default::default()
+        }
+    }
     fn state(&self) -> &str {
-        if self.disabled {
+        if self.config.is_some_and(|c| c.disabled) {
             return "已停用";
         }
         let runtime = self.status["runtimeStatus"].as_str();
@@ -49,6 +77,7 @@ impl Server {
 #[derive(Default)]
 pub(super) struct Servers {
     records: BTreeMap<Id, Server>,
+    configs: BTreeMap<Id, Config>,
     ids: Vec<Id>,
     selected: Option<Id>,
     user: Value,
@@ -70,20 +99,30 @@ impl Servers {
     pub(super) fn closed(&mut self, thread: Option<&str>) {
         self.events.retain(|e| e["threadId"].as_str() != thread);
     }
-    fn registration(&mut self, id: Id) -> &mut Server {
-        self.records.entry(id).or_insert_with_key(|id| {
-            let cached = self.events.iter().find(|event| {
-                event["threadId"].as_str() == self.scope.as_deref()
-                    && event["name"] == id.name
-                    && event["environmentId"].as_str() == id.environment.as_deref()
-            });
-            Server {
-                startup: cached.cloned().unwrap_or_default(),
-                ..Default::default()
-            }
-        })
-    }
     fn update(&mut self) {
+        // Status pages and startup events carry exact registration scopes. Rebind
+        // configuration when they arrive, regardless of which request finished first.
+        self.records.retain(|_, server| {
+            server.config = None;
+            server.live || server.status.is_object()
+        });
+        for (id, config) in &self.configs {
+            if !self.records.contains_key(id)
+                && let Some(other) = id.alternate_default()
+                && let Some(server) = self.records.get_mut(&other)
+            {
+                server.config = Some(*config);
+                if self.selected.as_ref() == Some(id) {
+                    self.selected = Some(other);
+                }
+                continue;
+            }
+            let server = self
+                .records
+                .entry(id.clone())
+                .or_insert_with_key(|id| Server::cached(id, self.scope.as_deref(), &self.events));
+            server.config = Some(*config);
+        }
         self.ids = self.records.keys().cloned().collect();
         if self
             .selected
@@ -92,6 +131,9 @@ impl Servers {
         {
             self.selected = self.ids.first().cloned();
         }
+        self.update_inventory();
+    }
+    fn update_inventory(&mut self) {
         self.inventory.clear();
         let Some(key) = &self.selected else {
             return;
@@ -119,20 +161,30 @@ impl Servers {
         }
     }
     pub(super) fn config(&mut self, user: Option<&Value>, effective: &Value) {
-        for config in user.into_iter().chain([effective]) {
-            if let Some(servers) = config.as_object() {
-                for (name, v) in servers {
-                    let key = Id {
-                        name: name.clone(),
-                        environment: v["environment_id"].as_str().map(str::to_owned),
-                    };
-                    let server = self.registration(key);
-                    server.configured = true;
-                    server.disabled = v["enabled"] == false;
+        self.user = user.cloned().unwrap_or_default();
+        self.configs.clear();
+        for (user_layer, layer) in [(true, user), (false, Some(effective))] {
+            let Some(servers) = layer.and_then(Value::as_object) else {
+                continue;
+            };
+            for (name, v) in servers {
+                let mut id = Id {
+                    name: name.clone(),
+                    environment: v["environment_id"].as_str().map(str::to_owned),
+                };
+                if !user_layer
+                    && let Some(other) = id.alternate_default()
+                    && self.configs.contains_key(&other)
+                {
+                    id = other;
                 }
+                let config = self.configs.entry(id).or_insert(Config {
+                    user: user_layer,
+                    disabled: false,
+                });
+                config.disabled = v["enabled"] == false;
             }
         }
-        self.user = user.cloned().unwrap_or_default();
         self.update();
     }
 }
@@ -142,6 +194,7 @@ pub(super) fn load(s: &mut State) {
     let m = &mut s.hub.mcp;
     m.scope = thread;
     m.records.clear();
+    m.configs.clear();
     m.user = Value::Null;
     m.next = None;
     m.update();
@@ -233,7 +286,10 @@ pub(super) fn response(s: &mut State, op: Op, r: &Value) {
     match op {
         Op::Servers => {
             for status in list(&r["data"]) {
-                let server = m.registration(Id::parse(status));
+                let server = m
+                    .records
+                    .entry(Id::parse(status))
+                    .or_insert_with_key(|id| Server::cached(id, m.scope.as_deref(), &m.events));
                 // An event arriving during pagination is newer than the list snapshot.
                 if !server.live
                     && status["runtimeStatus"].is_string()
@@ -278,8 +334,70 @@ pub(super) fn response(s: &mut State, op: Op, r: &Value) {
 fn select(s: &mut State, i: usize) {
     let m = &mut s.hub.mcp;
     m.selected = Some(m.ids[i].clone());
-    m.update();
+    m.update_inventory();
     s.hub.revision += 1;
+}
+
+#[test]
+fn default_environment_config_follows_the_registration_in_either_response_order() {
+    let user = json!({"docs":{"command":"docs"}});
+    let effective = json!({
+        "docs":{"environment_id":"local"},
+        "offline":{"environment_id":"local","enabled":false}
+    });
+    for environment in [None, Some("local")] {
+        let snapshot = json!({"data":[{
+            "name":"docs","environmentId":environment,"runtimeStatus":"connected",
+            "tools":{"query":{"description":"Search"}}
+        }]});
+        for config_first in [true, false] {
+            let mut s = State::new();
+            if config_first {
+                s.hub.mcp.config(Some(&user), &effective);
+            }
+            response(&mut s, Op::Servers, &snapshot);
+            if !config_first {
+                s.hub.mcp.config(Some(&user), &effective);
+            }
+            let m = &s.hub.mcp;
+            assert_eq!(m.ids.len(), 2);
+            let selected = m.selected.as_ref().unwrap();
+            assert_eq!(selected.environment.as_deref(), environment);
+            assert_eq!(m.records[selected].state(), "已连接");
+            assert!(m.records[selected].config.unwrap().user);
+            assert_eq!(m.inventory[0].1, "query");
+            assert_eq!(m.records[&m.ids[1]].state(), "已停用");
+        }
+    }
+}
+
+#[test]
+fn startup_and_snapshot_keep_distinct_registrations_of_the_same_name() {
+    let (mut s, _requests) = crate::test_support::connected();
+    s.open_hub();
+    s.hub.mcp.config(
+        Some(&json!({"docs":{"command":"docs"}})),
+        &json!({"docs":{"environment_id":"local"}}),
+    );
+    status(
+        &mut s,
+        &json!({"name":"docs","environmentId":"local","status":"failed"}),
+    );
+    assert_eq!(s.hub.mcp.ids.len(), 1);
+    response(
+        &mut s,
+        Op::Servers,
+        &json!({"data":[
+            {"name":"docs","environmentId":null,"runtimeStatus":"connected"},
+            {"name":"docs","environmentId":"local","runtimeStatus":"starting"}
+        ]}),
+    );
+    let m = &s.hub.mcp;
+    assert_eq!(m.ids.len(), 2);
+    assert_eq!(m.records[&m.ids[0]].state(), "已连接");
+    assert_eq!(m.records[&m.ids[1]].state(), "连接失败");
+    assert!(m.records[&m.ids[0]].config.unwrap().user);
+    assert!(m.records[&m.ids[1]].config.is_none());
 }
 
 #[test]
@@ -310,7 +428,11 @@ fn server_row(s: &State, i: usize) -> El {
     let id = &m.ids[i];
     let state = m.records[id].state();
     let tone = state_tone(state);
-    let subtitle = id.environment.as_deref().unwrap_or("本地环境");
+    let subtitle = match id.environment.as_deref() {
+        Some("local") => "本地环境",
+        Some(env) => env,
+        None => "会话内共享",
+    };
     item_with_badge(
         &id.name,
         subtitle,
@@ -340,11 +462,9 @@ fn resource(s: &State, i: usize) -> El {
         "资源" => ui::Tone::Success,
         _ => ui::Tone::Warning,
     };
-    col().w_full().h(62.).pb(6.).child(
+    col().w_full().pb(6.).child(
         col()
             .w_full()
-            .grow(1.)
-            .justify_center()
             .px(12.)
             .py(8.)
             .gap(4.)
@@ -418,10 +538,7 @@ fn detail(s: &State, id: &Id) -> El {
             primary_action("OAuth 登录", h.busy() || m.login.is_some(), login).key("hub-login"),
         );
     }
-    if m.user[&id.name].is_object()
-        && v["pluginId"].is_null()
-        && m.user[&id.name]["environment_id"].as_str() == id.environment.as_deref()
-    {
+    if server.config.is_some_and(|c| c.user) && v["pluginId"].is_null() {
         let locked = h.busy() || h.version.is_none();
         let name = id.name.clone();
         buttons = buttons
@@ -436,7 +553,7 @@ fn detail(s: &State, id: &Id) -> El {
                     params,
                 );
             }));
-    } else if server.configured {
+    } else if server.config.is_some() {
         header = header.child(ui::badge("由项目或其他配置层管理", ui::Tone::Neutral));
     }
     let mut body = scroll("hub-server-detail").child(header.child(buttons));
