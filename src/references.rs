@@ -123,6 +123,8 @@ pub enum Inline<'a> {
     Text(&'a str),
     Image(&'a str),
     Audio(&'a str),
+    Terminal(&'a str),
+    Web(&'a str),
 }
 impl<'a> Inline<'a> {
     pub fn decode(id: &'a str) -> Option<Self> {
@@ -132,12 +134,18 @@ impl<'a> Inline<'a> {
             "text" => Some(Self::Text(body)),
             "image" => Some(Self::Image(body)),
             "audio" => Some(Self::Audio(body)),
+            "terminal" => Some(Self::Terminal(body)),
+            "web" => Some(Self::Web(body)),
             _ => None,
         }
     }
     pub fn body(self) -> &'a str {
         match self {
-            Self::Text(body) | Self::Image(body) | Self::Audio(body) => body,
+            Self::Text(body)
+            | Self::Image(body)
+            | Self::Audio(body)
+            | Self::Terminal(body)
+            | Self::Web(body) => body,
         }
     }
     pub fn insert(self, edit: &mut TextEdit, range: Range<usize>, label: &str) {
@@ -145,9 +153,81 @@ impl<'a> Inline<'a> {
             Self::Text(_) => "text",
             Self::Image(_) => "image",
             Self::Audio(_) => "audio",
+            Self::Terminal(_) => "terminal",
+            Self::Web(_) => "web",
         };
         let stamp = stamp();
         edit.replace_with_pill(range, format!("{kind}:{stamp}:{}", self.body()), label);
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct WebReference {
+    pub title: String,
+    pub url: String,
+    pub content: WebContent,
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum WebContent {
+    Page,
+    Error(String),
+    Element {
+        selector: String,
+        tag: String,
+        text: String,
+        size: [u32; 2],
+        styles: Option<String>,
+        screenshot: Option<String>,
+    },
+}
+impl WebReference {
+    pub fn insert(&self, edit: &mut TextEdit, range: Range<usize>) {
+        let (kind, name) = match &self.content {
+            WebContent::Page => ("网页", &self.title),
+            WebContent::Error(_) => ("网页错误", &self.title),
+            WebContent::Element { text, tag, .. } => {
+                ("网页元素", if text.trim().is_empty() { tag } else { text })
+            }
+        };
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        let label = if name.is_empty() {
+            kind.into()
+        } else {
+            format!("{kind}「{}」", name.chars().take(36).collect::<String>())
+        };
+        Inline::Web(&serde_json::to_string(self).unwrap()).insert(edit, range, &label);
+    }
+    pub fn prompt(&self) -> String {
+        match &self.content {
+            WebContent::Page => format!("网页 {}\n{}", self.title, self.url),
+            WebContent::Error(message) => format!("网页 {}\n错误 {message}", self.url),
+            WebContent::Element {
+                selector,
+                text,
+                size,
+                styles,
+                ..
+            } => {
+                let mut prompt = format!(
+                    "网页 {}\n元素 {selector}\n尺寸 {} × {}\n{text}",
+                    self.url, size[0], size[1]
+                );
+                if let Some(styles) = styles {
+                    prompt.push_str(&format!("\n样式 {styles}"));
+                }
+                prompt
+            }
+        }
+    }
+    pub fn decode(body: &str) -> Option<Self> {
+        serde_json::from_str(body).ok()
+    }
+    pub fn screenshot(&self) -> Option<&str> {
+        match &self.content {
+            WebContent::Element { screenshot, .. } => screenshot.as_deref(),
+            _ => None,
+        }
     }
 }
 
@@ -159,12 +239,24 @@ fn stamp() -> u128 {
 }
 
 pub fn valid(id: &str) -> bool {
-    Inline::decode(id).is_some() || Reference::decode(id).is_some() || Code::decode(id).is_some()
+    match Inline::decode(id) {
+        Some(Inline::Web(body)) => WebReference::decode(body).is_some_and(|web| {
+            web.screenshot().is_none_or(|url| {
+                url.starts_with("data:image/png;base64,")
+                    && matches!(crate::items::image_part(url), Some(crate::items::UserPart::ImageData(bytes)) if bytes.starts_with(b"\x89PNG\r\n\x1a\n"))
+            })
+        }),
+        Some(_) => true,
+        None => Reference::decode(id).is_some() || Code::decode(id).is_some(),
+    }
 }
 
 pub fn copy(id: &str) -> Option<String> {
     if let Some(mark) = Inline::decode(id) {
-        return Some(mark.body().to_owned());
+        return Some(match mark {
+            Inline::Web(body) => WebReference::decode(body)?.prompt(),
+            _ => mark.body().to_owned(),
+        });
     }
     Reference::decode(id)
         .map(|reference| reference.plain())
@@ -191,6 +283,23 @@ pub fn input(edit: &TextEdit, quotes: &[String]) -> (String, Vec<Value>, Vec<Val
             Some(Inline::Text(body)) => text.push_str(body),
             Some(Inline::Image(url)) => parts.push(json!({"type":"image","url":url})),
             Some(Inline::Audio(url)) => parts.push(json!({"type":"audio","url":url})),
+            Some(mark @ (Inline::Terminal(_) | Inline::Web(_))) => {
+                if !text.is_empty() && !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                if let Inline::Web(body) = mark {
+                    let web = WebReference::decode(body).unwrap();
+                    text.push_str(&web.prompt());
+                    if let Some(image) = web.screenshot() {
+                        parts.push(json!({"type":"image","url":image}));
+                    }
+                } else {
+                    text.push_str(mark.body());
+                }
+                if offset < edit.text.len() && !edit.text[offset..].starts_with('\n') {
+                    text.push('\n');
+                }
+            }
             None if id.starts_with("code:") => text.push_str(&Code::decode(id).unwrap().plain()),
             None => {
                 let reference = Reference::decode(id).unwrap();
@@ -213,6 +322,8 @@ pub fn style(id: &str) -> PillStyle {
         Some(Inline::Text(_)) => (Color::srgba(0xa6d8ffff), &ic::OUTLINE_TEXT),
         Some(Inline::Image(_)) => (Color::srgba(0x89dcd4ff), &ic::OUTLINE_PHOTO),
         Some(Inline::Audio(_)) => (Color::srgba(0x89dcd4ff), &ic::OUTLINE_WAVE_AUDIO),
+        Some(Inline::Terminal(_)) => (Color::srgba(0xb4c7e7ff), &ic::TERMINAL),
+        Some(Inline::Web(_)) => (Color::srgba(0x89dcd4ff), &ic::GLOBE),
         None if id.starts_with("code:") => (Color::srgba(0xf1ca87ff), &ic::CODE),
         None => match Reference::decode(id).unwrap().kind {
             Kind::Mention => (Color::srgba(0x89dcd4ff), &ic::FILE_DOCUMENT),

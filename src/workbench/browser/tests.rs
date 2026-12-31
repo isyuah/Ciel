@@ -275,7 +275,10 @@ fn local_page_interaction_and_reference() {
     rt.click("web-quote-element");
     settle(&mut rt);
     let draft = &rt.state.current().input.draft;
-    assert_eq!(draft.files.len(), 1);
+    assert!(draft.files.is_empty());
+    assert!(
+        matches!(draft.user_parts().as_slice(), [crate::items::UserPart::ImageData(bytes)] if bytes.starts_with(b"\x89PNG"))
+    );
     assert!(draft.display_text().contains("#accept"));
     let field = &doc["controls"][0];
     let fx = cx - w as f32 / 2. + field["x"].as_u64().unwrap() as f32;

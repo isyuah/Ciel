@@ -1,6 +1,58 @@
 use super::*;
 
 #[test]
+fn web_and_terminal_references_round_trip_in_drafts_and_queue() {
+    use crate::references::{WebContent, WebReference};
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("references.sqlite3");
+    let open = || Store::open(&path, std::sync::Arc::new(|| {})).unwrap();
+    let mut s = State::new();
+    s.drafts = Some(open());
+    let chat = s.sessions.current_mut();
+    let key = chat.scope();
+    let web = WebReference {
+        title: "预览".into(),
+        url: "http://localhost:5173/".into(),
+        content: WebContent::Element {
+            selector: "button".into(),
+            tag: "button".into(),
+            text: "保存".into(),
+            size: [120, 36],
+            styles: Some("color: red".into()),
+            screenshot: Some(format!(
+                "data:image/png;base64,{}",
+                STANDARD.encode(crate::ui::LOGO)
+            )),
+        },
+    };
+    web.insert(&mut chat.input.draft.text, 0..0);
+    crate::workbench::quote(&mut s, "line 1\nline 2".into(), &mut Tx::default());
+    let chat = s.sessions.current_mut();
+    chat.outbox.queue.push_back(Outgoing {
+        id: 1,
+        draft: chat.input.draft.clone(),
+        options: Options::default(),
+        mode: crate::chat::SendMode::Queue,
+    });
+    s.save_draft(s.sessions.active);
+    s.close_drafts();
+    let mut store = open();
+    let (draft, queue) = store.read(&key).unwrap();
+    for draft in [&draft, &queue[0].draft] {
+        assert_eq!(draft.text.pills().count(), 2);
+        assert_eq!(
+            draft.display_text(),
+            format!("{}\nline 1\nline 2", web.prompt())
+        );
+        assert!(
+            matches!(draft.user_parts().as_slice(), [crate::items::UserPart::ImageData(bytes)] if &**bytes == crate::ui::LOGO)
+        );
+    }
+    store.finish().unwrap();
+}
+
+#[test]
 fn editable_images_restore_with_their_original_and_delivery_choice() {
     use std::sync::Arc;
     let dir = tempfile::tempdir().unwrap();

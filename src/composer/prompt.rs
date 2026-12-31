@@ -195,6 +195,11 @@ fn prompt(s: &State, scale: f32, limit: f32) -> El {
     if !c.input.draft.files.is_empty() {
         body = body.child(attachments::strip(s, scale));
     }
+    if let Some(preview) = &s.suggest.preview
+        && preview.present(s)
+    {
+        body = body.child(preview.view(s, limit));
+    }
     body.child(editor(s, limit)).child(controls(s))
 }
 fn editor(s: &State, limit: f32) -> El {

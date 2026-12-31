@@ -3,6 +3,7 @@ use crate::{Menu, rpc::Request as Rpc};
 mod context;
 mod editing;
 mod files;
+mod preview;
 mod suggestions;
 
 pub use files::drop_target;
@@ -30,10 +31,15 @@ pub struct Suggest {
     search: suggestions::Search,
     recall: Option<editing::Recall>,
     pending: Option<context::Pending>,
+    preview: Option<preview::Preview>,
     serial: u64,
 }
 
 impl Suggest {
+    pub(crate) fn dismiss_reference(&mut self) -> bool {
+        self.preview.take().is_some()
+    }
+
     fn next_id(&mut self) -> u64 {
         self.serial += 1;
         self.serial
@@ -41,6 +47,13 @@ impl Suggest {
 }
 
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    if s.suggest
+        .preview
+        .as_ref()
+        .is_some_and(|preview| !preview.present(s))
+    {
+        s.suggest.preview = None;
+    }
     let changed = suggestions::poll(s);
     context::poll(s, tx) || changed
 }

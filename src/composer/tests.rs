@@ -1,6 +1,62 @@
 use super::*;
 
 #[test]
+fn referenced_screenshot_follows_the_pill_through_removal_undo_and_send() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use references::{WebContent, WebReference};
+    let mut rt = crate::app().headless_runtime((1060., 760.), rune::Env::new(true, 1.));
+    let requests = crate::test_support::connect(&mut rt.state);
+    let generative = rt.state.prefs.generative;
+    let chat = rt.state.sessions.current_mut();
+    chat.meta.thread = Some("thread".into());
+    chat.session.subscription = crate::chat::Subscription::Subscribed;
+    chat.session.generative = Some(generative);
+    let url = format!("data:image/png;base64,{}", STANDARD.encode(crate::ui::LOGO));
+    let web = WebReference {
+        title: "工作台".into(),
+        url: "http://localhost:5000/".into(),
+        content: WebContent::Element {
+            selector: "#save".into(),
+            tag: "button".into(),
+            text: "保存\n文件".into(),
+            size: [80, 32],
+            styles: None,
+            screenshot: Some(url.clone()),
+        },
+    };
+    let edit = &mut chat.input.draft.text;
+    web.insert(edit, 0..0);
+    let id = edit.pills().next().unwrap().1.to_owned();
+    assert!(!edit.text.contains('\n'));
+    assert!(!references::copy(&id).unwrap().contains("base64"));
+    rt.frame(0.);
+    rt.update(|s, tx| preview::toggle(s, &id, tx));
+    rt.frame(0.05);
+    assert!(rt.find("reference-screenshot").is_some());
+    rt.click("reference-remove");
+    rt.frame(0.1);
+    assert!(rt.state.current().input.draft.empty());
+    assert!(rt.state.current().input.draft.user_parts().is_empty());
+    rt.state.sessions.current_mut().input.draft.text.undo();
+    let draft = &rt.state.current().input.draft;
+    assert_eq!(draft.user_parts().len(), 1);
+    assert!(draft.files.is_empty());
+    // Undo restores the selection over the removed pill. Append after it.
+    let edit = &mut rt.state.sessions.current_mut().input.draft.text;
+    edit.set_caret(edit.text.len());
+    rt.update(|s, tx| crate::workbench::quote(s, "build failed".into(), tx));
+    rt.update(|s, tx| s.submit_prompt(crate::chat::SendMode::Queue, tx));
+    let sent = requests
+        .try_iter()
+        .find(|r| r["method"] == "turn/start")
+        .unwrap();
+    let parts = sent["params"]["input"].as_array().unwrap();
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0]["text"], format!("{}\nbuild failed", web.prompt()));
+    assert_eq!(parts[1]["url"].as_str(), Some(url.as_str()));
+}
+
+#[test]
 fn completing_inline_tokens_respects_chinese_text_and_caret_moves() {
     let mut rt = crate::app().headless_runtime((1040., 800.), rune::Env::new(true, 1.));
     rt.frame(0.);

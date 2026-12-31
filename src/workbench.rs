@@ -237,17 +237,22 @@ pub fn quote(s: &mut State, content: String, tx: &mut Tx) {
     }
     let edit = &mut s.sessions.current_mut().input.draft.text;
     let (start, end) = edit.range();
-    crate::references::Inline::Text(content).insert(
+    crate::references::Inline::Terminal(content).insert(
         edit,
         start..end,
         &format!("终端输出（{} 行）", content.lines().count()),
     );
-    s.input_changed(tx);
-    s.save_draft(s.sessions.active);
+    finish_reference(s, tx);
+}
+
+pub(crate) fn finish_reference(s: &mut State, tx: &mut Tx) {
     if let Some(panel) = s.workbench.panels.get_mut(&s.sessions.active) {
+        panel.files.maximized = false;
         panel.term.maximized = false;
     }
-    tx.focus("prompt", false);
+    s.input_changed(tx);
+    s.save_draft(s.sessions.active);
+    crate::composer::focus_prompt(s, tx);
 }
 
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {

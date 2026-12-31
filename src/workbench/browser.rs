@@ -10,7 +10,9 @@ mod view;
 
 use super::{ChatId, State, Tx, reader};
 use crate::attachments::{Attachment, Viewer};
+use crate::references::{WebContent, WebReference};
 pub(crate) use address::{detected, html, web};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use engine::{Action, Engine, Event};
 pub(crate) use input::{ime, key};
 use rune::{El, Image, TextEdit};
@@ -348,42 +350,46 @@ pub(super) fn shortcut(url: String) -> El {
         .help(format!("预览 {url}"))
         .on_press(move |s: &mut State, tx: &mut Tx| crate::links::open(s, &url, tx))
 }
-fn reference(s: &mut State, label: &str, text: String, png: Option<Arc<[u8]>>, tx: &mut Tx) {
-    let draft = &mut s.sessions.current_mut().input.draft;
-    let (a, b) = draft.text.range();
-    crate::references::Inline::Text(&text).insert(&mut draft.text, a..b, label);
-    if let Some(bytes) = png {
-        draft.files.push(Attachment::Clipboard {
-            name: "网页元素.png".into(),
-            bytes,
-        });
+pub(crate) fn revisit(s: &mut State, url: &str, tx: &mut Tx) {
+    let Some(address) = address::parse(url) else {
+        s.toast("引用的网页地址已失效");
+        return;
+    };
+    if s.prefs.browser.enabled {
+        open(s, address, tx);
+    } else {
+        crate::links::open(s, &address, tx);
     }
-    s.workbench
-        .panels
-        .get_mut(&s.sessions.active)
-        .unwrap()
-        .files
-        .maximized = false;
-    s.input_changed(tx);
-    s.save_draft(s.sessions.active);
-    tx.focus("prompt", false);
+}
+fn reference(s: &mut State, id: u64, content: WebContent, tx: &mut Tx) {
+    let page = &s.workbench.browser.tabs[&id];
+    let reference = WebReference {
+        title: page.title.clone(),
+        url: address::public_label(&page.url),
+        content,
+    };
+    let edit = &mut s.sessions.current_mut().input.draft.text;
+    let (start, end) = edit.range();
+    reference.insert(edit, start..end);
+    super::finish_reference(s, tx);
 }
 fn quote_element(s: &mut State, id: u64, tx: &mut Tx) {
     let page = tab(s, id);
     let element = page.selection.take().unwrap();
-    let mut text = format!(
-        "网页 {}\n元素 {}\n尺寸 {} × {}\n{}",
-        address::public_label(&page.url),
-        element.selector,
-        element.size[0],
-        element.size[1],
-        element.text
-    );
-    if page.with_styles {
-        text.push_str(&format!("\n样式 {}", element.styles));
-    }
-    let png = page.with_image.then_some(element.png);
-    reference(s, &format!("网页元素 <{}>", element.tag), text, png, tx);
+    let content = WebContent::Element {
+        selector: element.selector,
+        tag: element.tag,
+        text: element.text,
+        size: element.size,
+        styles: page.with_styles.then_some(element.styles),
+        screenshot: page.with_image.then(|| {
+            format!(
+                "data:image/png;base64,{}",
+                STANDARD.encode(element.png.as_ref())
+            )
+        }),
+    };
+    reference(s, id, content, tx);
 }
 fn receive(s: &mut State, chat: ChatId, id: u64, event: Event, tx: &mut Tx) {
     if let Event::Stopped(message) = event {

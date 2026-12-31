@@ -144,7 +144,7 @@ fn finish(s: &mut State, action: Action, file: Attachment, tx: &mut Tx) {
             }
             s.close_viewer(tx);
             s.reset_prompt_context(tx);
-            s.save_draft(s.sessions.active);
+            crate::workbench::finish_reference(s, tx);
         }
         Action::Send => {
             let chat = s.current();

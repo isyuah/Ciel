@@ -97,6 +97,10 @@ fn escape(s: &mut State, tx: &mut Tx) -> bool {
         search::close(s, tx);
         return true;
     }
+    if s.suggest.dismiss_reference() {
+        tx.focus("prompt", false);
+        return true;
+    }
     if s.current().input.history_edit.is_some() {
         s.cancel_history_edit(tx);
         return true;

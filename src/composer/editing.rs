@@ -1,3 +1,4 @@
+use super::{attachments, preview};
 use crate::ChatId;
 use crate::{
     State,
@@ -107,7 +108,7 @@ impl State {
     }
 }
 
-fn replace(s: &mut State, id: &str, text: &str, tx: &mut Tx) -> bool {
+pub(super) fn replace(s: &mut State, id: &str, text: &str, tx: &mut Tx) -> bool {
     let edit = &mut s.sessions.current_mut().input.draft.text;
     let Some(range) = edit
         .pills()
@@ -121,6 +122,7 @@ fn replace(s: &mut State, id: &str, text: &str, tx: &mut Tx) -> bool {
         edit.set_selection(range.start, edit.focus);
     }
     s.suggest.recall = None;
+    s.suggest.preview = None;
     s.menu = None;
     s.draft_edited(tx);
     tx.focus("prompt", false);
@@ -132,7 +134,22 @@ pub(super) fn expand(s: &mut State, id: &str, _: PointerPress, tx: &mut Tx) -> b
     if let Some(mark) = Inline::decode(id) {
         return match mark {
             Inline::Text(text) => replace(s, id, text, tx),
-            Inline::Image(url) | Inline::Audio(url) => {
+            Inline::Web(_) | Inline::Terminal(_) => {
+                preview::toggle(s, id, tx);
+                true
+            }
+            Inline::Image(url) => {
+                let Some(part) = crate::items::image_part(url) else {
+                    s.toast("无法读取引用的图片");
+                    return true;
+                };
+                s.viewer = Some(attachments::Viewer::from_parts(
+                    std::rc::Rc::new(vec![part]),
+                    0,
+                ));
+                true
+            }
+            Inline::Audio(url) => {
                 if url.starts_with("https://") || url.starts_with("http://") {
                     if let Err(error) = tx.open_url(url) {
                         s.toast(error.to_string());

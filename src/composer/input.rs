@@ -45,6 +45,7 @@ impl State {
         self.menu = None;
         self.suggest.recall = None;
         self.suggest.pending = None;
+        self.suggest.preview = None;
         focus_prompt(self, tx);
     }
     pub(super) fn submit_prompt(&mut self, mode: crate::chat::SendMode, tx: &mut Tx) {
@@ -53,6 +54,7 @@ impl State {
             return;
         }
         self.suggest.recall = None;
+        self.suggest.preview = None;
         self.submit(mode, tx);
     }
 }

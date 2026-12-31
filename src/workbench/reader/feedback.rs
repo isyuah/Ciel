@@ -53,25 +53,17 @@ pub(crate) fn insert_code(s: &mut State, code: &Code, previous: Option<&str>, tx
     if s.menu == Some(crate::Menu::Git) {
         s.draft_edited(tx);
         s.toast("已添加到对话草稿");
+        s.save_draft(s.sessions.active);
     } else {
-        finish(s, tx);
+        crate::workbench::finish_reference(s, tx);
     }
-    s.save_draft(s.sessions.active);
-}
-fn finish(s: &mut State, tx: &mut Tx) {
-    if let Some(panel) = s.workbench.panels.get_mut(&s.sessions.active) {
-        panel.files.maximized = false;
-    }
-    s.input_changed(tx);
-    tx.focus("prompt", false);
 }
 pub(super) fn mention(s: &mut State, id: u64, tx: &mut Tx) {
     let reference = Reference::file(s.workbench.reader.path(id));
     let edit = &mut s.sessions.current_mut().input.draft.text;
     let (a, b) = edit.range();
     reference.insert(edit, a..b);
-    finish(s, tx);
-    s.save_draft(s.sessions.active);
+    crate::workbench::finish_reference(s, tx);
 }
 pub(super) fn selected(s: &mut State, id: u64, comment: bool, tx: &mut Tx) {
     let file = tab(s, id);
@@ -221,7 +213,7 @@ pub(super) fn editor_view(id: u64, note: &Note, stale: bool) -> El {
                     if let Some(range) = range {
                         edit.set_selection(range.start, range.end);
                         edit.insert("");
-                        finish(s, tx);
+                        crate::workbench::finish_reference(s, tx);
                     }
                 }),
         );

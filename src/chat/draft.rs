@@ -48,7 +48,20 @@ impl Draft {
     }
     pub fn user_parts(&self) -> Vec<crate::items::UserPart> {
         use crate::items::UserPart;
-        self.files
+        use crate::references::{Inline, WebReference};
+        let inline = self
+            .text
+            .pills()
+            .filter_map(|(_, id)| match Inline::decode(id)? {
+                Inline::Image(url) => crate::items::image_part(url),
+                Inline::Web(body) => {
+                    crate::items::image_part(WebReference::decode(body)?.screenshot()?)
+                }
+                Inline::Audio(url) => Some(UserPart::Audio(url.to_owned())),
+                _ => None,
+            });
+        let files = self
+            .files
             .iter()
             .flat_map(Attachment::outgoing)
             .map(|f| match f {
@@ -57,8 +70,8 @@ impl Draft {
                 Attachment::Annotated(image) => UserPart::ImageData(image.output.clone()),
                 Attachment::Audio(p) => UserPart::Audio(p.to_string_lossy().into_owned()),
                 Attachment::File(p) => UserPart::File(p.to_string_lossy().into_owned()),
-            })
-            .collect()
+            });
+        inline.chain(files).collect()
     }
     pub(super) fn input(&self, model: &Value) -> Vec<Value> {
         let (mut text, elements, mut input) = crate::references::input(&self.text, &self.quotes);

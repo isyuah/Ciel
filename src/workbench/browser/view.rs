@@ -122,9 +122,7 @@ fn footer(id: u64, p: &Tab) -> El {
                 .px(5.)
                 .disabled(disabled)
                 .on_press(move |s: &mut State, tx: &mut Tx| {
-                    let page = tab(s, id);
-                    let text = format!("网页 {}\n{}", page.title, address::public_label(&page.url));
-                    reference(s, "网页", text, None, tx);
+                    reference(s, id, WebContent::Page, tx);
                 }),
         )
         .child(
@@ -219,7 +217,7 @@ fn selection(id: u64, page: &Tab, element: &Element) -> El {
             ),
         )
 }
-fn issues(p: &Tab) -> El {
+fn issues(id: u64, p: &Tab) -> El {
     let mut panel = inline_panel()
         .key("web-issues")
         .max_h(158.)
@@ -245,7 +243,7 @@ fn issues(p: &Tab) -> El {
                     )
                     .child(ghost("引用").h(25.).px(6.).on_press(
                         move |s: &mut State, tx: &mut Tx| {
-                            reference(s, "网页错误", text.clone(), None, tx)
+                            reference(s, id, WebContent::Error(text.clone()), tx)
                         },
                     )),
             );
@@ -331,7 +329,7 @@ pub(in crate::workbench) fn view(s: &State, id: u64, base: El) -> El {
     } else if p.selection.is_some() || (p.show_issues && !p.issues.is_empty()) {
         let panel = match &p.selection {
             Some(element) => selection(id, p, element),
-            None => issues(p),
+            None => issues(id, p),
         };
         content = content.child(panel.w((p.size[0] as f32 - 8.).max(0.)).pin(
             Some(4.),
