@@ -100,6 +100,12 @@ fn load(path: &Path) -> Result<Loaded, String> {
     }))
 }
 
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct Position {
+    row: usize,
+    byte_column: usize,
+}
+
 pub(super) struct Document {
     pub edit: TextEdit,
     pub layout: rune_kit::CodeLayoutHandle,
@@ -159,6 +165,25 @@ impl Document {
     pub fn line(&self, byte: usize) -> usize {
         self.starts
             .partition_point(|&offset| offset as usize <= byte)
+    }
+    pub fn selection(&self) -> [Position; 2] {
+        [self.edit.anchor, self.edit.focus].map(|byte| {
+            let row = self.line(byte) - 1;
+            Position {
+                row,
+                byte_column: byte - self.starts[row] as usize,
+            }
+        })
+    }
+    pub fn restore_selection(&mut self, selection: [Position; 2]) {
+        // The file may have changed while closed. Keep both ends on UTF-8 boundaries.
+        let [anchor, focus] = selection.map(|pos| {
+            let line = pos.row.min(self.starts.len() - 1) + 1;
+            let range = self.range(line, line);
+            let offset = range.start + pos.byte_column.min(range.len());
+            self.edit.text.floor_char_boundary(offset)
+        });
+        self.edit.set_selection(anchor, focus);
     }
     fn range(&self, first: usize, last: usize) -> std::ops::Range<usize> {
         let start = self.starts[first.min(self.starts.len()) - 1] as usize;

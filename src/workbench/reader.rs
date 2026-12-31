@@ -13,7 +13,7 @@ use crate::{
 pub(crate) use feedback::{annotate_diff, diff_code, insert_code, note_input, revisit};
 use find::Find;
 use rune::{Key, KeyEvent, TextEdit};
-use source::{Document, Loaded, Watch};
+use source::{Document, Loaded, Position, Watch};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -27,11 +27,46 @@ pub(crate) struct Reader {
     closed: HashMap<ChatId, Vec<Closed>>,
     watch: Option<Watch>,
 }
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct StoredFile {
+    pub(super) path: PathBuf,
+    offset: [f32; 2],
+    wrap: bool,
+    selection: [Position; 2],
+}
+impl StoredFile {
+    fn into_tab(self, note: Option<Note>) -> Tab {
+        Tab {
+            path: self.path,
+            offset: self.offset.map(|v| v.max(0.)),
+            wrap: self.wrap,
+            selection: self.selection,
+            note,
+            ..Default::default()
+        }
+    }
+}
 impl Reader {
+    pub(super) fn stored(&self, id: u64) -> StoredFile {
+        let file = &self.docs[&id];
+        StoredFile {
+            path: file.path.clone(),
+            offset: file.offset,
+            wrap: file.wrap,
+            selection: file
+                .document
+                .as_ref()
+                .map_or(file.selection, Document::selection),
+        }
+    }
+    pub(super) fn restore(&mut self, chat: ChatId, id: u64, saved: StoredFile) {
+        self.docs.insert(id, saved.into_tab(None));
+        self.remember(chat, id);
+    }
     pub fn recent(&self, chat: ChatId) -> &[PathBuf] {
         self.recent.get(&chat).map_or(&[], Vec::as_slice)
     }
-    fn remember(&mut self, chat: ChatId, id: u64) {
+    pub(super) fn remember(&mut self, chat: ChatId, id: u64) {
         let path = &self.docs[&id].path;
         let recent = self.recent.entry(chat).or_default();
         recent.retain(|p| p != path);
@@ -74,9 +109,7 @@ impl Reader {
 }
 
 struct Closed {
-    path: PathBuf,
-    offset: [f32; 2],
-    wrap: bool,
+    file: StoredFile,
     note: Option<Note>,
 }
 struct Note {
@@ -94,6 +127,7 @@ struct Tab {
     note: Option<Note>,
     find: Option<Find>,
     offset: [f32; 2],
+    selection: [Position; 2],
     width: f32,
     wrap: bool,
 }
@@ -119,6 +153,8 @@ impl Tab {
             doc.jump(loc);
         } else if let Some(old) = &self.document {
             doc.restore(old);
+        } else {
+            doc.restore_selection(self.selection);
         }
         if let Some(note) = &mut self.note {
             note.location = doc.locate(&note.code);
@@ -167,19 +203,18 @@ pub fn open(s: &mut State, path: PathBuf, location: Option<Location>, tx: &mut T
     } else {
         bench.serial += 1;
         let id = bench.serial;
-        let mut file = Tab {
-            path,
-            wrap: true,
-            ..Default::default()
-        };
-        if let Some(closed) = bench.reader.closed.get_mut(&s.sessions.active)
-            && let Some(index) = closed.iter().position(|item| item.path == file.path)
+        let file = if let Some(closed) = bench.reader.closed.get_mut(&s.sessions.active)
+            && let Some(index) = closed.iter().position(|item| item.file.path == path)
         {
             let saved = closed.remove(index);
-            file.wrap = saved.wrap;
-            file.offset = saved.offset;
-            file.note = saved.note;
-        }
+            saved.file.into_tab(saved.note)
+        } else {
+            Tab {
+                path,
+                wrap: true,
+                ..Default::default()
+            }
+        };
         bench.reader.docs.insert(id, file);
         files.tabs.push(id);
         id
@@ -213,6 +248,7 @@ pub(super) fn select(s: &mut State, id: u64, tx: &mut Tx) {
     panel.files.open = true;
     panel.files.selected = Some(id);
     s.workbench.reader.remember(chat, id);
+    crate::workbench::mark_changed(s, tx);
     tx.focus(format!("file-select-{id}"), false);
     tx.scroll_into_view(format!("file-tab-{id}"));
     tx.request_poll();
@@ -237,21 +273,15 @@ pub(super) fn close(s: &mut State, id: u64, tx: &mut Tx) {
         select(s, next, tx);
     } else {
         tx.focus("prompt", false);
+        crate::workbench::mark_changed(s, tx);
     }
 }
 fn close_document(s: &mut State, id: u64) {
     let reader = &mut s.workbench.reader;
-    let file = reader.docs.get_mut(&id).unwrap();
+    let file = reader.stored(id);
+    let note = reader.docs.get_mut(&id).unwrap().note.take();
     let closed = reader.closed.entry(s.sessions.active).or_default();
-    closed.insert(
-        0,
-        Closed {
-            path: file.path.clone(),
-            offset: file.offset,
-            wrap: file.wrap,
-            note: file.note.take(),
-        },
-    );
+    closed.insert(0, Closed { file, note });
     closed.truncate(30);
     reader.close(id);
 }
@@ -264,6 +294,7 @@ pub(super) fn hide(s: &mut State, tx: &mut Tx) {
         .files;
     files.open = false;
     files.maximized = false;
+    crate::workbench::mark_changed(s, tx);
     tx.focus("prompt", false);
 }
 pub fn reopen(s: &mut State, tx: &mut Tx) {
@@ -273,7 +304,7 @@ pub fn reopen(s: &mut State, tx: &mut Tx) {
         .closed
         .get(&s.sessions.active)
         .and_then(|closed| closed.first())
-        .map(|item| item.path.clone());
+        .map(|item| item.file.path.clone());
     if let Some(path) = path {
         open(s, path, None, tx);
     } else {

@@ -36,6 +36,7 @@ pub fn show(s: &mut State, tx: &mut Tx) {
     panel.term.open = true;
     panel.activity = true;
     panel.jobs.selected = None;
+    mark_changed(s, tx);
     tx.focus("terminal-commands", false);
     refresh(s);
 }

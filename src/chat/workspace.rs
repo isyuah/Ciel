@@ -20,6 +20,7 @@ impl State {
         if self.settings {
             self.toggle_settings();
         }
+        self.notices.clear_error();
         self.flush_draft();
         if let Err(e) = self.load_draft(id) {
             self.notices.report(format!("无法打开草稿，{e}"));
@@ -38,7 +39,6 @@ impl State {
         self.link_menu = None;
         self.stress = false;
         self.menu = None;
-        self.notices.clear_error();
         self.record_visit(id);
         self.activate_history(id, tx);
         self.prefs.last_thread = self.current().meta.thread.clone();

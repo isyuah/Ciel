@@ -63,6 +63,7 @@ pub(super) struct Tab {
     back: bool,
     forward: bool,
     loading: bool,
+    deferred: bool,
     error: Option<String>,
     picking: bool,
     selection: Option<Element>,
@@ -73,7 +74,17 @@ pub(super) struct Tab {
     preedit: String,
 }
 impl Tab {
+    fn new(owner: ChatId) -> Self {
+        Self {
+            owner,
+            size: [800, 600],
+            with_image: true,
+            with_styles: true,
+            ..Default::default()
+        }
+    }
     fn begin(&mut self, url: &str) {
+        self.deferred = false;
         self.url = url.into();
         self.address = TextEdit::new(url);
         self.title.clear();
@@ -116,6 +127,27 @@ impl Tab {
     }
 }
 impl Browser {
+    pub(super) fn restore(
+        &mut self,
+        chat: ChatId,
+        id: u64,
+        url: String,
+        size: [u32; 2],
+        device: usize,
+    ) -> Option<u64> {
+        let mut page = Tab::new(chat);
+        if !url.is_empty() {
+            let address = address::parse(&url)?;
+            page.address = TextEdit::new(&address);
+            page.url = address;
+            page.deferred = true;
+        }
+        page.size = size.map(|v| v.clamp(1, 4096));
+        page.device = device.min(3);
+        self.tabs.insert(id, page);
+        self.recent.insert(chat, id);
+        Some(id)
+    }
     pub fn disconnect(&mut self) {
         self.bridges.clear();
         self.clearing.clear();
@@ -128,7 +160,7 @@ impl Browser {
             if let Some(existing) = self.engines.get(&chat) {
                 self.closing.push(engine.stop());
                 for (&id, page) in &self.tabs {
-                    if page.owner == old && !page.url.is_empty() {
+                    if page.owner == old && !page.url.is_empty() && !page.deferred {
                         existing.send(id, Action::Open(page.url.clone(), page.viewport(), None));
                         if self.showing == Some(id) {
                             self.showing = None;
@@ -192,7 +224,7 @@ impl Browser {
         if let std::collections::hash_map::Entry::Vacant(entry) = self.engines.entry(chat) {
             let engine = Engine::start(self.pool.clone(), wake)?;
             for (&id, tab) in &self.tabs {
-                if id != opening && tab.owner == chat && !tab.url.is_empty() {
+                if id != opening && tab.owner == chat && !tab.url.is_empty() && !tab.deferred {
                     engine.send(id, Action::Open(tab.url.clone(), tab.viewport(), None));
                 }
             }
@@ -216,18 +248,16 @@ fn create(s: &mut State, chat: ChatId) -> u64 {
     let bench = &mut s.workbench;
     bench.serial += 1;
     let id = bench.serial;
-    bench.browser.tabs.insert(
-        id,
-        Tab {
-            owner: chat,
-            size: [800, 600],
-            with_image: true,
-            with_styles: true,
-            ..Default::default()
-        },
-    );
+    bench.browser.tabs.insert(id, Tab::new(chat));
     bench.panels.entry(chat).or_default().files.tabs.push(id);
     id
+}
+pub(super) fn stored(page: &Tab) -> super::StoredTab {
+    super::StoredTab::Browser {
+        url: page.url.clone(),
+        size: page.size,
+        device: page.device,
+    }
 }
 // A page opened by a command or a link in another page must not take keyboard
 // focus away from the user's draft.
@@ -237,6 +267,7 @@ pub(super) fn reveal(s: &mut State, chat: ChatId, id: u64, tx: &mut Tx) {
     panel.files.open = true;
     panel.term.maximized = false;
     s.workbench.browser.recent.insert(chat, id);
+    s.workbench.mark_changed(chat, tx);
     if s.sessions.active == chat && !s.settings {
         tx.scroll_into_view(format!("file-tab-{id}"));
         tx.request_poll();
@@ -279,6 +310,9 @@ fn target(s: &mut State, chat: ChatId, url: &str) -> u64 {
 }
 fn navigate(s: &mut State, id: u64, url: String, tx: &mut Tx) {
     let chat = s.workbench.browser.tabs[&id].owner;
+    if s.workbench.browser.tabs[&id].url != url {
+        s.workbench.mark_changed(chat, tx);
+    }
     let result = s
         .workbench
         .browser
@@ -434,13 +468,17 @@ fn receive(s: &mut State, chat: ChatId, id: u64, event: Event, tx: &mut Tx) {
             if page.url != url && (!page.address.focused || page.address.text == page.url) {
                 page.address = TextEdit::new(&url);
             }
-            if page.url != url {
+            let navigated = page.url != url;
+            if navigated {
                 page.selection = None;
             }
             page.url = url;
             page.title = title;
             page.back = back;
             page.forward = forward;
+            if navigated {
+                s.workbench.mark_changed(chat, tx);
+            }
         }
         Event::Loading(value) => {
             page.loading = value;
@@ -480,6 +518,15 @@ fn receive(s: &mut State, chat: ChatId, id: u64, event: Event, tx: &mut Tx) {
 }
 pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let mut changed = agent::poll(s, tx);
+    let active = reader::active(s)
+        .filter(|_| s.viewer.is_none() && tx.window_visible() && s.desktop.tray.visible());
+    if let Some(id) = active
+        && let Some(page) = s.workbench.browser.tabs.get(&id)
+        && page.deferred
+    {
+        navigate(s, id, page.url.clone(), tx);
+        changed = true;
+    }
     s.workbench
         .browser
         .closing
@@ -488,14 +535,11 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if browser.engines.is_empty() {
         return changed;
     }
-    let visible = reader::active(s).filter(|id| {
-        s.viewer.is_none()
-            && tx.window_visible()
-            && s.desktop.tray.visible()
-            && browser
-                .tabs
-                .get(id)
-                .is_some_and(|p| !p.url.is_empty() && browser.engines.contains_key(&p.owner))
+    let visible = active.filter(|id| {
+        browser
+            .tabs
+            .get(id)
+            .is_some_and(|p| !p.url.is_empty() && browser.engines.contains_key(&p.owner))
     });
     let browser = &mut s.workbench.browser;
     if browser.showing != visible {

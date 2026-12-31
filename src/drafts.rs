@@ -51,7 +51,7 @@ impl State {
         let file = Appearance::file()?.with_file_name("drafts.sqlite3");
         fs::create_dir_all(file.parent().unwrap())?;
         let store = Store::open(&file, waker)?;
-        for scope in &store.unloaded {
+        for scope in store.unloaded.union(&store.unloaded_workspaces) {
             if let Some(path) = scope.strip_prefix("project:") {
                 let path = PathBuf::from(path);
                 self.sessions
@@ -63,16 +63,34 @@ impl State {
         Ok(())
     }
     pub fn load_draft(&mut self, id: ChatId) -> rusqlite::Result<()> {
+        let Some(store) = &mut self.drafts else {
+            return Ok(());
+        };
         let c = &mut self.sessions[id];
-        if let Some(store) = &mut self.drafts
-            && store.unloaded.contains(&c.scope())
-        {
-            let (draft, queue) = store.read(&c.scope())?;
+        let key = c.scope();
+        if store.unloaded.contains(&key) {
+            let (draft, queue) = store.read(&key)?;
             c.input.draft = draft;
             if !queue.is_empty() {
                 c.outbox.next_message = queue.iter().map(|m| m.id).max().unwrap();
                 c.outbox.queue = queue;
                 c.outbox.state.pause();
+            }
+        }
+        if store.unloaded_workspaces.contains(&key) {
+            let result = store
+                .read_workspace(&key)
+                .map_err(|error| error.to_string())
+                .and_then(|body| {
+                    self.workbench
+                        .restore(id, &body, self.prefs.browser.enabled)
+                        .map_err(|error| error.to_string())
+                });
+            match result {
+                Ok(()) => {
+                    store.unloaded_workspaces.remove(&key);
+                }
+                Err(error) => self.notices.report(format!("无法恢复工作区，{error}")),
             }
         }
         Ok(())
@@ -126,6 +144,35 @@ impl State {
         }
         self.write_draft(id, SaveScope::Full, None);
     }
+    pub(crate) fn save_workspace(&mut self, id: ChatId, previous: Option<String>) {
+        if self.drafts.is_none() {
+            return;
+        }
+        match self.workbench.snapshot(id) {
+            Ok(body) => self.write_workspace(id, previous, body),
+            Err(error) => self.notices.report(format!("无法保存工作区，{error}")),
+        }
+    }
+    pub(crate) fn delete_workspace(&mut self, id: ChatId) {
+        self.write_workspace(id, None, None);
+    }
+    fn write_workspace(&mut self, id: ChatId, previous: Option<String>, body: Option<String>) {
+        let Some(store) = &mut self.drafts else {
+            return;
+        };
+        let key = self.sessions[id].scope();
+        store.unloaded_workspaces.remove(&key);
+        if let Some(old) = &previous {
+            store.unloaded_workspaces.remove(old);
+        }
+        if let Err(error) = store.send(Update::Workspace {
+            key,
+            previous,
+            body,
+        }) {
+            self.notices.report(error);
+        }
+    }
     fn write_draft(&mut self, id: ChatId, scope: SaveScope, previous: Option<String>) {
         let Some(store) = &mut self.drafts else {
             return;
@@ -176,6 +223,9 @@ impl State {
         self.nav.invalidate();
         let previous = self.sessions[id].scope();
         self.sessions[id].meta.thread = Some(thread);
+        if self.workbench.has_workspace(id) && self.sessions[id].scope() != previous {
+            self.save_workspace(id, Some(previous.clone()));
+        }
         self.write_draft(id, SaveScope::Full, Some(previous));
     }
     pub fn trim_drafts(&self) {
@@ -184,6 +234,7 @@ impl State {
         }
     }
     pub fn close_drafts(&mut self) {
+        crate::workbench::flush(self);
         self.flush_draft();
         if let Some(store) = self.drafts.take()
             && let Err(err) = store.finish()

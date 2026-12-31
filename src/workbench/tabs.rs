@@ -9,7 +9,7 @@ pub(super) struct Group {
     pub maximized: bool,
     pub tabs: Vec<u64>,
     pub selected: Option<u64>,
-    pinned: usize,
+    pub pinned: usize,
 }
 
 impl Group {
@@ -100,11 +100,12 @@ struct Drag {
     id: u64,
 }
 
-fn dock(s: &mut State) {
+fn dock(s: &mut State, tx: &mut Tx) {
     s.prefs.workbench.right = !s.prefs.workbench.right;
     let panel = s.workbench.panels.get_mut(&s.sessions.active).unwrap();
     panel.term.maximized = false;
     panel.files.maximized = false;
+    mark_changed(s, tx);
     s.save_prefs();
 }
 
@@ -170,12 +171,16 @@ fn tab(s: &State, kind: Kind, id: u64, selected: bool, pinned: bool) -> El {
             if drag.kind == kind {
                 kind.group(s).reorder(drag.id, id);
             } else {
-                dock(s);
+                dock(s, tx);
             }
             drag.kind.select(s, drag.id, tx);
         });
     if selected {
-        tab = tab.fill(Color::WHITE.alpha(0.11));
+        tab = tab
+            .fill(Color::WHITE.alpha(0.11))
+            .on_mount(move |_: &mut State, tx: &mut Tx| {
+                tx.scroll_into_view(format!("{prefix}-tab-{id}"));
+            });
     }
     let marker = if pinned { &ic::ARROW_UP } else { symbol };
     tab.child(
@@ -185,6 +190,7 @@ fn tab(s: &State, kind: Kind, id: u64, selected: bool, pinned: bool) -> El {
             .preserve_focus_on_press(true)
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 kind.group(s).pin(id);
+                mark_changed(s, tx);
                 tx.scroll_into_view(format!("{prefix}-tab-{id}"));
             }),
     )
@@ -312,7 +318,7 @@ pub(super) fn surface(s: &State, kind: Kind) -> El {
             .size(27., 27.)
             .preserve_focus_on_press(true)
             .on_press(move |s: &mut State, tx: &mut Tx| {
-                dock(s);
+                dock(s, tx);
                 if terminal && let Some(id) = s.workbench.active(s.sessions.active) {
                     focus(id, tx);
                 } else if let Some(id) = reader::active(s) {
@@ -339,6 +345,7 @@ pub(super) fn surface(s: &State, kind: Kind) -> El {
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 let group = kind.group(s);
                 group.maximized = !group.maximized;
+                mark_changed(s, tx);
                 if terminal && let Some(id) = s.workbench.active(s.sessions.active) {
                     focus(id, tx);
                 }

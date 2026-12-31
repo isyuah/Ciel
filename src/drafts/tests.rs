@@ -1,6 +1,54 @@
 use super::*;
 
 #[test]
+fn workspace_survives_an_empty_draft_thread_binding_and_restart_until_deleted() {
+    use crate::workbench::{self, reader};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("workspace.sqlite3");
+    let open = || Store::open(&file, std::sync::Arc::new(|| {})).unwrap();
+    let mut tx = Tx::default();
+    let mut s = State::new();
+    s.drafts = Some(open());
+    let chat = s.sessions.active;
+    let source = dir.path().join("文件.rs");
+    fs::write(&source, "fn main() {}").unwrap();
+    reader::open(&mut s, source, None, &mut tx);
+    workbench::flush(&mut s);
+    let project = s.sessions[chat].scope();
+    let snapshot = s.workbench.snapshot(chat).unwrap().unwrap();
+    s.new_chat(&mut tx);
+    let other = s.sessions.active;
+    workbench::browser::new_tab(&mut s, &mut tx);
+    let other_snapshot = s.workbench.snapshot(other).unwrap().unwrap();
+    s.bind_thread(chat, "saved".into());
+    s.save_draft(chat);
+    s.close_drafts();
+
+    let mut s = State::new();
+    let store = open();
+    assert!(store.unloaded.is_empty());
+    assert!(!store.unloaded_workspaces.contains(&project));
+    assert_eq!(store.read_workspace("thread:saved").unwrap(), snapshot);
+    s.drafts = Some(store);
+    let chat = s.sessions.active;
+    s.sessions[chat].meta.thread = Some("saved".into());
+    s.load_draft(chat).unwrap();
+    s.new_chat(&mut tx);
+    assert_eq!(
+        s.workbench.snapshot(s.sessions.active).unwrap().unwrap(),
+        other_snapshot
+    );
+    s.select(chat, &mut tx);
+    assert_eq!(s.workbench.snapshot(chat).unwrap().unwrap(), snapshot);
+    reader::toggle(&mut s, &mut tx);
+    workbench::discard(&mut s, chat);
+    s.close_drafts();
+    let store = open();
+    assert_eq!(store.unloaded_workspaces, HashSet::from(["loose".into()]));
+    store.finish().unwrap();
+}
+
+#[test]
 fn web_and_terminal_references_round_trip_in_drafts_and_queue() {
     use crate::references::{WebContent, WebReference};
     use base64::{Engine, engine::general_purpose::STANDARD};

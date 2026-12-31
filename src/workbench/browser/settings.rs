@@ -172,16 +172,24 @@ pub(crate) fn settings(s: &State) -> El {
         toggle(p.enabled, false)
             .key("browser-enabled")
             .label("启用内置浏览器")
-            .on_press(|s: &mut State| {
+            .on_press(|s: &mut State, tx: &mut Tx| {
                 s.prefs.browser.enabled = !s.prefs.browser.enabled;
                 if !s.prefs.browser.enabled {
                     let bench = &mut s.workbench;
-                    for panel in bench.panels.values_mut() {
+                    let mut changed = Vec::new();
+                    for (&chat, panel) in &mut bench.panels {
+                        let count = panel.files.tabs.len();
                         for id in panel.files.tabs.clone() {
                             if bench.browser.tabs.contains_key(&id) {
                                 panel.files.remove(id);
                             }
                         }
+                        if count != panel.files.tabs.len() {
+                            changed.push(chat);
+                        }
+                    }
+                    for chat in changed {
+                        bench.mark_changed(chat, tx);
                     }
                     bench.browser.disable();
                 }

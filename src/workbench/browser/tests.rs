@@ -227,6 +227,41 @@ fn browser_mode_is_bound_on_send_and_revoked_when_the_turn_finishes() {
 
 #[test]
 #[ignore = "Requires Microsoft Edge or Chrome"]
+fn restored_page_waits_until_revealed_and_uses_saved_viewport() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("preview.html");
+    std::fs::write(&path, "<title>saved</title><p>ok</p>").unwrap();
+    let mut rt = crate::app().headless_runtime((1100., 740.), Env::new(true, 1.));
+    let chat = rt.state.sessions.active;
+    let url = rune_url::Url::from_file_path(&path).unwrap().into_string();
+    rt.frame(0.);
+    rt.update(|s, tx| open_html(s, &path, tx));
+    let first = reader::active(&rt.state).unwrap();
+    wait(&mut rt, |s| {
+        s.workbench.browser.tabs[&first].title == "saved"
+    });
+    rt.click("web-device");
+    rt.click("reader-hide");
+    settle(&mut rt);
+    let saved = rt.state.workbench.snapshot(chat).unwrap().unwrap();
+    drop(rt);
+
+    let mut rt = crate::app().headless_runtime((1100., 740.), Env::new(true, 1.));
+    rt.state.workbench.restore(chat, &saved, true).unwrap();
+    settle(&mut rt);
+    assert!(rt.state.workbench.browser.engines.is_empty());
+    rt.click("toggle-browser");
+    let page = reader::active(&rt.state).unwrap();
+    wait(&mut rt, |s| s.workbench.browser.tabs[&page].frame.is_some());
+    let page = &rt.state.workbench.browser.tabs[&page];
+    assert_eq!(page.url, url);
+    assert_eq!(page.title, "saved");
+    assert_eq!(page.viewport(), [390, 844]);
+    assert!(rt.state.workbench.browser.bridges.is_empty());
+}
+
+#[test]
+#[ignore = "Requires Microsoft Edge or Chrome"]
 fn local_page_interaction_and_reference() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("预览.html");

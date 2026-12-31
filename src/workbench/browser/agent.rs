@@ -389,6 +389,10 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
             )));
             continue;
         };
+        if browser.tabs[&id].deferred {
+            reply.finish(Err(anyhow::anyhow!("该标签页尚未加载，请先打开网页")));
+            continue;
+        }
         if matches!(op, Operation::Errors(_)) {
             reply.finish(Ok(json!(browser.tabs[&id].issues)));
             continue;

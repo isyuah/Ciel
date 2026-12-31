@@ -7,6 +7,7 @@ mod tabs;
 #[cfg(test)]
 mod tests;
 mod view;
+mod workspace;
 
 use crate::{
     ChatId, State, rpc,
@@ -15,11 +16,13 @@ use crate::{
 use rune::Tx;
 use serde_json::Value;
 use std::collections::HashMap;
+use workspace::{StoredTab, mark_changed};
 
 pub use activity::show as show_commands;
 pub use layout::{Layout, Preferences};
 pub use process::{Request, failed, notify, resize, response, shutdown_terminals, write};
 use tabs::Group;
+pub(crate) use workspace::flush;
 
 #[derive(Default)]
 pub struct Workbench {
@@ -29,6 +32,7 @@ pub struct Workbench {
     pub(crate) sidebar_overlay: Option<bool>,
     pub(crate) reader: reader::Reader,
     browser: browser::Browser,
+    dirty: HashMap<ChatId, f64>,
 }
 
 #[derive(Default)]
@@ -60,13 +64,15 @@ impl Workbench {
     pub fn running(&self) -> bool {
         self.terminals
             .values()
-            .any(|term| !matches!(term.status, Status::Finished(_)))
+            .any(|term| !matches!(term.status, Status::New | Status::Finished(_)))
     }
     pub fn adopt(&mut self, old: ChatId, chat: ChatId) {
+        self.dirty.remove(&old);
         self.browser.adopt(old, chat);
         let Some(mut previous) = self.panels.remove(&old) else {
             return;
         };
+        self.dirty.insert(chat, 0.);
         let panel = self.panels.entry(chat).or_default();
         if panel.term.tabs.is_empty() && !panel.activity {
             panel.activity = previous.activity;
@@ -111,7 +117,9 @@ impl Workbench {
         self.terminals
             .retain(|_, term| !matches!(term.status, Status::Closing(_) | Status::Reaping { .. }));
         for term in self.terminals.values_mut() {
-            term.disconnect();
+            if !matches!(term.status, Status::New) {
+                term.disconnect();
+            }
         }
         for panel in self.panels.values_mut() {
             panel.jobs = Default::default();
@@ -140,6 +148,7 @@ pub fn toggle(s: &mut State, tx: &mut Tx) {
         if !panel.activity {
             focus(panel.term.selected.unwrap(), tx);
         }
+        mark_changed(s, tx);
     } else {
         new_terminal(s, tx);
     }
@@ -149,6 +158,7 @@ fn hide(s: &mut State, tx: &mut Tx) {
     let panel = s.workbench.panels.get_mut(&s.sessions.active).unwrap();
     panel.term.open = false;
     panel.term.maximized = false;
+    mark_changed(s, tx);
     tx.focus("prompt", false);
 }
 
@@ -169,6 +179,7 @@ fn select(s: &mut State, id: u64, tx: &mut Tx) {
     panel.term.open = true;
     panel.activity = false;
     panel.term.selected = Some(id);
+    mark_changed(s, tx);
     focus(id, tx);
 }
 
@@ -213,9 +224,12 @@ fn close(s: &mut State, id: u64, tx: &mut Tx) {
         }
     }
     process::close(s, chat, id);
+    mark_changed(s, tx);
 }
 
 pub fn discard(s: &mut State, chat: ChatId) {
+    s.workbench.dirty.remove(&chat);
+    s.delete_workspace(chat);
     s.workbench.revoke_browser(chat);
     if let Some(panel) = s.workbench.panels.remove(&chat) {
         s.workbench.reader.discard(chat);
@@ -246,9 +260,12 @@ pub fn quote(s: &mut State, content: String, tx: &mut Tx) {
 }
 
 pub(crate) fn finish_reference(s: &mut State, tx: &mut Tx) {
-    if let Some(panel) = s.workbench.panels.get_mut(&s.sessions.active) {
+    if let Some(panel) = s.workbench.panels.get_mut(&s.sessions.active)
+        && (panel.files.maximized || panel.term.maximized)
+    {
         panel.files.maximized = false;
         panel.term.maximized = false;
+        mark_changed(s, tx);
     }
     s.input_changed(tx);
     s.save_draft(s.sessions.active);
@@ -256,6 +273,7 @@ pub(crate) fn finish_reference(s: &mut State, tx: &mut Tx) {
 }
 
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    workspace::poll(s, tx);
     process::retry_cleanup(s, std::time::Instant::now(), tx);
     let mut changed = activity::poll(s, tx);
     changed |= reader::poll(s, tx);

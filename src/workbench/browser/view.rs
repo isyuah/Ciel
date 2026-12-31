@@ -145,7 +145,7 @@ fn footer(id: u64, p: &Tab) -> El {
                 .help("切换手机、平板、桌面和自适应视口")
                 .h(26.)
                 .px(6.)
-                .on_press(move |s: &mut State| {
+                .on_press(move |s: &mut State, tx: &mut Tx| {
                     let page = tab(s, id);
                     page.device = (page.device + 1) % 4;
                     page.selection = None;
@@ -153,6 +153,7 @@ fn footer(id: u64, p: &Tab) -> El {
                     if !page.url.is_empty() {
                         send(s, id, Action::Resize(size));
                     }
+                    crate::workbench::mark_changed(s, tx);
                 }),
         )
 }
@@ -272,10 +273,12 @@ pub(in crate::workbench) fn view(s: &State, id: u64, base: El) -> El {
                 return;
             }
             page.size = size;
-            if page.device == 0 && !page.url.is_empty() {
+            let owner = page.owner;
+            if page.device == 0 && !page.url.is_empty() && !page.deferred {
                 page.selection = None;
                 send(s, id, Action::Resize(size));
             }
+            s.workbench.mark_changed(owner, tx);
         });
     if p.url.is_empty() {
         content = content.child(

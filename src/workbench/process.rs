@@ -234,6 +234,7 @@ pub fn failed(s: &mut State, req: Request, error: &Value) {
                 panel.term.tabs.push(id);
                 panel.term.selected.get_or_insert(id);
                 panel.term.open = true;
+                s.workbench.dirty.insert(chat, 0.);
                 s.notices
                     .report_from(req.method(), format!("终端 {id} 关闭失败，{message}"));
             } else {

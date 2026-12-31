@@ -4,6 +4,7 @@ use super::codec::{attachment, decode, restore_text};
 pub struct Store {
     reader: Connection,
     pub(super) unloaded: HashSet<String>,
+    pub(super) unloaded_workspaces: HashSet<String>,
     updates: Sender<Update>,
     pub(super) errors: Receiver<String>,
     worker: thread::JoinHandle<()>,
@@ -18,6 +19,7 @@ fn open_writer(path: &Path) -> rusqlite::Result<Connection> {
             PRAGMA journal_size_limit=1048576;
             PRAGMA auto_vacuum=INCREMENTAL;
             CREATE TABLE IF NOT EXISTS drafts(scope TEXT PRIMARY KEY, body TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS workspaces(scope TEXT PRIMARY KEY, body TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS draft_references(
                 scope TEXT NOT NULL REFERENCES drafts(scope) ON DELETE CASCADE,
                 start INTEGER NOT NULL, end INTEGER NOT NULL, reference TEXT NOT NULL,
@@ -80,12 +82,21 @@ impl Store {
             .prepare("SELECT scope FROM drafts")?
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
+        let unloaded_workspaces = reader
+            .prepare("SELECT scope FROM workspaces")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
         let (updates, rx) = mpsc::channel::<Update>();
         let (report, errors) = mpsc::channel();
         let worker = thread::spawn(move || {
             for update in rx {
                 if let Err(e) = update.write(&mut writer) {
-                    if report.send(format!("草稿保存失败，{e}")).is_err() {
+                    let target = if matches!(update, Update::Workspace { .. }) {
+                        "工作区"
+                    } else {
+                        "草稿"
+                    };
+                    if report.send(format!("{target}保存失败，{e}")).is_err() {
                         break;
                     }
                     wake();
@@ -95,6 +106,7 @@ impl Store {
         Ok(Self {
             reader,
             unloaded,
+            unloaded_workspaces,
             updates,
             errors,
             worker,
@@ -168,6 +180,12 @@ impl Store {
             },
             queue,
         ))
+    }
+    pub(super) fn read_workspace(&self, key: &str) -> rusqlite::Result<String> {
+        self.reader
+            .query_row("SELECT body FROM workspaces WHERE scope=?1", [key], |row| {
+                row.get(0)
+            })
     }
     pub(super) fn send(&self, update: Update) -> Result<(), String> {
         self.updates

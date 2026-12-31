@@ -12,6 +12,9 @@ fn settle(rt: &mut Runtime<State>) {
 }
 fn load(rt: &mut Runtime<State>, address: &str) -> u64 {
     rt.update(|s, tx| crate::links::open(s, address, tx));
+    wait_for_document(rt)
+}
+fn wait_for_document(rt: &mut Runtime<State>) -> u64 {
     let id = active(&rt.state).unwrap();
     let deadline = Instant::now() + Duration::from_secs(4);
     while rt.state.workbench.reader.docs[&id].document.is_none() {
@@ -21,6 +24,110 @@ fn load(rt: &mut Runtime<State>, address: &str) -> u64 {
     }
     settle(rt);
     id
+}
+
+#[test]
+fn restored_workspace_preserves_the_reader_and_starts_only_the_visible_shell() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("demo.rs");
+    let text = (1..=150)
+        .map(|i| format!("let value = {i};\n"))
+        .collect::<String>();
+    fs::write(&path, text).unwrap();
+    let runtime = || crate::app().headless_runtime((1340., 840.), Env::new(true, 1.));
+    let mut rt = runtime();
+    let _rpc = crate::test_support::connect(&mut rt.state);
+    let chat = rt.state.sessions.active;
+    rt.state.sessions[chat].workspace.project = dir.path().to_owned();
+    rt.frame(0.);
+    rt.click("toggle-terminal");
+    settle(&mut rt);
+    rt.click("terminal-new");
+    settle(&mut rt);
+    let nested = dir.path().join("前端");
+    fs::create_dir(&nested).unwrap();
+    let url = rune_url::Url::from_file_path(&nested).unwrap();
+    let terminal = rt.state.workbench.active(chat).unwrap();
+    rt.state
+        .workbench
+        .terminal(terminal)
+        .unwrap()
+        .screen
+        .feed(format!("\x1b]7;{url}\x07").as_bytes());
+    rt.click("workbench-hide");
+    settle(&mut rt);
+    rt.update(crate::workbench::browser::new_tab);
+    settle(&mut rt);
+    rt.click("web-device");
+    let web = active(&rt.state).unwrap();
+    let id = load(&mut rt, &format!("{}#L92", path.display()));
+    rt.click(&format!("file-pin-{web}"));
+    rt.click("file-wrap");
+    settle(&mut rt);
+    let offset = rt
+        .scroll_offset_f64(&format!("source-scroll-{id}"))
+        .unwrap()
+        .1;
+    assert!(offset > 1000.);
+    let saved = rt.state.workbench.snapshot(chat).unwrap().unwrap();
+    drop(rt);
+
+    let mut rt = runtime();
+    rt.state.workbench.restore(chat, &saved, true).unwrap();
+    assert_eq!(rt.state.workbench.snapshot(chat).unwrap().unwrap(), saved);
+    rt.frame(0.);
+    let id = wait_for_document(&mut rt);
+    let file = &rt.state.workbench.reader.docs[&id];
+    assert_eq!(file.path, path);
+    assert!(!file.wrap);
+    let restored = rt
+        .scroll_offset_f64(&format!("source-scroll-{id}"))
+        .unwrap()
+        .1;
+    assert!((restored - offset).abs() < 2., "{restored} vs {offset}");
+    rt.click("file-quote");
+    settle(&mut rt);
+    let quoted = rt.state.current().input.draft.display_text();
+    assert!(quoted.contains("demo.rs#L92") && quoted.contains("> let value = 92;"));
+    assert!(!rt.state.workbench.open(chat));
+    assert!(!rt.state.workbench.running());
+    let (_, full_height_center) = rt.find("reader-resize").unwrap();
+    rt.click("toggle-terminal");
+    settle(&mut rt);
+    assert!(!rt.state.workbench.running());
+    let requests = crate::test_support::connect(&mut rt.state);
+    rt.update(|_, _| {});
+    settle(&mut rt);
+    let spawns = requests
+        .try_iter()
+        .filter(|m| m["method"] == "process/spawn")
+        .collect::<Vec<_>>();
+    assert_eq!(spawns.len(), 1);
+    assert_eq!(spawns[0]["params"]["cwd"], serde_json::json!(nested));
+    let first = rt.state.workbench.panels[&chat].term.tabs[0];
+    rt.click(&format!("terminal-select-{first}"));
+    settle(&mut rt);
+    let spawn = requests
+        .try_iter()
+        .find(|m| m["method"] == "process/spawn")
+        .unwrap();
+    assert_eq!(spawn["params"]["cwd"], serde_json::json!(dir.path()));
+    let (right, divider_y) = rt.find("reader-resize").unwrap();
+    let (bottom, _) = rt.find("workbench-resize").unwrap();
+    let (_, file_y) = rt.find("reader").unwrap();
+    let (_, terminal_y) = rt.find("workbench").unwrap();
+    assert!(bottom < right && file_y < terminal_y);
+    assert!((divider_y - full_height_center).abs() < 1.);
+    rt.click("reader-dock");
+    settle(&mut rt);
+    assert!(rt.find("reader-resize").unwrap().0 < rt.find("workbench-resize").unwrap().0);
+
+    let mut disabled = crate::workbench::Workbench::default();
+    disabled.restore(chat, &saved, false).unwrap();
+    let group = &disabled.panels[&chat].files;
+    assert_eq!(group.tabs.len(), 1);
+    assert_eq!(group.pinned, 0);
+    assert_eq!(disabled.reader.path(group.selected.unwrap()), path);
 }
 
 #[test]

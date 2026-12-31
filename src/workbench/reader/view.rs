@@ -40,11 +40,12 @@ fn toolbar(s: &State, id: u64, file: &Tab) -> El {
         let mut wrap = icon_button(&ic::TEXT_WRAP, "自动换行")
             .key("file-wrap")
             .size(26., 26.)
-            .on_press(move |s: &mut State| {
+            .on_press(move |s: &mut State, tx: &mut Tx| {
                 let file = tab(s, id);
                 file.wrap = !file.wrap;
                 let doc = file.document.as_mut().unwrap();
                 doc.reveal = Some(doc.edit.focus);
+                crate::workbench::mark_changed(s, tx);
             });
         if file.wrap {
             wrap = wrap.fill(Color::WHITE.alpha(0.14));
@@ -128,7 +129,7 @@ fn find_bar(id: u64, find: &Find) -> El {
         )
 }
 
-fn viewport(id: u64, file: &Tab, doc: &Document, code: El) -> El {
+fn viewport(chat: ChatId, id: u64, file: &Tab, doc: &Document, code: El) -> El {
     let key = format!("source-scroll-{id}");
     let mut pane = col()
         .w_full()
@@ -166,8 +167,11 @@ fn viewport(id: u64, file: &Tab, doc: &Document, code: El) -> El {
     });
     pane = pane
         .on_scroll_offset_state(move |s: &mut State, pos, tx| {
-            if let Some(file) = s.workbench.reader.docs.get_mut(&id) {
+            if let Some(file) = s.workbench.reader.docs.get_mut(&id)
+                && file.offset != pos.offset
+            {
                 file.offset = pos.offset;
+                s.workbench.mark_changed(chat, tx);
             }
             tx.live_only();
         })
@@ -391,5 +395,6 @@ pub(in crate::workbench) fn view(s: &State) -> El {
                 .help("选择代码或拖动行号后添加批注")
                 .on_press(move |s: &mut State, tx: &mut Tx| feedback::selected(s, id, true, tx)),
         );
-    base.child(viewport(id, file, doc, code)).child(footer)
+    base.child(viewport(s.sessions.active, id, file, doc, code))
+        .child(footer)
 }

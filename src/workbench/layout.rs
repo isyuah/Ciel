@@ -99,6 +99,18 @@ impl Layout {
             return content(kind).grow(1.).h_full();
         }
         let mut body = conversation().min_h(0.);
+        if let Some(split) = self.bottom {
+            body = col()
+                .key("workspace-split")
+                .grow(1.)
+                .shrink()
+                .min_w(0.)
+                .min_h(0.)
+                .h_full()
+                .child(body)
+                .child(split.handle(false))
+                .child(content(split.kind).w_full().h(split.extent));
+        }
         if let Some(split) = self.right {
             body = row()
                 .key("workspace-side")
@@ -111,19 +123,7 @@ impl Layout {
                 .child(split.handle(true))
                 .child(content(split.kind).w(split.extent).h_full());
         }
-        let Some(split) = self.bottom else {
-            return body;
-        };
-        col()
-            .key("workspace-split")
-            .grow(1.)
-            .shrink()
-            .min_w(0.)
-            .min_h(0.)
-            .h_full()
-            .child(body)
-            .child(split.handle(false))
-            .child(content(split.kind).w_full().h(split.extent))
+        body
     }
 }
 impl Split {

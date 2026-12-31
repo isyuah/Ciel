@@ -116,6 +116,11 @@ impl Snapshot {
 pub(super) enum Update {
     Save(Snapshot),
     Remove(String, Option<String>),
+    Workspace {
+        key: String,
+        previous: Option<String>,
+        body: Option<String>,
+    },
     Clear,
     Trim,
 }
@@ -168,6 +173,23 @@ impl Update {
                     "DELETE FROM drafts WHERE scope IN (?1, ?2)",
                     params![key, old],
                 )?;
+            }
+            Self::Workspace {
+                key,
+                previous,
+                body,
+            } => {
+                if let Some(previous) = previous {
+                    tx.execute("DELETE FROM workspaces WHERE scope=?1", [previous])?;
+                }
+                if let Some(body) = body {
+                    tx.execute(
+                        "INSERT INTO workspaces(scope,body) VALUES(?1,?2) ON CONFLICT(scope) DO UPDATE SET body=excluded.body",
+                        params![key, body],
+                    )?;
+                } else {
+                    tx.execute("DELETE FROM workspaces WHERE scope=?1", [key])?;
+                }
             }
             Self::Clear => {
                 tx.execute("DELETE FROM drafts", [])?;

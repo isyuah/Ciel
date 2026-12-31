@@ -14,6 +14,9 @@ pub fn view(s: &State, scale: f32) -> El {
     }
     let id = panel.term.selected.unwrap();
     let term = &s.workbench.terminals[&id];
+    if !s.rpc.ready && matches!(term.status, Status::New) {
+        return base.child(pending_label("正在连接 Codex…"));
+    }
     let mut footer = row()
         .key("terminal-footer")
         .w_full()
