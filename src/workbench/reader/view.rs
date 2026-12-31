@@ -1,5 +1,6 @@
 use super::*;
 use crate::ui::*;
+use crate::workbench::browser;
 use rune::{Color, El, ScrollSpec, TextHighlight, TextStyle, col, el, row};
 use rune_kit::{CodeEditor, ScrollBar, syntax::lang_for_path};
 use rune_theme_opencode::{icons as ic, kit};
@@ -24,6 +25,17 @@ fn toolbar(s: &State, id: u64, file: &Tab) -> El {
                 .color(muted())
                 .help(file.path.display().to_string()),
         );
+    if s.prefs.browser.enabled && browser::html(&file.path) {
+        bar = bar.child(
+            icon_button(&ic::GLOBE, "预览网页")
+                .key("file-html")
+                .size(26., 26.)
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    let path = s.workbench.reader.path(id).to_owned();
+                    browser::open_html(s, &path, tx);
+                }),
+        );
+    }
     if file.document.is_some() && file.error.is_none() {
         let mut wrap = icon_button(&ic::TEXT_WRAP, "自动换行")
             .key("file-wrap")
@@ -197,10 +209,12 @@ fn viewport(id: u64, file: &Tab, doc: &Document, code: El) -> El {
 
 pub(in crate::workbench) fn view(s: &State) -> El {
     let id = active(s).unwrap();
+    let base = tabs::surface(s, tabs::Kind::File).child(divider());
+    if s.workbench.browser.tabs.contains_key(&id) {
+        return browser::view(s, id, base);
+    }
     let file = &s.workbench.reader.docs[&id];
-    let mut base = tabs::surface(s, tabs::Kind::File)
-        .child(divider())
-        .child(toolbar(s, id, file));
+    let mut base = base.child(toolbar(s, id, file));
     let Some(doc) = file.document.as_ref().filter(|_| file.error.is_none()) else {
         if let Some(note) = &file.note {
             base = base.child(feedback::editor_view(id, note, true));

@@ -3,6 +3,7 @@ use crate::history_actions::HistoryAction;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Menu {
+    Browser,
     File,
     Edit,
     View,
@@ -243,6 +244,7 @@ pub(super) fn overlay(s: &State, m: Menu, reduce: bool, window: (f32, f32)) -> E
     match m {
         Menu::File | Menu::Edit | Menu::View | Menu::Help | Menu::Connection => top_menu(s, m),
         Menu::Title => title_menu(s),
+        Menu::Browser => crate::workbench::browser::menu(s),
         Menu::Revert(i) => crate::history_actions::confirm(s, i),
         Menu::Rename => popup("chat-title", Side::Bottom, Align::Start, 290.)
             .child(

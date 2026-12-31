@@ -64,6 +64,15 @@ pub fn view(s: &State, scale: f32) -> El {
     }
     let selected = term.screen.term_selection();
     footer = footer.child(el().grow(1.));
+    if s.prefs.browser.enabled
+        && s.prefs.browser.detect
+        && let Some(url) = term
+            .screen
+            .service
+            .get_or_init(|| browser::detected(&term.screen.output()))
+    {
+        footer = footer.child(browser::shortcut(url.clone()).key("preview-service"));
+    }
     if term.screen.scrolled() {
         footer = footer.child(
             icon_button(&ic::ARROW_DOWN_TO_LINE, "返回底部")

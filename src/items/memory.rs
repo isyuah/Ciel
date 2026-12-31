@@ -45,6 +45,11 @@ impl Item {
             Detail::Reasoning { content, .. } => content.capacity(),
             Detail::Command(cmd) => {
                 cmd.cwd.capacity()
+                    + cmd
+                        .service
+                        .get()
+                        .and_then(Option::as_ref)
+                        .map_or(0, String::capacity)
                     + vec_bytes(&cmd.interactions, |(id, text)| {
                         id.capacity() + text.capacity()
                     })
@@ -104,6 +109,7 @@ impl Item {
     pub(super) fn release_view(&mut self) {
         if let Detail::Command(cmd) = &mut self.detail {
             cmd.log.take();
+            cmd.service.take();
         }
         for change in &mut self.changes {
             change.release_view();

@@ -120,10 +120,21 @@ fn tab(s: &State, kind: Kind, id: u64, selected: bool, pinned: bool) -> El {
             };
             (
                 format!("{} {id}", term.name()),
-                term.cwd.as_path(),
+                term.cwd.to_string_lossy().into_owned(),
                 symbol,
                 matches!(term.status, Status::Closing(_)),
             )
+        }
+        Kind::File if s.workbench.browser.tabs.contains_key(&id) => {
+            let p = &s.workbench.browser.tabs[&id];
+            let title = if !p.title.is_empty() {
+                p.title.clone()
+            } else if !p.url.is_empty() {
+                p.url.clone()
+            } else {
+                "新标签页".into()
+            };
+            (title, p.url.clone(), &ic::GLOBE, false)
         }
         Kind::File => {
             let path = s.workbench.reader.path(id);
@@ -132,7 +143,7 @@ fn tab(s: &State, kind: Kind, id: u64, selected: bool, pinned: bool) -> El {
                     .unwrap_or_default()
                     .to_string_lossy()
                     .into_owned(),
-                path,
+                path.to_string_lossy().into_owned(),
                 &ic::FILE_DOCUMENT,
                 false,
             )
@@ -187,7 +198,7 @@ fn tab(s: &State, kind: Kind, id: u64, selected: bool, pinned: bool) -> El {
             .px(3.)
             .role("button")
             .label(title.clone())
-            .help(path.to_string_lossy().into_owned())
+            .help(path)
             .focusable(true)
             .drag_payload(Drag {
                 chat: s.sessions.active,
@@ -201,7 +212,9 @@ fn tab(s: &State, kind: Kind, id: u64, selected: bool, pinned: bool) -> El {
     .child(
         icon_button(
             &ic::CLOSE,
-            if kind == Kind::File {
+            if s.workbench.browser.tabs.contains_key(&id) {
+                "关闭网页"
+            } else if kind == Kind::File {
                 "关闭文件"
             } else {
                 "关闭终端并结束进程"
@@ -264,6 +277,14 @@ pub(super) fn surface(s: &State, kind: Kind) -> El {
             )
             .child(commands);
     } else {
+        if s.prefs.browser.enabled {
+            header = header.child(
+                icon_button(&ic::OUTLINE_GLOBE_PLUS, "新建网页标签")
+                    .key("web-new")
+                    .size(27., 27.)
+                    .on_press(browser::new_tab),
+            );
+        }
         header = header.child(
             icon_button(&ic::PLUS, "快速打开文件  Ctrl+P")
                 .key("file-new")
@@ -295,7 +316,7 @@ pub(super) fn surface(s: &State, kind: Kind) -> El {
                 if terminal && let Some(id) = s.workbench.active(s.sessions.active) {
                     focus(id, tx);
                 } else if let Some(id) = reader::active(s) {
-                    tx.focus(format!("file-select-{id}"), false);
+                    reader::select(s, id, tx);
                 }
             }),
         )

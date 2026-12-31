@@ -150,7 +150,7 @@ impl State {
             return;
         }
         let message = c.outbox.delivery.sending().unwrap();
-        let params = message.params(c, &self.config);
+        let mut params = message.params(c, &self.config);
         let request = if message.mode == SendMode::Steer {
             Request::Steer(id)
         } else {
@@ -162,6 +162,7 @@ impl State {
                     .or_else(|| c.runtime.resolved_model.clone())
                     .unwrap_or_else(|| self.config.default_model().into()),
             );
+            crate::workbench::browser::agent::configure(self, id, &mut params);
             Request::Send(id)
         };
         self.chat_request(request, params);
@@ -197,6 +198,7 @@ impl State {
             return;
         }
         self.sessions[id].outbox.state.stop();
+        self.workbench.revoke_browser(id);
         self.save_draft(id);
         if self.sessions[id].turn_state.id.is_some() {
             self.interrupt(id);

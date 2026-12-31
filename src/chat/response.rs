@@ -209,6 +209,7 @@ impl State {
     fn send_accepted(&mut self, id: ChatId, r: &Value) -> io::Result<()> {
         let turn = string(&r["turn"]["id"]).ok_or_else(|| io::Error::other("缺少轮次 ID"))?;
         crate::auto_title::accepted(self, id, &turn);
+        crate::workbench::browser::agent::accepted(self, id);
         let c = &mut self.sessions[id];
         if let Some(policy) = &mut c.session.access {
             policy

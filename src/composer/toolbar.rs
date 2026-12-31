@@ -73,6 +73,12 @@ pub(super) fn controls(s: &State) -> El {
         )
         .child(crate::controls::trigger(s))
         .child(crate::plan::toggle(s).focusable(true))
+        .children(
+            s.prefs
+                .browser
+                .enabled
+                .then(|| crate::workbench::browser::trigger(s)),
+        )
         .child(el().key("controls-space").h(32.).grow(1.))
         .child(meter(s))
         .child(crate::picker::trigger(s));

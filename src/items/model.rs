@@ -84,6 +84,7 @@ pub struct Command {
     pub cwd: String,
     pub interactions: Vec<(String, String)>,
     pub log: std::cell::OnceCell<Box<rune_kit::AnsiLog>>,
+    pub service: std::cell::OnceCell<Option<String>>,
     pub show_all: bool,
 }
 

@@ -56,6 +56,9 @@ impl State {
             | Request::Mode(id, _)
             | Request::Send(id)
             | Request::Steer(id) => {
+                if matches!(req, Request::Send(_)) {
+                    self.workbench.revoke_browser(id);
+                }
                 let c = &mut self.sessions[id];
                 if c.outbox.delivery.sending().is_some() {
                     let message = error["message"]

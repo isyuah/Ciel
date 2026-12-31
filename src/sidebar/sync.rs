@@ -414,6 +414,7 @@ fn archived(s: &mut State, id: ChatId, archived: bool) {
 }
 fn closed(s: &mut State, id: ChatId) {
     s.nav.invalidate();
+    s.workbench.revoke_browser(id);
     let c = &mut s.sessions[id];
     c.session.resumed = false;
     c.turn_state.compacting = false;
@@ -453,7 +454,8 @@ fn deleted(s: &mut State, id: ChatId) {
     let visited = s.prefs.visits.remove(thread).is_some();
     let pinned = s.prefs.pinned.remove(thread);
     let plan = s.prefs.plan_threads.remove(thread);
-    if s.prefs.detached_threads.remove(thread) || pinned || plan || visited {
+    let browser = s.prefs.browser.remove_thread(thread);
+    if s.prefs.detached_threads.remove(thread) || pinned || plan || visited || browser {
         s.save_prefs();
     }
     s.sessions.recent.retain(|&i| i != id);

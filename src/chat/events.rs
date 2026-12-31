@@ -114,6 +114,7 @@ impl State {
             status = p["turn"]["status"].as_str(),
             "会话轮次结束"
         );
+        self.workbench.revoke_browser(id);
         if let Some(turn) = &c.turn_state.id {
             c.history.finish_turn(turn);
         }

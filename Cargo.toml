@@ -33,6 +33,9 @@ alacritty_terminal = { version = "0.26.0", default-features = false }
 tracing = { version = "0.1.45", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["registry"] }
 rune-svg = { git = "https://github.com/isyuah/rune", rev = "4109019e6f502772debae657682c441661e4c07b", version = "0.0.1" }
+tungstenite = "0.30.0"
+interprocess = "2.4.11"
+getrandom = "0.4.4"
 
 [profile.dev.package."*"]
 opt-level = 2
@@ -49,6 +52,3 @@ windows-threading = "0.2.1"
 
 [build-dependencies]
 winresource = { version = "0.1.34", default-features = false }
-
-[dev-dependencies]
-getrandom = "0.4.4"

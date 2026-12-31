@@ -70,6 +70,9 @@ fn run<S: 'static>(app: App<S>) {
 }
 
 fn main() -> std::io::Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--ciel-browser")) {
+        return workbench::browser::agent::client();
+    }
     #[cfg(windows)]
     velopack::VelopackApp::build()
         .set_auto_apply_on_startup(false)

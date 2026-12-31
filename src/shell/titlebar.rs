@@ -80,6 +80,14 @@ pub(super) fn titlebar(s: &State, cx: &mut Cx<State>) -> El {
                 .no_window_drag()
                 .on_press(crate::workbench::reader::toggle),
         );
+        if s.prefs.browser.enabled {
+            bar = bar.child(
+                icon_button(&ic::GLOBE, "内置浏览器")
+                    .key("toggle-browser")
+                    .no_window_drag()
+                    .on_press(crate::workbench::browser::toggle_panel),
+            );
+        }
         let active = s.workbench.open(s.sessions.active);
         bar = bar.child(
             icon_button(

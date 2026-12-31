@@ -1,0 +1,538 @@
+mod address;
+pub(crate) mod agent;
+mod engine;
+mod host;
+mod input;
+mod settings;
+#[cfg(test)]
+mod tests;
+mod view;
+
+use super::{ChatId, State, Tx, reader};
+use crate::attachments::{Attachment, Viewer};
+pub(crate) use address::{detected, html, web};
+use engine::{Action, Engine, Event};
+pub(crate) use input::{ime, key};
+use rune::{El, Image, TextEdit};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+pub(crate) use settings::{Preferences, bind, menu, settings, trigger};
+use std::{
+    collections::{HashMap, VecDeque},
+    path::Path,
+    sync::Arc,
+};
+pub(super) use view::view;
+
+#[derive(Default)]
+pub(super) struct Browser {
+    pub tabs: HashMap<u64, Tab>,
+    pub recent: HashMap<ChatId, u64>,
+    clearing: std::collections::HashSet<ChatId>,
+    engines: HashMap<ChatId, Engine>,
+    closing: Vec<std::thread::JoinHandle<()>>,
+    showing: Option<u64>,
+    bridges: HashMap<ChatId, agent::Bridge>,
+}
+#[derive(Deserialize)]
+struct Element {
+    selector: String,
+    tag: String,
+    text: String,
+    size: [u32; 2],
+    styles: String,
+    #[serde(rename = "box")]
+    rect: [f32; 4],
+    #[serde(skip)]
+    png: Arc<[u8]>,
+}
+#[derive(Default)]
+pub(super) struct Tab {
+    owner: ChatId,
+    pub title: String,
+    pub url: String,
+    address: TextEdit,
+    frame: Option<Image>,
+    decoding: Option<Image>,
+    next_frame: Option<Vec<u8>>,
+    size: [u32; 2],
+    device: usize,
+    back: bool,
+    forward: bool,
+    loading: bool,
+    error: Option<String>,
+    picking: bool,
+    selection: Option<Element>,
+    with_image: bool,
+    with_styles: bool,
+    issues: VecDeque<String>,
+    show_issues: bool,
+    preedit: String,
+}
+impl Tab {
+    fn begin(&mut self, url: &str) {
+        self.url = url.into();
+        self.address = TextEdit::new(url);
+        self.title.clear();
+        self.error = None;
+        self.loading = true;
+        self.selection = None;
+        self.picking = false;
+        self.show_issues = false;
+        self.issues.clear();
+        self.frame = None;
+        self.decoding = None;
+        self.next_frame = None;
+    }
+    fn viewport(&self) -> [u32; 2] {
+        match self.device {
+            1 => [390, 844],
+            2 => [768, 1024],
+            3 => [1440, 900],
+            _ => self.size,
+        }
+    }
+    fn decode(&mut self, cache: &rune::ImageCache) -> bool {
+        let ready = self
+            .decoding
+            .as_ref()
+            .is_some_and(crate::media::image_settled);
+        if ready
+            && let Some(image) = self.decoding.take()
+            && image.is_ready()
+        {
+            self.frame = Some(image);
+        }
+        if self.decoding.is_none()
+            && let Some(data) = self.next_frame.take()
+        {
+            self.decoding =
+                Some(cache.load_with_limits(data, cache.default_limits().with_mips(false)));
+        }
+        ready
+    }
+}
+impl Browser {
+    pub fn disconnect(&mut self) {
+        self.bridges.clear();
+        self.clearing.clear();
+    }
+    pub fn revoke(&mut self, chat: ChatId) {
+        self.bridges.remove(&chat);
+    }
+    pub fn adopt(&mut self, old: ChatId, chat: ChatId) {
+        if let Some(engine) = self.engines.remove(&old) {
+            if let Some(existing) = self.engines.get(&chat) {
+                self.closing.push(engine.stop());
+                for (&id, page) in &self.tabs {
+                    if page.owner == old && !page.url.is_empty() {
+                        existing.send(id, Action::Open(page.url.clone()));
+                        existing.send(id, Action::Resize(page.viewport()));
+                        if self.showing == Some(id) {
+                            self.showing = None;
+                        }
+                    }
+                }
+            } else {
+                self.engines.insert(chat, engine);
+            }
+        }
+        if let Some(id) = self.recent.remove(&old) {
+            self.recent.entry(chat).or_insert(id);
+        }
+        for tab in self.tabs.values_mut().filter(|tab| tab.owner == old) {
+            tab.owner = chat;
+        }
+        self.bridges.remove(&old);
+        self.clearing.remove(&old);
+    }
+    pub fn close(&mut self, id: u64) {
+        let Some(tab) = self.tabs.remove(&id) else {
+            return;
+        };
+        if self.showing == Some(id) {
+            self.showing = None;
+        }
+        if self.recent.get(&tab.owner) == Some(&id) {
+            self.recent.remove(&tab.owner);
+        }
+        if !self.tabs.values().any(|t| t.owner == tab.owner) {
+            if let Some(engine) = self.engines.remove(&tab.owner) {
+                self.closing.push(engine.stop());
+            }
+            self.revoke(tab.owner);
+        } else if let Some(engine) = self.engines.get(&tab.owner) {
+            engine.send(id, Action::Close);
+        }
+    }
+    fn disable(&mut self) {
+        self.disconnect();
+        self.tabs.clear();
+        self.recent.clear();
+        self.showing = None;
+        self.closing
+            .extend(self.engines.drain().map(|(_, engine)| engine.stop()));
+    }
+    pub fn shutdown(&mut self) {
+        self.disable();
+        for worker in self.closing.drain(..) {
+            let _ = worker.join();
+        }
+    }
+    fn send(&self, id: u64, action: Action) {
+        if let Some(tab) = self.tabs.get(&id)
+            && let Some(engine) = self.engines.get(&tab.owner)
+        {
+            engine.send(id, action);
+        }
+    }
+    fn start(&mut self, chat: ChatId, opening: u64, wake: rune::Waker) -> std::io::Result<()> {
+        if let std::collections::hash_map::Entry::Vacant(entry) = self.engines.entry(chat) {
+            let engine = Engine::start(wake)?;
+            for (&id, tab) in &self.tabs {
+                if id != opening && tab.owner == chat && !tab.url.is_empty() {
+                    engine.send(id, Action::Open(tab.url.clone()));
+                    engine.send(id, Action::Resize(tab.viewport()));
+                }
+            }
+            entry.insert(engine);
+        }
+        Ok(())
+    }
+}
+impl Drop for Browser {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+fn tab(s: &mut State, id: u64) -> &mut Tab {
+    s.workbench.browser.tabs.get_mut(&id).unwrap()
+}
+fn send(s: &State, id: u64, action: Action) {
+    s.workbench.browser.send(id, action);
+}
+fn create(s: &mut State, chat: ChatId) -> u64 {
+    let bench = &mut s.workbench;
+    bench.serial += 1;
+    let id = bench.serial;
+    bench.browser.tabs.insert(
+        id,
+        Tab {
+            owner: chat,
+            size: [800, 600],
+            with_image: true,
+            with_styles: true,
+            ..Default::default()
+        },
+    );
+    bench.panels.entry(chat).or_default().files.tabs.push(id);
+    id
+}
+// A page opened by a command or a link in another page must not take keyboard
+// focus away from the user's draft.
+pub(super) fn reveal(s: &mut State, chat: ChatId, id: u64, tx: &mut Tx) {
+    let panel = s.workbench.panels.get_mut(&chat).unwrap();
+    panel.files.selected = Some(id);
+    panel.files.open = true;
+    panel.term.maximized = false;
+    s.workbench.browser.recent.insert(chat, id);
+    if s.sessions.active == chat && !s.settings {
+        tx.scroll_into_view(format!("file-tab-{id}"));
+        tx.request_poll();
+    }
+}
+pub fn new_tab(s: &mut State, tx: &mut Tx) {
+    s.menu = None;
+    let id = create(s, s.sessions.active);
+    reader::select(s, id, tx);
+}
+pub fn toggle_panel(s: &mut State, tx: &mut Tx) {
+    s.menu = None;
+    if reader::active(s).is_some_and(|id| s.workbench.browser.tabs.contains_key(&id)) {
+        reader::hide(s, tx);
+    } else if let Some(id) = selected(s, s.sessions.active) {
+        reader::select(s, id, tx);
+    } else {
+        new_tab(s, tx);
+    }
+}
+fn selected(s: &State, chat: ChatId) -> Option<u64> {
+    let group = &s.workbench.panels.get(&chat)?.files;
+    group
+        .selected
+        .into_iter()
+        .chain(s.workbench.browser.recent.get(&chat).copied())
+        .chain(group.tabs.iter().rev().copied())
+        .find(|id| s.workbench.browser.tabs.contains_key(id))
+}
+fn target(s: &mut State, chat: ChatId, url: &str) -> u64 {
+    let existing = s
+        .workbench
+        .browser
+        .tabs
+        .iter()
+        .find_map(|(&id, page)| (page.owner == chat && page.url == url).then_some(id));
+    existing
+        .or_else(|| selected(s, chat).filter(|id| s.workbench.browser.tabs[id].url.is_empty()))
+        .unwrap_or_else(|| create(s, chat))
+}
+fn navigate(s: &mut State, id: u64, url: String, tx: &mut Tx) {
+    let chat = s.workbench.browser.tabs[&id].owner;
+    let result = s
+        .workbench
+        .browser
+        .start(chat, id, s.waker.clone().unwrap());
+    let page = tab(s, id);
+    page.begin(&url);
+    if let Err(error) = result {
+        page.error = Some(error.to_string());
+        page.loading = false;
+        return;
+    }
+    let size = page.viewport();
+    send(s, id, Action::Open(url));
+    send(s, id, Action::Resize(size));
+    tx.request_poll();
+}
+pub fn open(s: &mut State, url: String, tx: &mut Tx) {
+    let url = address::web(&url).map_or(url, rune_url::Url::into_string);
+    s.menu = None;
+    s.link_menu = None;
+    s.link_preview.dismiss();
+    if s.settings {
+        s.toggle_settings();
+    }
+    let chat = s.sessions.active;
+    let id = target(s, chat, &url);
+    let page = &s.workbench.browser.tabs[&id];
+    if page.url.is_empty() || page.error.is_some() {
+        navigate(s, id, url, tx);
+    }
+    reader::select(s, id, tx);
+}
+pub fn open_html(s: &mut State, path: &Path, tx: &mut Tx) {
+    if let Ok(url) = rune_url::Url::from_file_path(path) {
+        open(s, url.into_string(), tx);
+    } else {
+        s.toast("无法读取 HTML 路径");
+    }
+}
+pub fn handles(s: &State, url: &str) -> bool {
+    let prefs = &s.prefs.browser;
+    prefs.enabled
+        && address::web(url).is_some_and(|u| {
+            if address::local(&u) {
+                prefs.local
+            } else {
+                prefs.web
+            }
+        })
+}
+pub(crate) fn command_shortcut(s: &State, item: &crate::items::Item) -> Option<El> {
+    let prefs = &s.prefs.browser;
+    if !prefs.enabled || !prefs.detect {
+        return None;
+    }
+    let crate::items::Detail::Command(cmd) = &item.detail else {
+        return None;
+    };
+    let url = cmd.service.get_or_init(|| {
+        cmd.log(item)
+            .lines()
+            .rev()
+            .find_map(|line| detected(line.text()))
+    });
+    Some(shortcut(url.as_ref()?.clone()).key(format!("preview-command-{}", item.key)))
+}
+pub(super) fn shortcut(url: String) -> El {
+    crate::ui::icon_button(&rune_theme_opencode::icons::GLOBE, "预览本地服务")
+        .size(25., 25.)
+        .help(format!("预览 {url}"))
+        .on_press(move |s: &mut State, tx: &mut Tx| crate::links::open(s, &url, tx))
+}
+fn reference(s: &mut State, label: &str, text: String, png: Option<Arc<[u8]>>, tx: &mut Tx) {
+    let draft = &mut s.sessions.current_mut().input.draft;
+    let (a, b) = draft.text.range();
+    crate::references::Inline::Text(&text).insert(&mut draft.text, a..b, label);
+    if let Some(bytes) = png {
+        draft.files.push(Attachment::Clipboard {
+            name: "网页元素.png".into(),
+            bytes,
+        });
+    }
+    s.workbench
+        .panels
+        .get_mut(&s.sessions.active)
+        .unwrap()
+        .files
+        .maximized = false;
+    s.input_changed(tx);
+    s.save_draft(s.sessions.active);
+    tx.focus("prompt", false);
+}
+fn quote_element(s: &mut State, id: u64, tx: &mut Tx) {
+    let page = tab(s, id);
+    let element = page.selection.take().unwrap();
+    let mut text = format!(
+        "网页 {}\n元素 {}\n尺寸 {} × {}\n{}",
+        address::public_label(&page.url),
+        element.selector,
+        element.size[0],
+        element.size[1],
+        element.text
+    );
+    if page.with_styles {
+        text.push_str(&format!("\n样式 {}", element.styles));
+    }
+    let png = page.with_image.then_some(element.png);
+    reference(s, &format!("网页元素 <{}>", element.tag), text, png, tx);
+}
+fn receive(s: &mut State, chat: ChatId, id: u64, event: Event, tx: &mut Tx) {
+    if let Event::Stopped(message) = event {
+        let browser = &mut s.workbench.browser;
+        browser.engines.remove(&chat);
+        for (&id, tab) in browser.tabs.iter_mut().filter(|(_, tab)| tab.owner == chat) {
+            tab.loading = false;
+            tab.error = Some(message.clone());
+            if browser.showing == Some(id) {
+                browser.showing = None;
+            }
+        }
+        return;
+    }
+    let active = reader::active(s) == Some(id) && s.viewer.is_none();
+    if let Event::Popup(target) = event {
+        if active {
+            let id = create(s, chat);
+            reveal(s, chat, id, tx);
+            let page = tab(s, id);
+            let size = page.viewport();
+            send(s, id, Action::Attach(target));
+            send(s, id, Action::Resize(size));
+        } else if let Some(engine) = s.workbench.browser.engines.get(&chat) {
+            engine.send(id, Action::Dismiss(target));
+        }
+        return;
+    }
+    let Some(page) = s.workbench.browser.tabs.get_mut(&id) else {
+        return;
+    };
+    match event {
+        Event::Page {
+            url,
+            title,
+            back,
+            forward,
+        } => {
+            if page.url.is_empty() {
+                tx.request_poll();
+            }
+            if page.url != url && (!page.address.focused || page.address.text == page.url) {
+                page.address = TextEdit::new(&url);
+            }
+            if page.url != url {
+                page.selection = None;
+            }
+            page.url = url;
+            page.title = title;
+            page.back = back;
+            page.forward = forward;
+        }
+        Event::Loading(value) => {
+            page.loading = value;
+            if value {
+                page.selection = None;
+                page.issues.clear();
+                page.error = None;
+                page.show_issues = false;
+            }
+        }
+        Event::Error(message) => {
+            page.error = Some(message);
+            page.loading = false;
+        }
+        Event::Issue(issue) => {
+            if page.issues.len() == 40 {
+                page.issues.pop_front();
+            }
+            page.issues.push_back(issue);
+        }
+        Event::Clipboard(text) if active => tx.copy(text),
+        Event::Screenshot(bytes) if active => {
+            s.viewer = Some(Viewer::new(
+                &Attachment::Clipboard {
+                    name: "网页截图.png".into(),
+                    bytes,
+                },
+                None,
+            ));
+        }
+        Event::Element(element) if active => {
+            page.selection = Some(element);
+            page.picking = false;
+        }
+        _ => (),
+    }
+}
+pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    let mut changed = agent::poll(s, tx);
+    s.workbench
+        .browser
+        .closing
+        .retain(|worker| !worker.is_finished());
+    let browser = &s.workbench.browser;
+    if browser.engines.is_empty() {
+        return changed;
+    }
+    let visible = reader::active(s).filter(|id| {
+        s.viewer.is_none()
+            && tx.window_visible()
+            && s.desktop.tray.visible()
+            && browser
+                .tabs
+                .get(id)
+                .is_some_and(|p| !p.url.is_empty() && browser.engines.contains_key(&p.owner))
+    });
+    let browser = &mut s.workbench.browser;
+    if browser.showing != visible {
+        if let Some(id) = browser.showing {
+            browser.send(id, Action::Show(false));
+            let tab = browser.tabs.get_mut(&id).unwrap();
+            tab.decoding = None;
+            tab.next_frame = None;
+        }
+        if let Some(id) = visible {
+            browser.send(id, Action::Show(true));
+        }
+        browser.showing = visible;
+    }
+    let mut events = Vec::new();
+    for (&chat, engine) in &browser.engines {
+        events.extend(
+            engine
+                .events
+                .try_iter()
+                .take(engine::EVENT_CAPACITY)
+                .map(|(id, event)| (chat, id, event)),
+        );
+        for (id, bytes) in engine.frames() {
+            if Some(id) == visible
+                && let Some(page) = browser.tabs.get_mut(&id)
+            {
+                page.next_frame = Some(bytes);
+            }
+        }
+    }
+    if let Some(id) = visible {
+        changed |= browser
+            .tabs
+            .get_mut(&id)
+            .unwrap()
+            .decode(s.cache.as_ref().unwrap());
+    }
+    for (chat, id, event) in events {
+        receive(s, chat, id, event, tx);
+        changed |= chat == s.sessions.active;
+    }
+    changed
+}

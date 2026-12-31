@@ -137,6 +137,7 @@ impl State {
         }
         self.migrate_thread_draft(id, thread.clone());
         if fresh {
+            crate::workbench::browser::bind(self, id, &thread);
             self.bind_visit(id, &thread, active);
         }
         if self.sessions.active == id {

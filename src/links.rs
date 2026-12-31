@@ -5,6 +5,7 @@ use crate::{
     link_preview::{self, local::split_location},
     media::{ImageLoad, image_settled},
     ui,
+    workbench::browser,
 };
 use rune::{Align, Cursor, El, PointerPress, Side, Tx, el};
 use rune_kit::Markdown;
@@ -129,6 +130,10 @@ pub fn open(s: &mut State, address: &str, tx: &mut Tx) {
         }
         return;
     }
+    if browser::handles(s, address) {
+        browser::open(s, address.trim().to_owned(), tx);
+        return;
+    }
     match Target::resolve(address, &s.current().workspace.project) {
         Ok(Target::Local(path)) => open_local(s, path, split_location(address.trim()).1, tx),
         Ok(target) => {
@@ -146,6 +151,10 @@ pub fn open_local(
     location: Option<link_preview::local::Location>,
     tx: &mut Tx,
 ) {
+    if location.is_none() && s.prefs.browser.enabled && browser::html(&path) && path.is_file() {
+        browser::open_html(s, &path, tx);
+        return;
+    }
     let ext = path
         .extension()
         .and_then(|e| e.to_str())

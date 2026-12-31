@@ -1,4 +1,5 @@
 mod activity;
+pub(crate) mod browser;
 mod layout;
 mod process;
 pub(crate) mod reader;
@@ -27,6 +28,7 @@ pub struct Workbench {
     serial: u64,
     pub(crate) sidebar_overlay: Option<bool>,
     pub(crate) reader: reader::Reader,
+    browser: browser::Browser,
 }
 
 #[derive(Default)]
@@ -38,6 +40,9 @@ struct Panel {
 }
 
 impl Workbench {
+    pub(crate) fn revoke_browser(&mut self, chat: ChatId) {
+        self.browser.revoke(chat);
+    }
     fn panel(&self, chat: ChatId) -> Option<&Panel> {
         self.panels
             .get(&chat)
@@ -58,6 +63,7 @@ impl Workbench {
             .any(|term| !matches!(term.status, Status::Finished(_)))
     }
     pub fn adopt(&mut self, old: ChatId, chat: ChatId) {
+        self.browser.adopt(old, chat);
         let Some(mut previous) = self.panels.remove(&old) else {
             return;
         };
@@ -101,6 +107,7 @@ impl Workbench {
         }
     }
     pub fn disconnect(&mut self) {
+        self.browser.disconnect();
         self.terminals
             .retain(|_, term| !matches!(term.status, Status::Closing(_)));
         for term in self.terminals.values_mut() {
@@ -204,10 +211,12 @@ fn close(s: &mut State, id: u64, tx: &mut Tx) {
 }
 
 pub fn discard(s: &mut State, chat: ChatId) {
+    s.workbench.revoke_browser(chat);
     if let Some(panel) = s.workbench.panels.remove(&chat) {
         s.workbench.reader.discard(chat);
         for id in panel.files.tabs {
             s.workbench.reader.close(id);
+            s.workbench.browser.close(id);
         }
         for id in panel.term.tabs {
             process::close(s, chat, id);
@@ -239,6 +248,7 @@ pub fn quote(s: &mut State, content: String, tx: &mut Tx) {
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let mut changed = activity::poll(s, tx);
     changed |= reader::poll(s, tx);
+    changed |= browser::poll(s, tx);
     if let Some(id) = s.workbench.active(s.sessions.active)
         && !s.settings
     {

@@ -26,6 +26,10 @@ fn keyboard(s: &State, ctrl: bool) -> El {
     field(if ctrl { "Ctrl + Enter" } else { "Enter" }, buttons)
 }
 pub(super) fn rows(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec<El>) {
+    if matches("内置浏览器 网页链接 本地开发服务器 终端 地址 AI 操作 验证 browser localhost")
+    {
+        rows.push(crate::workbench::browser::settings(s));
+    }
     if matches("enter 发送 换行 排队 插队") {
         rows.push(keyboard(s, false));
     }

@@ -372,6 +372,7 @@ fn output(s: &State, item: &Item) -> El {
         .child(label(crate::output::status(item), 12., 500.).color(muted()));
     if !item.body.is_empty() {
         header = header
+            .children(browser::command_shortcut(s, item))
             .child(
                 icon_button(&ic::COPY, "复制命令输出")
                     .key("copy-command")

@@ -57,6 +57,7 @@ pub(super) fn result(s: &State, chat: ChatId, index: usize, copies: &Copies) -> 
         )
         .child(badge(item));
     if !item.body.is_empty() {
+        head = head.children(crate::workbench::browser::command_shortcut(s, item));
         head = head.child(
             copies
                 .button(Part::Output, "复制输出", move |s| {

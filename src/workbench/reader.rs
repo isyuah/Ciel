@@ -40,7 +40,10 @@ impl Reader {
         &self.docs[&id].path
     }
     pub(super) fn same_file(&self, a: u64, b: u64) -> bool {
-        self.path(a) == self.path(b)
+        self.docs
+            .get(&a)
+            .zip(self.docs.get(&b))
+            .is_some_and(|(a, b)| a.path == b.path)
     }
     pub(super) fn adopt(&mut self, old: ChatId, chat: ChatId) {
         if let Some(previous) = self.closed.remove(&old) {
@@ -183,7 +186,13 @@ pub fn open(s: &mut State, path: PathBuf, location: Option<Location>, tx: &mut T
     s.link_preview.dismiss();
     let bench = &mut s.workbench;
     let files = &mut bench.panels.entry(s.sessions.active).or_default().files;
-    let id = if let Some(&id) = files.tabs.iter().find(|&&id| bench.reader.path(id) == path) {
+    let id = if let Some(&id) = files.tabs.iter().find(|&&id| {
+        bench
+            .reader
+            .docs
+            .get(&id)
+            .is_some_and(|doc| doc.path == path)
+    }) {
         id
     } else {
         bench.serial += 1;
@@ -217,6 +226,18 @@ pub fn open(s: &mut State, path: PathBuf, location: Option<Location>, tx: &mut T
 }
 pub(super) fn select(s: &mut State, id: u64, tx: &mut Tx) {
     let chat = s.sessions.active;
+    if let Some(page) = s.workbench.browser.tabs.get(&id) {
+        tx.focus(
+            if page.url.is_empty() {
+                "web-address"
+            } else {
+                "web-page"
+            },
+            false,
+        );
+        super::browser::reveal(s, chat, id, tx);
+        return;
+    }
     let panel = s.workbench.panels.get_mut(&chat).unwrap();
     panel.term.maximized = false;
     panel.files.open = true;
@@ -233,7 +254,22 @@ pub(super) fn close(s: &mut State, id: u64, tx: &mut Tx) {
         .get_mut(&s.sessions.active)
         .unwrap()
         .files;
-    files.remove(id);
+    if !files.remove(id) {
+        return;
+    }
+    let next = files.selected;
+    if s.workbench.browser.tabs.contains_key(&id) {
+        s.workbench.browser.close(id);
+    } else {
+        close_document(s, id);
+    }
+    if let Some(next) = next {
+        select(s, next, tx);
+    } else {
+        tx.focus("prompt", false);
+    }
+}
+fn close_document(s: &mut State, id: u64) {
     let reader = &mut s.workbench.reader;
     let file = reader.docs.get_mut(&id).unwrap();
     let closed = reader.closed.entry(s.sessions.active).or_default();
@@ -248,11 +284,6 @@ pub(super) fn close(s: &mut State, id: u64, tx: &mut Tx) {
     );
     closed.truncate(30);
     reader.close(id);
-    if let Some(next) = files.selected {
-        select(s, next, tx);
-    } else {
-        tx.focus("prompt", false);
-    }
 }
 pub(super) fn hide(s: &mut State, tx: &mut Tx) {
     let files = &mut s
@@ -306,7 +337,9 @@ fn start_find(s: &mut State, id: u64, tx: &mut Tx) {
     }
 }
 pub fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
-    let Some(id) = active(s) else { return false };
+    let Some(id) = active(s).filter(|id| s.workbench.reader.docs.contains_key(id)) else {
+        return false;
+    };
     if s.menu.is_some() || !tx.focus_within("reader") {
         return false;
     }
@@ -328,7 +361,7 @@ pub fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
 pub(super) fn poll(s: &mut State, _tx: &mut Tx) -> bool {
     let active = active(s);
     let reader = &mut s.workbench.reader;
-    let Some(id) = active else {
+    let Some(id) = active.filter(|id| reader.docs.contains_key(id)) else {
         reader.watch = None;
         return false;
     };

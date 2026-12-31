@@ -27,6 +27,7 @@ impl History {
                 && let Some(log) = cmd.log.get_mut()
             {
                 log.push(text);
+                cmd.service.take();
             }
             item.body.push_str(text);
             item.revision += 1;

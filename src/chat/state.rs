@@ -27,6 +27,7 @@ pub struct Workspace {
 }
 #[derive(Default)]
 pub struct SessionPolicy {
+    pub browser: Option<crate::workbench::browser::agent::Mode>,
     pub resumed: bool,
     pub config: Value,
     pub access: Option<Box<crate::controls::AccessPolicy>>,

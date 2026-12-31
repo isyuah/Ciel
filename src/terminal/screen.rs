@@ -46,6 +46,7 @@ impl EventListener for Events {
 }
 
 pub struct Screen {
+    pub(crate) service: std::cell::OnceCell<Option<String>>,
     pub size: Size,
     pub(super) term: Term<Events>,
     parser: Processor,
@@ -74,6 +75,7 @@ impl Screen {
             events,
             parser: Processor::default(),
             cache: Default::default(),
+            service: Default::default(),
         }
     }
     pub fn resize(&mut self, size: Size) {
@@ -82,6 +84,7 @@ impl Screen {
         self.invalidate();
     }
     fn invalidate(&mut self) {
+        self.service.take();
         self.cache.get_mut().rows.clear();
     }
     pub fn feed(&mut self, bytes: &[u8]) -> String {
@@ -98,6 +101,7 @@ impl Screen {
         Some(self.update())
     }
     fn update(&mut self) -> String {
+        self.service.take();
         let cache = self.cache.get_mut();
         match self.term.damage() {
             TermDamage::Full => cache.rows.clear(),

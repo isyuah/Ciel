@@ -141,7 +141,8 @@ pub fn handle(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     {
         return false;
     }
-    if crate::workbench::reader::key(s, key, tx)
+    if crate::workbench::browser::key(s, key, tx)
+        || crate::workbench::reader::key(s, key, tx)
         || crate::terminal::key(s, key, tx)
         || crate::requests::key(s, key, tx)
     {

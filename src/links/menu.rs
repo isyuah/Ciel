@@ -187,6 +187,39 @@ impl LinkMenu {
                         }),
                 );
         }
+        if s.prefs.browser.enabled && !self.audio && self.image.is_none() {
+            if browser::web(&self.address).is_some() {
+                let built_in = browser::handles(s, &self.address);
+                let label = if built_in {
+                    "在系统浏览器中打开"
+                } else {
+                    "在内置浏览器中打开"
+                };
+                panel = panel.child(
+                    ui::action(&ic::GLOBE, label, false)
+                        .key("alternate-browser")
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            let url = s.link_menu.take().unwrap().address;
+                            if built_in {
+                                if let Err(e) = tx.open_url(&url) {
+                                    s.notices.report(e.to_string());
+                                }
+                            } else {
+                                browser::open(s, url, tx);
+                            }
+                        }),
+                );
+            } else if self.path.as_deref().is_some_and(browser::html) {
+                panel = panel.child(
+                    ui::action(&ic::FILE_DOCUMENT, "查看 HTML 源码", false)
+                        .key("html-source")
+                        .on_press(|s: &mut State, tx: &mut Tx| {
+                            let path = s.link_menu.take().unwrap().path.unwrap();
+                            crate::workbench::reader::open(s, path, None, tx);
+                        }),
+                );
+            }
+        }
         if let Some(load) = &self.image {
             let pending = load.handle.size().is_none();
             panel = panel
