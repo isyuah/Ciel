@@ -10,12 +10,20 @@ use rune_theme_opencode::icons as ic;
 use serde_json::{Value, json};
 
 #[derive(Default)]
+enum Target {
+    #[default]
+    Session,
+    Defaults(Box<Options>),
+    AutoTitle,
+}
+
+#[derive(Default)]
 pub struct Picker {
     pub motion: effort::Motion,
     pub(crate) query: TextEdit,
     found: Vec<String>,
     cursor: usize,
-    defaults: Option<Options>,
+    target: Target,
 }
 pub(crate) fn effort_name(e: &str) -> &str {
     match e {
@@ -40,11 +48,10 @@ fn speed_name(tier: &str) -> &str {
     }
 }
 fn options(s: &State) -> &Options {
-    s.picker
-        .defaults
-        .as_ref()
-        .filter(|_| s.settings && s.menu == Some(Menu::Model))
-        .unwrap_or(&s.current().input.options)
+    match &s.picker.target {
+        Target::Defaults(defaults) if s.settings && s.menu == Some(Menu::Model) => defaults,
+        _ => &s.current().input.options,
+    }
 }
 fn model_name(s: &State) -> &str {
     if s.settings {
@@ -54,6 +61,12 @@ fn model_name(s: &State) -> &str {
             .unwrap_or_else(|| s.config.default_model());
     }
     s.model_name()
+}
+fn list_selection(s: &State) -> &str {
+    match s.picker.target {
+        Target::AutoTitle => &s.prefs.auto_title.model,
+        _ => model_name(s),
+    }
 }
 fn effort(s: &State) -> &str {
     let model = s.config.model(model_name(s));
@@ -88,7 +101,7 @@ fn speed(s: &State) -> &str {
         "default"
     }
 }
-fn display<'a>(s: &'a State, id: &'a str) -> &'a str {
+pub(crate) fn display<'a>(s: &'a State, id: &'a str) -> &'a str {
     s.config.model(id)["displayName"]
         .as_str()
         .filter(|name| !name.is_empty())
@@ -247,18 +260,29 @@ pub fn trigger(s: &State) -> El {
 }
 impl State {
     pub fn show_models(&mut self, tx: &mut Tx) {
+        let target = if self.settings {
+            Target::Defaults(Box::new(Options {
+                model: Some(self.config.default_model().to_owned()),
+                effort: self.config.values["model_reasoning_effort"]
+                    .as_str()
+                    .map(str::to_owned),
+                speed: self.config.values["service_tier"]
+                    .as_str()
+                    .map(str::to_owned),
+                ..Default::default()
+            }))
+        } else {
+            Target::Session
+        };
+        self.open_models(target, tx);
+    }
+    pub(crate) fn show_title_models(&mut self, tx: &mut Tx) {
+        self.open_models(Target::AutoTitle, tx);
+    }
+    fn open_models(&mut self, target: Target, tx: &mut Tx) {
         self.tip = None;
         self.picker.motion = Default::default();
-        self.picker.defaults = self.settings.then(|| Options {
-            model: Some(self.config.default_model().to_owned()),
-            effort: self.config.values["model_reasoning_effort"]
-                .as_str()
-                .map(str::to_owned),
-            speed: self.config.values["service_tier"]
-                .as_str()
-                .map(str::to_owned),
-            ..Default::default()
-        });
+        self.picker.target = target;
         self.picker.query = TextEdit::new("");
         self.menu = Some(Menu::Model);
         self.filter_models(tx);
@@ -283,26 +307,37 @@ impl State {
             .picker
             .found
             .iter()
-            .position(|name| name == model_name(self))
+            .position(|name| name == list_selection(self))
             .unwrap_or(0);
     }
     fn model_options(&mut self) -> &mut Options {
-        self.picker
-            .defaults
-            .as_mut()
-            .unwrap_or(&mut self.sessions.current_mut().input.options)
+        match &mut self.picker.target {
+            Target::Session => &mut self.sessions.current_mut().input.options,
+            Target::Defaults(defaults) => defaults,
+            Target::AutoTitle => unreachable!("标题模型使用独立的偏好设置"),
+        }
     }
     fn save_defaults(&mut self) {
-        let defaults = self.picker.defaults.as_ref().unwrap();
+        let defaults = options(self);
         self.write_settings(&[
             ("model", json!(defaults.model)),
             ("model_reasoning_effort", json!(defaults.effort)),
             ("service_tier", json!(defaults.speed)),
         ]);
     }
-    fn pick(&mut self, index: usize) {
+    fn pick(&mut self, index: usize, tx: &mut Tx) {
         self.picker.cursor = index;
         let id = &self.picker.found[index];
+        if matches!(self.picker.target, Target::AutoTitle) {
+            if self.prefs.auto_title.model != *id {
+                self.prefs.auto_title.model.clone_from(id);
+                self.prefs.auto_title.effort = None;
+                self.save_prefs();
+            }
+            self.menu = None;
+            tx.focus("auto-title-model", false);
+            return;
+        }
         let model = self.config.model(id);
         if model_name(self) == id {
             return;
@@ -328,7 +363,7 @@ impl State {
             Key::Down => self.picker.cursor = (i + 1) % n,
             Key::Up => self.picker.cursor = (i + n - 1) % n,
             Key::Enter => {
-                self.pick(i);
+                self.pick(i, tx);
                 if !self.settings {
                     self.menu = None;
                     tx.focus("prompt", false);
@@ -364,7 +399,7 @@ fn choices(s: &State) -> El {
         |s: &State, i| format!("model-{}", s.picker.found[i]).into(),
         |s: &State, i| {
             let id = &s.picker.found[i];
-            let current = model_name(s) == id;
+            let current = list_selection(s) == id;
             let mut line = row()
                 .w_full()
                 .h(36.)
@@ -399,7 +434,7 @@ fn choices(s: &State) -> El {
                 line = line.child(icon(&ic::CHECK, 15.).color(accent()));
             }
             line.on_press(move |s: &mut State, tx: &mut Tx| {
-                s.pick(i);
+                s.pick(i, tx);
                 crate::composer::focus_prompt(s, tx)
             })
         },
@@ -414,21 +449,24 @@ fn choices(s: &State) -> El {
         .child(rows)
 }
 pub fn view(s: &State, reduce: bool) -> El {
-    let mut panel = popup(
-        if s.settings { "default-model" } else { "model" },
-        if s.settings { Side::Bottom } else { Side::Top },
-        Align::End,
-        374.,
-    )
-    .padding(12.)
-    .gap(9.)
-    .child(
-        search(&s.picker.query, "model-query", "搜索模型")
-            .on_edit(|s: &mut State| &mut s.picker.query)
-            .on_input_change(State::filter_models)
-            .on_input_key(State::model_key),
-    )
-    .child(choices(s));
+    let (anchor, side) = match s.picker.target {
+        Target::Session => ("model", Side::Top),
+        Target::Defaults(_) => ("default-model", Side::Bottom),
+        Target::AutoTitle => ("auto-title-model", Side::Bottom),
+    };
+    let mut panel = popup(anchor, side, Align::End, 374.)
+        .padding(12.)
+        .gap(9.)
+        .child(
+            search(&s.picker.query, "model-query", "搜索模型")
+                .on_edit(|s: &mut State| &mut s.picker.query)
+                .on_input_change(State::filter_models)
+                .on_input_key(State::model_key),
+        )
+        .child(choices(s));
+    if matches!(s.picker.target, Target::AutoTitle) {
+        return panel;
+    }
     let model = s.config.model(model_name(s));
     let levels = s.config.efforts(model_name(s));
     if !levels.is_empty() {
@@ -466,7 +504,7 @@ pub fn view(s: &State, reduce: bool) -> El {
                 .child(control),
         );
     }
-    if s.settings {
+    if matches!(s.picker.target, Target::Defaults(_)) {
         panel = panel.child(
             row()
                 .w_full()

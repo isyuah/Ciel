@@ -16,6 +16,8 @@ impl State {
         self.rail.follow(tx);
         changed |= self.copies.poll(now, tx);
         changed |= sidebar::poll(self, tx);
+        changed |= super::shortcuts::poll_switcher(self, tx);
+        changed |= crate::auto_title::poll(self, now, tx);
         changed |= composer::poll(self, tx);
         changed |= self.stress && timeline::replay(self, now, tx);
         changed |= self.menu == Some(Menu::Model) && self.picker.motion.tick(tx);

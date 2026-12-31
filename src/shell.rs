@@ -11,9 +11,7 @@ use conversation::conversation;
 pub use menu::{Menu, open_folder};
 pub(crate) use notification::Notifications;
 use rune::tok::motion;
-use rune::{
-    Align, Color, Cx, El, FileDialogOptions, Side, TextEdit, TextStyle, Tx, col, el, icon, row,
-};
+use rune::{Align, Color, Cx, El, FileDialogOptions, Side, TextStyle, Tx, col, el, icon, row};
 use rune_theme_opencode::icons as ic;
 use titlebar::titlebar;
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {

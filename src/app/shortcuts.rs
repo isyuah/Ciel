@@ -1,5 +1,10 @@
+mod switcher;
+#[cfg(test)]
+mod tests;
+
 use crate::{Menu, State, items::Kind, queue::EditAction, search};
 use rune::{Key, KeyEvent, TextEdit, Tx};
+pub(crate) use switcher::{Switcher, modifiers, poll_switcher, switcher};
 
 impl State {
     pub fn start_rename(&mut self, tx: &mut Tx) {
@@ -7,6 +12,7 @@ impl State {
             self.toast("发送第一条消息后即可重命名");
             return;
         }
+        crate::auto_title::cancel(self, self.sessions.active);
         self.rename = TextEdit::new(self.current().title());
         self.menu = Some(Menu::Rename);
         tx.focus("rename", false);
@@ -63,6 +69,11 @@ fn escape(s: &mut State, tx: &mut Tx) -> bool {
     {
         return true;
     }
+    if s.menu == Some(Menu::Sidebar) && s.nav.flyout_open() {
+        s.menu = Some(Menu::ProjectBrowser);
+        tx.focus("project-search", false);
+        return true;
+    }
     if s.menu.take().is_some() {
         tx.focus(
             if s.settings {
@@ -111,6 +122,10 @@ fn escape(s: &mut State, tx: &mut Tx) -> bool {
     true
 }
 pub fn handle(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.sessions.switcher.is_some() {
+        switcher::key(s, key, tx);
+        return true;
+    }
     // Rune suppresses capture for the focused editor. Also guard direct
     // dispatch while an interaction is taking focus from the prompt.
     if s.current().input.draft.text.is_composing()
@@ -135,7 +150,7 @@ pub fn handle(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if key.key == Key::Tab {
         if key.mods.cmd || key.mods.ctrl {
-            s.recent_chat(shift, tx);
+            switcher::start(s, key.mods);
             return true;
         }
         if shift && s.menu.is_none() && !s.settings && tx.focused().is_none_or(|k| k == "prompt") {
@@ -244,11 +259,14 @@ fn changed(s: &mut State, key: &str, tx: &mut Tx) {
     }
 }
 pub(super) fn capture(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
-    if crate::desktop::tray::captures(s, &key.key) {
-        return true;
+    if s.desktop.tray.dialog_open() {
+        return crate::desktop::tray::captures(s, &key.key);
     }
     if s.updater.open {
         return false;
+    }
+    if s.sessions.switcher.is_some() {
+        return handle(s, key, tx);
     }
     if key.key == Key::Escape && s.link_preview.dismiss() {
         return true;

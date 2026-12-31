@@ -45,7 +45,14 @@ impl State {
         match method {
             "thread/status/changed" => c.update_status(&p["status"]),
             "thread/compacted" => c.turn_state.compacting = false,
-            "thread/name/updated" => c.meta.name = string(&p["threadName"]).unwrap_or_default(),
+            "thread/name/updated" => {
+                if !crate::auto_title::name_echo(self, id, &p["threadName"]) {
+                    self.sessions[id].meta.name = string(&p["threadName"]).unwrap_or_default();
+                }
+            }
+            "thread/archived" | "thread/deleted" | "thread/closed" | "thread/reverted" => {
+                crate::auto_title::cancel(self, id);
+            }
             "thread/tokenUsage/updated" => {
                 let usage = crate::chat::TokenUsage::parse(&p["tokenUsage"]);
                 c.runtime.usage = Some(usage);
@@ -120,6 +127,9 @@ impl State {
             self.advance(id);
         }
         self.save_draft(id);
+        if let Some(turn) = p["turn"]["id"].as_str() {
+            crate::auto_title::completed(self, id, turn, p["turn"]["status"] == "completed");
+        }
     }
     fn preview_agents(&mut self, p: &Value) {
         if let Some(thread) = p["item"]["agentThreadId"].as_str() {

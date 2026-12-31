@@ -13,6 +13,8 @@ pub enum Menu {
     Revert(usize),
     Rename,
     Sidebar,
+    Activity,
+    ProjectBrowser,
     Hub,
     Git,
     GlobalSearch,
@@ -161,13 +163,7 @@ fn title_menu(s: &State) -> El {
                     s.menu = None;
                 }),
             )
-            .child(action(&ic::PENCIL_LINE, "重命名", false).on_press(
-                |s: &mut State, tx: &mut Tx| {
-                    s.rename = TextEdit::new(s.current().title());
-                    s.menu = Some(Menu::Rename);
-                    tx.focus("rename", false);
-                },
-            ))
+            .child(action(&ic::PENCIL_LINE, "重命名", false).on_press(State::start_rename))
             .child(
                 action(&ic::FOLDER, "项目与会话操作", false)
                     .on_press(|s: &mut State| sidebar::context(s, s.sessions.active)),
@@ -218,7 +214,7 @@ fn rename(s: &mut State) {
         );
     }
 }
-pub(super) fn overlay(s: &State, m: Menu, reduce: bool, window_width: f32) -> El {
+pub(super) fn overlay(s: &State, m: Menu, reduce: bool, window: (f32, f32)) -> El {
     match m {
         Menu::File | Menu::Edit | Menu::View | Menu::Help | Menu::Connection => top_menu(s, m),
         Menu::Title => title_menu(s),
@@ -231,12 +227,14 @@ pub(super) fn overlay(s: &State, m: Menu, reduce: bool, window_width: f32) -> El
             )
             .child(button("保存").on_press(rename)),
         Menu::User | Menu::Sidebar => sidebar::menu(s, m),
-        Menu::Git => crate::git::view(s, window_width),
+        Menu::Activity => sidebar::activity_panel(s),
+        Menu::ProjectBrowser => sidebar::flyout(s, window),
+        Menu::Git => crate::git::view(s, window.0),
         Menu::Hub => crate::hub::view(s),
         Menu::GlobalSearch => crate::search::global(s),
         Menu::Context => crate::tooltip::context(s).panel().hit(),
         Menu::Model => crate::picker::view(s, reduce),
-        Menu::Palette => crate::palette::view(s),
+        Menu::Palette => crate::palette::view(s, window.1),
         Menu::Permission | Menu::Commands | Menu::Files | Menu::Skills => composer::menu(s, m),
         _ => settings::menu(s, m),
     }

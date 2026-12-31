@@ -1,4 +1,8 @@
-use super::{Group, ROW, Sort, catalog};
+use super::{
+    Group, ROW, Sort,
+    browser::{Browser, Scope},
+    catalog,
+};
 use crate::ChatId;
 use crate::{State, chat::Chat};
 
@@ -13,6 +17,8 @@ pub(super) enum Entry {
     Heading(&'static str),
     Group(Group, String, usize, Option<ChatId>),
     Chat(ChatId, usize, usize, bool, f32),
+    Browse(Scope),
+    ProjectPage,
     More,
 }
 impl Entry {
@@ -21,7 +27,7 @@ impl Entry {
             Self::Heading(_) => 31.,
             Self::Group(..) => 41.,
             Self::Chat(_, _, _, _, h) => *h,
-            Self::More => 34.,
+            Self::Browse(_) | Self::More | Self::ProjectPage => 34.,
         }
     }
     pub(super) fn key(&self) -> String {
@@ -29,7 +35,9 @@ impl Entry {
             Self::Chat(id, ..) => format!("nav-{id}"),
             Self::Heading(name) => format!("nav-heading-{name}"),
             Self::Group(group, ..) => format!("nav-{group:?}"),
+            Self::Browse(scope) => scope.key(),
             Self::More => "nav-more".into(),
+            Self::ProjectPage => "browser-more".into(),
         }
     }
 }
@@ -37,16 +45,9 @@ struct Bucket<'a> {
     group: Group,
     name: &'a str,
     recent: i64,
+    total: usize,
     chats: Vec<ChatId>,
     draft: Option<ChatId>,
-}
-pub(super) fn is_active(c: &Chat) -> bool {
-    c.busy()
-        || c.waiting()
-        || c.turn_state.compacting
-        || c.meta.unread
-        || c.turn_state.failed
-        || matches!(c.meta.status.as_str(), "active" | "systemError")
 }
 fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
     if needle_lower.is_empty() {
@@ -55,23 +56,20 @@ fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
     if haystack.is_ascii() && needle_lower.is_ascii() {
         let h = haystack.as_bytes();
         let n = needle_lower.as_bytes();
-        return n.len() <= h.len()
-            && h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n));
+        return n.len() <= h.len() && h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n));
     }
     haystack.to_lowercase().contains(needle_lower)
 }
 
 fn matches(c: &Chat, query: &str, group: &str) -> bool {
     query.is_empty()
-        || contains_ignore_case(&c.meta.name, query)
+        || crate::palette::matches_query(&c.title(), group, &c.meta.preview, query)
         || contains_ignore_case(&c.meta.nickname, query)
         || contains_ignore_case(&c.meta.agent_role, query)
-        || contains_ignore_case(&c.meta.preview, query)
-        || contains_ignore_case(group, query)
         || contains_ignore_case(&c.workspace.project.to_string_lossy(), query)
 }
 pub(super) fn expanded(s: &State, id: ChatId) -> bool {
-    if s.nav.activity || !s.nav.query.text.trim().is_empty() {
+    if s.nav.filtering() {
         !s.nav.filter_collapsed.contains(&id)
     } else {
         s.nav.expanded.contains(&id)
@@ -92,7 +90,11 @@ fn append(
             depth,
             base,
             children.contains_key(&id),
-            ROW,
+            if super::detailed(s, depth > base) {
+                super::DETAILED_ROW
+            } else {
+                ROW
+            },
         ));
         if expanded(s, id)
             && let Some(sub) = children.get(&id)
@@ -106,9 +108,10 @@ fn add_bucket(
     rows: &mut Vec<Entry>,
     children: &HashMap<ChatId, Vec<ChatId>>,
     mut bucket: Bucket,
-    filtered: bool,
+    query: &str,
 ) {
-    if filtered && bucket.chats.is_empty() {
+    let filtered = !query.is_empty();
+    if filtered && bucket.total == 0 && !contains_ignore_case(bucket.name, query) {
         return;
     }
     let group = bucket.group;
@@ -122,45 +125,53 @@ fn add_bucket(
         1.
     };
     let section = matches!(group, Group::Section(_));
+    let scope = Scope::Group(group.clone());
     rows.push(Entry::Group(
         group,
         bucket.name.to_owned(),
-        bucket.chats.len(),
+        bucket.total,
         bucket.draft,
     ));
-    if progress == 0. {
+    if s.prefs.project_flyout || progress == 0. {
         return;
     }
     if section {
-        let positions = &s.nav.catalog.positions;
-        bucket.chats.sort_by_key(|&id| {
-            s.sessions[id]
-                .meta
-                .thread
-                .as_ref()
-                .and_then(|key| positions.get(key))
-                .copied()
-                .unwrap_or(usize::MAX)
-        });
+        bucket.chats.sort_by_key(|&id| section_position(s, id));
+    } else {
+        let key = |&id: &ChatId| (Reverse(s.sessions[id].meta.updated), id);
+        if bucket.chats.len() > 5 {
+            bucket.chats.select_nth_unstable_by_key(5, key);
+            bucket.chats.truncate(5);
+        }
+        bucket.chats.sort_by_key(key);
     }
     let start = rows.len();
     append(rows, s, children, &bucket.chats, 1);
+    if !section
+        && progress == 1.
+        && (bucket.total > bucket.chats.len() || s.sessions.cursor.is_some())
+    {
+        rows.push(Entry::Browse(scope));
+    }
     let visible = (rows.len() - start) as f32 * progress;
     rows.truncate(start + visible.ceil() as usize);
     if visible.fract() > 0.
         && let Some(Entry::Chat(_, _, _, _, height)) = rows.last_mut()
     {
-        *height = visible.fract() * ROW;
+        *height *= visible.fract();
     }
 }
 
 pub(super) struct Listing {
-    entries: Rc<Vec<Entry>>,
+    pub(super) entries: Rc<Vec<Entry>>,
     pub drafts: HashSet<ChatId>,
     pub loose_draft: bool,
 }
 pub(super) fn listing(s: &State) -> &Listing {
-    s.nav.rows.get_or_init(|| build(s))
+    if let Some(browser) = s.nav.docked() {
+        return browser.listing(s);
+    }
+    s.nav.rows.get_or_init(|| build(s, None))
 }
 pub(super) fn entries(s: &State) -> &Rc<Vec<Entry>> {
     &listing(s).entries
@@ -185,6 +196,7 @@ impl<'a> Groups<'a> {
                     &sec.name
                 },
                 recent: 0,
+                total: 0,
                 chats: vec![],
                 draft: None,
             })
@@ -196,6 +208,7 @@ impl<'a> Groups<'a> {
                 group: Group::Project(project.id.clone()),
                 name: &project.name,
                 recent: project.recency_at.unwrap_or_default(),
+                total: 0,
                 chats: vec![],
                 draft: None,
             })
@@ -231,10 +244,7 @@ impl<'a> Groups<'a> {
         // Include each matching path once, even if only a grandchild matched.
         let mut visible = vec![false; s.sessions.len()];
         for (id, c) in s.sessions.indexed() {
-            if c.meta.deleted
-                || nav.archived != c.meta.archived
-                || (nav.activity && !is_active(c) && nav.activity_keep != Some(id))
-            {
+            if c.meta.deleted || nav.archived != c.meta.archived {
                 continue;
             }
             let group = c
@@ -273,7 +283,7 @@ impl<'a> Groups<'a> {
         s: &State,
         rows: &mut Vec<Entry>,
         children: &HashMap<ChatId, Vec<ChatId>>,
-        filtered: bool,
+        query: &str,
     ) {
         let nav = &s.nav;
         let Self {
@@ -296,15 +306,22 @@ impl<'a> Groups<'a> {
         }
 
         for bucket in self.sections.into_iter().chain(self.projects) {
-            add_bucket(s, rows, children, bucket, filtered);
+            add_bucket(s, rows, children, bucket, query);
         }
     }
 }
 
-fn build(s: &State) -> Listing {
+pub(super) fn build(s: &State, browser: Option<&Browser>) -> Listing {
+    let scope = browser.map(|b| &b.scope);
     let nav = &s.nav;
-    let query = nav.query.text.trim().to_lowercase();
-    let filtered = nav.activity || !query.is_empty();
+    let query = browser
+        .map_or(&nav.query, |b| &b.query)
+        .text
+        .trim()
+        .to_lowercase();
+    let filtered = !query.is_empty();
+    let directory = scope.is_none() && s.prefs.project_view && !nav.archived;
+    let recent = !directory && scope.is_none() && !nav.archived;
     let mut groups = Groups::new(s);
     let visible = filtered.then(|| groups.visible(s, &query));
     let Groups {
@@ -316,7 +333,7 @@ fn build(s: &State) -> Listing {
     let mut children: HashMap<ChatId, Vec<ChatId>> = HashMap::new();
     let mut loose = vec![];
     let mut pinned = vec![];
-    let local_pins = !catalog::server_pins(s);
+    let server_pins = by_section.contains_key(catalog::PINNED);
     let mut drafts = HashSet::new();
     let mut loose_draft = false;
     for (id, c) in s.sessions.indexed() {
@@ -344,7 +361,8 @@ fn build(s: &State) -> Listing {
             if !drafts.contains(&id) || c.workspace.loose {
                 continue;
             }
-            if let Some(index) = project
+            if directory
+                && let Some(index) = project
                 && !filtered
                 && projects[index].draft.is_none()
             {
@@ -368,68 +386,149 @@ fn build(s: &State) -> Listing {
             loose.push(id);
             continue;
         }
+        let is_pinned = catalog::pinned_with_source(s, id, server_pins);
+        if let Some(scope) = scope
+            && !scope.contains(c, section.is_some(), is_pinned)
+        {
+            continue;
+        }
+        if !directory {
+            if is_pinned && !matches!(scope, Some(Scope::Group(Group::Section(_)) | Scope::Pinned))
+            {
+                pinned.push(id);
+            } else {
+                loose.push(id);
+            }
+            continue;
+        }
         if let Some(index) = project {
+            projects[index].total += 1;
             projects[index].recent = projects[index].recent.max(c.meta.updated);
         }
-        if let Some(index) = section {
-            sections[index].recent = sections[index].recent.max(c.meta.updated);
-        }
-        if local_pins
-            && c.meta
-                .thread
-                .as_ref()
-                .is_some_and(|thread| s.prefs.pinned.contains(thread))
-        {
+        if !server_pins && is_pinned {
             pinned.push(id);
         } else if let Some(index) = section {
-            sections[index].chats.push(id);
+            sections[index].total += 1;
+            sections[index].recent = sections[index].recent.max(c.meta.updated);
+            if !s.prefs.project_flyout {
+                sections[index].chats.push(id);
+            }
         } else if let Some(index) = project {
-            projects[index].chats.push(id);
+            if !s.prefs.project_flyout {
+                projects[index].chats.push(id);
+            }
         } else {
             loose.push(id);
         }
     }
-    for ids in children
-        .values_mut()
-        .chain([&mut loose, &mut pinned])
-        .chain(projects.iter_mut().map(|bucket| &mut bucket.chats))
-    {
+    for ids in children.values_mut() {
         ids.sort_by_key(|&id| Reverse(s.sessions[id].meta.updated));
     }
     let mut rows = vec![];
     if !pinned.is_empty() {
-        rows.push(Entry::Heading("置顶"));
-        append(&mut rows, s, &children, &pinned, 0);
-    }
-    if !nav.archived {
-        groups.append(s, &mut rows, &children, filtered);
-    }
-    if !loose.is_empty() {
-        if !nav.archived {
-            rows.push(Entry::Heading("未归属对话"));
+        if directory && s.prefs.project_flyout {
+            rows.push(Entry::Browse(Scope::Pinned));
+        } else {
+            pinned.sort_by_key(|&id| section_position(s, id));
+            rows.push(Entry::Heading("置顶"));
+            append(&mut rows, s, &children, &pinned, 0);
         }
-        append(&mut rows, s, &children, &loose, 0);
     }
-    append_footer(s, &mut rows, filtered);
+    if directory {
+        groups.append(s, &mut rows, &children, &query);
+        if !loose.is_empty() {
+            if s.prefs.project_flyout {
+                rows.push(Entry::Browse(Scope::Loose));
+            } else {
+                loose.sort_by_key(|&id| Reverse(s.sessions[id].meta.updated));
+                rows.push(Entry::Heading("未归属对话"));
+                append(&mut rows, s, &children, &loose, 0);
+            }
+        }
+    } else if matches!(scope, Some(Scope::Group(Group::Section(_)) | Scope::Pinned)) {
+        loose.sort_by_key(|&id| section_position(s, id));
+        append(&mut rows, s, &children, &loose, 0);
+    } else {
+        timeline(s, &mut rows, &children, &mut loose, recent);
+    }
+    append_footer(s, &mut rows, filtered, browser);
     Listing {
         entries: Rc::new(rows),
         drafts,
         loose_draft,
     }
 }
-fn append_footer(s: &State, rows: &mut Vec<Entry>, filtered: bool) {
+fn section_position(s: &State, id: ChatId) -> (usize, Reverse<i64>) {
+    let c = &s.sessions[id];
+    let position = c
+        .meta
+        .thread
+        .as_ref()
+        .and_then(|t| s.nav.catalog.positions.get(t))
+        .copied();
+    (position.unwrap_or(usize::MAX), Reverse(c.meta.updated))
+}
+
+fn timeline(
+    s: &State,
+    rows: &mut Vec<Entry>,
+    children: &HashMap<ChatId, Vec<ChatId>>,
+    ids: &mut [ChatId],
+    recent: bool,
+) {
+    let visit = |id| {
+        if recent {
+            s.nav
+                .held_visits
+                .get(&id)
+                .copied()
+                .unwrap_or_else(|| s.visit_order(id))
+        } else {
+            None
+        }
+    };
+    ids.sort_by_cached_key(|&id| Reverse((visit(id), s.sessions[id].meta.updated)));
+    // Keep explicit visits ahead of background updates in each date group.
+    // Older threads retain their original date groups after the first visit.
+    let today = crate::ui::today();
+    let mut buckets = ["今天", "昨天", "过去七天", "更早"].map(|name| (name, Vec::new()));
+    for &id in ids.iter() {
+        let time = visit(id).map_or(s.sessions[id].meta.updated, |stamp| {
+            stamp.div_euclid(1_000_000)
+        });
+        let days = chrono::DateTime::from_timestamp(time, 0).map(|dt| {
+            let date = dt.with_timezone(&chrono::Local).date_naive();
+            today.signed_duration_since(date).num_days()
+        });
+        let index = match days {
+            Some(..=0) => 0,
+            Some(1) => 1,
+            Some(2..=6) => 2,
+            _ => 3,
+        };
+        buckets[index].1.push(id);
+    }
+    for (name, group) in buckets {
+        if !group.is_empty() {
+            rows.push(Entry::Heading(name));
+            append(rows, s, children, &group, 0);
+        }
+    }
+}
+
+fn append_footer(s: &State, rows: &mut Vec<Entry>, filtered: bool, browser: Option<&Browser>) {
     let nav = &s.nav;
     let more = if nav.archived {
         nav.sessions.loading || nav.sessions.retry || nav.sessions.cursor.is_some()
     } else {
         s.sessions.cursor.is_some()
     };
-    if more {
+    if browser.is_some_and(|b| b.pages.more()) {
+        rows.push(Entry::ProjectPage);
+    } else if more && browser.is_none() {
         rows.push(Entry::More);
     } else if rows.is_empty() {
-        rows.push(Entry::Heading(if nav.activity {
-            "暂无活动或未读对话"
-        } else if filtered {
+        rows.push(Entry::Heading(if filtered {
             "没有匹配的对话"
         } else if nav.archived {
             "暂无已归档对话"

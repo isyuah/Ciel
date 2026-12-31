@@ -140,6 +140,7 @@ fn fold_all_toggles_projects_and_sections_without_touching_pinned_and_persists()
     use serde_json::json;
     let mut rt = crate::app().headless_runtime((1080., 800.), rune::Env::new(true, 1.));
     rt.update(|s, _| {
+        s.prefs.project_view = true;
         catalog::response(
             s,
             Request::Projects(0),

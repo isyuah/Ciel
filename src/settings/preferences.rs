@@ -48,7 +48,8 @@ fn scale(s: &State, title: &'static str, value: f32, limit: f32, key: &'static s
         )
 }
 pub fn preference_rows(s: &State, query: &str) -> Option<El> {
-    if !query.is_empty() && !"外观颜色强调色界面字号正文代码紧凑舒适消息密度".contains(query)
+    if !query.is_empty()
+        && !"外观颜色强调色界面字号正文代码紧凑舒适消息密度侧栏会话列表单行双行".contains(query)
     {
         return None;
     }
@@ -105,7 +106,23 @@ pub fn preference_rows(s: &State, query: &str) -> Option<El> {
         .child(scale(s, "全局界面缩放", p.ui_size, 160., "ui"))
         .child(scale(s, "正文字号", p.font_size * 100. / 15., 173., "body"))
         .child(scale(s, "代码字号", p.code_size * 100. / 13., 200., "code"))
-        .child(field("消息密度", density));
+        .child(field("消息密度", density))
+        .child(field(
+            "侧栏会话列表",
+            ui::segmented(
+                ui::segments(
+                    "preference-sessions",
+                    &["单行", "双行"],
+                    usize::from(p.detailed_sessions),
+                    160.,
+                )
+                .on_pick(|s: &mut State, index, _| {
+                    s.prefs.detailed_sessions = index == 1;
+                    s.nav.invalidate();
+                    s.save_prefs();
+                }),
+            ),
+        ));
     Some(panel)
 }
 fn parse_color(input: &str) -> Option<u32> {

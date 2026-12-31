@@ -1,3 +1,5 @@
+mod activity;
+mod browser;
 mod catalog;
 mod export;
 mod listing;
@@ -8,6 +10,11 @@ mod sync;
 #[cfg(test)]
 mod tests;
 mod view;
+
+pub use browser::flyout;
+pub fn activity_panel(s: &State) -> rune::El {
+    activity::panel(s)
+}
 
 pub use catalog::{
     open, pinned, project_id, project_name, resolve_project, reveal_project, same_path,
@@ -34,8 +41,14 @@ pub struct Navigation {
     pub query: TextEdit,
     rows: std::cell::OnceCell<listing::Listing>,
     rows_version: u64,
-    activity: bool,
-    activity_keep: Option<ChatId>,
+    inbox: activity::Inbox,
+    browser: Option<browser::Browser>,
+    directory_scroll: f32,
+    recent_scroll: f32,
+    // Keep clicked rows in place until the pointer leaves the recent list.
+    held_visits: HashMap<ChatId, Option<i64>>,
+    project_scroll: HashMap<browser::Scope, f32>,
+    local_day: Option<chrono::NaiveDate>,
     archived: bool,
     sort: Sort,
     closed: HashSet<Group>,
@@ -90,6 +103,14 @@ pub fn restore_closed(s: &mut State) {
     s.nav.invalidate();
 }
 
+pub fn toggle_project_flyout(s: &mut State) {
+    s.prefs.project_flyout = !s.prefs.project_flyout;
+    s.nav.browser = None;
+    s.nav.folds.clear();
+    s.nav.invalidate();
+    s.save_prefs();
+}
+
 fn persist_closed(s: &mut State) {
     let next: HashSet<String> = s.nav.closed.iter().map(Group::storage_key).collect();
     if s.prefs.closed_groups != next {
@@ -114,10 +135,7 @@ fn collapsible_groups(s: &State) -> impl Iterator<Item = Group> + '_ {
 
 pub(super) fn group_fold_state(s: &State) -> (bool, bool) {
     let catalog = &s.nav.catalog;
-    let has_groups = catalog
-        .sections
-        .iter()
-        .any(|sec| sec.id != catalog::PINNED)
+    let has_groups = catalog.sections.iter().any(|sec| sec.id != catalog::PINNED)
         || !catalog.projects.is_empty();
     if !has_groups {
         return (false, false);
@@ -141,7 +159,12 @@ pub(super) fn group_fold_state(s: &State) -> (bool, bool) {
 }
 
 pub fn has_collapsible_groups(s: &State) -> bool {
-    group_fold_state(s).0
+    s.prefs.project_view
+        && !s.prefs.project_flyout
+        && !s.nav.archived
+        && s.nav.browser.is_none()
+        && s.nav.query.text.trim().is_empty()
+        && group_fold_state(s).0
 }
 
 fn toggle_group(s: &mut State, path: &Group, tx: &mut Tx) {
@@ -198,10 +221,21 @@ fn now() -> i64 {
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let clock = tx.clock();
     let mut changed = s.nav.tick(clock, tx);
+    changed |= browser::poll(s, tx);
     if s.sidebar && !s.settings && !s.sessions.threads.is_empty() {
         let seconds = now();
         let minute = seconds / 60;
-        changed |= minute != s.nav.minute;
+        if minute != s.nav.minute {
+            let day = chrono::Local::now().date_naive();
+            if s.nav
+                .local_day
+                .replace(day)
+                .is_some_and(|previous| previous != day)
+            {
+                s.nav.invalidate();
+            }
+            changed = true;
+        }
         s.nav.minute = minute;
         tx.wake_at(clock + (60 - seconds % 60) as f64);
     }
@@ -222,6 +256,12 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
 }
 
 const ROW: f32 = 36.;
+const DETAILED_ROW: f32 = 54.;
+
+fn detailed(s: &State, child: bool) -> bool {
+    s.prefs.detailed_sessions && !child && !s.nav.flyout_open()
+}
+
 struct Fold {
     start: f64,
     from: f32,
@@ -230,25 +270,15 @@ struct Fold {
 }
 impl Navigation {
     pub fn invalidate(&mut self) {
-        if self.rows.take().is_some() {
-            self.rows_version += 1;
+        self.inbox.invalidate();
+        if let Some(browser) = &mut self.browser {
+            browser.rows.take();
         }
+        self.rows.take();
+        self.rows_version += 1;
     }
     pub fn activity_changed(&mut self) {
-        if self.activity {
-            self.invalidate();
-        }
-    }
-    pub fn keep_active(&mut self, id: ChatId) {
-        if self.activity && self.activity_keep != Some(id) {
-            self.activity_keep = Some(id);
-            self.invalidate();
-        }
-    }
-    pub(super) fn clear_activity(&mut self) {
-        self.activity = false;
-        self.activity_keep = None;
-        self.invalidate();
+        self.inbox.invalidate();
     }
     fn set_closed(&mut self, group: Group, closed: bool, start: f64) -> bool {
         let changed = if closed {
@@ -291,7 +321,11 @@ impl Navigation {
 
 pub fn draft_edited(s: &mut State) {
     if s.current().meta.thread.is_none()
-        && let Some(list) = s.nav.rows.get()
+        && let Some(list) = s
+            .nav
+            .docked()
+            .and_then(|b| b.rows.get())
+            .or_else(|| s.nav.rows.get())
         && list.drafts.contains(&s.sessions.active) != s.has_draft(s.current())
     {
         s.nav.invalidate();

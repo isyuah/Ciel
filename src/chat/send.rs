@@ -82,7 +82,6 @@ impl State {
         self.advance(id);
     }
     pub fn advance(&mut self, id: ChatId) {
-        let active = id == self.sessions.active;
         let c = &mut self.sessions[id];
         if c.outbox.state != QueueState::Running
             || c.outbox.delivery.sending().is_some()
@@ -108,9 +107,6 @@ impl State {
             c.turn_state.retry = None;
         }
         self.nav.activity_changed();
-        if active {
-            self.nav.keep_active(id);
-        }
         let config = msg.options.controls.config();
         c.outbox.delivery.begin(msg);
         c.turn_state.failed = false;

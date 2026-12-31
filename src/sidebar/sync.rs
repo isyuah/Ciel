@@ -1,4 +1,4 @@
-use super::{Group, catalog, export, listing, send};
+use super::{Group, browser::pages, catalog, export, listing, send};
 use crate::ChatId;
 use crate::{Menu, State};
 use rune::Tx;
@@ -15,6 +15,8 @@ pub enum Lifecycle {
 #[derive(Clone, Copy, Debug)]
 pub enum Request {
     Projects(u64),
+    ProjectThreads(u64),
+    Visited,
     Create,
     Import,
     UpdateProject,
@@ -49,7 +51,9 @@ impl Request {
             Self::UpdateSection => "threadSection/update",
             Self::DeleteSection => "threadSection/delete",
             Self::MoveThread(_) => "thread/section/move",
-            Self::Members(..) | Self::Archives(_) => "thread/list",
+            Self::Members(..) | Self::Archives(_) | Self::ProjectThreads(_) | Self::Visited => {
+                "thread/list"
+            }
             Self::Assign(_) => "thread/metadata/update",
             Self::Name(_) => "thread/name/set",
             Self::Read(..) => "thread/read",
@@ -84,17 +88,24 @@ impl super::Navigation {
 pub fn ready(s: &mut State) {
     catalog::projects(s);
     catalog::sections(s);
+    pages::restore_visits(s);
+    if s.nav.browser.is_some() {
+        pages::load(s);
+    }
     if s.nav.archived {
         archives(s, true);
     }
 }
 pub fn disconnect(s: &mut State) {
+    if let Some(browser) = &mut s.nav.browser {
+        browser.pages = Default::default();
+        s.nav.invalidate();
+    }
     s.nav.catalog.reset();
     s.nav.sessions = Sessions::default();
     s.nav.exports.clear();
     s.nav.undo = None;
     s.nav.open_dir = None;
-    s.nav.activity_keep = None;
 }
 pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let mut changed = false;
@@ -137,9 +148,6 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         if should_read {
             s.nav.sessions.pending_read = None;
             if s.sessions[id].meta.unread {
-                if s.nav.activity {
-                    s.nav.keep_active(id);
-                }
                 mark(s, id, false);
                 changed = true;
             }
@@ -184,23 +192,18 @@ pub fn selected(s: &mut State, id: ChatId) {
         s.nav.invalidate();
         s.nav.archived = false;
     }
-    if s.nav.activity {
-        let keep =
-            (listing::is_active(&s.sessions[id]) || s.nav.activity_keep == Some(id)).then_some(id);
-        if s.nav.activity_keep != keep {
-            s.nav.activity_keep = keep;
-            s.nav.invalidate();
-        }
-    }
     let unread = {
         let c = &s.sessions[id];
         let mut reopened = false;
-        if let Some(project) = &c.workspace.project_id
+        let inline = s.prefs.project_view && !s.prefs.project_flyout && s.nav.browser.is_none();
+        if inline
+            && let Some(project) = &c.workspace.project_id
             && s.nav.closed.remove(&Group::Project(project.clone()))
         {
             reopened = true;
         }
-        if let Some(section) = c.workspace.section["id"].as_str()
+        if inline
+            && let Some(section) = c.workspace.section["id"].as_str()
             && s.nav.closed.remove(&Group::Section(section.to_owned()))
         {
             reopened = true;
@@ -330,7 +333,9 @@ fn assigned(s: &mut State, id: ChatId, project: &Value) {
 }
 
 pub(super) fn toggle_archives(s: &mut State, tx: &mut Tx) {
-    s.nav.clear_activity();
+    s.nav.browser = None;
+    s.nav.query = Default::default();
+    s.nav.invalidate();
     s.nav.archived = !s.nav.archived;
     tx.scroll_to_y("history", 0.);
     if s.nav.archived {
@@ -444,15 +449,13 @@ fn deleted(s: &mut State, id: ChatId) {
     c.outbox.delivery = Default::default();
     c.outbox.state.pause();
     let thread = c.meta.thread.as_ref().unwrap();
+    let visited = s.prefs.visits.remove(thread).is_some();
     let pinned = s.prefs.pinned.remove(thread);
     let plan = s.prefs.plan_threads.remove(thread);
-    if s.prefs.detached_threads.remove(thread) || pinned || plan {
+    if s.prefs.detached_threads.remove(thread) || pinned || plan || visited {
         s.save_prefs();
     }
     s.sessions.recent.retain(|&i| i != id);
-    if s.nav.activity_keep == Some(id) {
-        s.nav.activity_keep = None;
-    }
     s.nav.exports.remove(&id);
     s.nav.sessions.revisions.remove(&id);
     if s.nav.undo.is_some_and(|(target, _)| target == id) {
@@ -567,11 +570,6 @@ pub fn notify(s: &mut State, method: &str, p: &Value) {
         "thread/closed" => closed(s, id),
         "thread/reverted" => reverted(s, id),
         "thread/readState/changed" => apply_receipt(s, thread, &p["readState"]),
-        "turn/started" => {
-            if id == s.sessions.active {
-                s.nav.keep_active(id);
-            }
-        }
         "turn/completed" if p["turn"]["status"] == "completed" => {
             if let Some(time) = p["turn"]["completedAt"].as_i64() {
                 let c = &mut s.sessions[id];
@@ -606,6 +604,8 @@ pub fn response(s: &mut State, req: Request, r: &Value) {
         s.nav.invalidate();
     }
     let result = match req {
+        Request::ProjectThreads(ticket) => pages::response(s, Some(ticket), r),
+        Request::Visited => pages::response(s, None, r),
         Request::Archives(epoch) => archived_page(s, epoch, r),
         Request::Export(id) => export::page(s, id, r),
         Request::ActiveTurn(id) => return active_turn(s, id, r),
@@ -646,6 +646,11 @@ pub fn response(s: &mut State, req: Request, r: &Value) {
 pub fn failed(s: &mut State, req: Request, error: &Value) {
     s.nav.invalidate();
     match req {
+        Request::ProjectThreads(ticket) => {
+            if !pages::failed(s, ticket) {
+                return;
+            }
+        }
         Request::Archives(epoch) => {
             if epoch != s.nav.sessions.archive_epoch {
                 return;

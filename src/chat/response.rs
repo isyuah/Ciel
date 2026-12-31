@@ -181,6 +181,7 @@ impl State {
     fn session_ready(&mut self, id: ChatId, r: &Value, req: Request) -> io::Result<()> {
         let thread = string(&r["thread"]["id"]).ok_or_else(|| io::Error::other("缺少会话 ID"))?;
         if matches!(req, Request::Start(_)) {
+            crate::auto_title::created(self, id, &r["thread"]);
             self.bind_thread(id, thread.clone());
             if self.sessions[id].input.options.plan {
                 self.prefs.plan_threads.insert(thread.clone());
@@ -206,8 +207,9 @@ impl State {
         Ok(())
     }
     fn send_accepted(&mut self, id: ChatId, r: &Value) -> io::Result<()> {
-        let c = &mut self.sessions[id];
         let turn = string(&r["turn"]["id"]).ok_or_else(|| io::Error::other("缺少轮次 ID"))?;
+        crate::auto_title::accepted(self, id, &turn);
+        let c = &mut self.sessions[id];
         if let Some(policy) = &mut c.session.access {
             policy
                 .applied

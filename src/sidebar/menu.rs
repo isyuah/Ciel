@@ -77,6 +77,11 @@ fn show(s: &mut State, page: Page) {
 }
 
 pub fn menu_filter_composing(s: &State) -> bool {
+    if let Some(browser) = &s.nav.browser
+        && browser.query.is_composing()
+    {
+        return true;
+    }
     if s.menu != Some(Menu::Sidebar) {
         return false;
     }
@@ -89,6 +94,11 @@ pub fn menu_filter_composing(s: &State) -> bool {
 }
 
 pub fn clear_menu_filter(s: &mut State, tx: &mut Tx) -> bool {
+    if s.menu.is_none() && s.nav.docked().is_some() && tx.focused() == Some("project-search") {
+        super::browser::back(s, tx);
+        tx.focus("prompt", false);
+        return true;
+    }
     if s.menu == Some(Menu::Sidebar)
         && matches!(
             s.nav.menu.page,

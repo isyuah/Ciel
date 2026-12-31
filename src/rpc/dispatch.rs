@@ -1,7 +1,7 @@
 use super::*;
 
 impl State {
-    pub(super) fn receive(&mut self, event: Value) -> io::Result<bool> {
+    pub(crate) fn receive(&mut self, event: Value) -> io::Result<bool> {
         if let Some(method) = event["method"].as_str() {
             return self.handle_event(method, &event);
         }
@@ -33,6 +33,9 @@ impl State {
             .as_str()
             .or_else(|| p["conversationId"].as_str());
         let mut id = thread.and_then(|t| self.sessions.threads.get(t)).copied();
+        if id.is_none() && crate::auto_title::event(self, method, event, thread)? {
+            return Ok(false);
+        }
         if let Some(call) = event.get("id") {
             if let Some(t) = thread
                 && id.is_none()

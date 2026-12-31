@@ -21,7 +21,9 @@ use std::{
     thread,
 };
 
-pub use checkpoint::{checkpoint, history_bytes, move_history, reverted, trim_history, turns};
+pub use checkpoint::{
+    cached_change_paths, checkpoint, history_bytes, move_history, reverted, trim_history, turns,
+};
 pub use view::{header, view};
 
 pub(super) const BRANCH_FILTER_KEY: &str = "git-branch-filter";

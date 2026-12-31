@@ -1,8 +1,10 @@
 use super::{
-    Group, ROW, catalog,
+    Group, ROW,
+    browser::{self, Scope},
+    catalog,
     listing::*,
     menu, now,
-    rename::rename,
+    rename::{begin_rename, rename},
     sync,
     view::{draft_tag, scroll},
 };
@@ -10,6 +12,7 @@ use crate::ChatId;
 use crate::{State, chat::Chat, tooltip::Tip, ui::*};
 use rune::{Color, El, ScrollSpec, Tx, col, el, icon, row, tok::motion};
 use rune_theme_opencode::icons as ic;
+use std::rc::Rc;
 
 pub(super) fn relative(updated: i64, now: i64) -> String {
     if updated <= 0 {
@@ -22,22 +25,22 @@ pub(super) fn relative(updated: i64, now: i64) -> String {
     if elapsed < 3600 {
         return format!("{}m", elapsed / 60);
     }
-    let day = updated / 86400;
-    match now / 86400 - day {
+    let local_day = |seconds| {
+        chrono::DateTime::from_timestamp(seconds, 0)
+            .map(|dt| dt.with_timezone(&chrono::Local).date_naive())
+    };
+    let (Some(date), Some(today)) = (local_day(updated), local_day(now)) else {
+        return String::new();
+    };
+    match today.signed_duration_since(date).num_days() {
         0 => format!("{}h", elapsed / 3600),
         1 => "昨天".into(),
-        _ => {
-            let epoch = rune_kit::DateValue::new(1970, 1, 1).unwrap();
-            epoch
-                .add_days(day as i32)
-                .map(|date| format!("{}/{}", date.month(), date.day()))
-                .unwrap_or_default()
-        }
+        _ => date.format("%-m/%-d").to_string(),
     }
 }
 fn group(s: &State, key: &Group, name: &str, count: usize, draft: Option<ChatId>) -> El {
-    let closed =
-        s.nav.closed.contains(key) && s.nav.query.text.trim().is_empty() && !s.nav.activity;
+    let flyout = s.prefs.project_flyout;
+    let closed = flyout || (s.nav.closed.contains(key) && s.nav.query.text.trim().is_empty());
     let target = key.clone();
     let mut label_area = row()
         .key(match key {
@@ -45,6 +48,9 @@ fn group(s: &State, key: &Group, name: &str, count: usize, draft: Option<ChatId>
             Group::Section(id) => format!("section-{id}"),
         })
         .h_full()
+        .role("button")
+        .label(name.to_owned())
+        .focusable(true)
         .center_y()
         .gap(6.)
         .grow(1.)
@@ -86,7 +92,11 @@ fn group(s: &State, key: &Group, name: &str, count: usize, draft: Option<ChatId>
         .child(label(count.to_string(), 11., 500.).color(muted().alpha(0.72)))
         .on_press(move |s: &mut State, tx: &mut Tx| {
             s.tip = None;
-            super::toggle_group(s, &target, tx);
+            if flyout {
+                browser::open(s, Scope::Group(target.clone()), tx);
+            } else {
+                super::toggle_group(s, &target, tx);
+            }
         });
     let target = key.clone();
     let more = key.clone();
@@ -101,6 +111,13 @@ fn group(s: &State, key: &Group, name: &str, count: usize, draft: Option<ChatId>
         .hover_fill(Color::WHITE.alpha(0.10))
         .hover_group()
         .on_secondary_press(move |s: &mut State, _, _| menu::group(s, target.clone()));
+    if s.nav
+        .browser
+        .as_ref()
+        .is_some_and(|b| matches!(&b.scope, Scope::Group(active) if active == key))
+    {
+        line = line.fill(Color::WHITE.alpha(0.13));
+    }
     let dir = match key {
         Group::Project(id) => s
             .nav
@@ -110,7 +127,7 @@ fn group(s: &State, key: &Group, name: &str, count: usize, draft: Option<ChatId>
             .map(|root| root.path.clone()),
         Group::Section(_) => None,
     };
-    if let Some(dir) = &dir {
+    if !flyout && let Some(dir) = &dir {
         label_area =
             Tip::Project(dir.clone()).bind(label_area.key(format!("nav-{}", dir.display())));
     }
@@ -139,7 +156,7 @@ fn group(s: &State, key: &Group, name: &str, count: usize, draft: Option<ChatId>
     line
 }
 
-fn status(c: &Chat) -> Option<El> {
+fn status(c: &Chat, detailed: bool) -> Option<El> {
     let (title, symbol, ink) = if c
         .turn_state
         .approvals
@@ -156,11 +173,7 @@ fn status(c: &Chat) -> Option<El> {
         ("进行中", &ic::REFRESH, accent())
     } else if c.meta.subagent && c.meta.status == "idle" {
         ("已完成", &ic::CHECK, Color::srgba(0x86dfc2ff))
-    } else if !matches!(
-        c.workspace.branch.as_str(),
-        "" | "main" | "master" | "HEAD" | "trunk"
-    ) || c.turn_state.has_diff
-    {
+    } else if (!detailed && show_branch(c)) || c.turn_state.has_diff {
         (
             if !c.turn_state.has_diff {
                 c.workspace.branch.as_str()
@@ -180,6 +193,54 @@ fn status(c: &Chat) -> Option<El> {
         badge
     })
 }
+fn show_branch(c: &Chat) -> bool {
+    !matches!(
+        c.workspace.branch.as_str(),
+        "" | "main" | "master" | "HEAD" | "trunk"
+    )
+}
+
+fn details(s: &State, id: ChatId, title: &str) -> El {
+    let c = &s.sessions[id];
+    let project = catalog::project_name(s, id);
+    let mut info = row().key("chat-details").w_full().center_y().gap(6.);
+    let branch = show_branch(c);
+    let detail = if branch {
+        c.workspace.branch.clone()
+    } else {
+        c.prompt_preview()
+    };
+    if !project.is_empty() {
+        info = info.child(
+            label(&project, 11., 530.)
+                .key("project-tag")
+                .max_w(95.)
+                .truncate()
+                .color(muted()),
+        );
+    }
+    if (detail.is_empty() || detail == title) && !project.is_empty() {
+        return info;
+    }
+    if branch {
+        info = info.child(icon(&ic::BRANCH, 12.).key("branch").color(muted()));
+    }
+    let subtitle = if detail.is_empty() || detail == title {
+        "未归属对话"
+    } else {
+        &detail
+    };
+    info.child(
+        label(subtitle, 11., 460.)
+            .key("detail")
+            .w(0.)
+            .grow(1.)
+            .min_w(0.)
+            .truncate()
+            .color(muted().alpha(0.8)),
+    )
+}
+
 fn chat(
     s: &State,
     id: ChatId,
@@ -190,6 +251,14 @@ fn chat(
     now_secs: i64,
 ) -> El {
     let child = depth > base;
+    let detailed = super::detailed(s, child);
+    let floating = s.nav.flyout_open();
+    let recent = !s.prefs.project_view && !s.nav.archived;
+    let preview = s
+        .nav
+        .browser
+        .as_ref()
+        .is_some_and(|b| (floating || b.query.focused) && b.selected(s) == Some(id));
     let indent = |n: usize| 8. + base as f32 * 14. + (n - base) as f32 * 20.;
     let limit = base + ((super::width(s) - 164.) / 20.) as usize;
     let visible_depth = depth.min(limit);
@@ -197,15 +266,11 @@ fn chat(
     if s.nav.rename == Some(id) {
         return el().w_full().h(height).child(rename(s, id));
     }
-    let selected = id == s.sessions.active && !s.stress;
+    let selected = preview || (id == s.sessions.active && !s.stress && !floating);
     let title = if c.meta.thread.is_none() {
         c.input.draft.summary()
     } else if c.meta.subagent && !c.meta.nickname.is_empty() {
-        if c.meta.agent_role.is_empty() {
-            c.meta.nickname.clone()
-        } else {
-            format!("{} · {}", c.meta.nickname, c.meta.agent_role)
-        }
+        c.meta.nickname.clone()
     } else {
         c.title()
     };
@@ -220,7 +285,11 @@ fn chat(
     }
     let mut line = row()
         .w_full()
-        .h(33.)
+        .h(if detailed {
+            super::DETAILED_ROW - 3.
+        } else {
+            ROW - 3.
+        })
         .center_y()
         .pl(indent(visible_depth))
         .pr(4.)
@@ -264,7 +333,7 @@ fn chat(
             .size(18., 24.)
             .on_press(move |s: &mut State| {
                 s.nav.invalidate();
-                let set = if s.nav.activity || !s.nav.query.text.trim().is_empty() {
+                let set = if s.nav.filtering() {
                     &mut s.nav.filter_collapsed
                 } else {
                     &mut s.nav.expanded
@@ -277,43 +346,63 @@ fn chat(
     }
     if c.meta.unread {
         line = line.child(
-            el().key("unread")
-                .size(6., 6.)
-                .radius(3.)
-                .fill(Color::srgba(0x96d6ffff))
+            icon(&ic::NOTIFICATIONS, 13.)
+                .key("unread")
+                .color(accent())
                 .help("未读"),
         );
     }
-    line = line.child(
-        row()
-            .h_full()
-            .center_y()
-            .grow(1.)
-            .shrink()
-            .min_w(0.)
-            .child(
-                label(
-                    title,
-                    if child { 12.5 } else { 13. },
-                    if c.meta.unread {
-                        680.
-                    } else if selected {
-                        590.
-                    } else {
-                        470.
-                    },
-                )
-                .color(if child && !selected && !c.meta.unread {
-                    Color::WHITE.alpha(0.76)
+    let subtitle = detailed.then(|| details(s, id, &title));
+    let mut title_area = col()
+        .h_full()
+        .justify_center()
+        .gap(3.)
+        .grow(1.)
+        .shrink()
+        .min_w(0.)
+        .child(
+            label(
+                title,
+                if child { 12.5 } else { 13. },
+                if c.meta.unread {
+                    680.
+                } else if selected {
+                    590.
                 } else {
-                    Color::WHITE
-                })
-                .shrink()
-                .truncate(),
+                    470.
+                },
             )
-            .key(format!("chat-{id}"))
-            .on_press(move |s: &mut State, tx: &mut Tx| s.select(id, tx)),
-    );
+            .color(if child && !selected && !c.meta.unread {
+                Color::WHITE.alpha(0.76)
+            } else {
+                Color::WHITE
+            })
+            .shrink()
+            .truncate(),
+        )
+        .children(subtitle)
+        .key(format!("chat-{id}"))
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            if recent {
+                let visit = s.visit_order(id);
+                s.nav.held_visits.entry(id).or_insert(visit);
+            }
+            s.select(id, tx);
+        });
+    if !floating && c.meta.thread.is_some() {
+        title_area =
+            title_area.on_double_press(move |s: &mut State, tx: &mut Tx| begin_rename(s, id, tx));
+    }
+    line = line.child(title_area);
+    if child && !c.meta.agent_role.is_empty() {
+        line = line.child(
+            label(&c.meta.agent_role, 11., 460.)
+                .key("agent-role")
+                .max_w(60.)
+                .truncate()
+                .color(muted()),
+        );
+    }
     if c.meta.thread.is_some() && s.has_draft(c) {
         line = line.child(draft_tag().on_press(move |s: &mut State, tx: &mut Tx| s.select(id, tx)));
     }
@@ -324,31 +413,55 @@ fn chat(
                 .help("独立 Git 工作区"),
         );
     }
-    if let Some(indicator) = status(c) {
+    if let Some(indicator) = status(c, detailed) {
         line = line.child(indicator.key("status"));
     }
-    let time = relative(c.meta.updated, now_secs);
+    let tag = if recent && !child && !detailed {
+        catalog::project_name(s, id)
+    } else {
+        String::new()
+    };
+    if !tag.is_empty() {
+        line = line.child(
+            label(tag, 11., 500.)
+                .key("project-tag")
+                .max_w((super::width(s) * 0.24).min(86.))
+                .truncate()
+                .color(muted().alpha(0.8)),
+        );
+    }
+    let time = if recent {
+        s.visited_at(id).unwrap_or(c.meta.updated)
+    } else {
+        c.meta.updated
+    };
+    let show_time = detailed || !recent || floating || super::width(s) >= 300.;
     line = line.child(
         el().key("recency")
-            .size(34., 28.)
+            .size(if show_time { 34. } else { 24. }, 28.)
             .center()
-            .child(
-                label(time, 11., 460.)
+            .children(show_time.then(|| {
+                label(relative(time, now_secs), 11., 460.)
                     .color(muted().alpha(0.80))
-                    .group_opacity(1., 0.),
-            )
+                    .group_opacity(1., 0.)
+            }))
             .child(
                 icon_button(&ic::OUTLINE_DOTS, "对话操作")
                     .key(format!("chat-menu-{id}"))
-                    .size(28., 26.)
-                    .absolute(3., 1.)
+                    .size(24., 26.)
+                    .absolute(if show_time { 5. } else { 0. }, 1.)
                     .group_opacity(0., 1.)
                     .on_press(move |s: &mut State| menu::chat(s, id)),
             ),
     );
-    Tip::Thread(id).bind(slot.child(line))
+    let slot = slot.child(line);
+    if floating {
+        slot
+    } else {
+        Tip::Thread(id).bind(slot)
+    }
 }
-fn entry(s: &State, item: &Entry, now_secs: i64) -> El {
+fn entry(s: &State, item: &Entry, index: usize, now_secs: i64) -> El {
     match item {
         Entry::Heading(name) => row()
             .px(9.)
@@ -357,9 +470,38 @@ fn entry(s: &State, item: &Entry, now_secs: i64) -> El {
             .child(label(*name, 12., 540.).color(muted())),
         Entry::Group(key, name, count, draft) => group(s, key, name, *count, *draft),
         Entry::Chat(id, depth, base, children, height) => {
-            chat(s, *id, *depth, *base, *children, *height, now_secs)
+            let id = *id;
+            let row = chat(s, id, *depth, *base, *children, *height, now_secs);
+            if s.nav.flyout_open() {
+                row.on_pointer_move_local(move |s: &mut State, _, tx| {
+                    browser::hover(s, index, id, tx)
+                })
+            } else {
+                row
+            }
         }
-        Entry::More if s.nav.archived => button(if s.nav.sessions.loading {
+        Entry::Browse(scope) => {
+            let text = match scope {
+                Scope::Group(_) => "查看全部会话",
+                Scope::Pinned => "置顶",
+                Scope::Loose => "未归属对话",
+            };
+            let target = scope.clone();
+            ghost(text)
+                .h(32.)
+                .pl(if matches!(scope, Scope::Group(_)) {
+                    22.
+                } else {
+                    9.
+                })
+                .child(el().grow(1.))
+                .child(icon(&ic::CHEVRON_RIGHT, 14.).color(muted()))
+                .on_press(move |s: &mut State, tx: &mut Tx| browser::open(s, target.clone(), tx))
+        }
+        Entry::ProjectPage => {
+            ghost(s.nav.browser.as_ref().unwrap().pages.label()).on_press(browser::pages::load)
+        }
+        Entry::More if s.nav.archived => ghost(if s.nav.sessions.loading {
             "加载中…"
         } else if s.nav.sessions.retry {
             "重试加载归档"
@@ -367,7 +509,7 @@ fn entry(s: &State, item: &Entry, now_secs: i64) -> El {
             "加载更多归档"
         })
         .on_press(|s: &mut State| sync::archives(s, false)),
-        Entry::More => button(if s.sessions.loading {
+        Entry::More => ghost(if s.sessions.loading {
             "加载中…"
         } else {
             "加载更多对话"
@@ -376,27 +518,57 @@ fn entry(s: &State, item: &Entry, now_secs: i64) -> El {
     }
 }
 pub(super) fn view(s: &State) -> El {
-    let rows = entries(s).clone();
+    list(s, entries(s).clone(), false).on_hover_change(|s: &mut State, inside, _| {
+        if !inside && !s.nav.held_visits.is_empty() {
+            s.nav.held_visits.clear();
+            s.nav.invalidate();
+        }
+    })
+}
+
+pub(super) fn list(s: &State, rows: Rc<Vec<Entry>>, floating: bool) -> El {
     let keys = rows.clone();
     let heights = rows.clone();
     let now_secs = now();
     scroll(
         col()
-            .key("history")
+            .key(if floating {
+                "browser-history"
+            } else {
+                "history"
+            })
             .grow(1.)
             .shrink()
             .min_h(0.)
             .scroll(ScrollSpec::default())
+            .on_scroll_offset_state(move |s: &mut State, pos, tx| {
+                if let Some(browser) = &s.nav.browser
+                    && floating == s.nav.flyout_open()
+                {
+                    if browser.query.text.is_empty() {
+                        s.nav
+                            .project_scroll
+                            .insert(browser.scope.clone(), pos.offset[1]);
+                    }
+                } else if !floating && !s.nav.archived {
+                    if s.prefs.project_view {
+                        s.nav.directory_scroll = pos.offset[1];
+                    } else {
+                        s.nav.recent_scroll = pos.offset[1];
+                    }
+                }
+                tx.live_only();
+            })
             .clip_fade(0., 8., 0., 8.)
             .child(
                 col()
                     .w_full()
-                    .key("nav-rows")
+                    .key(if floating { "browser-rows" } else { "nav-rows" })
                     .virtual_rows(
                         rows.len(),
                         ROW,
                         move |_: &State, i| keys[i].key().into(),
-                        move |s: &State, i| entry(s, &rows[i], now_secs),
+                        move |s: &State, i| entry(s, &rows[i], i, now_secs),
                     )
                     .virtual_rows_version(s.nav.rows_version)
                     .virtual_row_heights(move |_: &State, i| heights[i].height())

@@ -6,6 +6,7 @@ mod agents;
 mod app;
 mod attachments;
 mod audio;
+mod auto_title;
 mod blocks;
 mod chat;
 mod codex;

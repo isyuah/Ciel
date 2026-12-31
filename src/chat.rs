@@ -20,6 +20,7 @@ mod send;
 mod state;
 #[cfg(test)]
 mod tests;
+mod title;
 mod usage;
 mod workspace;
 
@@ -66,23 +67,6 @@ impl Chat {
         }
         self.session.resumed = true;
         self.runtime.resolved_model = response["model"].as_str().map(str::to_owned);
-    }
-    pub fn title(&self) -> String {
-        if !self.meta.name.is_empty() {
-            return self.meta.name.clone();
-        }
-        if !self.meta.preview.is_empty() {
-            return self
-                .meta
-                .preview
-                .lines()
-                .next()
-                .unwrap()
-                .chars()
-                .take(64)
-                .collect();
-        }
-        "新对话".into()
     }
     pub fn clear_retry_notice(&mut self) {
         self.turn_state.issue.take_if(|issue| issue.retrying);

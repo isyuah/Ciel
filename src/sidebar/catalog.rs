@@ -18,8 +18,12 @@ pub fn server_pins(s: &State) -> bool {
 }
 
 pub fn pinned(s: &State, id: ChatId) -> bool {
+    pinned_with_source(s, id, server_pins(s))
+}
+
+pub(super) fn pinned_with_source(s: &State, id: ChatId, server_pins: bool) -> bool {
     let c = &s.sessions[id];
-    if server_pins(s) {
+    if server_pins {
         c.workspace.section["id"] == PINNED
     } else {
         c.meta

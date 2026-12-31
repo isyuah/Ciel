@@ -3,7 +3,10 @@ use super::*;
 
 pub(super) fn layers(s: &State, cx: &mut Cx<State>, mut root: El) -> El {
     if let Some(menu) = s.menu {
-        let mut panel = overlay(s, menu, cx.is_reduced_motion(), cx.window_size().0)
+        if menu == Menu::Sidebar && s.nav.flyout_open() {
+            root = root.child(sidebar::flyout(s, cx.window_size()).key("menu-ProjectBrowser"));
+        }
+        let mut panel = overlay(s, menu, cx.is_reduced_motion(), cx.window_size())
             .key(format!("menu-{menu:?}"));
         if matches!(menu, Menu::Palette | Menu::Revert(_) | Menu::Hub) {
             root = root.child(
@@ -34,6 +37,9 @@ pub(super) fn layers(s: &State, cx: &mut Cx<State>, mut root: El) -> El {
                 panel = panel.modal_accessory("prompt");
             }
         }
+        root = root.child(panel);
+    }
+    if let Some(panel) = crate::app::shortcuts::switcher(s) {
         root = root.child(panel);
     }
     if let Some(v) = &s.viewer {

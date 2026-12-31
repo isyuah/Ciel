@@ -13,38 +13,6 @@ pub enum Tip {
     Context,
     Model,
 }
-pub fn thread_panel(s: &State, id: ChatId, panel: El) -> El {
-    let c = &s.sessions[id];
-    let status = if c.meta.status == "waitingOnUserInput"
-        || c.turn_state
-            .approvals
-            .iter()
-            .any(|request| request.is_question())
-    {
-        "等待输入"
-    } else if c.waiting() {
-        "等待审批"
-    } else if c.turn_state.failed || c.meta.status == "systemError" {
-        "出错"
-    } else if c.busy() || c.meta.status == "active" {
-        "进行中"
-    } else if s.has_draft(c) {
-        "草稿"
-    } else {
-        "空闲"
-    };
-    let mut panel = panel.child(heading(&ic::NEW_SESSION, &c.title(), status));
-    if !c.meta.preview.is_empty() && c.meta.preview != c.title() {
-        panel = panel.child(description(&c.meta.preview, 170));
-    }
-    panel = panel
-        .child(rule())
-        .child(detail(&ic::FOLDER, &c.workspace.project.to_string_lossy()));
-    if !c.workspace.branch.is_empty() {
-        panel = panel.child(detail(&ic::BRANCH, &c.workspace.branch));
-    }
-    panel
-}
 impl Tip {
     pub fn bind(self, element: El) -> El {
         let delay = match self {
@@ -85,7 +53,10 @@ impl Tip {
                     .child(description(&path.to_string_lossy(), 190));
                 (format!("nav-{}", path.display()), panel)
             }
-            Self::Thread(id) => (format!("nav-{id}"), thread_panel(s, *id, card())),
+            Self::Thread(id) => (
+                format!("nav-{id}"),
+                thread_panel(s, *id, card().w(376.).max_h(480.)),
+            ),
             Self::Prompt(id, i) => {
                 let h = &s.sessions[*id].history;
                 let msg = &h.items[*h.prompts.get(*i)?];
@@ -141,13 +112,6 @@ fn description(value: &str, limit: usize) -> El {
         .w_full()
         .wrap_anywhere()
 }
-fn detail(symbol: &'static Icon, caption: &str) -> El {
-    row()
-        .center_y()
-        .gap(7.)
-        .child(icon(symbol, 13.).color(muted()))
-        .child(label(caption, 12., 500.).color(muted()).shrink().truncate())
-}
 fn rule() -> El {
     el().w_full().h(1.).fill(Color::WHITE.alpha(0.11))
 }
@@ -156,9 +120,11 @@ mod context;
 mod model;
 #[cfg(test)]
 mod tests;
+mod thread;
 
 pub use context::context;
 use model::model_panel;
+pub use thread::thread_panel;
 pub fn cache_hit_rate(cached: u64, input: u64) -> Option<f64> {
     (input > 0).then(|| cached.min(input) as f64 * 100. / input as f64)
 }

@@ -3,6 +3,7 @@ use super::*;
 #[derive(Clone, Copy)]
 pub enum Request {
     Account(crate::account::Request),
+    AutoTitle(crate::auto_title::Request),
     Settings(crate::config::Request),
     Chat(crate::chat::Request),
     Probe,
@@ -19,6 +20,7 @@ impl Request {
     fn method(self) -> &'static str {
         match self {
             Self::Account(r) => r.method(),
+            Self::AutoTitle(r) => r.method(),
             Self::Settings(r) => r.method(),
             Self::Chat(r) => r.method(),
             Self::Probe => "thread/loaded/list",
@@ -35,12 +37,30 @@ impl Request {
 }
 impl State {
     pub fn request(&mut self, req: Request, params: Value) {
+        match req {
+            Request::Chat(ChatRequest::Name)
+            | Request::Sidebar(crate::sidebar::Request::Name(_)) => {
+                if crate::auto_title::manual(self, req, &params) {
+                    return;
+                }
+            }
+            Request::Chat(ChatRequest::Revert(id))
+            | Request::Sidebar(crate::sidebar::Request::Lifecycle(id, _)) => {
+                crate::auto_title::cancel(self, id);
+            }
+            _ => (),
+        }
         if !self.rpc.ready {
             self.failed_request(req, &json!({"message":"Codex 尚未连接，请重新连接。"}));
             return;
         }
         self.rpc.serial += 1;
         let id = self.rpc.serial;
+        if matches!(req, Request::AutoTitle(_))
+            && let Some(expired) = self.auto_title.track_request(id)
+        {
+            self.rpc.pending.remove(&expired);
+        }
         self.rpc.pending.insert(id, req);
         if let Err(e) = self
             .rpc
@@ -53,6 +73,9 @@ impl State {
         }
     }
     pub(super) fn failed_request(&mut self, req: Request, error: &Value) {
+        if let Request::Chat(ChatRequest::Send(id) | ChatRequest::Mode(id, _)) = req {
+            crate::auto_title::send_failed(self, id);
+        }
         self.nav.activity_changed();
         match req {
             Request::Probe => {
@@ -60,6 +83,7 @@ impl State {
                 return;
             }
             Request::Chat(r) => return self.chat_failed(r, error),
+            Request::AutoTitle(r) => return crate::auto_title::response(self, r, &Value::Null),
             Request::Account(r) => return crate::account::failed(self, r, error),
             Request::Settings(r) => return crate::config::failed(self, r, error),
             Request::Interaction(r) => return crate::requests::failed(self, r, error),
@@ -77,6 +101,7 @@ impl State {
         match req {
             Request::Probe => self.rpc.probe = None,
             Request::Account(rpc) => crate::account::response(self, rpc, r),
+            Request::AutoTitle(req) => crate::auto_title::response(self, req, r),
             Request::Settings(rpc) => crate::config::response(self, rpc, r),
             Request::Chat(req) => return self.chat_response(req, r),
             Request::Models => {

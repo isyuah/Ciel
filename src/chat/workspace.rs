@@ -13,6 +13,10 @@ impl WorkspaceKind {
 }
 impl State {
     pub fn select(&mut self, id: ChatId, tx: &mut Tx) {
+        // A queued selection can outlive a deleted thread or an adopted slot.
+        if self.sessions[id].meta.deleted {
+            return;
+        }
         if self.settings {
             self.toggle_settings();
         }
@@ -23,16 +27,18 @@ impl State {
         }
         self.tip = None;
         self.rail = Default::default();
+        self.sessions.switcher = None;
         crate::timeline::select(self, id, tx);
         crate::search::switch(self, id);
         self.sessions.recent.retain(|&v| v != id);
         self.sessions.recent.insert(0, id);
-        self.activate_history(id, tx);
-        self.prefs.last_thread = self.current().meta.thread.clone();
         self.link_menu = None;
         self.stress = false;
         self.menu = None;
         self.notices.clear_error();
+        self.record_visit(id);
+        self.activate_history(id, tx);
+        self.prefs.last_thread = self.current().meta.thread.clone();
         if self.current().meta.thread.is_some() && !self.current().history.loaded {
             self.earlier();
         }

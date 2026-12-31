@@ -40,7 +40,11 @@ pub(super) fn conversation(s: &State, id: ChatId) -> El {
     }
     list = list
         .child(command(&ic::PENCIL_LINE, "重命名", move |s, tx| {
-            rename::begin_rename(s, id, tx)
+            if s.nav.menu.anchor == "chat-title" {
+                s.start_rename(tx);
+            } else {
+                rename::begin_rename(s, id, tx);
+            }
         }))
         .child(command(
             &ic::SPEECH_BUBBLE,

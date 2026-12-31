@@ -42,6 +42,14 @@ pub(super) fn group_menu(s: &State, key: &Group) -> El {
     let (rename, delete) = match key {
         Group::Project(id) => {
             let project = s.nav.catalog.project(id).unwrap();
+            let scope = crate::sidebar::browser::Scope::Group(key.clone());
+            list = list.child(command(
+                &ic::SPEECH_BUBBLE,
+                "查看全部会话",
+                move |s, tx| {
+                    crate::sidebar::browser::open(s, scope.clone(), tx);
+                },
+            ));
             for root in &project.roots {
                 let dir = root.path.clone();
                 if project.roots.len() > 1 {

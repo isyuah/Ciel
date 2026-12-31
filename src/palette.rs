@@ -33,24 +33,26 @@ struct Entry {
     icon: &'static Icon,
     title: String,
     hint: String,
-    search: String,
-    preview_start: usize,
-    excerpt: bool,
+    search: query::SearchText,
+    excerpt: Option<usize>,
 }
 #[derive(Default)]
 pub struct Palette {
     query: TextEdit,
     entries: Vec<Entry>,
+    recent_count: usize,
     results: Vec<usize>,
     selected: usize,
-    from_filter: bool,
+    filter_focus: Option<&'static str>,
 }
 
 mod catalog;
+mod query;
 #[cfg(test)]
 mod tests;
 mod view;
 
+pub(crate) use query::matches_query;
 pub use view::view;
 impl State {
     pub fn toggle_palette(&mut self, tx: &mut Tx) {
@@ -61,6 +63,11 @@ impl State {
         self.tip = None;
         self.link_menu = None;
         self.palette = Palette::build(self);
+        self.palette.filter_focus = match tx.focused() {
+            Some("project-search") if !self.nav.flyout_open() => Some("project-search"),
+            _ if self.nav.query.focused => Some("search-threads"),
+            _ => None,
+        };
         self.menu = Some(Menu::Palette);
         tx.focus("palette-query", false);
         tx.scroll_to_y("palette-list", 0.);
@@ -69,8 +76,10 @@ impl State {
         self.menu = None;
         if self.settings {
             tx.focus("settings-search", false);
-        } else if self.palette.from_filter && self.sidebar {
-            tx.focus("search-threads", false);
+        } else if self.sidebar
+            && let Some(field) = self.palette.filter_focus
+        {
+            tx.focus(field, false);
         } else if !self.stress {
             tx.focus("prompt", false);
         }
@@ -115,18 +124,29 @@ impl State {
         self.close_palette(tx);
         self.global_search(query);
     }
+    fn filter_palette(&mut self, tx: &mut Tx) {
+        self.palette.filter(self.sessions.active);
+        tx.scroll_to_y("palette-list", 0.);
+    }
+    fn palette_commands(&mut self, tx: &mut Tx) {
+        self.palette.query.insert(">");
+        self.filter_palette(tx);
+        tx.focus("palette-query", false);
+    }
     fn palette_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         let p = &mut self.palette;
+        if p.query.is_composing() {
+            return false;
+        }
         let count = p.results.len();
-        if !p.query.is_composing()
-            && event.key == Key::Enter
+        if event.key == Key::Enter
             && (event.mods.shift || count == 0)
             && !p.query.text.trim().is_empty()
         {
             self.search_palette(tx);
             return true;
         }
-        if p.query.is_composing() || count == 0 {
+        if count == 0 {
             return false;
         }
         match event.key {
@@ -139,7 +159,7 @@ impl State {
             }
             _ => return false,
         }
-        tx.scroll_key_to(format!("palette-entry-{}", p.results[p.selected]), 0.5);
+        tx.scroll_into_view(format!("palette-entry-{}", p.results[p.selected]));
         true
     }
 }

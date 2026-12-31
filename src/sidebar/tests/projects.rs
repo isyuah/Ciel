@@ -34,6 +34,7 @@ fn new_project_chat_opens_the_draft_and_focuses_the_prompt() {
 fn historical_project_resolves_after_catalog_load_and_respects_explicit_moves() {
     use serde_json::json;
     let mut s = State::new();
+    s.prefs.project_view = true;
     let thread = json!({"id":"legacy","cwd":"D:/app/nested/src","projectId":null});
     s.register(&thread);
     catalog::response(
@@ -67,6 +68,7 @@ fn historical_project_resolves_after_catalog_load_and_respects_explicit_moves() 
 fn built_in_pins_use_server_membership_and_cannot_be_edited() {
     use serde_json::json;
     let (mut s, requests) = crate::test_support::connected();
+    s.prefs.project_view = true;
     s.register(&json!({"id":"x"}));
     s.prefs.pinned.insert("x".into());
     s.nav.catalog.sections =
@@ -177,6 +179,8 @@ fn multi_root_project_form_creates_and_updates_project_roots() {
     rt.frame(0.05);
 
     // 1. Create a new multi-root project from the sidebar button.
+    rt.click("nav-projects");
+    rt.frame(0.06);
     rt.click("new-multi-project");
     rt.frame(0.05);
     assert_eq!(rt.state.menu, Some(Menu::Sidebar));

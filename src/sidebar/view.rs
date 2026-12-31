@@ -1,6 +1,6 @@
 use super::{
-    Navigation, collapse_all_groups, expand_all_groups, group_fold_state, listing, menu, rows,
-    sync,
+    Navigation, activity, browser, collapse_all_groups, expand_all_groups, group_fold_state,
+    listing, menu, rows, sync,
 };
 use crate::{Menu, shell::open_folder};
 use crate::{State, ui::*};
@@ -90,8 +90,9 @@ fn clear_filter(s: &mut State, tx: &mut Tx) {
 
 fn filter(nav: &Navigation) -> El {
     let mut filter = row().w_full().center_y().mt(5.).child(
-        search(&nav.query, "search-threads", "搜索对话 · Enter 全文检索")
-            .pr(if nav.query.text.is_empty() { 32. } else { 58. })
+        search(&nav.query, "search-threads", "搜索会话或项目")
+            .pr(if nav.query.text.is_empty() { 60. } else { 84. })
+            .help("输入关键词筛选，按 Enter 全文搜索")
             .on_submit(|s: &mut State, _: &mut Tx| {
                 if !s.nav.query.is_composing() {
                     global(s)
@@ -116,114 +117,138 @@ fn filter(nav: &Navigation) -> El {
             icon_button(&ic::CLOSE_SMALL, "清空搜索")
                 .key("clear-threads")
                 .size(26., 26.)
-                .pin(None, Some(5.), Some(30.), None)
+                .pin(None, Some(5.), Some(56.), None)
                 .on_press(clear_filter),
         );
     }
-
     filter.child(
-        icon_button(&ic::MAGNIFYING_GLASS, "全文搜索")
-            .key("global-search")
-            .size(25., 26.)
-            .pin(None, Some(5.), Some(4.), None)
-            .on_press(global),
+        ghost("Ctrl K")
+            .key("search")
+            .h(26.)
+            .px(7.)
+            .help("快速切换会话与命令  Ctrl+K")
+            .pin(None, Some(5.), Some(5.), None)
+            .on_press(State::toggle_palette),
     )
 }
 
 fn header(s: &State) -> El {
-    let mut activity = icon_button(&ic::SLIDERS, "仅显示活动、未读、待处理及出错的对话")
-        .key("activity")
-        .on_press(|s: &mut State, tx: &mut Tx| {
-            s.nav.invalidate();
-            if s.nav.activity {
-                s.nav.activity = false;
-                s.nav.activity_keep = None;
-            } else {
-                s.nav.activity = true;
-                s.nav.activity_keep = listing::is_active(s.current()).then_some(s.sessions.active);
-            }
-            s.nav.archived = false;
-            tx.scroll_to_y("history", 0.);
-        });
-    if s.nav.activity {
-        activity = activity.fill(Color::WHITE.alpha(0.22));
+    let mut new_chat = action(&ic::NEW_SESSION, "新聊天", false).px(7.).gap(6.);
+    if listing::listing(s).loose_draft {
+        new_chat = new_chat.child(draft_tag());
     }
     row()
+        .key("sidebar-header")
         .h(39.)
         .center_y()
-        .pl(7.)
-        .child(brand(s, 29.))
-        .child(label(" Ciel", 21., 680.).grow(1.))
-        .child(activity)
-        .child(
-            icon_button(&ic::MAGNIFYING_GLASS, "命令面板  Ctrl+K")
-                .key("search")
-                .on_press(State::toggle_palette),
-        )
+        .pl(5.)
+        .child(brand(s, 27.))
+        .child(label(" Ciel", 20., 670.).grow(1.).shrink().truncate())
+        .child(new_chat.key("new-chat").on_press(State::new_chat))
 }
 
-fn project_actions() -> El {
+fn switch(s: &mut State, index: usize, tx: &mut Tx) {
+    if s.prefs.project_view == (index == 1) && !s.nav.archived {
+        return;
+    }
+    s.prefs.project_view = index == 1;
+    s.nav.held_visits.clear();
+    s.nav.archived = false;
+    s.nav.browser = None;
+    s.nav.filter_collapsed.clear();
+    s.nav.invalidate();
+    s.tip = None;
+    let offset = if s.prefs.project_view {
+        s.nav.directory_scroll
+    } else {
+        s.nav.recent_scroll
+    };
+    tx.scroll_to_instant("history", 0., offset);
+    s.save_prefs();
+}
+
+fn tabs(s: &State) -> El {
+    let mut bar = row().key("sidebar-tabs").w_full().gap(7.).center_y().mt(4.);
+    if s.nav.archived {
+        bar = bar.child(
+            action(&ic::ARROW_LEFT, "已归档", true)
+                .key("close-archives")
+                .grow(1.)
+                .help("返回会话列表")
+                .on_press(sync::toggle_archives),
+        );
+    } else {
+        let control = segments(
+            "sidebar-views",
+            &["最近", "项目"],
+            usize::from(s.prefs.project_view),
+            width(s) - 89.,
+        )
+        .as_tabs()
+        .segment_key(0, "nav-recent")
+        .segment_key(1, "nav-projects")
+        .on_pick(switch);
+        bar = bar.child(segmented(control));
+    }
+    bar.child(activity::button(s))
+}
+
+fn project_actions(s: &State) -> El {
+    let (has_groups, all_closed) = group_fold_state(s);
+    let fold = icon_button(
+        if all_closed {
+            &ic::EXPAND
+        } else {
+            &ic::COLLAPSE
+        },
+        if all_closed {
+            "全部展开"
+        } else {
+            "全部折叠"
+        },
+    )
+    .key("nav-toggle-folds")
+    .size(26., 28.)
+    .disabled(!has_groups || !s.nav.query.text.trim().is_empty())
+    .on_press(if all_closed {
+        expand_all_groups
+    } else {
+        collapse_all_groups
+    });
     row()
+        .key("project-actions")
         .center_y()
-        .gap(3.)
+        .gap(2.)
         .child(
             action(&ic::FOLDER_ADD_LEFT, "打开项目", false)
+                .key("open-project")
+                .px(4.)
+                .gap(4.)
                 .grow(1.)
+                .shrink()
+                .min_w(0.)
                 .on_press(open_folder),
         )
-        .child(
-            icon_button(&ic::PLUS_SMALL, "新建多目录项目")
-                .key("new-multi-project")
-                .on_press(|s: &mut State, tx: &mut Tx| {
-                    menu::new_project(s, "new-multi-project", tx)
-                }),
-        )
-}
-
-fn group_actions(s: &State) -> El {
-    let nav = &s.nav;
-    let (has_groups, all_closed) = group_fold_state(s);
-    let can_fold_all =
-        has_groups && !nav.archived && !nav.activity && nav.query.text.trim().is_empty();
-    row()
-        .center_y()
-        .gap(3.)
-        .child(
-            action(&ic::ARCHIVE, "已归档", nav.archived)
-                .key("archives")
-                .grow(1.)
-                .on_press(sync::toggle_archives),
-        )
-        .child(
-            icon_button(
-                if all_closed {
-                    &ic::EXPAND
-                } else {
-                    &ic::COLLAPSE
-                },
-                if all_closed {
-                    "全部展开"
-                } else {
-                    "全部折叠"
-                },
-            )
-            .key("nav-toggle-folds")
-            .disabled(!can_fold_all)
-            .on_press(if all_closed {
-                expand_all_groups
-            } else {
-                collapse_all_groups
-            }),
-        )
+        .children((!s.prefs.project_flyout).then_some(fold))
         .child(
             icon_button(&ic::GRID_PLUS, "新建分组")
                 .key("new-section")
+                .size(26., 28.)
                 .on_press(menu::new_section),
         )
         .child(
             icon_button(&ic::SELECTOR, "项目与分组排序")
                 .key("nav-sort")
+                .size(26., 28.)
                 .on_press(menu::sort),
+        )
+        .child(
+            icon_button(&ic::PLUS_SMALL, "新建多目录项目")
+                .key("new-multi-project")
+                .size(26., 28.)
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    menu::new_project(s, "new-multi-project", tx)
+                }),
         )
 }
 
@@ -258,6 +283,9 @@ fn user_menu(s: &State) -> El {
     }
     row()
         .key("user")
+        .grow(1.)
+        .shrink()
+        .min_w(0.)
         .h(39.)
         .center_y()
         .gap(9.)
@@ -280,44 +308,29 @@ pub fn view(s: &State) -> El {
     if !s.sidebar {
         return frame(s);
     }
-    let mut new_chat = action(&ic::NEW_SESSION, "新聊天", false);
-    if listing::listing(s).loose_draft {
-        new_chat = new_chat.child(el().grow(1.)).child(draft_tag());
-    }
     let nav = &s.nav;
-    let mut content = col()
-        .w(width(s))
-        .h_full()
-        .padding(9.)
-        .gap(3.)
-        .child(header(s))
-        .child(new_chat.key("new-chat").on_press(State::new_chat))
-        .child(
-            action(&ic::EXTENSIONS, "插件", false)
-                .key("plugins")
-                .on_press(State::open_plugins),
-        )
-        .child(project_actions())
-        .child(filter(nav))
-        .child(group_actions(s));
-    if nav.activity {
-        content = content.child(
-            action(&ic::SLIDERS, "返回全部对话", true)
-                .key("activity-exit")
-                .child(el().grow(1.))
-                .child(badge("活动", Tone::Accent).h(19.).px(6.))
-                .on_press(|s: &mut State| s.nav.clear_activity()),
-        );
+    let mut content = col().w(width(s)).h_full().padding(9.).gap(4.);
+    if let Some(project) = nav.docked() {
+        content = content.child(browser::header(s, project));
+    } else {
+        content = content
+            .child(header(s))
+            .child(filter(nav).key("sidebar-filter"))
+            .child(tabs(s));
+        if s.prefs.project_view && !nav.archived {
+            content = content.child(project_actions(s));
+        }
     }
     content = content.child(rows::view(s));
     if let Some((id, _)) = nav.undo {
         content = content.child(
             row()
+                .key("archive-undo")
                 .center_y()
                 .px(6.)
                 .child(label("已归档", 13., 500.).grow(1.))
                 .child(
-                    button("撤销")
+                    ghost("撤销")
                         .key("undo-archive")
                         .on_press(move |s: &mut State| sync::archive(s, id, false)),
                 ),
@@ -325,9 +338,24 @@ pub fn view(s: &State) -> El {
     }
     frame(s)
         .child(
-            content
-                .child(el().h(1.).w_full().fill(Color::WHITE.alpha(0.11)))
-                .child(user_menu(s)),
+            content.child(divider().key("sidebar-divider")).child(
+                row()
+                    .key("sidebar-footer")
+                    .w_full()
+                    .gap(3.)
+                    .center_y()
+                    .child(user_menu(s))
+                    .child(
+                        icon_button(&ic::EXTENSIONS, "插件")
+                            .key("plugins")
+                            .on_press(State::open_plugins),
+                    )
+                    .child(
+                        icon_button(&ic::ARCHIVE, "已归档")
+                            .key("archives")
+                            .on_press(sync::toggle_archives),
+                    ),
+            ),
         )
         .child(resize_handle())
 }

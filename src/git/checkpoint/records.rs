@@ -11,8 +11,8 @@ pub(super) fn updates(turn: &Value) -> Vec<Value> {
         .collect()
 }
 
-// The drawer is the only consumer of parsed changes. Keep the sidebar flag
-// cheap and discard the joined copies as soon as their source changes.
+// Only the drawer builds parsed changes. Discard the joined copies as soon
+// as their source changes.
 pub(in crate::git) fn rebuild(s: &mut State, id: ChatId) {
     let chat = &mut s.sessions[id];
     let history = &mut s.git.history;
@@ -114,6 +114,33 @@ pub fn turns(s: &mut State, id: ChatId, r: &Value) {
         }
     }
     rebuild(s, id);
+}
+
+// Hovering must never materialize a patch or read a spooled diff. Until the
+// drawer has built its index, use fileChange metadata from the recent tail.
+pub fn cached_change_paths(s: &State, id: ChatId) -> impl Iterator<Item = &str> {
+    let history = &s.git.history;
+    let session = history.sessions.get(&id);
+    let indexed = session
+        .into_iter()
+        .flat_map(|session| session.files.iter().map(|file| file.path.as_str()));
+    let recent = s.sessions[id]
+        .history
+        .items
+        .iter()
+        .rev()
+        .take(if session.is_some() { 0 } else { 256 })
+        .filter(move |item| {
+            !item.changes.is_empty()
+                && item.status == "completed"
+                && history
+                    .aggregates
+                    .get(id, item.turn())
+                    .is_none_or(|diff| !diff.is_empty())
+        })
+        .flat_map(|item| &item.changes)
+        .map(|change| change.moved_to.as_deref().unwrap_or(&change.path));
+    indexed.chain(recent)
 }
 
 pub fn history_bytes(s: &State, id: ChatId) -> usize {

@@ -1,4 +1,5 @@
 mod activity;
+mod browser;
 mod projects;
 mod tree;
 

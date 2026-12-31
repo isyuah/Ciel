@@ -33,6 +33,7 @@ impl State {
         self.rpc.handshake = None;
         self.rpc.server = None;
         self.rpc.pending.clear();
+        self.auto_title = Default::default();
         self.sessions.reading.clear();
         self.sessions.open = None;
         self.sessions.open_restoring = false;

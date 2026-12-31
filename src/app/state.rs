@@ -8,6 +8,7 @@ use rune::{TextEdit, Waker};
 
 pub(crate) struct State {
     pub(crate) audio: audio::Playback,
+    pub(crate) auto_title: crate::auto_title::Titles,
     pub(crate) desktop: desktop::Desktop,
     pub(crate) updater: update::Updater,
     pub(crate) account: account::Account,
@@ -55,6 +56,7 @@ impl State {
     pub(crate) fn new() -> Self {
         Self {
             audio: Default::default(),
+            auto_title: Default::default(),
             desktop: Default::default(),
             updater: Default::default(),
             account: Default::default(),

@@ -1,4 +1,5 @@
 mod history_cache;
+mod visits;
 use crate::{
     State,
     chat::{Chat, WorkspaceKind},
@@ -25,7 +26,11 @@ pub struct Sessions {
     // Slots are append-only: pending RPCs and UI callbacks retain their original ChatId.
     slots: Vec<Chat>,
     pub active: ChatId,
+    // Alt+Up/Down keeps its traversal order while each selection updates MRU.
     pub recent: Vec<ChatId>,
+    pub(crate) switcher: Option<crate::app::shortcuts::Switcher>,
+    last_visit: Option<i64>,
+    pending_visits: HashMap<ChatId, i64>,
     history_cache: history_cache::HistoryCache,
     pub open: Option<(ChatId, String)>,
     pub open_restoring: bool,
@@ -43,6 +48,9 @@ impl Sessions {
             slots: vec![Chat::new(project, WorkspaceKind::Project)],
             active: ChatId(0),
             recent: vec![],
+            switcher: None,
+            last_visit: None,
+            pending_visits: HashMap::new(),
             history_cache: Default::default(),
             threads: HashMap::new(),
             open: None,
@@ -119,6 +127,8 @@ impl Sessions {
 }
 impl State {
     pub fn bind_thread(&mut self, id: ChatId, thread: String) {
+        let active = self.sessions.active == id;
+        let fresh = self.sessions[id].meta.thread.is_none();
         if let Some(old) = self.sessions.threads.insert(thread.clone(), id)
             && old != id
         {
@@ -126,6 +136,9 @@ impl State {
             self.sessions.recent.retain(|&other| other != old);
         }
         self.migrate_thread_draft(id, thread.clone());
+        if fresh {
+            self.bind_visit(id, &thread, active);
+        }
         if self.sessions.active == id {
             self.prefs.last_thread = Some(thread);
         }

@@ -2,6 +2,20 @@ use super::{bar, column, note, title};
 use crate::State;
 use crate::config::{Op, refresh_features, toggle};
 use rune::{El, ScrollSpec};
+
+pub(super) fn project_browser(s: &State) -> El {
+    crate::ui::section_card()
+        .key("sidebar-experiment")
+        .child(bar().gap(8.)
+            .child(column().grow(1.).shrink().min_w(0.).gap(5.)
+                .child(title("项目浮层"))
+                .child(note("切到「项目」视图后，点击项目即可在浮层里搜索和预览会话，也可以将列表固定到侧栏。")))
+            .child(crate::ui::toggle(s.prefs.project_flyout, false)
+                .key("experiment-project-flyout")
+                .label("项目浮层")
+                .on_press(crate::sidebar::toggle_project_flyout)))
+}
+
 fn row(s: &State, i: usize) -> El {
     let c = &s.config;
     let feature = &c.experiments.rows[i];

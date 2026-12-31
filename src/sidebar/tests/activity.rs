@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn activity_view_shows_unread_and_keeps_viewed_chat_until_switched() {
+fn activity_panel_keeps_viewed_chat_until_closed_and_preserves_recent_view() {
     use serde_json::json;
     let mut rt = crate::app().headless_runtime((1180., 800.), rune::Env::new(true, 1.));
     let _requests = crate::test_support::connect(&mut rt.state);
@@ -26,10 +26,10 @@ fn activity_view_shows_unread_and_keeps_viewed_chat_until_switched() {
     // Turn on Activity View while watching t-live.
     rt.click("activity");
     rt.frame(0.05);
-    assert!(rt.state.nav.activity);
-    assert!(rt.find(&format!("nav-{idle_id}")).is_none());
-    assert!(rt.find(&format!("nav-{unread_id}")).is_some());
-    assert!(rt.find(&format!("nav-{live_id}")).is_some());
+    assert_eq!(rt.state.menu, Some(crate::Menu::Activity));
+    assert!(rt.find(&format!("activity-target-{idle_id}")).is_none());
+    assert!(rt.find(&format!("activity-target-{unread_id}")).is_some());
+    assert!(rt.find(&format!("activity-target-{live_id}")).is_some());
 
     // Live chat finishes while user is watching it -> must stay visible instead of vanishing!
     rt.update(|s, _| {
@@ -42,10 +42,10 @@ fn activity_view_shows_unread_and_keeps_viewed_chat_until_switched() {
     });
     rt.frame(0.05);
     assert!(!rt.state.sessions[live_id].meta.unread);
-    assert!(rt.find(&format!("nav-{live_id}")).is_some());
+    assert!(rt.find(&format!("activity-target-{live_id}")).is_some());
 
-    // Click the unread chat -> marks read, yet stays visible while reading; previous t-live leaves.
-    rt.click(&format!("nav-{unread_id}"));
+    // Opening a result closes the panel and leaves the recent list in place.
+    rt.click(&format!("activity-target-{unread_id}"));
     rt.frame(0.05);
     assert_eq!(rt.state.sessions.active, unread_id);
     // Simulate server confirming read state cleared.
@@ -58,8 +58,9 @@ fn activity_view_shows_unread_and_keeps_viewed_chat_until_switched() {
     });
     rt.frame(0.05);
     assert!(!rt.state.sessions[unread_id].meta.unread);
+    assert_eq!(rt.state.menu, None);
     assert!(rt.find(&format!("nav-{unread_id}")).is_some());
-    assert!(rt.find(&format!("nav-{live_id}")).is_none());
+    assert!(rt.find(&format!("nav-{live_id}")).is_some());
 }
 
 #[test]
@@ -170,8 +171,12 @@ fn unread_only_clears_when_window_is_focused_and_loaded_and_startup_restore_pres
     // Explicitly clicking the chat in sidebar clears unread now that it's focused & loaded.
     restarted.click("activity");
     restarted.frame(0.05);
-    assert!(restarted.find(&format!("nav-{restored_id}")).is_some());
-    restarted.click(&format!("nav-{restored_id}"));
+    assert!(
+        restarted
+            .find(&format!("activity-target-{restored_id}"))
+            .is_some()
+    );
+    restarted.click(&format!("activity-target-{restored_id}"));
     restarted.frame(0.05);
     assert!(
         requests2.try_iter().any(|r| {

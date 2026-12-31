@@ -1,29 +1,14 @@
 use super::*;
+use std::cmp::Reverse;
 
-// Prefer exact phrases, then compact subsequences (e.g. “字体回退” → “字体中文回退”).
-fn rank(value: &str, term: &str) -> Option<(u8, usize)> {
-    if let Some(start) = value.find(term) {
-        return Some((u8::from(start != 0), start));
-    }
-    let mut chars = value.char_indices();
-    let mut first = None;
-    let mut end = 0;
-    for next in term.chars() {
-        end = chars.find(|(_, ch)| *ch == next)?.0;
-        first.get_or_insert(end);
-    }
-    Some((2, end - first.unwrap_or(0)))
-}
 impl Palette {
     pub(super) fn build(s: &State) -> Self {
-        let mut catalog = Self {
-            from_filter: s.nav.query.focused,
-            ..Self::default()
-        };
-        catalog.commands(s);
+        let mut catalog = Self::default();
         catalog.conversations(s);
+        catalog.commands(s);
+        catalog.conversation_commands(s);
         catalog.settings();
-        catalog.results = (0..catalog.entries.len()).collect();
+        catalog.filter(s.sessions.active);
         catalog
     }
     fn add(
@@ -34,17 +19,17 @@ impl Palette {
         hint: &str,
         keywords: &str,
     ) {
-        let mut search = format!("{title} {hint} ").to_lowercase();
-        let preview_start = search.len();
-        search.push_str(&keywords.to_lowercase());
+        let search = match action {
+            Action::Chat(_) => query::SearchText::chat(title, hint, keywords),
+            _ => query::SearchText::Command(format!("{title} {hint} {keywords}").to_lowercase()),
+        };
         self.entries.push(Entry {
             action,
             icon: symbol,
             title: title.into(),
             hint: hint.into(),
             search,
-            preview_start,
-            excerpt: false,
+            excerpt: None,
         });
     }
     fn commands(&mut self, s: &State) {
@@ -117,7 +102,7 @@ impl Palette {
                 &ic::MAGNIFYING_GLASS,
                 "全局搜索",
                 "Ctrl+Shift+F",
-                "search",
+                "search 全文搜索 全文检索",
             );
             self.add(
                 Action::Find,
@@ -164,24 +149,28 @@ impl Palette {
         }
     }
     fn conversations(&mut self, s: &State) {
-        self.conversation_commands(s);
         let mut recent = s
             .sessions
             .indexed()
-            .filter(|(_, c)| c.meta.thread.is_some() && !c.meta.deleted)
+            .filter(|(id, c)| c.meta.thread.is_some() && !c.meta.deleted && !s.nav.deleting(*id))
+            .map(|(id, c)| {
+                let visit = s.visit_order(id);
+                let search_only = c.meta.archived || (c.meta.subagent && visit.is_none());
+                (search_only, Reverse(visit), Reverse(c.meta.updated), id)
+            })
             .collect::<Vec<_>>();
-        recent.sort_by_key(|(_, c)| std::cmp::Reverse(c.meta.updated));
-        for (id, chat) in recent {
+        recent.sort_unstable();
+        self.recent_count = recent
+            .partition_point(|(search_only, ..)| !search_only)
+            .min(8);
+        for (_, _, _, id) in recent {
+            let chat = &s.sessions[id];
             let project = crate::sidebar::project_name(s, id);
             self.add(
                 Action::Chat(id),
                 &ic::SPEECH_BUBBLE,
                 &chat.title(),
-                if project.is_empty() {
-                    "无项目"
-                } else {
-                    &project
-                },
+                &project,
                 &chat.meta.preview,
             );
         }
@@ -208,23 +197,42 @@ impl Palette {
             );
         }
     }
-    pub(super) fn filter(&mut self) {
+    pub(super) fn filter(&mut self, active: ChatId) {
         let query = self.query.text.trim().to_lowercase();
+        if query.is_empty() {
+            for entry in &mut self.entries {
+                entry.excerpt = None;
+            }
+            self.results = (0..self.recent_count).collect();
+            if self.results.is_empty() {
+                self.results.extend(
+                    self.entries
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, e)| (!matches!(e.action, Action::Chat(_))).then_some(i)),
+                );
+            }
+            self.selected = self
+                .entries
+                .iter()
+                .take(self.recent_count)
+                .position(|e| matches!(e.action, Action::Chat(id) if id != active))
+                .unwrap_or(0);
+            return;
+        }
         let mut matches = self
             .entries
             .iter_mut()
             .enumerate()
             .filter_map(|(index, entry)| {
-                let score = rank(&entry.search, &query)?;
-                entry.excerpt = matches!(entry.action, Action::Chat(_))
-                    && !query.is_empty()
-                    && !entry.search[..entry.preview_start].contains(&query)
-                    && entry.search[entry.preview_start..].contains(&query);
-                Some((score, index))
+                let (score, excerpt) = entry.search.score(&query)?;
+                entry.excerpt = excerpt;
+                let command = !matches!(entry.action, Action::Chat(_));
+                Some((command, score, index))
             })
             .collect::<Vec<_>>();
         matches.sort_unstable();
-        self.results = matches.into_iter().map(|(_, i)| i).collect();
+        self.results = matches.into_iter().map(|(_, _, i)| i).collect();
         self.selected = 0;
     }
 }

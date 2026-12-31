@@ -42,6 +42,7 @@ pub(crate) fn app() -> App<State> {
     };
     let app = App::new(spec)
         .on_key_capture(shortcuts::capture)
+        .on_modifiers(shortcuts::modifiers)
         .titlebar(rune::Titlebar::new(ui::TITLEBAR_HEIGHT).own_frame(true))
         .color_scheme(rune::ColorScheme::Dark)
         .font_smoothing(rune::FontSmoothing::System)

@@ -1,7 +1,11 @@
 use crate::wallpaper::Appearance;
 use rune::Tx;
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, fs, io, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    fs, io,
+    path::PathBuf,
+};
 
 #[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize, Debug)]
 pub enum Shortcut {
@@ -31,6 +35,7 @@ pub enum Generative {
 pub struct Preferences {
     pub desktop: crate::desktop::Preferences,
     pub updates: crate::update::Preferences,
+    pub auto_title: crate::auto_title::Preferences,
     pub generative: Generative,
     pub nickname: String,
     pub codex: String,
@@ -39,7 +44,13 @@ pub struct Preferences {
     pub detached_threads: HashSet<String>,
     pub pinned: HashSet<String>,
     pub sidebar_width: f32,
+    pub detailed_sessions: bool,
+    pub project_view: bool,
+    pub project_flyout: bool,
     pub last_thread: Option<String>,
+    /// Last explicit visit in Unix microseconds, keyed by server thread ID.
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub visits: HashMap<String, i64>,
     pub plan_threads: HashSet<String>,
     pub reading_width: usize,
     pub font_size: f32,
@@ -66,6 +77,7 @@ impl Default for Preferences {
         Self {
             desktop: Default::default(),
             updates: Default::default(),
+            auto_title: Default::default(),
             generative: Generative::Ciel,
             nickname: String::new(),
             codex: "codex".into(),
@@ -74,7 +86,11 @@ impl Default for Preferences {
             detached_threads: HashSet::new(),
             pinned: HashSet::new(),
             sidebar_width: 268.,
+            detailed_sessions: false,
+            project_view: false,
+            project_flyout: false,
             last_thread: None,
+            visits: HashMap::new(),
             plan_threads: HashSet::new(),
             reading_width: 0,
             font_size: 15.,
@@ -150,6 +166,8 @@ mod tests {
             serde_json::from_str(r#"{"color_scheme":1,"font_size":19.0,"compact":true}"#).unwrap();
         assert_eq!(prefs.font_size, 19.);
         assert!(prefs.compact);
+        assert!(!prefs.project_view && !prefs.project_flyout);
+        assert!(prefs.visits.is_empty());
         assert!(prefs.link_preview_local);
         assert!(!prefs.link_preview_web);
         assert!(

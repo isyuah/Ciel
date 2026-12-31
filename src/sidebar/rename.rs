@@ -8,6 +8,7 @@ use crate::{State, ui::search};
 use rune::{El, Key, TextEdit, Tx};
 
 pub(super) fn begin_rename(s: &mut State, id: ChatId, tx: &mut Tx) {
+    crate::auto_title::cancel(s, id);
     s.menu = None;
     s.tip = None;
     s.sidebar = true;
@@ -15,7 +16,12 @@ pub(super) fn begin_rename(s: &mut State, id: ChatId, tx: &mut Tx) {
     s.nav.name = TextEdit::new(s.sessions[id].title());
     s.nav.name.set_selection(0, s.nav.name.text.len());
     s.nav.archived = s.sessions[id].meta.archived;
-    s.nav.clear_activity();
+    if s.nav.flyout_open() {
+        super::browser::dock(s, tx);
+    }
+    if let Some(browser) = &mut s.nav.browser {
+        browser.query = TextEdit::default();
+    }
     s.nav.query = TextEdit::default();
     let mut current = id;
     loop {

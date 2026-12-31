@@ -65,6 +65,9 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
             }
         }
         Tab::Experiments => {
+            if matches("侧边栏 项目浮层 会话预览 project flyout") {
+                rows.push(experiments::project_browser(s));
+            }
             if let Some(panel) = experiments::experiments(s, query) {
                 rows.push(panel);
             }
@@ -172,6 +175,7 @@ pub fn view(s: &State) -> El {
             .child(icon_button(&ic::REFRESH, "刷新配置").on_press(crate::config::refresh_settings));
     }
     surface(s)
+        .key("settings-content")
         .px(20.)
         .child(header.child(icon_button(&ic::CLOSE, "返回对话").on_press(State::toggle_settings)))
         .child(body)
