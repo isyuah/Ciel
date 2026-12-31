@@ -27,6 +27,43 @@ fn screen_handles_split_utf8_cursor_queries_selection_and_alternate_buffer() {
 }
 
 #[test]
+fn shell_reports_change_the_base_for_relative_file_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let web = dir.path().join("前 端");
+    std::fs::create_dir(&web).unwrap();
+    for base in [dir.path(), web.as_path()] {
+        std::fs::write(base.join("main.rs"), "fn main() {}").unwrap();
+    }
+    let mut rt = crate::app().headless_runtime((1080., 720.), Env::new(true, 1.));
+    let _rpc = test_support::connect(&mut rt.state);
+    rt.state.sessions.current_mut().workspace.project = dir.path().to_owned();
+    rt.frame(0.);
+    rt.update(new_terminal);
+    rt.frame(0.05);
+    rt.settle_all();
+    rt.frame(0.08);
+    let term = rt.state.workbench.terminal(1).unwrap();
+    assert_eq!(term.cwd(), dir.path());
+    let url = rune_url::Url::from_file_path(&web).unwrap();
+    for byte in format!("\x1b]7;{url}\x1b\\").bytes() {
+        term.screen.feed(&[byte]);
+    }
+    term.screen
+        .feed(b"\x1b]7;file://remote.invalid/tmp\x07main.rs:1");
+    assert_eq!(term.cwd(), web);
+    term.screen.select(0., 0., Some(1));
+    term.screen.select(8.9, 0., None);
+    assert_eq!(term.screen.selection().as_deref(), Some("main.rs:1"));
+    rt.update(|_, _| {});
+    rt.frame(0.1);
+    assert!(rt.state.workbench.terminals[&1].screen.term_selection());
+    assert!(rt.find(FOCUS).is_some());
+    rt.click("terminal-open-path");
+    let file = reader::active(&rt.state).unwrap();
+    assert_eq!(rt.state.workbench.reader.path(file), web.join("main.rs"));
+}
+
+#[test]
 fn close_during_spawn_kills_only_that_shell_and_ignores_late_events() {
     let (mut s, requests) = test_support::connected();
     let mut tx = Tx::default();
@@ -393,6 +430,22 @@ fn live_terminal() {
         receive(&mut rt);
     }
     let initial_cols = rt.state.workbench.terminals[&1].screen.size.cols;
+    while rt.state.workbench.terminals[&1]
+        .screen
+        .directory()
+        .is_none()
+    {
+        receive(&mut rt);
+    }
+    assert_eq!(rt.presented_focus_key(), Some(FOCUS));
+    let nested = tempfile::tempdir().unwrap();
+    let escaped = nested.path().display().to_string().replace('\'', "''");
+    rt.key(Key::Text(format!("Set-Location -LiteralPath '{escaped}'")).into());
+    rt.key(Key::Enter.into());
+    rt.frame(0.12);
+    while rt.state.workbench.terminals[&1].cwd() != nested.path() {
+        receive(&mut rt);
+    }
     rt.click("workbench-dock");
     rt.frame(0.15);
     rt.frame(0.16);

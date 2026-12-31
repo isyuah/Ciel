@@ -47,7 +47,7 @@ pub fn resize(s: &mut State, id: u64, size: Size) {
             let params = json!({
                 "processHandle": handle(id),
                 "command": term.command,
-                "cwd": term.cwd,
+                "cwd": term.start_dir,
                 "tty": true,
                 "size": size,
                 "timeoutMs": null,

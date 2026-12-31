@@ -120,7 +120,7 @@ fn tab(s: &State, kind: Kind, id: u64, selected: bool, pinned: bool) -> El {
             };
             (
                 format!("{} {id}", term.name()),
-                term.cwd.to_string_lossy().into_owned(),
+                term.cwd().to_string_lossy().into_owned(),
                 symbol,
                 matches!(term.status, Status::Closing(_)),
             )

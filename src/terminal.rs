@@ -1,3 +1,4 @@
+mod directory;
 mod input;
 mod render;
 mod screen;
@@ -25,7 +26,7 @@ pub enum Status {
 }
 
 pub struct Terminal {
-    pub cwd: PathBuf,
+    pub start_dir: PathBuf,
     pub command: Vec<String>,
     pub status: Status,
     pub screen: Screen,
@@ -39,9 +40,9 @@ pub struct Terminal {
 }
 
 impl Terminal {
-    pub fn new(cwd: PathBuf) -> Self {
+    pub fn new(start_dir: PathBuf) -> Self {
         Self {
-            cwd,
+            start_dir,
             command: shell(),
             status: Status::New,
             screen: Screen::new(),
@@ -53,6 +54,9 @@ impl Terminal {
             preedit: String::new(),
             wheel: 0.,
         }
+    }
+    pub fn cwd(&self) -> &std::path::Path {
+        self.screen.directory().unwrap_or(&self.start_dir)
     }
     pub fn name(&self) -> &str {
         std::path::Path::new(&self.command[0])
@@ -88,7 +92,13 @@ fn shell() -> Vec<String> {
             .map(|root| PathBuf::from(root).join("System32/WindowsPowerShell/v1.0/powershell.exe"))
             .unwrap_or_else(|| PathBuf::from("powershell.exe"))
     });
-    vec![program.to_string_lossy().into_owned(), "-NoLogo".into()]
+    vec![
+        program.to_string_lossy().into_owned(),
+        "-NoLogo".into(),
+        "-NoExit".into(),
+        "-Command".into(),
+        directory::PROMPT.into(),
+    ]
 }
 #[cfg(not(windows))]
 fn shell() -> Vec<String> {

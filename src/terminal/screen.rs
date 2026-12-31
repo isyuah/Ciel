@@ -1,4 +1,4 @@
-use super::{Tx, render};
+use super::{Tx, directory::Directory, render};
 use alacritty_terminal::{
     Term,
     event::{Event, EventListener, WindowSize},
@@ -6,7 +6,7 @@ use alacritty_terminal::{
     index::{Column, Line, Point, Side},
     selection::{Selection, SelectionType},
     term::{Config, Osc52, TermDamage},
-    vte::ansi::Processor,
+    vte::{Parser, ansi::Processor},
 };
 use std::{cell::RefCell, rc::Rc, time::Instant};
 
@@ -50,6 +50,8 @@ pub struct Screen {
     pub size: Size,
     pub(super) term: Term<Events>,
     parser: Processor,
+    directory_parser: Parser,
+    directory: Directory,
     events: Events,
     pub(super) cache: RefCell<render::Rows>,
 }
@@ -74,6 +76,8 @@ impl Screen {
             term,
             events,
             parser: Processor::default(),
+            directory_parser: Parser::new(),
+            directory: Directory::default(),
             cache: Default::default(),
             service: Default::default(),
         }
@@ -87,7 +91,11 @@ impl Screen {
         self.service.take();
         self.cache.get_mut().rows.clear();
     }
+    pub fn directory(&self) -> Option<&std::path::Path> {
+        self.directory.0.as_deref()
+    }
     pub fn feed(&mut self, bytes: &[u8]) -> String {
+        self.directory_parser.advance(&mut self.directory, bytes);
         self.parser.advance(&mut self.term, bytes);
         self.update()
     }

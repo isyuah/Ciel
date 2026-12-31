@@ -21,7 +21,12 @@ pub fn view(s: &State, scale: f32) -> El {
         .center_y()
         .gap(5.)
         .px(3.);
-    let path = term.cwd.to_string_lossy().into_owned();
+    let path = term.cwd().to_string_lossy().into_owned();
+    let source = if term.screen.directory().is_some() {
+        "当前目录"
+    } else {
+        "启动目录"
+    };
     match &term.status {
         Status::Finished(reason) => {
             footer = footer
@@ -58,7 +63,7 @@ pub fn view(s: &State, scale: f32) -> El {
                         .color(muted())
                         .shrink()
                         .truncate()
-                        .help(format!("启动目录  {path}")),
+                        .help(format!("{source}  {path}")),
                 )
         }
     }
@@ -91,6 +96,7 @@ pub fn view(s: &State, scale: f32) -> El {
     if selected {
         footer = footer.child(
             icon_button(&ic::FILE_DOCUMENT, "将选区作为文件路径打开")
+                .help(format!("打开选区中的路径，相对路径基于{source}  {path}"))
                 .key("terminal-open-path")
                 .size(25., 25.)
                 .on_press(move |s: &mut State, tx: &mut Tx| {
@@ -102,7 +108,7 @@ pub fn view(s: &State, scale: f32) -> El {
                         .trim()
                         .trim_end_matches(':')
                         .trim_matches(['"', '\'']);
-                    match crate::links::Target::resolve(address, &term.cwd) {
+                    match crate::links::Target::resolve(address, term.cwd()) {
                         Ok(crate::links::Target::Local(path)) if path.is_file() => {
                             let location = crate::link_preview::local::split_location(address).1;
                             crate::links::open_local(s, path, location, tx);
