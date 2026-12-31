@@ -49,7 +49,6 @@ impl Chat {
         self.meta.thread.is_some()
             && !self.meta.deleted
             && !self.busy()
-            && !self.session.subscription.changing()
             && !self.turn_state.compacting
             && !self.outbox.state.stopping()
             && !self.history.loading
@@ -58,10 +57,13 @@ impl Chat {
             && self.meta.status != "active"
     }
     pub fn can_release_history(&self) -> bool {
-        self.input.history_edit.is_none() && self.idle_history()
+        // An unsubscribe in flight does not need the cached pages.
+        self.input.history_edit.is_none()
+            && !self.session.subscription.restoring()
+            && self.idle_history()
     }
     fn available(&self) -> bool {
-        !self.meta.archived && self.idle_history()
+        !self.meta.archived && !self.session.subscription.changing() && self.idle_history()
     }
     pub fn can_change_history(&self) -> bool {
         self.input.history_edit.is_none() && self.available()

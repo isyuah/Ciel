@@ -1,11 +1,12 @@
 use crate::ChatId;
-use crate::{State, git, timeline};
+use crate::{State, chat::Subscription, git, timeline};
 use rune::Tx;
 use std::collections::{HashSet, VecDeque};
 
 const ACTIVE_BYTES: usize = 16 * 1024 * 1024;
 const COLD_BYTES: usize = 16 * 1024 * 1024;
 const COLD_CHATS: usize = 64;
+const IDLE_SUBSCRIPTIONS: usize = 8;
 
 #[derive(Default)]
 pub struct HistoryCache {
@@ -16,11 +17,11 @@ pub struct HistoryCache {
 }
 
 impl HistoryCache {
-    pub(super) fn remove(&mut self, id: ChatId) {
+    fn remove(&mut self, id: ChatId) -> Option<usize> {
         self.pinned.remove(&id);
-        if let Some(i) = self.order.iter().position(|&(key, _)| key == id) {
-            self.bytes -= self.order.remove(i).unwrap().1;
-        }
+        let i = self.order.iter().position(|&(key, _)| key == id)?;
+        self.bytes -= self.order.remove(i).unwrap().1;
+        Some(i)
     }
 }
 
@@ -41,7 +42,7 @@ impl State {
         if id == self.sessions.active {
             return false;
         }
-        self.sessions.history_cache.remove(id);
+        let previous = self.sessions.history_cache.remove(id);
         let chat = &self.sessions[id];
         if chat.meta.deleted
             || (!chat.session.subscribed()
@@ -56,9 +57,19 @@ impl State {
         }
         let chat = &mut self.sessions[id];
         chat.history.release_views();
+        // A delayed status or close from an unsubscribe is not a new visit.
+        let position = previous.filter(|_| {
+            matches!(
+                chat.session.subscription,
+                Subscription::Releasing | Subscription::Released
+            )
+        });
         let cost = chat.history.heap_bytes() + git::history_bytes(self, id);
-        self.sessions.history_cache.bytes += cost;
-        self.sessions.history_cache.order.push_back((id, cost));
+        let cache = &mut self.sessions.history_cache;
+        cache.bytes += cost;
+        cache
+            .order
+            .insert(position.unwrap_or(cache.order.len()), (id, cost));
         self.trim_cold(COLD_BYTES)
     }
 
@@ -94,7 +105,26 @@ impl State {
             );
             released = true;
         }
+        self.trim_idle_subscriptions();
         released
+    }
+
+    fn trim_idle_subscriptions(&mut self) {
+        let order = &self.sessions.history_cache.order;
+        if order.len() <= IDLE_SUBSCRIPTIONS {
+            return;
+        }
+        // Keep local pages warm even after Codex can unload the thread.
+        let excess: Vec<_> = order
+            .iter()
+            .rev()
+            .map(|&(id, _)| id)
+            .filter(|&id| self.can_release_subscription(id) && self.can_evict(id))
+            .skip(IDLE_SUBSCRIPTIONS)
+            .collect();
+        for id in excess {
+            self.release_subscription(id);
+        }
     }
 
     pub fn discard_history(&mut self, id: ChatId) {
@@ -207,12 +237,78 @@ mod tests {
     }
 
     #[test]
-    fn only_evicted_idle_subscriptions_are_released() {
+    fn idle_limit_releases_the_least_recent_subscription_but_keeps_its_pages() {
         let (mut s, requests) = crate::test_support::connected();
-        for i in 1..=9 {
+        for i in 1..=8 {
             let id = s.sessions.push(subscribed(i));
             s.park_history(id);
         }
+        let mut tx = Tx::default();
+        s.select(ChatId(1), &mut tx);
+        s.select(ChatId(0), &mut tx);
+        assert!(requests.try_recv().is_err());
+
+        let ninth = s.sessions.push(subscribed(9));
+        assert!(!s.park_history(ninth));
+        let release = requests.try_recv().unwrap();
+        assert_eq!(release["method"], "thread/unsubscribe");
+        assert_eq!(release["params"]["threadId"], "2");
+        s.select(ChatId(2), &mut tx);
+        assert_eq!(s.current().history.items[0].body, "hello");
+        assert!(requests.try_recv().is_err());
+        s.receive(json!({"id":release["id"],"result":{"status":"unsubscribed"}}))
+            .unwrap();
+        let resume = requests.try_recv().unwrap();
+        assert_eq!(resume["method"], "thread/resume");
+        assert_eq!(
+            resume["params"],
+            json!({"threadId":"2","excludeTurns":true})
+        );
+        s.receive(json!({"id":resume["id"],"result":{"thread":{"id":"2"}}}))
+            .unwrap();
+        assert!(s.current().session.subscribed());
+        assert_eq!(s.current().history.cursor.as_deref(), Some("older"));
+        assert!(requests.try_recv().is_err());
+        s.select(ChatId(0), &mut tx);
+        assert_eq!(requests.try_recv().unwrap()["params"]["threadId"], "3");
+        assert!(requests.try_recv().is_err());
+    }
+
+    #[test]
+    fn closing_and_releasing_threads_stay_within_the_history_budget() {
+        let (mut s, requests) = crate::test_support::connected();
+        for i in 1..=10 {
+            let id = s.sessions.push(subscribed(i));
+            s.park_history(id);
+        }
+        let first = requests.try_recv().unwrap();
+        let second = requests.try_recv().unwrap();
+        assert_eq!(first["params"]["threadId"], "1");
+        assert_eq!(second["params"]["threadId"], "2");
+        s.receive(json!({"id":first["id"],"result":{"status":"unsubscribed"}}))
+            .unwrap();
+        s.receive(json!({"method":"thread/closed","params":{"threadId":"1"}}))
+            .unwrap();
+        s.receive(json!({"method":"thread/status/changed","params":{"threadId":"2","status":{"type":"notLoaded"}}})).unwrap();
+        assert!(s.sessions[ChatId(1)].history.loaded);
+        let cost = s.sessions[ChatId(1)].history.heap_bytes();
+        s.trim_cold(8 * cost);
+        assert!(!s.sessions[ChatId(1)].history.loaded);
+        assert!(!s.sessions[ChatId(2)].history.loaded);
+        for i in 3..=10 {
+            assert!(s.sessions[ChatId(i)].history.loaded);
+        }
+        assert!(requests.try_recv().is_err());
+    }
+
+    #[test]
+    fn only_idle_ordinary_subscriptions_count_towards_the_limit() {
+        let (mut s, requests) = crate::test_support::connected();
+        for i in 1..=8 {
+            let id = s.sessions.push(subscribed(i));
+            s.park_history(id);
+        }
+        let active = s.sessions.push(subscribed(9));
         let read_only = s.sessions.push(loaded(10));
         s.park_history(read_only);
         assert!(requests.try_recv().is_err());
@@ -226,11 +322,21 @@ mod tests {
         s.sessions[ChatId(6)].turn_state.id = None;
         s.sessions[ChatId(7)].meta.subagent = true;
         s.sessions[ChatId(8)].meta.archived = true;
-        s.select(ChatId(9), &mut Tx::default());
-        assert!(s.trim_cold(0));
+        s.select(active, &mut Tx::default());
+        for i in 11..=17 {
+            let id = s.sessions.push(subscribed(i));
+            s.park_history(id);
+        }
+        assert!(requests.try_recv().is_err());
+        let ninth = s.sessions.push(subscribed(18));
+        s.park_history(ninth);
         let release = requests.try_recv().unwrap();
         assert_eq!(release["method"], "thread/unsubscribe");
         assert_eq!(release["params"]["threadId"], "1");
+        assert!(requests.try_recv().is_err());
+        assert!(s.trim_cold(0));
+        assert_eq!(requests.try_iter().count(), 8);
+        assert!(!s.sessions[ChatId(1)].history.loaded);
         assert!(!s.sessions[read_only].history.loaded);
         for i in [2, 3, 4, 5, 6, 9] {
             assert!(s.sessions[ChatId(i)].history.loaded);

@@ -19,11 +19,12 @@ pub(crate) enum Subscription {
 }
 
 impl Subscription {
+    pub(crate) fn restoring(self) -> bool {
+        matches!(self, Self::Restoring { .. } | Self::WaitingForClose(_))
+    }
+
     pub(crate) fn changing(self) -> bool {
-        matches!(
-            self,
-            Self::Releasing | Self::Restoring { .. } | Self::WaitingForClose(_)
-        )
+        self == Self::Releasing || self.restoring()
     }
 }
 
@@ -34,12 +35,16 @@ impl SessionPolicy {
 }
 
 impl State {
+    pub(crate) fn can_release_subscription(&self, id: ChatId) -> bool {
+        let chat = &self.sessions[id];
+        self.rpc.ready && chat.session.subscribed() && !chat.meta.subagent && !chat.meta.archived
+    }
+
     pub(crate) fn release_subscription(&mut self, id: ChatId) {
-        let chat = &mut self.sessions[id];
-        if !self.rpc.ready || !chat.session.subscribed() || chat.meta.subagent || chat.meta.archived
-        {
+        if !self.can_release_subscription(id) {
             return;
         }
+        let chat = &mut self.sessions[id];
         chat.session.subscription = Subscription::Releasing;
         let params = json!({"threadId":chat.meta.thread});
         self.chat_request(Request::Unsubscribe(id), params);
