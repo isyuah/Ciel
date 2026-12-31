@@ -70,7 +70,7 @@ pub(super) fn layers(s: &State, cx: &mut Cx<State>, mut root: El) -> El {
     if s.updater.open {
         return root.child(crate::update::dialog(s, cx.window_size()));
     }
-    if s.settings || s.viewer.is_some() {
+    if s.settings || s.viewer.is_some() || s.nav.deleting(s.sessions.active) {
         root
     } else {
         composer::drop_target(

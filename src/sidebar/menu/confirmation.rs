@@ -65,7 +65,9 @@ pub(super) fn confirm(s: &State, target: &Removal) -> El {
                         .on_press(move |s: &mut State| {
                             s.menu = None;
                             match &target {
-                                Removal::Chat(id) => sync::lifecycle(s, *id, Request::Delete(*id)),
+                                Removal::Chat(id) => {
+                                    sync::lifecycle(s, *id, sync::Lifecycle::Delete)
+                                }
                                 Removal::Draft(id) => {
                                     if s.sessions[*id].meta.thread.is_none()
                                         && !s.sessions[*id].busy()

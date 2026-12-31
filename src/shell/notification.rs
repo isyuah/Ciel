@@ -37,6 +37,12 @@ impl Notifications {
         self.details_open = false;
     }
 
+    pub(crate) fn clear_error_from(&mut self, source: &str) {
+        if self.error.as_ref().and_then(|error| error.source) == Some(source) {
+            self.clear_error();
+        }
+    }
+
     pub(crate) fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         let Some((_, deadline)) = &mut self.toast else {
             return false;

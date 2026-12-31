@@ -17,6 +17,9 @@ impl State {
     }
     pub fn submit(&mut self, mode: SendMode, tx: &mut Tx) {
         let id = self.sessions.active;
+        if self.nav.deleting(id) {
+            return;
+        }
         let c = &mut self.sessions[id];
         if c.meta.archived || c.meta.deleted {
             self.notices.report("请先恢复会话再发送消息");
@@ -165,7 +168,12 @@ impl State {
     pub fn retry_failed_send(&mut self, tx: &mut Tx) {
         let id = self.sessions.active;
         let c = &mut self.sessions[id];
-        if c.busy() || c.history.loading || c.meta.archived || c.meta.deleted {
+        if c.busy()
+            || c.history.loading
+            || c.meta.archived
+            || c.meta.deleted
+            || self.nav.deleting(id)
+        {
             return;
         }
         let Some(failed) = c.outbox.delivery.take_failed() else {

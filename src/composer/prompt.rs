@@ -250,6 +250,13 @@ fn editor(s: &State, limit: f32) -> El {
 pub fn view(s: &State, height: f32, scale: f32) -> El {
     let limit = (height * 0.48).max(43.);
     let id = s.sessions.active;
+    if !s.stress && s.nav.deleting(id) {
+        return composer_surface()
+            .key("deleting-chat")
+            .h(56.)
+            .center()
+            .child(pending_label("正在删除对话…"));
+    }
     let body = if s.stress {
         playback(s)
     } else {

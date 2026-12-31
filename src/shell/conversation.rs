@@ -14,6 +14,14 @@ pub(super) fn conversation(s: &State, width: f32, height: f32, scale: f32) -> El
                 icon_button(&ic::ARROW_LEFT, "返回对话").on_press(|s: &mut State| s.stress = false),
             )
             .child(label(title, 14., 580.));
+    } else if s.nav.deleting(s.sessions.active) {
+        header = header.child(
+            label(title, 13., 540.)
+                .key("chat-title")
+                .px(9.)
+                .shrink()
+                .truncate(),
+        );
     } else {
         header = header.child(
             button(title)

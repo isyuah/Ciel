@@ -209,6 +209,15 @@ fn chat(
     } else {
         c.title()
     };
+    let mut slot = el().w_full().h(height).clip_rounded(0.);
+    let ink = Color::WHITE.alpha(0.17);
+    for level in base..visible_depth {
+        let x = indent(level) + 9.;
+        slot = slot.child(el().absolute(x, 0.).size(1., height).fill(ink));
+        if level + 1 == visible_depth {
+            slot = slot.child(el().absolute(x, 17.).size(8., 1.).fill(ink));
+        }
+    }
     let mut line = row()
         .w_full()
         .h(33.)
@@ -217,14 +226,30 @@ fn chat(
         .pr(4.)
         .gap(4.)
         .radius(9.)
+        .absolute(0., 1.);
+    if selected {
+        line = line.fill(Color::WHITE.alpha(0.15));
+    }
+    if s.nav.deleting(id) {
+        return slot.child(
+            line.pr(9.)
+                .child(
+                    label(title, 13., 500.)
+                        .color(muted())
+                        .grow(1.)
+                        .shrink()
+                        .min_w(0.)
+                        .truncate(),
+                )
+                .child(pending_label("删除中")),
+        );
+    }
+    line = line
         .hover_fill(Color::WHITE.alpha(0.12))
         .hover_group()
         .motion(motion::SNAPPY)
         .press_scale(0.98)
         .on_secondary_press(move |s: &mut State, _, _| menu::chat(s, id));
-    if selected {
-        line = line.fill(Color::WHITE.alpha(0.15));
-    }
     if has_children {
         line = line.child(
             icon_button(
@@ -321,16 +346,7 @@ fn chat(
                     .on_press(move |s: &mut State| menu::chat(s, id)),
             ),
     );
-    let mut slot = el().w_full().h(height).clip_rounded(0.);
-    let ink = Color::WHITE.alpha(0.17);
-    for level in base..visible_depth {
-        let x = indent(level) + 9.;
-        slot = slot.child(el().absolute(x, 0.).size(1., height).fill(ink));
-        if level + 1 == visible_depth {
-            slot = slot.child(el().absolute(x, 17.).size(8., 1.).fill(ink));
-        }
-    }
-    Tip::Thread(id).bind(slot.child(line.absolute(0., 1.)))
+    Tip::Thread(id).bind(slot.child(line))
 }
 fn entry(s: &State, item: &Entry, now_secs: i64) -> El {
     match item {

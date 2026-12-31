@@ -3,7 +3,14 @@ use crate::ChatId;
 use crate::{Menu, State};
 use rune::Tx;
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lifecycle {
+    Archive,
+    Unarchive,
+    Delete,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub enum Request {
@@ -24,9 +31,7 @@ pub enum Request {
     Read(ChatId, Option<bool>),
     Mark(ChatId),
     Archives(u64),
-    Archive(ChatId),
-    Unarchive(ChatId),
-    Delete(ChatId),
+    Lifecycle(ChatId, Lifecycle),
     Export(ChatId),
     ActiveTurn(ChatId),
 }
@@ -49,9 +54,9 @@ impl Request {
             Self::Name(_) => "thread/name/set",
             Self::Read(..) => "thread/read",
             Self::Mark(_) => "thread/readState/update",
-            Self::Archive(_) => "thread/archive",
-            Self::Unarchive(_) => "thread/unarchive",
-            Self::Delete(_) => "thread/delete",
+            Self::Lifecycle(_, Lifecycle::Archive) => "thread/archive",
+            Self::Lifecycle(_, Lifecycle::Unarchive) => "thread/unarchive",
+            Self::Lifecycle(_, Lifecycle::Delete) => "thread/delete",
             Self::Export(_) | Self::ActiveTurn(_) => "thread/turns/list",
         }
     }
@@ -66,10 +71,15 @@ pub(super) struct Sessions {
     marking: HashSet<ChatId>,
     names: HashMap<ChatId, String>,
     reload: HashMap<ChatId, u64>,
-    lifecycle: HashSet<ChatId>,
+    lifecycle: HashMap<ChatId, Lifecycle>,
     fallback: Option<ChatId>,
     last_visible: Option<ChatId>,
     pending_read: Option<ChatId>,
+}
+impl super::Navigation {
+    pub(crate) fn deleting(&self, id: ChatId) -> bool {
+        self.sessions.lifecycle.get(&id) == Some(&Lifecycle::Delete)
+    }
 }
 pub fn ready(s: &mut State) {
     catalog::projects(s);
@@ -358,17 +368,23 @@ fn archived_page(s: &mut State, epoch: u64, r: &Value) -> Result<(), String> {
     Ok(())
 }
 pub(super) fn archive(s: &mut State, id: ChatId, archived: bool) {
-    let req = if archived {
-        Request::Archive(id)
+    let action = if archived {
+        Lifecycle::Archive
     } else {
-        Request::Unarchive(id)
+        Lifecycle::Unarchive
     };
-    lifecycle(s, id, req);
+    lifecycle(s, id, action);
 }
-pub(super) fn lifecycle(s: &mut State, id: ChatId, req: Request) {
-    if !s.nav.sessions.lifecycle.insert(id) {
+pub(super) fn lifecycle(s: &mut State, id: ChatId, action: Lifecycle) {
+    let Entry::Vacant(slot) = s.nav.sessions.lifecycle.entry(id) else {
         s.toast("正在处理该对话");
         return;
+    };
+    slot.insert(action);
+    let req = Request::Lifecycle(id, action);
+    if action == Lifecycle::Delete {
+        s.notices.clear_error_from(req.method());
+        s.nav.invalidate();
     }
     send(s, req, json!({"threadId":s.sessions[id].meta.thread}));
 }
@@ -412,6 +428,10 @@ fn deleted(s: &mut State, id: ChatId) {
     if s.sessions[id].meta.deleted {
         return;
     }
+    // Either the notification or the request response can arrive first.
+    if s.nav.sessions.lifecycle.remove(&id) == Some(Lifecycle::Delete) {
+        s.toast("已删除对话");
+    }
     let next = (s.sessions.active == id)
         .then(|| listing::neighbor(s, id))
         .flatten();
@@ -441,7 +461,7 @@ fn deleted(s: &mut State, id: ChatId) {
     if s.nav.rename == Some(id) {
         s.nav.rename = None;
     }
-    if s.menu == Some(Menu::Sidebar) {
+    if s.menu == Some(Menu::Sidebar) && s.nav.menu.targets_chat(id) {
         s.menu = None;
     }
     s.tip = None;
@@ -600,7 +620,7 @@ pub fn response(s: &mut State, req: Request, r: &Value) {
             let thread = s.sessions[id].meta.thread.clone().unwrap();
             return apply_receipt(s, &thread, &r["readState"]);
         }
-        Request::Archive(id) => {
+        Request::Lifecycle(id, Lifecycle::Archive) => {
             s.nav.sessions.lifecycle.remove(&id);
             archived(s, id, true);
             if !s.sessions[id].meta.deleted {
@@ -609,19 +629,14 @@ pub fn response(s: &mut State, req: Request, r: &Value) {
             }
             return;
         }
-        Request::Unarchive(id) => {
+        Request::Lifecycle(id, Lifecycle::Unarchive) => {
             s.nav.sessions.lifecycle.remove(&id);
             s.register(&r["thread"]);
             archived(s, id, false);
             s.toast("已取消归档");
             return;
         }
-        Request::Delete(id) => {
-            s.nav.sessions.lifecycle.remove(&id);
-            deleted(s, id);
-            s.toast("已删除对话");
-            return;
-        }
+        Request::Lifecycle(id, Lifecycle::Delete) => return deleted(s, id),
         _ => catalog::response(s, req, r),
     };
     if let Err(message) = result {
@@ -644,8 +659,18 @@ pub fn failed(s: &mut State, req: Request, error: &Value) {
         Request::Export(id) => {
             s.nav.exports.remove(&id);
         }
-        Request::Archive(id) | Request::Unarchive(id) | Request::Delete(id) => {
+        Request::Lifecycle(id, action) => {
             s.nav.sessions.lifecycle.remove(&id);
+            if action == Lifecycle::Delete {
+                if s.sessions[id].meta.deleted {
+                    return;
+                }
+                let reason = error["message"].as_str().unwrap_or("请求失败");
+                let title = s.sessions[id].title();
+                s.notices
+                    .report_from(req.method(), format!("删除“{title}”失败，{reason}"));
+                return;
+            }
         }
         Request::Mark(id) => {
             s.nav.sessions.marking.remove(&id);

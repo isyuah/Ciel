@@ -2,6 +2,67 @@ use super::*;
 use crate::history_actions::HistoryAction;
 
 #[test]
+fn delete_tracks_the_target_until_confirmation_and_restores_the_draft_on_failure() {
+    let mut rt = crate::app().headless_runtime((1180., 800.), rune::Env::new(true, 1.));
+    let requests = crate::test_support::connect(&mut rt.state);
+    for thread in ["target", "other"] {
+        rt.state.register(&json!({"id":thread,"name":thread}));
+        let id = rt.state.sessions.threads[thread];
+        rt.state.sessions[id].history.loaded = true;
+    }
+    let target = rt.state.sessions.threads["target"];
+    let other = rt.state.sessions.threads["other"];
+    rt.state.sessions.active = target;
+    rt.state.sessions[target].input.draft.text.insert("keep me");
+    rt.frame(0.);
+    let delete = |rt: &mut rune::Runtime<State>| {
+        rt.click(&format!("chat-menu-{target}"));
+        rt.click_by_role("button", "删除对话");
+        rt.click("nav-confirm");
+        rt.frame(0.05);
+        let request = requests
+            .try_iter()
+            .find(|r| r["method"] == "thread/delete")
+            .unwrap();
+        assert_eq!(request["params"]["threadId"], "target");
+        request["id"].clone()
+    };
+    let first = delete(&mut rt);
+    assert!(rt.find_by_role("status", "删除中").is_ok());
+    assert!(rt.find_by_role("status", "正在删除对话…").is_ok());
+    assert!(rt.find(&format!("chat-menu-{target}")).is_none());
+    assert!(rt.find("prompt").is_none());
+    rt.update(|s, tx| {
+        s.submit(SendMode::Queue, tx);
+        s.receive(json!({"id":first,"error":{"message":"busy"}}))
+            .unwrap();
+    });
+    rt.frame(0.05);
+    assert!(rt.state.notices.has_error());
+    assert!(rt.find("prompt").is_some());
+    assert_eq!(rt.state.current().input.draft.text.text, "keep me");
+
+    let retry = delete(&mut rt);
+    assert!(!rt.state.notices.has_error());
+    rt.click(&format!("chat-{other}"));
+    rt.frame(0.05);
+    assert!(rt.find("prompt").is_some());
+    assert!(rt.find_by_role("status", "删除中").is_ok());
+    rt.click(&format!("chat-menu-{other}"));
+    rt.update(|s, _| {
+        s.receive(json!({"method":"thread/deleted","params":{"threadId":"target"}}))
+            .unwrap();
+    });
+    rt.frame(0.05);
+    assert!(rt.find(&format!("nav-{target}")).is_none());
+    assert_eq!(rt.state.sessions.active, other);
+    assert_eq!(rt.state.menu, Some(crate::Menu::Sidebar));
+    rt.state.receive(json!({"id":retry,"result":{}})).unwrap();
+    assert!(rt.state.sessions[target].meta.deleted);
+    assert!(!rt.state.nav.deleting(target));
+}
+
+#[test]
 fn early_thread_started_keeps_draft_and_history_after_binding() {
     let (mut s, requests) = crate::test_support::connected();
     send(&mut s, "first", SendMode::Queue);

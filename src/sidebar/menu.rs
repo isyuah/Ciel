@@ -32,6 +32,16 @@ pub(super) struct Panel {
     filter: TypeFilter,
 }
 
+impl Panel {
+    pub(super) fn targets_chat(&self, id: ChatId) -> bool {
+        matches!(self.page,
+            Page::Chat(chat) | Page::Projects(chat) | Page::Sections(chat)
+            | Page::Edit(Edit::Create(Some(chat))) | Page::Confirm(Removal::Chat(chat))
+            if chat == id
+        )
+    }
+}
+
 #[derive(Default)]
 enum Page {
     #[default]
