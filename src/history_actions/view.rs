@@ -152,8 +152,5 @@ pub fn confirm(s: &State, i: usize) -> El {
             .child(cancel)
             .child(confirm),
     );
-    el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
-        .fill(modal_scrim(false))
-        .center()
-        .child(appear(panel))
+    dialog_layer().child(appear(panel))
 }

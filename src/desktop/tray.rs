@@ -2,7 +2,7 @@
 use crate::ChatId;
 use crate::{State, ui};
 use rune::{
-    AppHandle, El, Key, Tx, el, row,
+    AppHandle, El, Key, Tx, row,
     tray::{Tray, TrayEvent, TrayIcon, TrayItem, TraySpec},
 };
 
@@ -189,13 +189,7 @@ pub fn dialog(s: &State) -> Option<El> {
         }
         Exit::Stopping(_) => panel = panel.child(ui::label("正在中断任务…", 15., 550.)),
     }
-    Some(
-        el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
-            .center()
-            .hit()
-            .fill(ui::modal_scrim(false))
-            .child(panel),
-    )
+    Some(ui::dialog_layer().hit().child(panel))
 }
 #[test]
 fn close_and_explicit_exit_protect_busy_threads() {
@@ -208,7 +202,7 @@ fn close_and_explicit_exit_protect_busy_threads() {
     close(&mut s, &mut Tx::default());
     let mut rt = rune::Runtime::new(
         s,
-        |s, _| dialog(s).unwrap_or_else(el),
+        |s, _| dialog(s).unwrap_or_else(rune::el),
         (840., 590.),
         rune::Env::new(true, 1.),
     );

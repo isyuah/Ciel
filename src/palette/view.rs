@@ -134,7 +134,7 @@ pub fn view(s: &State) -> El {
                 .on_press(State::search_palette),
         );
     }
-    col()
+    panel_layer(col())
         .pin(Some(12.), Some(78.), Some(12.), Some(12.))
         .items_center()
         .child(reveal(panel, Side::Bottom))

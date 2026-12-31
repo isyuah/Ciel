@@ -1,5 +1,23 @@
 use super::*;
 
+pub fn panel_layer(layer: El) -> El {
+    // Fading an ancestor isolates the panel from the window backdrop. Let the
+    // panel animate its own glass and contents together.
+    let backdrop = theme::BACKDROP.get();
+    if backdrop.solid || backdrop.glass == crate::wallpaper::Glass::Plain {
+        layer
+    } else {
+        layer.transition(Transition::none())
+    }
+}
+
+pub fn dialog_layer() -> El {
+    panel_layer(el())
+        .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+        .center()
+        .fill(modal_scrim(false))
+}
+
 pub fn appear(e: El) -> El {
     e.transition(Transition::offset(0., 6.).combined(Transition::opacity()))
         .motion(motion::SNAPPY)

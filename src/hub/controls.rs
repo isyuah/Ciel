@@ -319,7 +319,7 @@ pub(super) fn panel(s: &State) -> El {
             Tab::Memory => memory::view(s),
         }
     };
-    col()
+    ui::panel_layer(col())
         .pin(Some(24.), Some(48.), Some(24.), Some(24.))
         .center()
         .child(ui::appear(

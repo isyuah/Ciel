@@ -264,7 +264,7 @@ pub fn global(s: &State) -> El {
             ),
         );
     }
-    col()
+    panel_layer(col())
         .pin(Some(12.), Some(69.), Some(12.), Some(12.))
         .items_center()
         .child(

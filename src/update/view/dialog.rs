@@ -122,15 +122,11 @@ pub fn dialog(s: &State, size: (f32, f32)) -> El {
     if let Some(card) = status_card {
         body = body.child(card);
     }
-    el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
-        .center()
-        .hit()
-        .fill(ui::modal_scrim(false))
-        .child(
-            body.child(content)
-                .child(ui::divider().key("update-footer-divider"))
-                .child(footer.key("update-footer")),
-        )
+    ui::dialog_layer().hit().child(
+        body.child(content)
+            .child(ui::divider().key("update-footer-divider"))
+            .child(footer.key("update-footer")),
+    )
 }
 fn header(s: &State, heading: String, status_badge: Option<(String, ui::Tone)>) -> El {
     let mut meta = row().center_y().gap(6.).flex_wrap().child(ui::badge(
