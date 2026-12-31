@@ -144,10 +144,19 @@ pub(super) fn expand(s: &mut State, id: &str, _: PointerPress, tx: &mut Tx) -> b
             }
         };
     }
+    if let Some(code) = crate::references::Code::decode(id) {
+        crate::workbench::reader::revisit(s, code, id, tx);
+        return true;
+    }
     let Some(reference) = Reference::decode(id) else {
         return false;
     };
-    if let Err(error) = tx.reveal_path(s.current().workspace.project.join(reference.path)) {
+    let path = s.current().workspace.project.join(reference.path);
+    if reference.kind == crate::references::Kind::Mention && path.is_file() {
+        crate::links::open_local(s, path, None, tx);
+        return true;
+    }
+    if let Err(error) = tx.reveal_path(path) {
         s.toast(error.to_string());
     }
     true

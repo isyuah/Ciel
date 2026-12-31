@@ -129,30 +129,93 @@ pub fn open(s: &mut State, address: &str, tx: &mut Tx) {
         }
         return;
     }
-    let target = Target::resolve(address, &s.current().workspace.project).map_err(str::to_owned);
-    if let Ok(Target::Local(path)) = &target
-        && path.is_file()
-        && matches!(s.prefs.editor.as_str(), "code" | "cursor" | "zed")
+    match Target::resolve(address, &s.current().workspace.project) {
+        Ok(Target::Local(path)) => open_local(s, path, split_location(address.trim()).1, tx),
+        Ok(target) => {
+            if let Err(error) = target.open(s, tx) {
+                s.notices.report(error)
+            }
+        }
+        Err(error) => s.notices.report(error),
+    }
+}
+
+pub fn open_local(
+    s: &mut State,
+    path: PathBuf,
+    location: Option<link_preview::local::Location>,
+    tx: &mut Tx,
+) {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if path.is_file()
+        && matches!(Attachment::from(path.clone()), Attachment::File(_))
+        && !crate::wallpaper::VIDEOS.contains(&ext.as_str())
         && !matches!(
-            Attachment::from(path.clone()),
-            Attachment::Image(_) | Attachment::Audio(_)
+            ext.as_str(),
+            "pdf"
+                | "doc"
+                | "docx"
+                | "ppt"
+                | "pptx"
+                | "xlsx"
+                | "xls"
+                | "mkv"
+                | "avi"
+                | "webm"
+                | "zip"
+                | "rar"
+                | "7z"
+                | "gz"
+                | "exe"
+                | "com"
+                | "lnk"
+                | "url"
+                | "msi"
+                | "scr"
+                | "app"
         )
     {
-        let location = split_location(address.trim())
-            .1
-            .map(|loc| loc.editor_suffix())
-            .unwrap_or_default();
-        let mut cmd = std::process::Command::new(&s.prefs.editor);
-        if !location.is_empty() && s.prefs.editor != "zed" {
-            cmd.arg("-g");
-        }
-        if let Err(error) = cmd.arg(format!("{}{location}", path.display())).spawn() {
-            s.notices.report(format!("无法启动编辑器，{error}"));
+        crate::workbench::reader::open(s, path, location, tx);
+    } else if let Err(error) = Target::Local(path).open(s, tx) {
+        s.notices.report(error);
+    }
+}
+
+pub fn external(
+    s: &mut State,
+    path: &Path,
+    location: Option<link_preview::local::Location>,
+    tx: &mut Tx,
+) {
+    let editor = s.prefs.editor.trim();
+    if editor.is_empty() {
+        if let Err(error) = Target::Local(path.to_owned()).open(s, tx) {
+            s.notices.report(error);
         }
         return;
     }
-    if let Err(error) = target.and_then(|t| t.open(s, tx)) {
-        s.notices.report(error);
+    let mut cmd = std::process::Command::new(editor);
+    if matches!(editor, "code" | "cursor" | "zed")
+        && let Some(location) = location
+    {
+        if editor != "zed" {
+            cmd.arg("-g");
+        }
+        cmd.arg(format!("{}{}", path.display(), location.editor_suffix()));
+    } else {
+        cmd.arg(path);
+    }
+    match cmd.spawn() {
+        Ok(mut child) => {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+        Err(error) => s.notices.report(format!("无法启动编辑器，{error}")),
     }
 }
 

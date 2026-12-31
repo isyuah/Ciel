@@ -49,6 +49,16 @@ pub fn strip(s: &State, scale: f32) -> El {
                 );
             }
         } else {
+            if let Attachment::File(path) = file {
+                let path = path.clone();
+                tile = tile
+                    .role("button")
+                    .label(name.clone())
+                    .focusable(true)
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        crate::links::open_local(s, path.clone(), None, tx);
+                    });
+            }
             let symbol = &ic::FILE_DOCUMENT;
             tile = tile.child(
                 col()

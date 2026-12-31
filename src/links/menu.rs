@@ -224,6 +224,29 @@ impl LinkMenu {
                 }),
             );
         }
+        if let Some(path) = &self.path
+            && !self.audio
+            && self.image.is_none()
+            && path.is_file()
+        {
+            if self.address.is_empty() {
+                panel = panel.child(ui::action(&ic::FILE_DOCUMENT, "预览文件", false).on_press(
+                    |s: &mut State, tx: &mut Tx| {
+                        let path = s.link_menu.take().unwrap().path.unwrap();
+                        open_local(s, path, None, tx);
+                    },
+                ));
+            }
+            panel = panel.child(
+                ui::action(&ic::OPEN_FILE, "在外部编辑器打开", false).on_press(
+                    |s: &mut State, tx: &mut Tx| {
+                        let menu = s.link_menu.take().unwrap();
+                        let location = split_location(menu.address.trim()).1;
+                        external(s, &menu.path.unwrap(), location, tx);
+                    },
+                ),
+            );
+        }
         if self.selection.is_some() {
             panel = panel
                 .child(ui::action(&ic::COPY, "复制所选文本", false).on_press(

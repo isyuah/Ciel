@@ -100,6 +100,7 @@ struct Detail {
     file: File,
     patch: String,
     diff: DiffState,
+    note: Option<(crate::references::Code, TextEdit)>,
     confirming: bool,
 }
 impl Drawer {
@@ -109,6 +110,7 @@ impl Drawer {
             file,
             patch,
             diff,
+            note: None,
             confirming: false,
         });
     }

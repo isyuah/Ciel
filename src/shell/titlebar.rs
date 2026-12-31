@@ -14,7 +14,7 @@ pub(super) fn titlebar(s: &State, cx: &mut Cx<State>) -> El {
         .child(
             icon_button(
                 &ic::SIDEBAR,
-                if s.sidebar {
+                if s.sidebar_visible() {
                     "收起侧栏"
                 } else {
                     "展开侧栏"
@@ -22,7 +22,7 @@ pub(super) fn titlebar(s: &State, cx: &mut Cx<State>) -> El {
             )
             .key("toggle-sidebar")
             .no_window_drag()
-            .on_press(|s: &mut State| s.sidebar = !s.sidebar),
+            .on_press(|s: &mut State| s.toggle_sidebar()),
         );
     for (name, menu) in [
         ("文件", Menu::File),
@@ -74,6 +74,12 @@ pub(super) fn titlebar(s: &State, cx: &mut Cx<State>) -> El {
     );
     bar = bar.child(el().grow(1.));
     if !s.settings {
+        bar = bar.child(
+            icon_button(&ic::FILE_DOCUMENT, "文件预览    快速打开 Ctrl+P")
+                .key("toggle-files")
+                .no_window_drag()
+                .on_press(crate::workbench::reader::toggle),
+        );
         let active = s.workbench.open(s.sessions.active);
         bar = bar.child(
             icon_button(

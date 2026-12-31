@@ -32,7 +32,8 @@ pub fn show(s: &mut State, tx: &mut Tx) {
     }
     s.menu = None;
     let panel = s.workbench.panels.entry(s.sessions.active).or_default();
-    panel.open = true;
+    panel.files.maximized = false;
+    panel.term.open = true;
     panel.activity = true;
     panel.jobs.selected = None;
     tx.focus("terminal-commands", false);

@@ -1,11 +1,12 @@
 use super::{body, card, heading, icon_button, note, scroll, search, stats, subdued, transfer};
+use crate::workbench::reader;
 use crate::{
     State,
     git::{Changes, Kind, Outcome, Page, repo, repository, run, write},
     ui::{self, label},
 };
 use rune::{Color, El, TextEdit, TextStyle, Tx, col, el, row};
-use rune_kit::diff::{DiffLook, DiffView};
+use rune_kit::diff::{Annotation, DiffLook, DiffView, LineRange, Side};
 use rune_theme_opencode::{icons as ic, kit};
 use std::path::{Component, Path};
 
@@ -263,42 +264,129 @@ pub(super) fn changes(s: &State) -> El {
     panel
 }
 
-fn open_file(s: &mut State, tx: &mut Tx) {
+fn target(s: &State, old: bool) -> Result<std::path::PathBuf, &'static str> {
     let d = &s.git.drawer;
-    let path = Path::new(&d.detail.as_ref().unwrap().file.path);
+    let file = &d.detail.as_ref().unwrap().file;
+    let name = if old {
+        file.old_path.as_ref().unwrap_or(&file.path)
+    } else {
+        &file.path
+    };
+    let path = Path::new(name);
     if path
         .components()
         .any(|p| !matches!(p, Component::Normal(_)))
     {
-        s.toast("无效文件路径");
-        return;
+        return Err("无效文件路径");
     }
     let root = repository(s).map_or(&d.project, |r| &r.location.current.path);
-    let path = root.join(path);
+    Ok(root.join(path))
+}
+fn open_file(s: &mut State, external: bool, tx: &mut Tx) {
+    let path = match target(s, false) {
+        Ok(path) => path,
+        Err(error) => return s.toast(error),
+    };
     if !path.is_file() {
         s.toast("此文件在工作区中已不存在");
         return;
     }
-    let editor = s.prefs.editor.trim();
-    if editor.is_empty() && !cfg!(windows) {
-        if let Err(e) = tx.reveal_path(path) {
-            s.notices.report(e.to_string());
-        }
+    let diff = &s.git.drawer.detail.as_ref().unwrap().diff;
+    let location = diff.selection().and_then(|range| {
+        let line = |at: rune_kit::diff::LineRef| {
+            if at.side == Side::New {
+                return Some(at.line);
+            }
+            let row = diff.row_of_line(range.file, Side::Old, at.line)?;
+            (row..diff.row_count()).find_map(|r| diff.row_meta(r)?.new_line)
+        };
+        let a = line(range.start)? as usize;
+        let b = line(range.end)? as usize;
+        Some(crate::link_preview::local::Location {
+            start: a.min(b),
+            end: a.max(b),
+            column: None,
+        })
+    });
+    if external {
+        crate::links::external(s, &path, location, tx);
+    } else {
+        s.menu = None;
+        crate::links::open_local(s, path, location, tx);
+    }
+}
+fn selected_code(s: &State, range: LineRange) -> Result<crate::references::Code, &'static str> {
+    let path = target(s, range.start.side == Side::Old)?;
+    reader::diff_code(&s.git.drawer.detail.as_ref().unwrap().diff, range, path)
+}
+fn annotate(s: &mut State, range: LineRange, tx: &mut Tx) {
+    let code = match selected_code(s, range) {
+        Ok(code) => code,
+        Err(error) => return s.toast(error),
+    };
+    let detail = s.git.drawer.detail.as_mut().unwrap();
+    if detail
+        .note
+        .as_ref()
+        .is_some_and(|(_, text)| !text.text.is_empty())
+    {
+        tx.focus("git-note", false);
+        tx.scroll_into_view("git-note");
         return;
     }
-    let program = if editor.is_empty() {
-        "notepad.exe"
-    } else {
-        editor
-    };
-    match std::process::Command::new(program).arg(path).spawn() {
-        Ok(mut child) => {
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-        }
-        Err(e) => s.notices.report(format!("无法启动编辑器，{e}")),
-    }
+    detail.note = Some((code, TextEdit::default()));
+    detail
+        .diff
+        .set_annotations(vec![Annotation::new(range.file, range.end, "draft")]);
+    tx.focus("git-note", false);
+    tx.scroll_into_view("git-note");
+}
+fn take_note(s: &mut State) -> (crate::references::Code, TextEdit) {
+    let detail = s.git.drawer.detail.as_mut().unwrap();
+    detail.diff.set_annotations(vec![]);
+    detail.note.take().unwrap()
+}
+fn comment(s: &State, _: &Annotation) -> El {
+    let (code, text) = s.git.drawer.detail.as_ref().unwrap().note.as_ref().unwrap();
+    ui::inline_panel()
+        .w_full()
+        .gap(6.)
+        .padding(8.)
+        .child(
+            reader::note_input(text, "git-note").on_edit(|s: &mut State| {
+                &mut s
+                    .git
+                    .drawer
+                    .detail
+                    .as_mut()
+                    .unwrap()
+                    .note
+                    .as_mut()
+                    .unwrap()
+                    .1
+            }),
+        )
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(6.)
+                .child(label(code.lines(), 12., 510.).color(subdued()).grow(1.))
+                .child(ui::ghost("取消").h(26.).on_press(|s: &mut State| {
+                    take_note(s);
+                }))
+                .child(
+                    ui::primary("添加批注")
+                        .key("git-note-save")
+                        .h(26.)
+                        .disabled(text.text.trim().is_empty())
+                        .on_press(|s: &mut State, tx: &mut Tx| {
+                            let (mut code, text) = take_note(s);
+                            code.comment = text.text.trim().to_owned();
+                            reader::insert_code(s, &code, None, tx);
+                        }),
+                ),
+        )
 }
 fn navigation(s: &State, path: &str) -> El {
     let Some(changes) = list(s, s.git.drawer.page) else {
@@ -366,7 +454,30 @@ pub(super) fn detail(s: &State) -> El {
                 super::copy(tx, s.git.drawer.detail.as_ref().unwrap().patch.clone())
             }),
         )
-        .child(icon_button(&ic::OPEN_FILE, "在外部编辑器打开").on_press(open_file));
+        .child(
+            icon_button(&ic::FILE_DOCUMENT, "在工作区预览源文件")
+                .key("git-source")
+                .on_press(|s: &mut State, tx: &mut Tx| open_file(s, false, tx)),
+        )
+        .child(
+            icon_button(&ic::OPEN_FILE, "在外部编辑器打开")
+                .on_press(|s: &mut State, tx: &mut Tx| open_file(s, true, tx)),
+        );
+    if let Some(range) = detail.diff.selection() {
+        bar = bar
+            .child(ui::ghost("引用").key("git-quote").h(27.).on_press(
+                move |s: &mut State, tx: &mut Tx| match selected_code(s, range) {
+                    Ok(code) => reader::insert_code(s, &code, None, tx),
+                    Err(error) => s.toast(error),
+                },
+            ))
+            .child(
+                ui::ghost("批注")
+                    .key("git-comment")
+                    .h(27.)
+                    .on_press(move |s: &mut State, tx: &mut Tx| annotate(s, range, tx)),
+            );
+    }
     if matches!(d.page, Page::Work | Page::Staged) {
         bar = bar.child(stage_button(s, detail.file.paths()).key("git-stage-file"));
     }
@@ -417,6 +528,9 @@ pub(super) fn detail(s: &State) -> El {
     .key(format!("git-patch-{}", detail.file.path))
     .look(DiffLook::from_kit(kit(true)).code_font(TextStyle::new(13., 450.).mono().lh(22.)))
     .scroll_bar(true)
+    .focusable(true)
+    .on_comment(annotate)
+    .annotation(comment)
     .build(s, kit(true))
     .w_full()
     .grow(1.)

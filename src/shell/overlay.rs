@@ -8,11 +8,14 @@ pub(super) fn layers(s: &State, cx: &mut Cx<State>, mut root: El) -> El {
         }
         let mut panel = overlay(s, menu, cx.is_reduced_motion(), cx.window_size())
             .key(format!("menu-{menu:?}"));
-        if matches!(menu, Menu::Palette | Menu::Revert(_) | Menu::Hub) {
+        if matches!(
+            menu,
+            Menu::QuickOpen | Menu::Palette | Menu::Revert(_) | Menu::Hub
+        ) {
             root = root.child(
                 el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
                     .hit()
-                    .fill(if menu == Menu::Palette {
+                    .fill(if matches!(menu, Menu::QuickOpen | Menu::Palette) {
                         modal_scrim(true)
                     } else {
                         Color::TRANSPARENT
@@ -82,7 +85,11 @@ pub(super) fn layers(s: &State, cx: &mut Cx<State>, mut root: El) -> El {
         composer::drop_target(
             s,
             root,
-            if s.sidebar { sidebar::width(s) } else { 0. },
+            if s.sidebar_visible() {
+                sidebar::width(s)
+            } else {
+                0.
+            },
             sidebar::open,
         )
     }

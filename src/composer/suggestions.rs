@@ -164,6 +164,31 @@ fn populate(s: &mut State) {
                 .map(|(_, skill)| Choice::Reference(skill.reference.clone(), skill.detail.clone())),
         );
     }
+    if s.menu == Some(Menu::QuickOpen) {
+        let recent = s.workbench.reader.recent(s.sessions.active);
+        if query.is_empty() {
+            for path in recent {
+                choices.push(Choice::Reference(
+                    Reference::file(path),
+                    format!("最近访问  {}", path.display()),
+                ));
+            }
+        }
+        choices.extend(
+            suggest
+                .search
+                .files
+                .iter()
+                .filter(|item| match item {
+                    Choice::Reference(reference, _) => {
+                        !query.is_empty()
+                            || !recent.iter().any(|path| path == Path::new(&reference.path))
+                    }
+                    _ => false,
+                })
+                .cloned(),
+        );
+    }
     if s.menu == Some(Menu::Files) {
         if "diff".starts_with(query) || "当前变更".contains(query) {
             choices.push(Choice::Diff);
@@ -248,7 +273,7 @@ pub(super) fn stop(s: &mut State) {
 }
 impl State {
     pub(super) fn suggestions(&mut self, menu: Menu, token: Option<Range<usize>>, query: String) {
-        if menu != Menu::Files
+        if !matches!(menu, Menu::Files | Menu::QuickOpen)
             || self
                 .suggest
                 .search
@@ -267,7 +292,7 @@ impl State {
         self.menu = Some(menu);
         self.suggest.query = query;
         self.suggest.token = token;
-        if menu == Menu::Files {
+        if matches!(menu, Menu::Files | Menu::QuickOpen) {
             self.suggest.search.files.clear();
             self.suggest.search.file_error = None;
             if self.rpc.ready {
@@ -289,30 +314,33 @@ impl State {
 
 pub fn ready(s: &mut State) {
     reload_skills(s, false);
-    if s.menu == Some(Menu::Files) && s.rpc.ready {
+    if matches!(s.menu, Some(Menu::Files | Menu::QuickOpen)) && s.rpc.ready {
         start(s);
     }
 }
 pub fn disconnect(s: &mut State) {
     s.suggest.search = Default::default();
     s.suggest.pending = None;
-    if matches!(s.menu, Some(Menu::Commands | Menu::Files | Menu::Skills)) {
+    if matches!(
+        s.menu,
+        Some(Menu::Commands | Menu::Files | Menu::QuickOpen | Menu::Skills)
+    ) {
         populate(s);
     }
 }
 pub(super) fn poll(s: &mut State) -> bool {
-    if s.suggest
-        .search
-        .session
-        .as_ref()
-        .is_some_and(|v| s.menu != Some(Menu::Files) || v.chat != s.sessions.active)
-    {
+    if s.suggest.search.session.as_ref().is_some_and(|v| {
+        !matches!(s.menu, Some(Menu::Files | Menu::QuickOpen)) || v.chat != s.sessions.active
+    }) {
         stop(s);
     }
     if s.rpc.ready && s.suggest.search.project.as_ref() != Some(&s.current().workspace.project) {
         stop(s);
         ready(s);
-        if matches!(s.menu, Some(Menu::Commands | Menu::Files | Menu::Skills)) {
+        if matches!(
+            s.menu,
+            Some(Menu::Commands | Menu::Files | Menu::QuickOpen | Menu::Skills)
+        ) {
             populate(s);
         }
         return true;
@@ -351,7 +379,9 @@ pub fn response(s: &mut State, req: Request, r: &Value) {
                 && session.id == id
             {
                 session.started = true;
-                if session.chat == s.sessions.active && s.menu == Some(Menu::Files) {
+                if session.chat == s.sessions.active
+                    && matches!(s.menu, Some(Menu::Files | Menu::QuickOpen))
+                {
                     update(s);
                 } else {
                     stop(s);
@@ -393,7 +423,9 @@ pub fn notify(s: &mut State, method: &str, p: &Value) {
     match method {
         "skills/changed" if s.rpc.ready => reload_skills(s, true),
         // sessionCompleted lacks a query and can precede the final sessionUpdated.
-        "fuzzyFileSearch/sessionUpdated" if s.menu == Some(Menu::Files) => {
+        "fuzzyFileSearch/sessionUpdated"
+            if matches!(s.menu, Some(Menu::Files | Menu::QuickOpen)) =>
+        {
             let search = &mut s.suggest.search;
             let Some(session) = search.session.as_mut() else {
                 return;
@@ -439,9 +471,14 @@ pub(super) fn hint(s: &State, menu: Menu) -> Option<&str> {
     let empty = s.suggest.choices.is_empty();
     match menu {
         Menu::Commands if !empty => None,
-        Menu::Files | Menu::Skills if !s.rpc.ready => Some("等待连接 Codex…"),
-        Menu::Files if search.file_error.is_some() => search.file_error.as_deref(),
-        Menu::Files if search.session.as_ref().is_some_and(|v| v.loading) => Some("正在搜索项目…"),
+        Menu::Files | Menu::QuickOpen | Menu::Skills if !s.rpc.ready => Some("等待连接 Codex…"),
+        Menu::Files | Menu::QuickOpen if search.file_error.is_some() => {
+            search.file_error.as_deref()
+        }
+        Menu::Files | Menu::QuickOpen if search.session.as_ref().is_some_and(|v| v.loading) => {
+            Some("正在搜索项目…")
+        }
+        Menu::QuickOpen if empty => Some("没有匹配的文件"),
         Menu::Files if empty => Some("没有匹配的文件、目录或会话"),
         Menu::Skills | Menu::Commands if search.skill_request.is_some() => Some("正在加载 Skill…"),
         Menu::Skills | Menu::Commands if search.skill_error.is_some() => {

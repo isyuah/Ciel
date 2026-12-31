@@ -468,3 +468,47 @@ fn independent_review_failure_preserves_source_loading_and_releases_request() {
     assert!(s.current().history.loading);
     assert!(s.git.reviews.is_empty());
 }
+
+#[test]
+fn diff_feedback_keeps_deleted_lines_separate_from_current_source() {
+    use rune_kit::diff::{LineRange, LineRef, Side};
+    let mut rt = crate::app().headless_runtime((1120., 820.), rune::Env::new(true, 1.));
+    let patch = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n"
+        .to_owned();
+    let file = Changes::parse(patch.clone()).files.remove(0);
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a.txt"), "new\n").unwrap();
+    rt.state.sessions.current_mut().workspace.project = dir.path().to_owned();
+    rt.state.menu = Some(Menu::Git);
+    let drawer = &mut rt.state.git.drawer;
+    drawer.project = dir.path().to_owned();
+    drawer.page = Page::Turn;
+    drawer.show(file, patch);
+    let select = |s: &mut State, side| {
+        let diff = &mut s.git.drawer.detail.as_mut().unwrap().diff;
+        diff.set_selection(Some(LineRange::line(0, LineRef::new(side, 1))));
+    };
+    select(&mut rt.state, Side::Old);
+    rt.frame(0.);
+    rt.settle_all();
+    rt.click("git-comment");
+    rt.frame(0.1);
+    rt.settle_all();
+    rt.paste("请恢复旧值");
+    rt.frame(0.2);
+    rt.click("git-note-save");
+    rt.frame(0.3);
+    rt.update(|s, _| select(s, Side::New));
+    rt.frame(0.4);
+    rt.click("git-quote");
+    rt.frame(0.5);
+    let body = rt.state.current().input.draft.display_text();
+    assert!(
+        body.contains("变更前）\n> old\n批注：请恢复旧值") && body.contains("变更后）\n> new"),
+        "{body}"
+    );
+    rt.click("git-source");
+    rt.frame(0.6);
+    assert!(rt.find("reader").is_some());
+    assert!(rt.state.menu.is_none());
+}

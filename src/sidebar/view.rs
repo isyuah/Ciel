@@ -22,7 +22,7 @@ pub fn width(s: &State) -> f32 {
 pub fn frame(s: &State) -> El {
     let pane = col()
         .key("sidebar")
-        .w(if s.sidebar || s.settings {
+        .w(if s.sidebar_visible() || s.settings {
             width(s)
         } else {
             0.
@@ -305,7 +305,7 @@ fn user_menu(s: &State) -> El {
 }
 
 pub fn view(s: &State) -> El {
-    if !s.sidebar {
+    if !s.sidebar_visible() {
         return frame(s);
     }
     let nav = &s.nav;

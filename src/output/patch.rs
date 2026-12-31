@@ -192,6 +192,19 @@ pub(super) fn patch(s: &State, chat: ChatId, item: usize, index: usize, copies: 
             move |s: &mut State| s.sessions[chat].history.items[item].changes[index].state_mut(),
         )
         .key(format!("diff-{chat}-{}-{index}", message.key))
+        .on_comment(move |s: &mut State, range, tx| {
+            let change = &s.sessions[chat].history.items[item].changes[index];
+            let name = if range.start.side == rune_kit::diff::Side::Old {
+                &change.path
+            } else {
+                change.moved_to.as_ref().unwrap_or(&change.path)
+            };
+            let path = s.sessions[chat].workspace.project.join(name);
+            match crate::workbench::reader::diff_code(change.state(), range, path) {
+                Ok(code) => crate::workbench::reader::annotate_diff(s, code, tx),
+                Err(error) => s.toast(error),
+            }
+        })
         .look(look)
         .header_height(0.)
         .scroll_bar(true)

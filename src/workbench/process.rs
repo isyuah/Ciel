@@ -194,9 +194,9 @@ pub fn failed(s: &mut State, req: Request, error: &Value) {
             {
                 if let Some(panel) = s.workbench.panels.get_mut(&chat) {
                     term.status = Status::Running;
-                    panel.tabs.push(id);
-                    panel.selected.get_or_insert(id);
-                    panel.open = true;
+                    panel.term.tabs.push(id);
+                    panel.term.selected.get_or_insert(id);
+                    panel.term.open = true;
                 }
                 s.notices
                     .report_from(req.method(), format!("终端 {id} 关闭失败，{message}"));

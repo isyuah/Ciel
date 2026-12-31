@@ -224,9 +224,17 @@ fn markdown_links_open_files_preview_images_and_copy_from_context_menu() {
         "[项目文件](Cargo.toml) · [图标](assets/ciel.png) · [文档](https://openai.com/)".into();
     rt.frame(0.);
     rt.click_by_role("link", "项目文件");
+    rt.frame(0.);
+    rt.settle_all();
+    assert!(rt.find("reader").is_some());
+    assert!(rt.take_path_requests().is_empty());
+    rt.click("file-external");
     let paths = rt.take_path_requests();
     assert_eq!(paths[0].path, project.join("Cargo.toml"));
     assert_eq!(paths[0].action, rune::PathAction::Open);
+    rt.click("reader-hide");
+    rt.frame(0.);
+    rt.settle_all();
     let (x, y) = rt.find("https://openai.com/").unwrap();
     rt.secondary_down(x, y);
     rt.secondary_up(x, y);

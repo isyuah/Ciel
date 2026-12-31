@@ -14,6 +14,20 @@ use rune::tok::motion;
 use rune::{Align, Color, Cx, El, FileDialogOptions, Side, TextStyle, Tx, col, el, icon, row};
 use rune_theme_opencode::icons as ic;
 use titlebar::titlebar;
+impl State {
+    pub(crate) fn sidebar_visible(&self) -> bool {
+        self.workbench.sidebar_overlay.unwrap_or(self.sidebar)
+    }
+    pub(crate) fn toggle_sidebar(&mut self) {
+        let visible = self
+            .workbench
+            .sidebar_overlay
+            .as_mut()
+            .unwrap_or(&mut self.sidebar);
+        *visible = !*visible;
+    }
+}
+
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     crate::ui::begin_frame(s, cx);
     let solid = is_solid();
@@ -37,16 +51,41 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         let size = cx.window_size();
         let layout = crate::workbench::Layout::new(s, size);
         let (right, bottom) = layout.occupied();
-        let left = if s.sidebar { sidebar::width(s) } else { 0. };
+        let left = if s.sidebar && !layout.compact {
+            sidebar::width(s)
+        } else {
+            0.
+        };
         let width = (size.0 - 78. - left - right).min(match s.prefs.reading_width {
             0 => 788.,
             1 => 1080.,
             _ => f32::MAX,
         });
         let scale = cx.env().scale;
+        let compact = layout.compact;
+        if compact {
+            workspace = workspace.child(
+                el().key("compact-sidebar")
+                    .w(0.)
+                    .on_mount(|s: &mut State, _| s.workbench.sidebar_overlay = Some(false))
+                    .on_unmount(|s: &mut State, _| s.workbench.sidebar_overlay = None),
+            );
+        } else {
+            workspace = workspace.child(sidebar::view(s));
+        }
         workspace = workspace
-            .child(sidebar::view(s))
             .child(layout.build(s, scale, || conversation(s, width, size.1 - bottom, scale)));
+        if compact && s.workbench.sidebar_overlay == Some(true) {
+            workspace = workspace
+                .child(
+                    el().key("sidebar-scrim")
+                        .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+                        .hit()
+                        .fill(modal_scrim(true))
+                        .on_press(State::toggle_sidebar),
+                )
+                .child(sidebar::view(s).pin(Some(6.), Some(0.), None, Some(6.)));
+        }
     }
     let mut root = col()
         .w_full()
@@ -58,7 +97,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         } else {
             Color::BLACK
         })
-        .child(s.wallpaper.view(s.sidebar || s.settings))
+        .child(s.wallpaper.view(s.sidebar_visible() || s.settings))
         .child(titlebar(s, cx))
         .child(workspace);
     if let Some(notice) = notification::view(s, cx) {

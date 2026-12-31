@@ -9,7 +9,29 @@ pub fn menu(s: &State, m: Menu) -> El {
 
 fn suggestions_view(s: &State, menu: Menu) -> El {
     let choices = &s.suggest.choices;
-    let mut panel = popup("composer", Side::Top, Align::Start, 480.).padding(7.);
+    let quick = menu == Menu::QuickOpen;
+    let mut panel = if quick {
+        floating_panel()
+            .w_full()
+            .max_w(600.)
+            .shrink()
+            .min_h(0.)
+            .padding(9.)
+            .gap(6.)
+            .hit()
+            .child(
+                search(
+                    &s.suggest.quick,
+                    "quick-search",
+                    "按文件名搜索，支持 路径:行号:列号",
+                )
+                .on_edit(|s: &mut State| &mut s.suggest.quick)
+                .on_input_change(filter_files)
+                .on_input_key(quick_key),
+            )
+    } else {
+        popup("composer", Side::Top, Align::Start, 480.).padding(7.)
+    };
     if let Some(hint) = suggestions::hint(s, menu) {
         panel = panel.child(
             label(hint, 13., 500.)
@@ -19,7 +41,7 @@ fn suggestions_view(s: &State, menu: Menu) -> El {
         );
     }
     if choices.is_empty() {
-        return panel;
+        return layer(panel, quick);
     }
     let rows = col().w_full().virtual_rows(
         choices.len(),
@@ -72,7 +94,13 @@ fn suggestions_view(s: &State, menu: Menu) -> El {
                         .shrink()
                         .truncate(),
                 )
-                .on_press(move |s: &mut State, tx: &mut Tx| s.choose(i, tx));
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if s.menu == Some(Menu::QuickOpen) {
+                        open_choice(s, i, tx)
+                    } else {
+                        s.choose(i, tx)
+                    }
+                });
             if picked {
                 entry = entry
                     .fill(Color::WHITE.alpha(0.15))
@@ -89,5 +117,73 @@ fn suggestions_view(s: &State, menu: Menu) -> El {
             .scroll(ScrollSpec::default())
             .child(rows),
     );
-    panel
+    layer(panel, quick)
+}
+
+fn layer(panel: El, quick: bool) -> El {
+    if quick {
+        panel_layer(col())
+            .pin(Some(12.), Some(76.), Some(12.), Some(12.))
+            .items_center()
+            .child(reveal(panel, Side::Bottom))
+    } else {
+        panel
+    }
+}
+
+pub fn quick_open(s: &mut State, tx: &mut Tx) {
+    if s.settings {
+        s.toggle_settings();
+    }
+    s.tip = None;
+    s.link_menu = None;
+    s.suggest.quick = TextEdit::default();
+    filter_files(s, tx);
+    tx.focus("quick-search", false);
+}
+fn filter_files(s: &mut State, tx: &mut Tx) {
+    let (query, _) = crate::link_preview::local::split_location(s.suggest.quick.text.trim());
+    s.suggestions(Menu::QuickOpen, None, query.to_owned());
+    tx.scroll_to_y("suggestions", 0.);
+}
+fn open_choice(s: &mut State, i: usize, tx: &mut Tx) {
+    let Choice::Reference(reference, _) = &s.suggest.choices[i] else {
+        unreachable!()
+    };
+    let (_, location) = crate::link_preview::local::split_location(s.suggest.quick.text.trim());
+    let path = reference.path.clone().into();
+    suggestions::stop(s);
+    s.menu = None;
+    crate::links::open_local(s, path, location, tx);
+}
+fn quick_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.suggest.quick.is_composing() {
+        return false;
+    }
+    let n = s.suggest.choices.len();
+    let i = s.suggest.picked;
+    match event.key {
+        Key::Up if n > 0 => s.suggest.picked = (i + n - 1) % n,
+        Key::Down if n > 0 => s.suggest.picked = (i + 1) % n,
+        Key::Enter if n > 0 => {
+            open_choice(s, i, tx);
+            return true;
+        }
+        Key::Enter if !s.suggest.quick.text.is_empty() => {
+            let address = s.suggest.quick.text.trim().to_owned();
+            if let Ok(crate::links::Target::Local(path)) =
+                crate::links::Target::resolve(&address, &s.current().workspace.project)
+                && path.is_file()
+            {
+                suggestions::stop(s);
+                s.menu = None;
+                let location = crate::link_preview::local::split_location(&address).1;
+                crate::links::open_local(s, path, location, tx);
+            }
+            return true;
+        }
+        _ => return false,
+    }
+    tx.scroll_into_view(format!("suggest-{}", s.suggest.picked));
+    true
 }

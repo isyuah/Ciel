@@ -43,7 +43,7 @@ fn close_during_spawn_kills_only_that_shell_and_ignores_late_events() {
         spawn["params"]["processHandle"]
     );
     s.receive(json!({"id":kill["id"],"result":{}})).unwrap();
-    assert_eq!(s.workbench.panels[&s.sessions.active].tabs, [2]);
+    assert_eq!(s.workbench.panels[&s.sessions.active].term.tabs, [2]);
     assert!(!s.receive(output(1, "late")).unwrap());
     assert_eq!(s.workbench.active(s.sessions.active), Some(2));
     assert!(s.workbench.terminals[&2].screen.output().is_empty());
@@ -101,7 +101,7 @@ fn adoption_preserves_commands_and_routes_pending_closes_to_the_new_chat() {
     s.receive(json!({"id":kill["id"],"error":{"message":"busy"}}))
         .unwrap();
     assert!(s.workbench.panel(dest).unwrap().activity);
-    assert_eq!(s.workbench.panel(dest).unwrap().tabs, [1]);
+    assert_eq!(s.workbench.panel(dest).unwrap().term.tabs, [1]);
     assert!(!s.workbench.open(old));
 }
 
@@ -172,6 +172,7 @@ fn terminal_focus_routes_ime_and_control_keys_and_quote_returns_to_prompt() {
     rt.click("workbench-dock");
     rt.frame(0.35);
     assert!(rt.state.prefs.workbench.right);
+    assert_eq!(rt.presented_focus_key(), Some(FOCUS));
     assert!(
         requests
             .try_iter()

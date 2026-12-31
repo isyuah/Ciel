@@ -85,6 +85,10 @@ fn escape(s: &mut State, tx: &mut Tx) -> bool {
         );
         return true;
     }
+    if s.workbench.sidebar_overlay == Some(true) {
+        s.toggle_sidebar();
+        return true;
+    }
     if s.settings {
         s.toggle_settings();
         return true;
@@ -137,7 +141,10 @@ pub fn handle(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     {
         return false;
     }
-    if crate::terminal::key(s, key, tx) || crate::requests::key(s, key, tx) {
+    if crate::workbench::reader::key(s, key, tx)
+        || crate::terminal::key(s, key, tx)
+        || crate::requests::key(s, key, tx)
+    {
         return true;
     }
     let shift = key.mods.shift;
@@ -166,10 +173,12 @@ pub fn handle(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     match (c, shift) {
+        ('p', false) => crate::composer::quick_open(s, tx),
+        ('t', true) => crate::workbench::reader::reopen(s, tx),
         ('k', false) | ('p', true) => s.toggle_palette(tx),
         ('n', false) => s.new_here(tx),
         ('n', true) => s.new_chat(tx),
-        ('b', false) => s.sidebar = !s.sidebar,
+        ('b', false) => s.toggle_sidebar(),
         (',', false) => s.toggle_settings(),
         ('o', false) => crate::shell::open_folder(s, tx),
         ('m', false) => s.show_models(tx),

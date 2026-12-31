@@ -1,6 +1,8 @@
 mod activity;
 mod layout;
 mod process;
+pub(crate) mod reader;
+mod tabs;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -16,34 +18,36 @@ use std::collections::HashMap;
 pub use activity::show as show_commands;
 pub use layout::{Layout, Preferences};
 pub use process::{Request, failed, notify, resize, response, shutdown, write};
-pub use view::view;
+use tabs::Group;
 
 #[derive(Default)]
 pub struct Workbench {
     panels: HashMap<ChatId, Panel>,
     terminals: HashMap<u64, Terminal>,
     serial: u64,
+    pub(crate) sidebar_overlay: Option<bool>,
+    pub(crate) reader: reader::Reader,
 }
 
 #[derive(Default)]
 struct Panel {
-    open: bool,
-    maximized: bool,
-    tabs: Vec<u64>,
-    selected: Option<u64>,
+    term: Group,
+    files: Group,
     activity: bool,
     jobs: activity::Jobs,
 }
 
 impl Workbench {
     fn panel(&self, chat: ChatId) -> Option<&Panel> {
-        self.panels.get(&chat).filter(|p| p.open)
+        self.panels
+            .get(&chat)
+            .filter(|p| p.term.open && !p.files.maximized)
     }
     pub fn open(&self, chat: ChatId) -> bool {
         self.panel(chat).is_some()
     }
     pub fn active(&self, chat: ChatId) -> Option<u64> {
-        self.panel(chat).filter(|p| !p.activity)?.selected
+        self.panel(chat).filter(|p| !p.activity)?.term.selected
     }
     pub fn terminal(&mut self, id: u64) -> Option<&mut Terminal> {
         self.terminals.get_mut(&id)
@@ -58,21 +62,26 @@ impl Workbench {
             return;
         };
         let panel = self.panels.entry(chat).or_default();
-        if panel.tabs.is_empty() && !panel.activity {
+        if panel.term.tabs.is_empty() && !panel.activity {
             panel.activity = previous.activity;
         }
-        panel.open |= previous.open;
-        panel.maximized |= previous.maximized;
-        panel.selected = panel.selected.or(previous.selected);
-        panel.tabs.append(&mut previous.tabs);
-        if !panel.activity && panel.selected.is_none() {
-            panel.selected = panel.tabs.first().copied();
+        panel.term.merge(previous.term);
+        for id in previous.files.tabs.clone() {
+            if panel
+                .files
+                .tabs
+                .iter()
+                .any(|&other| self.reader.same_file(other, id))
+            {
+                self.reader.close(id);
+                previous.files.remove(id);
+            }
         }
-        if panel.tabs.is_empty() && !panel.activity {
-            panel.open = false;
-            panel.maximized = false;
-            panel.selected = None;
+        panel.files.merge(previous.files);
+        if panel.files.maximized {
+            panel.term.maximized = false;
         }
+        self.reader.adopt(old, chat);
         for term in self.terminals.values_mut() {
             if let Status::Closing(owner) = &mut term.status
                 && *owner == old
@@ -83,19 +92,12 @@ impl Workbench {
     }
     pub(super) fn remove_terminal(&mut self, id: u64) {
         for panel in self.panels.values_mut() {
-            let Some(index) = panel.tabs.iter().position(|&tab| tab == id) else {
-                continue;
-            };
-            panel.tabs.remove(index);
-            if panel.selected == Some(id) {
-                panel.selected = panel.tabs.get(index).or_else(|| panel.tabs.last()).copied();
+            if panel.term.remove(id) {
+                if panel.activity {
+                    panel.term.open = true;
+                }
+                return;
             }
-            if panel.tabs.is_empty() && !panel.activity {
-                panel.open = false;
-                panel.maximized = false;
-                panel.selected = None;
-            }
-            return;
         }
     }
     pub fn disconnect(&mut self) {
@@ -119,11 +121,12 @@ pub fn toggle(s: &mut State, tx: &mut Tx) {
     if s.workbench.open(chat) {
         hide(s, tx);
     } else if let Some(panel) = s.workbench.panels.get_mut(&chat)
-        && (!panel.tabs.is_empty() || panel.activity)
+        && (!panel.term.tabs.is_empty() || panel.activity)
     {
-        panel.open = true;
+        panel.files.maximized = false;
+        panel.term.open = true;
         if !panel.activity {
-            focus(panel.selected.unwrap(), tx);
+            focus(panel.term.selected.unwrap(), tx);
         }
     } else {
         new_terminal(s, tx);
@@ -132,8 +135,8 @@ pub fn toggle(s: &mut State, tx: &mut Tx) {
 
 fn hide(s: &mut State, tx: &mut Tx) {
     let panel = s.workbench.panels.get_mut(&s.sessions.active).unwrap();
-    panel.open = false;
-    panel.maximized = false;
+    panel.term.open = false;
+    panel.term.maximized = false;
     tx.focus("prompt", false);
 }
 
@@ -150,9 +153,10 @@ fn select(s: &mut State, id: u64, tx: &mut Tx) {
         return;
     }
     let panel = s.workbench.panels.get_mut(&s.sessions.active).unwrap();
-    panel.open = true;
+    panel.files.maximized = false;
+    panel.term.open = true;
     panel.activity = false;
-    panel.selected = Some(id);
+    panel.term.selected = Some(id);
     focus(id, tx);
 }
 
@@ -174,6 +178,7 @@ pub fn new_terminal(s: &mut State, tx: &mut Tx) {
         .panels
         .entry(s.sessions.active)
         .or_default()
+        .term
         .tabs
         .push(id);
     select(s, id, tx);
@@ -182,15 +187,14 @@ pub fn new_terminal(s: &mut State, tx: &mut Tx) {
 fn close(s: &mut State, id: u64, tx: &mut Tx) {
     let chat = s.sessions.active;
     let panel = s.workbench.panels.get_mut(&chat).unwrap();
-    let Some(index) = panel.tabs.iter().position(|&tab| tab == id) else {
+    if !panel.term.remove(id) {
         return;
-    };
-    panel.tabs.remove(index);
-    if panel.selected == Some(id) {
-        panel.selected = panel.tabs.get(index).or_else(|| panel.tabs.last()).copied();
+    }
+    if panel.activity {
+        panel.term.open = true;
     }
     if !panel.activity {
-        if let Some(next) = panel.selected {
+        if let Some(next) = panel.term.selected {
             focus(next, tx);
         } else {
             hide(s, tx);
@@ -201,7 +205,11 @@ fn close(s: &mut State, id: u64, tx: &mut Tx) {
 
 pub fn discard(s: &mut State, chat: ChatId) {
     if let Some(panel) = s.workbench.panels.remove(&chat) {
-        for id in panel.tabs {
+        s.workbench.reader.discard(chat);
+        for id in panel.files.tabs {
+            s.workbench.reader.close(id);
+        }
+        for id in panel.term.tabs {
             process::close(s, chat, id);
         }
     }
@@ -223,13 +231,14 @@ pub fn quote(s: &mut State, content: String, tx: &mut Tx) {
     s.input_changed(tx);
     s.save_draft(s.sessions.active);
     if let Some(panel) = s.workbench.panels.get_mut(&s.sessions.active) {
-        panel.maximized = false;
+        panel.term.maximized = false;
     }
     tx.focus("prompt", false);
 }
 
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let mut changed = activity::poll(s, tx);
+    changed |= reader::poll(s, tx);
     if let Some(id) = s.workbench.active(s.sessions.active)
         && !s.settings
     {

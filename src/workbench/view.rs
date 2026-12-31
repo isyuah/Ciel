@@ -3,163 +3,16 @@ use crate::{
     terminal::{self, Status},
     ui::*,
 };
-use rune::{Color, El, el, icon, row};
+use rune::{El, el, icon, row};
 use rune_theme_opencode::icons as ic;
 
 pub fn view(s: &State, scale: f32) -> El {
     let panel = &s.workbench.panels[&s.sessions.active];
-    let mut tabs = row()
-        .key("terminal-tabs")
-        .grow(1.)
-        .shrink()
-        .min_w(0.)
-        .h(32.)
-        .center_y()
-        .gap(3.)
-        .scroll_x()
-        .scroll_x_wheel(true);
-    for &id in &panel.tabs {
-        let term = &s.workbench.terminals[&id];
-        let active = !panel.activity && panel.selected == Some(id);
-        let mut tab = row()
-            .key(format!("terminal-tab-{id}"))
-            .h(28.)
-            .w(118.)
-            .center_y()
-            .radius(8.)
-            .pr(3.);
-        if active {
-            tab = tab.fill(Color::WHITE.alpha(0.11));
-        }
-        let title = format!("{} {id}", term.name());
-        let color = if active { Color::WHITE } else { muted() };
-        tabs = tabs.child(
-            tab.child(
-                row()
-                    .key(format!("terminal-select-{id}"))
-                    .grow(1.)
-                    .min_w(0.)
-                    .h_full()
-                    .center_y()
-                    .gap(5.)
-                    .pl(8.)
-                    .pr(4.)
-                    .role("button")
-                    .label(title.clone())
-                    .help(term.cwd.to_string_lossy().into_owned())
-                    .focusable(true)
-                    .on_press(move |s: &mut State, tx: &mut Tx| select(s, id, tx))
-                    .child(
-                        icon(
-                            if matches!(term.status, Status::Finished(_)) {
-                                &ic::STOP
-                            } else {
-                                &ic::TERMINAL
-                            },
-                            14.,
-                        )
-                        .color(color),
-                    )
-                    .child(label(title, 12., 530.).color(color).shrink().truncate()),
-            )
-            .child(
-                icon_button(&ic::CLOSE, "关闭终端并结束进程")
-                    .key(format!("terminal-close-{id}"))
-                    .size(20., 20.)
-                    .disabled(matches!(term.status, Status::Closing(_)))
-                    .on_press(move |s: &mut State, tx: &mut Tx| close(s, id, tx)),
-            ),
-        );
-    }
-    let mut commands = ghost("Agent 命令")
-        .key("terminal-commands")
-        .h(28.)
-        .px(7.)
-        .on_press(activity::show);
-    if panel.activity {
-        commands = commands.fill(Color::WHITE.alpha(0.12));
-    }
-    let right = s.prefs.workbench.right;
-    let header = row()
-        .w_full()
-        .h(38.)
-        .center_y()
-        .gap(2.)
-        .child(tabs)
-        .child(
-            icon_button(&ic::PLUS, "新建终端")
-                .key("terminal-new")
-                .size(27., 27.)
-                .on_press(new_terminal),
-        )
-        .child(commands)
-        .child(el().w(1.).h(15.).fill(Color::WHITE.alpha(0.13)))
-        .child(
-            icon_button(
-                if right {
-                    &ic::LAYOUT_BOTTOM
-                } else {
-                    &ic::LAYOUT_RIGHT
-                },
-                if right {
-                    "停靠到底部"
-                } else {
-                    "停靠到右侧，窄窗口自动改到底部"
-                },
-            )
-            .key("workbench-dock")
-            .size(27., 27.)
-            .preserve_focus_on_press(true)
-            .on_press(|s: &mut State| {
-                s.prefs.workbench.right = !s.prefs.workbench.right;
-                s.workbench
-                    .panels
-                    .get_mut(&s.sessions.active)
-                    .unwrap()
-                    .maximized = false;
-                s.save_prefs();
-            }),
-        )
-        .child(
-            icon_button(
-                if panel.maximized {
-                    &ic::COLLAPSE
-                } else {
-                    &ic::OUTLINE_MAXIMIZE
-                },
-                if panel.maximized {
-                    "还原工作区"
-                } else {
-                    "最大化工作区"
-                },
-            )
-            .key("workbench-maximize")
-            .size(27., 27.)
-            .preserve_focus_on_press(true)
-            .on_press(|s: &mut State, tx: &mut Tx| {
-                let panel = s.workbench.panels.get_mut(&s.sessions.active).unwrap();
-                panel.maximized = !panel.maximized;
-                if !panel.activity {
-                    focus(panel.selected.unwrap(), tx);
-                }
-            }),
-        )
-        .child(
-            icon_button(&ic::MINUS, "收起工作区，保留进程")
-                .key("workbench-hide")
-                .size(27., 27.)
-                .on_press(hide),
-        );
-    let base = code_surface()
-        .key("workbench")
-        .clip_rounded(12.)
-        .px(8.)
-        .pb(4.)
-        .child(header);
+    let base = tabs::surface(s, tabs::Kind::Terminal);
     if panel.activity {
         return base.child(activity::view(s, &panel.jobs));
     }
-    let id = panel.selected.unwrap();
+    let id = panel.term.selected.unwrap();
     let term = &s.workbench.terminals[&id];
     let mut footer = row()
         .key("terminal-footer")
@@ -223,6 +76,30 @@ pub fn view(s: &State, scale: f32) -> El {
                         .screen
                         .scroll(alacritty_terminal::grid::Scroll::Bottom);
                     tx.focus(terminal::FOCUS, false);
+                }),
+        );
+    }
+    if selected {
+        footer = footer.child(
+            icon_button(&ic::FILE_DOCUMENT, "将选区作为文件路径打开")
+                .key("terminal-open-path")
+                .size(25., 25.)
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    let term = &s.workbench.terminals[&id];
+                    let Some(selection) = term.screen.selection() else {
+                        return;
+                    };
+                    let address = selection
+                        .trim()
+                        .trim_end_matches(':')
+                        .trim_matches(['"', '\'']);
+                    match crate::links::Target::resolve(address, &term.cwd) {
+                        Ok(crate::links::Target::Local(path)) if path.is_file() => {
+                            let location = crate::link_preview::local::split_location(address).1;
+                            crate::links::open_local(s, path, location, tx);
+                        }
+                        _ => s.toast("选区中未找到可打开的文件路径"),
+                    }
                 }),
         );
     }

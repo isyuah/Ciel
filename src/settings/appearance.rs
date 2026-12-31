@@ -333,7 +333,7 @@ pub(super) fn rows(s: &State, matches: &impl Fn(&str) -> bool, query: &str, rows
     if matches("外部编辑器 VS Code Cursor Zed") {
         rows.push(
             field(
-                "文件链接",
+                "外部编辑器",
                 segmented(
                     segments(
                         "file-editor",

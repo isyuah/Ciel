@@ -1,0 +1,350 @@
+mod feedback;
+mod source;
+#[cfg(test)]
+mod tests;
+mod view;
+
+use super::{ChatId, State, Tx, tabs};
+use crate::{
+    link_preview::local::Location,
+    references::{Code, Reference, Source},
+};
+pub(crate) use feedback::{annotate_diff, diff_code, insert_code, note_input, revisit};
+use rune::{Key, KeyEvent, TextEdit};
+use source::{Document, Watch};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
+pub(super) use view::view;
+
+#[derive(Default)]
+pub(crate) struct Reader {
+    docs: HashMap<u64, Tab>,
+    recent: HashMap<ChatId, Vec<PathBuf>>,
+    closed: HashMap<ChatId, Vec<Closed>>,
+    watch: Option<Watch>,
+}
+impl Reader {
+    pub fn recent(&self, chat: ChatId) -> &[PathBuf] {
+        self.recent.get(&chat).map_or(&[], Vec::as_slice)
+    }
+    fn remember(&mut self, chat: ChatId, id: u64) {
+        let path = &self.docs[&id].path;
+        let recent = self.recent.entry(chat).or_default();
+        recent.retain(|p| p != path);
+        recent.insert(0, path.clone());
+        recent.truncate(30);
+    }
+    pub(super) fn path(&self, id: u64) -> &Path {
+        &self.docs[&id].path
+    }
+    pub(super) fn same_file(&self, a: u64, b: u64) -> bool {
+        self.path(a) == self.path(b)
+    }
+    pub(super) fn adopt(&mut self, old: ChatId, chat: ChatId) {
+        if let Some(previous) = self.closed.remove(&old) {
+            let closed = self.closed.entry(chat).or_default();
+            closed.extend(previous);
+            closed.truncate(30);
+        }
+        if let Some(previous) = self.recent.remove(&old) {
+            let recent = self.recent.entry(chat).or_default();
+            for path in previous {
+                if !recent.contains(&path) {
+                    recent.push(path);
+                }
+            }
+            recent.truncate(30);
+        }
+    }
+    pub(super) fn discard(&mut self, chat: ChatId) {
+        self.recent.remove(&chat);
+        self.closed.remove(&chat);
+    }
+    pub(super) fn close(&mut self, id: u64) {
+        self.docs.remove(&id);
+        self.watch.take_if(|w| w.id == id);
+    }
+}
+
+struct Closed {
+    path: PathBuf,
+    offset: [f32; 2],
+    wrap: bool,
+    note: Option<Note>,
+}
+struct Note {
+    code: Code,
+    text: TextEdit,
+    previous: Option<String>,
+}
+#[derive(Default)]
+struct Tab {
+    path: PathBuf,
+    document: Option<Document>,
+    error: Option<String>,
+    target: Option<Location>,
+    note: Option<Note>,
+    find: Option<Find>,
+    offset: [f32; 2],
+    width: f32,
+    wrap: bool,
+}
+#[derive(Default)]
+struct Find {
+    query: TextEdit,
+    hits: Vec<usize>,
+    current: usize,
+}
+impl Tab {
+    fn update(&mut self, result: Result<String, String>) {
+        let text = match result {
+            Ok(text) => text,
+            Err(error) => {
+                self.error = Some(error);
+                return;
+            }
+        };
+        self.error = None;
+        if self
+            .document
+            .as_ref()
+            .is_some_and(|doc| doc.edit.text == text)
+        {
+            return;
+        }
+        let mut doc = Document::new(text);
+        if let Some(loc) = self.target.take() {
+            doc.jump(loc);
+        } else if let Some(old) = &self.document {
+            let selected = old.snippet(self.path.clone(), true);
+            if let Some(loc) = doc.locate(&selected) {
+                let base = old.edit.line_range(selected.start - 1).start;
+                let next = doc.edit.line_range(loc.start - 1).start;
+                let remap = |byte: usize| (next + (byte - base)).min(doc.edit.text.len());
+                doc.edit
+                    .set_selection(remap(old.edit.anchor), remap(old.edit.focus));
+            }
+        }
+        if let Some(note) = &self.note
+            && let Some(loc) = doc.locate(&note.code)
+        {
+            doc.jump(loc);
+        }
+        self.document = Some(doc);
+        if self.find.is_some() {
+            self.search();
+        }
+    }
+    fn search(&mut self) {
+        let find = self.find.as_mut().unwrap();
+        let doc = self.document.as_mut().unwrap();
+        find.current = 0;
+        find.hits.clear();
+        let query = &find.query.text;
+        if !query.is_empty() {
+            find.hits
+                .extend(doc.edit.text.match_indices(query.as_str()).map(|(i, _)| i));
+            self.seek(0);
+        }
+    }
+    fn seek(&mut self, step: isize) {
+        let find = self.find.as_mut().unwrap();
+        if find.hits.is_empty() {
+            return;
+        }
+        find.current = (find.current as isize + step).rem_euclid(find.hits.len() as isize) as usize;
+        let doc = self.document.as_mut().unwrap();
+        let start = find.hits[find.current];
+        doc.edit.set_selection(start, start + find.query.text.len());
+        doc.reveal = Some(start);
+    }
+}
+
+pub(super) fn active(s: &State) -> Option<u64> {
+    let panel = s.workbench.panels.get(&s.sessions.active)?;
+    panel
+        .files
+        .selected
+        .filter(|_| panel.files.open && !panel.term.maximized && !s.settings)
+}
+fn tab(s: &mut State, id: u64) -> &mut Tab {
+    s.workbench.reader.docs.get_mut(&id).unwrap()
+}
+
+pub fn open(s: &mut State, path: PathBuf, location: Option<Location>, tx: &mut Tx) {
+    if s.settings {
+        s.toggle_settings();
+    }
+    s.menu = None;
+    s.tip = None;
+    s.link_menu = None;
+    s.link_preview.dismiss();
+    let bench = &mut s.workbench;
+    let files = &mut bench.panels.entry(s.sessions.active).or_default().files;
+    let id = if let Some(&id) = files.tabs.iter().find(|&&id| bench.reader.path(id) == path) {
+        id
+    } else {
+        bench.serial += 1;
+        let id = bench.serial;
+        let mut file = Tab {
+            path,
+            wrap: true,
+            ..Default::default()
+        };
+        if let Some(closed) = bench.reader.closed.get_mut(&s.sessions.active)
+            && let Some(index) = closed.iter().position(|item| item.path == file.path)
+        {
+            let saved = closed.remove(index);
+            file.wrap = saved.wrap;
+            file.offset = saved.offset;
+            file.note = saved.note;
+        }
+        bench.reader.docs.insert(id, file);
+        files.tabs.push(id);
+        id
+    };
+    let file = tab(s, id);
+    if let Some(loc) = location {
+        if let Some(doc) = &mut file.document {
+            doc.jump(loc);
+        } else {
+            file.target = Some(loc);
+        }
+    }
+    select(s, id, tx);
+}
+pub(super) fn select(s: &mut State, id: u64, tx: &mut Tx) {
+    let chat = s.sessions.active;
+    let panel = s.workbench.panels.get_mut(&chat).unwrap();
+    panel.term.maximized = false;
+    panel.files.open = true;
+    panel.files.selected = Some(id);
+    s.workbench.reader.remember(chat, id);
+    tx.focus(format!("file-select-{id}"), false);
+    tx.scroll_into_view(format!("file-tab-{id}"));
+    tx.request_poll();
+}
+pub(super) fn close(s: &mut State, id: u64, tx: &mut Tx) {
+    let files = &mut s
+        .workbench
+        .panels
+        .get_mut(&s.sessions.active)
+        .unwrap()
+        .files;
+    files.remove(id);
+    let reader = &mut s.workbench.reader;
+    let file = reader.docs.get_mut(&id).unwrap();
+    let closed = reader.closed.entry(s.sessions.active).or_default();
+    closed.insert(
+        0,
+        Closed {
+            path: file.path.clone(),
+            offset: file.offset,
+            wrap: file.wrap,
+            note: file.note.take(),
+        },
+    );
+    closed.truncate(30);
+    reader.close(id);
+    if let Some(next) = files.selected {
+        select(s, next, tx);
+    } else {
+        tx.focus("prompt", false);
+    }
+}
+pub(super) fn hide(s: &mut State, tx: &mut Tx) {
+    let files = &mut s
+        .workbench
+        .panels
+        .get_mut(&s.sessions.active)
+        .unwrap()
+        .files;
+    files.open = false;
+    files.maximized = false;
+    tx.focus("prompt", false);
+}
+pub fn reopen(s: &mut State, tx: &mut Tx) {
+    let path = s
+        .workbench
+        .reader
+        .closed
+        .get(&s.sessions.active)
+        .and_then(|closed| closed.first())
+        .map(|item| item.path.clone());
+    if let Some(path) = path {
+        open(s, path, None, tx);
+    } else {
+        s.toast("没有最近关闭的文件");
+    }
+}
+pub fn toggle(s: &mut State, tx: &mut Tx) {
+    if active(s).is_some() {
+        hide(s, tx);
+    } else if let Some(id) = s
+        .workbench
+        .panels
+        .get(&s.sessions.active)
+        .and_then(|p| p.files.selected)
+    {
+        select(s, id, tx);
+    } else {
+        crate::composer::quick_open(s, tx);
+    }
+}
+fn start_find(s: &mut State, id: u64, tx: &mut Tx) {
+    let file = tab(s, id);
+    if let Some(doc) = &file.document {
+        let selected = doc.edit.selected();
+        let find = file.find.get_or_insert_with(Find::default);
+        if !selected.is_empty() && !selected.contains('\n') && selected.len() <= 256 {
+            find.query = TextEdit::new(selected);
+            file.search();
+        }
+        tx.focus("file-find", true);
+    }
+}
+pub fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(id) = active(s) else { return false };
+    if s.menu.is_some() || !tx.focus_within("reader") {
+        return false;
+    }
+    match event.key {
+        Key::Command('f') if !event.mods.shift => start_find(s, id, tx),
+        Key::Command('w') if !event.mods.shift => close(s, id, tx),
+        Key::Escape if tx.focused() == Some("file-note") => {
+            tab(s, id).note = None;
+            tx.focus(format!("file-select-{id}"), false);
+        }
+        Key::Escape if tab(s, id).find.take().is_some() => {
+            tx.focus(format!("file-select-{id}"), false)
+        }
+        _ => return false,
+    }
+    true
+}
+
+pub(super) fn poll(s: &mut State, _tx: &mut Tx) -> bool {
+    let active = active(s);
+    let reader = &mut s.workbench.reader;
+    let Some(id) = active else {
+        reader.watch = None;
+        return false;
+    };
+    if reader.watch.as_ref().is_none_or(|w| w.id != id) {
+        match Watch::start(id, reader.path(id).to_owned(), s.waker.clone()) {
+            Ok(watch) => reader.watch = Some(watch),
+            Err(error) => {
+                reader.docs.get_mut(&id).unwrap().error = Some(error.to_string());
+                return true;
+            }
+        }
+    }
+    let updates = &reader.watch.as_ref().unwrap().updates;
+    if let Ok(result) = updates.try_recv() {
+        reader.docs.get_mut(&id).unwrap().update(result);
+        return true;
+    }
+    false
+}

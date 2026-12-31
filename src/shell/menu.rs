@@ -23,6 +23,7 @@ pub enum Menu {
     Model,
     Commands,
     Palette,
+    QuickOpen,
     Files,
     Skills,
     Font(usize),
@@ -63,6 +64,14 @@ fn top_menu(s: &State, m: Menu) -> El {
             panel = panel
                 .child(
                     action(&ic::NEW_SESSION, "新聊天     Ctrl+N", false).on_press(State::new_here),
+                )
+                .child(
+                    action(&ic::OPEN_FILE, "快速打开文件…     Ctrl+P", false)
+                        .on_press(composer::quick_open),
+                )
+                .child(
+                    action(&ic::ARROW_UNDO_DOWN, "恢复文件标签     Ctrl+Shift+T", false)
+                        .on_press(crate::workbench::reader::reopen),
                 )
                 .child(action(&ic::FOLDER, "打开项目…     Ctrl+O", false).on_press(open_folder))
                 .child(action(&ic::RESET, "重启 Codex 服务", false).on_press(State::reconnect))
@@ -114,7 +123,7 @@ fn top_menu(s: &State, m: Menu) -> El {
                 )
                 .child(action(&ic::SIDEBAR, "切换侧栏     Ctrl+B", false).on_press(
                     |s: &mut State| {
-                        s.sidebar = !s.sidebar;
+                        s.toggle_sidebar();
                         s.menu = None;
                     },
                 ))
@@ -251,7 +260,9 @@ pub(super) fn overlay(s: &State, m: Menu, reduce: bool, window: (f32, f32)) -> E
         Menu::Context => crate::tooltip::context(s).panel().hit(),
         Menu::Model => crate::picker::view(s, reduce),
         Menu::Palette => crate::palette::view(s, window.1),
-        Menu::Permission | Menu::Commands | Menu::Files | Menu::Skills => composer::menu(s, m),
+        Menu::QuickOpen | Menu::Permission | Menu::Commands | Menu::Files | Menu::Skills => {
+            composer::menu(s, m)
+        }
         _ => settings::menu(s, m),
     }
 }

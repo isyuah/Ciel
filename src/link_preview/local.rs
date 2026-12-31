@@ -11,7 +11,7 @@ use std::{
 pub(crate) struct Location {
     pub start: usize,
     pub end: usize,
-    column: Option<usize>,
+    pub column: Option<usize>,
 }
 fn number(s: &str) -> Option<usize> {
     if !s.bytes().all(|b| b.is_ascii_digit()) {

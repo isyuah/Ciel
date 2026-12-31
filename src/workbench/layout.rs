@@ -19,121 +19,148 @@ impl Default for Preferences {
     }
 }
 
-#[derive(Clone, Copy)]
-pub enum Layout {
-    Hidden,
-    Maximized,
-    Split {
-        right: bool,
-        extent: f32,
-        min: f32,
-        max: f32,
-    },
-}
+use super::tabs::Kind;
+
 const DIVIDER: f32 = 6.;
+#[derive(Clone, Copy)]
+struct Split {
+    kind: Kind,
+    extent: f32,
+    min: f32,
+    max: f32,
+}
+
+#[derive(Default)]
+pub struct Layout {
+    maximized: Option<Kind>,
+    right: Option<Split>,
+    bottom: Option<Split>,
+    pub compact: bool,
+}
 impl Layout {
     pub fn new(s: &State, (width, height): (f32, f32)) -> Self {
-        let Some(panel) = s.workbench.panel(s.sessions.active) else {
-            return Self::Hidden;
+        let mut layout = Self::default();
+        let Some(panel) = s.workbench.panels.get(&s.sessions.active) else {
+            return layout;
         };
-        if panel.maximized {
-            return Self::Maximized;
-        }
         let prefs = &s.prefs.workbench;
+        let both = panel.term.open && panel.files.open;
+        layout.compact = both && width - 18. - crate::sidebar::width(s) < 820.;
         let available = width
             - 18.
-            - if s.sidebar {
+            - if s.sidebar && !layout.compact {
                 crate::sidebar::width(s)
             } else {
                 0.
             };
-        let right = prefs.right && available >= 900.;
-        let (min, max, wanted) = if right {
-            (350., available - 550., prefs.width)
-        } else {
-            (
-                165.,
-                (height - crate::ui::TITLEBAR_HEIGHT - 310.).max(165.),
-                prefs.height,
-            )
-        };
-        Self::Split {
-            right,
-            extent: wanted.clamp(min, max),
-            min,
-            max,
+        let vertical = (height - crate::ui::TITLEBAR_HEIGHT - 18.).max(0.);
+        for (kind, group) in [(Kind::Terminal, &panel.term), (Kind::File, &panel.files)] {
+            if !group.open {
+                continue;
+            }
+            if group.maximized {
+                layout.maximized = Some(kind);
+                return layout;
+            }
+            let right = prefs.right == (kind == Kind::Terminal);
+            if right && available >= 820. {
+                let max = (available - 470.).min(available * 0.58);
+                layout.right = Some(Split {
+                    kind,
+                    extent: prefs.width.clamp(350., max),
+                    min: 350.,
+                    max,
+                });
+            } else {
+                let max = (vertical - 290.).max(165.);
+                layout.bottom = Some(Split {
+                    kind,
+                    extent: prefs.height.clamp(165., max),
+                    min: 165.,
+                    max,
+                });
+            }
         }
+        layout
     }
-    pub fn occupied(self) -> (f32, f32) {
-        match self {
-            Self::Split {
-                right: true,
-                extent,
-                ..
-            } => (extent + DIVIDER, 0.),
-            Self::Split { extent, .. } => (0., extent + DIVIDER),
-            _ => (0., 0.),
-        }
+    pub fn occupied(&self) -> (f32, f32) {
+        let extent = |split: Split| split.extent + DIVIDER;
+        (
+            self.right.map_or(0., extent),
+            self.bottom.map_or(0., extent),
+        )
     }
     pub fn build(self, s: &State, scale: f32, conversation: impl FnOnce() -> El) -> El {
-        let Self::Split {
-            right,
-            extent,
-            min,
-            max,
-        } = self
-        else {
-            if matches!(self, Self::Hidden) {
-                return conversation();
-            }
-            return view(s, scale).grow(1.).min_w(0.).h_full();
+        let content = |kind| match kind {
+            Kind::Terminal => view::view(s, scale),
+            Kind::File => reader::view(s),
         };
-        let handle = el()
-            .key("workbench-resize")
-            .radius(3.)
-            .hover_fill(Color::WHITE.alpha(0.22))
-            .on_drag(move |s: &mut State, d, _| {
-                let pref = if right {
-                    &mut s.prefs.workbench.width
-                } else {
-                    &mut s.prefs.workbench.height
-                };
-                if d.phase == Phase::Down {
-                    d.data = extent;
-                    d.data_xy[0] = *pref;
-                }
-                *pref = if d.cancelled() {
-                    d.data_xy[0]
-                } else {
-                    (d.data - if right { d.dx } else { d.dy }).clamp(min, max)
-                };
-                if d.phase == Phase::Up && *pref != d.data_xy[0] {
-                    s.save_prefs();
-                }
-            });
-        let panel = view(s, scale);
-        let (container, handle, panel) = if right {
-            (
-                row(),
-                handle.w(DIVIDER).h_full().cursor(Cursor::ResizeColumn),
-                panel.w(extent).h_full(),
-            )
-        } else {
-            (
-                col(),
-                handle.h(DIVIDER).w_full().cursor(Cursor::ResizeRow),
-                panel.h(extent).w_full(),
-            )
+        if let Some(kind) = self.maximized {
+            return content(kind).grow(1.).h_full();
+        }
+        let mut body = conversation().min_h(0.);
+        if let Some(split) = self.right {
+            body = row()
+                .key("workspace-side")
+                .h_full()
+                .min_w(0.)
+                .grow(1.)
+                .shrink()
+                .min_h(0.)
+                .child(body)
+                .child(split.handle(true))
+                .child(content(split.kind).w(split.extent).h_full());
+        }
+        let Some(split) = self.bottom else {
+            return body;
         };
-        container
+        col()
             .key("workspace-split")
             .grow(1.)
             .shrink()
             .min_w(0.)
             .min_h(0.)
             .h_full()
-            .child(conversation().min_h(0.))
-            .child(handle)
-            .child(panel)
+            .child(body)
+            .child(split.handle(false))
+            .child(content(split.kind).w_full().h(split.extent))
+    }
+}
+impl Split {
+    fn handle(self, right: bool) -> El {
+        let key = if self.kind == Kind::Terminal {
+            "workbench-resize"
+        } else {
+            "reader-resize"
+        };
+        let handle = el()
+            .key(key)
+            .radius(3.)
+            .hover_fill(Color::WHITE.alpha(0.22))
+            .on_drag(move |s: &mut State, d, _| {
+                let prefs = &mut s.prefs.workbench;
+                let pref = if right {
+                    &mut prefs.width
+                } else {
+                    &mut prefs.height
+                };
+                if d.phase == Phase::Down {
+                    d.data = self.extent;
+                    d.data_xy[0] = *pref;
+                }
+                *pref = if d.cancelled() {
+                    d.data_xy[0]
+                } else {
+                    (d.data - if right { d.dx } else { d.dy }).clamp(self.min, self.max)
+                };
+                if d.phase == Phase::Up && *pref != d.data_xy[0] {
+                    s.save_prefs();
+                }
+            });
+        if right {
+            handle.w(DIVIDER).h_full().cursor(Cursor::ResizeColumn)
+        } else {
+            handle.h(DIVIDER).w_full().cursor(Cursor::ResizeRow)
+        }
     }
 }

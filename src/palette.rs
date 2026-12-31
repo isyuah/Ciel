@@ -76,7 +76,7 @@ impl State {
         self.menu = None;
         if self.settings {
             tx.focus("settings-search", false);
-        } else if self.sidebar
+        } else if self.sidebar_visible()
             && let Some(field) = self.palette.filter_focus
         {
             tx.focus(field, false);
@@ -104,7 +104,7 @@ impl State {
             ),
             Action::Open => open_folder(self, tx),
             Action::Models => self.show_models(tx),
-            Action::Sidebar => self.sidebar = !self.sidebar,
+            Action::Sidebar => self.toggle_sidebar(),
             Action::CollapseGroups => crate::sidebar::collapse_all_groups(self, tx),
             Action::ExpandGroups => crate::sidebar::expand_all_groups(self, tx),
             Action::Chat(id) => self.select(id, tx),
