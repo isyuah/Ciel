@@ -18,7 +18,7 @@ use std::collections::HashMap;
 
 pub use activity::show as show_commands;
 pub use layout::{Layout, Preferences};
-pub use process::{Request, failed, notify, resize, response, shutdown, write};
+pub use process::{Request, failed, notify, resize, response, shutdown_terminals, write};
 use tabs::Group;
 
 #[derive(Default)]
@@ -117,6 +117,11 @@ impl Workbench {
             panel.jobs = Default::default();
         }
     }
+}
+
+pub fn shutdown(s: &mut State) {
+    s.workbench.browser.shutdown();
+    shutdown_terminals(s);
 }
 
 pub fn toggle(s: &mut State, tx: &mut Tx) {

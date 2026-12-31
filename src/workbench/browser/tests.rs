@@ -112,6 +112,21 @@ fn authorize(rt: &mut Runtime<State>) -> String {
         .into()
 }
 #[test]
+fn rpc_disconnect_keeps_browser_tabs_renderable_and_revokes_commands() {
+    let mut rt = crate::app().headless_runtime((1080., 720.), Env::new(true, 1.));
+    let _transport = crate::test_support::connect(&mut rt.state);
+    rt.frame(0.);
+    authorize(&mut rt);
+    rt.update(new_tab);
+    let id = reader::active(&rt.state).unwrap();
+    rt.update(|s, _| s.disconnect(std::io::Error::other("test disconnect")));
+    settle(&mut rt);
+    assert!(rt.state.workbench.browser.bridges.is_empty());
+    assert_eq!(reader::active(&rt.state), Some(id));
+    assert!(rt.find("web-address").is_some());
+}
+
+#[test]
 fn browser_commands_require_consent_for_each_chat_and_clear_context_on_ack() {
     let mut rt = crate::app().headless_runtime((1080., 720.), Env::new(true, 1.));
     rt.frame(0.);
@@ -432,7 +447,8 @@ fn agent_opens_local_service_and_user_can_quote_http_errors() {
             .any(|p| p.title == "popup" && p.frame.is_some())
     });
     assert_eq!(rt.state.workbench.browser.tabs.len(), 2);
-    rt.state.workbench.disconnect();
+    rt.update(|s, _| s.disconnect(std::io::Error::other("test disconnect")));
+    settle(&mut rt);
     assert!(rt.state.workbench.browser.bridges.is_empty());
     assert_eq!(rt.state.workbench.browser.tabs.len(), 2);
     rt.state.workbench.browser.shutdown();

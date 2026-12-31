@@ -27,7 +27,7 @@ impl State {
     }
     pub fn disconnect(&mut self, error: io::Error) {
         tracing::warn!(%error, pending = self.rpc.pending.len(), "Codex 连接断开");
-        crate::workbench::shutdown(self);
+        crate::workbench::shutdown_terminals(self);
         self.workbench.disconnect();
         self.nav.invalidate();
         self.rpc.ready = false;

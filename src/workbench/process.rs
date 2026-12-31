@@ -243,9 +243,8 @@ pub fn notify(s: &mut State, method: &str, p: &Value) -> bool {
 }
 
 // Drain only during teardown. The normal RPC pump has stopped at this point.
-pub fn shutdown(s: &mut State) {
+pub fn shutdown_terminals(s: &mut State) {
     use std::time::{Duration, Instant};
-    s.workbench.browser.shutdown();
     let Some(server) = s.rpc.server.as_mut() else {
         return;
     };
