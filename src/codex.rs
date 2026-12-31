@@ -35,6 +35,7 @@ impl Logs {
     }
 }
 
+use crate::preferences::Preferences;
 use rune::Waker;
 use serde_json::{Value, json};
 
@@ -64,9 +65,9 @@ impl Server {
         )
     }
 
-    pub fn start(wake: Waker, executable: &str, logs: Logs) -> io::Result<Self> {
+    pub fn start(wake: Waker, prefs: &Preferences, logs: Logs) -> io::Result<Self> {
         // Resolve explicit relative paths before changing cwd, but keep PATH lookup for "codex".
-        let program = Path::new(executable);
+        let program = Path::new(&prefs.codex);
         let mut command = if program.is_relative() && program.components().count() > 1 {
             Command::new(std::path::absolute(program)?)
         } else {
@@ -79,6 +80,9 @@ impl Server {
         {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        }
+        if prefs.disable_plugin_suggestions {
+            command.args(["-c", "features.tool_suggest=false"]);
         }
         let mut child = command
             .args(["app-server", "--stdio"])
@@ -234,8 +238,11 @@ mod tests {
             ),
         )
         .unwrap();
-        let mut server =
-            Server::start(Arc::new(|| {}), script.to_str().unwrap(), Logs::default()).unwrap();
+        let prefs = Preferences {
+            codex: script.to_str().unwrap().to_owned(),
+            ..Default::default()
+        };
+        let mut server = Server::start(Arc::new(|| {}), &prefs, Logs::default()).unwrap();
         let timeout = Duration::from_secs(5);
         let ready = server.events.recv_timeout(timeout).unwrap().unwrap();
         assert_eq!(ready, json!({"ready": true}));
@@ -276,7 +283,8 @@ mod tests {
     #[test]
     #[ignore = "Requires the installed Codex CLI"]
     fn local_server_handshake() {
-        let mut server = Server::start(Arc::new(|| {}), "codex", Logs::default()).unwrap();
+        let mut server =
+            Server::start(Arc::new(|| {}), &Preferences::default(), Logs::default()).unwrap();
         let mut initialized = false;
         loop {
             let message = server

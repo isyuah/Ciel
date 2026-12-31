@@ -41,6 +41,7 @@ pub struct Preferences {
     pub generative: Generative,
     pub nickname: String,
     pub codex: String,
+    pub disable_plugin_suggestions: bool,
     pub avatar: String,
     pub fonts: [String; 4],
     pub detached_threads: HashSet<String>,
@@ -85,6 +86,7 @@ impl Default for Preferences {
             generative: Generative::Ciel,
             nickname: String::new(),
             codex: "codex".into(),
+            disable_plugin_suggestions: true,
             avatar: String::new(),
             fonts: Default::default(),
             detached_threads: HashSet::new(),
@@ -174,6 +176,7 @@ mod tests {
         assert!(prefs.visits.is_empty());
         assert!(prefs.link_preview_local);
         assert!(!prefs.link_preview_web);
+        assert!(prefs.disable_plugin_suggestions);
         assert!(
             serde_json::to_value(prefs)
                 .unwrap()

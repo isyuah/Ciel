@@ -180,6 +180,36 @@ pub(super) fn agent_rows(
     if let Some(panel) = import_view(s, query) {
         rows.push(panel);
     }
+    if matches("关闭自动插件推荐 Codex 插件目录 内存 tool_suggest") {
+        const HELP: &str = "自动推荐可能让 Codex 反复读取并解析整个插件目录，增加内存峰值和等待时间。关闭推荐后，仍可手动安装和使用插件。";
+        rows.push(
+            bar()
+                .key("plugin-suggestions")
+                .child(
+                    col()
+                        .grow(1.)
+                        .shrink()
+                        .child(
+                            bar().child(label("关闭自动插件推荐", 14., 520.)).child(
+                                crate::ui::icon_button(&super::ic::HELP, HELP)
+                                    .key("plugin-suggestions-help")
+                                    .size(26., 26.),
+                            ),
+                        )
+                        .child(label("仅限 Ciel，重启 Codex 服务后生效", 12., 450.).color(muted())),
+                )
+                .child(
+                    crate::ui::toggle(s.prefs.disable_plugin_suggestions, false)
+                        .key("disable-plugin-suggestions")
+                        .label("关闭自动插件推荐")
+                        .on_press(|s: &mut State| {
+                            s.prefs.disable_plugin_suggestions =
+                                !s.prefs.disable_plugin_suggestions;
+                            s.save_prefs();
+                        }),
+                ),
+        );
+    }
     if matches("生成式界面 Generative UI Ciel Codex Rune Parts 可视化") {
         let modes = [Generative::Off, Generative::Codex, Generative::Ciel];
         let control = segmented(

@@ -307,9 +307,12 @@ fn switching_chats_preserves_shell_and_coalesces_resize_requests() {
 fn live_terminal() {
     use std::time::{Duration, Instant};
     let mut rt = crate::app().headless_runtime((1340., 840.), Env::new(true, 1.));
-    let mut server =
-        crate::codex::Server::start(std::sync::Arc::new(|| {}), "codex", Default::default())
-            .unwrap();
+    let mut server = crate::codex::Server::start(
+        std::sync::Arc::new(|| {}),
+        &rt.state.prefs,
+        Default::default(),
+    )
+    .unwrap();
     loop {
         let message = server
             .events

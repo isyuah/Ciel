@@ -15,7 +15,7 @@ impl State {
         }
         match Server::start(
             self.waker.as_ref().unwrap().clone(),
-            &self.prefs.codex,
+            &self.prefs,
             self.rpc.diagnostics.clone(),
         ) {
             Ok(server) => {
