@@ -14,6 +14,9 @@ fn open_writer(path: &Path) -> rusqlite::Result<Connection> {
     writer.execute_batch(
             "PRAGMA journal_mode=WAL;
             PRAGMA foreign_keys=ON;
+            PRAGMA cache_size=-512;
+            PRAGMA journal_size_limit=1048576;
+            PRAGMA auto_vacuum=INCREMENTAL;
             CREATE TABLE IF NOT EXISTS drafts(scope TEXT PRIMARY KEY, body TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS draft_references(
                 scope TEXT NOT NULL REFERENCES drafts(scope) ON DELETE CASCADE,
@@ -57,6 +60,7 @@ impl Store {
     pub(super) fn open(path: &Path, wake: Waker) -> rusqlite::Result<Self> {
         let mut writer = open_writer(path)?;
         let reader = Connection::open(path)?;
+        let _ = reader.execute_batch("PRAGMA cache_size=-512;");
         let unloaded = reader
             .prepare("SELECT scope FROM drafts")?
             .query_map([], |r| r.get(0))?
@@ -154,6 +158,10 @@ impl Store {
         self.updates
             .send(update)
             .map_err(|_| "无法写入草稿，存储已关闭".to_owned())
+    }
+    pub(super) fn trim(&self) {
+        let _ = self.reader.execute_batch("PRAGMA shrink_memory;");
+        let _ = self.updates.send(Update::Trim);
     }
     pub(super) fn finish(self) -> Result<(), String> {
         drop(self.updates);

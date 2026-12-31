@@ -253,6 +253,36 @@ pub(super) fn rows(s: &State, matches: &impl Fn(&str) -> bool, query: &str, rows
             );
         }
     }
+    if use_wallpaper && matches("硬件缓存 1080p 视频 转码 显存 内存 分辨率 性能") {
+        let enabled = a.hardware_cache;
+        let mut right = row().center_y().gap(8.);
+        if s.wallpaper.is_transcoding() {
+            right = right.child(badge("硬件转码中", Tone::Accent).key("cache-status"));
+        } else if s.wallpaper.is_using_cache() {
+            right = right.child(badge("1080p 缓存", Tone::Success).key("cache-status"));
+        }
+        right = right.child(
+            toggle(enabled, false)
+                .key("wallpaper-hardware-cache")
+                .on_press(move |s: &mut State| s.set_hardware_cache(!enabled)),
+        );
+        rows.push(
+            col()
+                .key("appearance-hardware-cache")
+                .w_full()
+                .gap(4.)
+                .child(field("视频壁纸 1080p 硬件缓存", right))
+                .child(
+                    label(
+                        "高于 1080p 的视频自动硬件转码并本地缓存，大幅降低显存与内存占用；关闭后恢复原片分辨率",
+                        12.,
+                        450.,
+                    )
+                    .color(Color::WHITE.alpha(0.56))
+                    .wrap_anywhere(),
+                ),
+        );
+    }
     if use_wallpaper && matches("背景暗度 暗色") {
         rows.push(slider("背景暗度", a.dim, 95., "%", |a, v| a.dim = v).key("appearance-dim"));
     }

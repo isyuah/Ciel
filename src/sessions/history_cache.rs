@@ -79,6 +79,7 @@ impl State {
         self.sessions.history_cache.remove(id);
         let chat = &mut self.sessions[id];
         chat.history.discard();
+        self.copies.discard_chat(id);
         timeline::history_changed(self, id);
     }
 
@@ -119,8 +120,19 @@ impl State {
         for id in ready {
             self.park_history(id);
         }
-        self.trim_cold(if tx.window_visible() { COLD_BYTES } else { 0 });
+        let visible = tx.window_visible();
+        self.wallpaper.trim_memory(self.settings && visible);
+        self.copies.trim_memory(self.sessions.active, visible);
+        self.link_preview.trim_memory(tx.clock(), visible);
+        self.audio.trim_memory(visible);
+        self.trim_drafts();
+        self.trim_cold(if visible { COLD_BYTES } else { 0 });
         let id = self.sessions.active;
+        if !visible {
+            self.sessions[id].history.release_views();
+        } else {
+            self.sessions[id].history.release_collapsed_views();
+        }
         let chat = &self.sessions[id];
         if !self.stress
             && !self.settings

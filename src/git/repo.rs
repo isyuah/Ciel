@@ -87,19 +87,25 @@ pub(super) fn root(cwd: &Path) -> Result<PathBuf> {
 pub(super) struct Scratch {
     dir: PathBuf,
     objects: PathBuf,
+    index: PathBuf,
 }
 impl Scratch {
     pub fn new(root: &Path) -> Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let objects = PathBuf::from(line(
+        let paths = git(
             root,
             &[
                 "rev-parse",
                 "--path-format=absolute",
                 "--git-path",
                 "objects",
+                "--git-path",
+                "index",
             ],
-        )?);
+        )?;
+        let mut lines = paths.lines();
+        let objects = PathBuf::from(lines.next().ok_or("缺少 Git objects 路径")?);
+        let index = PathBuf::from(lines.next().ok_or("缺少 Git index 路径")?);
         let dir = loop {
             let nonce = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = env::temp_dir().join(format!("ciel-git-{}-{nonce}", std::process::id()));
@@ -115,7 +121,11 @@ impl Scratch {
                 Err(e) => return Err(e.to_string()),
             }
         };
-        let tmp = Self { dir, objects };
+        let tmp = Self {
+            dir,
+            objects,
+            index,
+        };
         fs::create_dir(tmp.dir.join("objects")).map_err(|e| e.to_string())?;
         Ok(tmp)
     }
@@ -131,37 +141,34 @@ impl Scratch {
         text(run(self.command(root).args(args), None)?)
     }
     pub fn copy_index(&self, root: &Path) -> Result<()> {
-        let index = PathBuf::from(line(
-            root,
-            &["rev-parse", "--path-format=absolute", "--git-path", "index"],
-        )?);
-        if index.try_exists().map_err(|e| e.to_string())? {
-            fs::copy(index, self.dir.join("index")).map_err(|e| e.to_string())?;
+        if self.index.try_exists().map_err(|e| e.to_string())? {
+            fs::copy(&self.index, self.dir.join("index")).map_err(|e| e.to_string())?;
         } else {
             self.git(root, &["read-tree", "--empty"])?;
         }
         Ok(())
     }
 
-    pub fn with_new_files(root: &Path) -> Result<Self> {
-        let tmp = Self::new(root)?;
-        tmp.copy_index(root)?;
+    pub fn with_new_files_if_needed(root: &Path) -> Result<Option<Self>> {
         let names = run(
             command(root).args(["ls-files", "--others", "--exclude-standard", "-z"]),
             None,
         )?;
-        if !names.is_empty() {
-            run(
-                tmp.command(root).args([
-                    "add",
-                    "-N",
-                    "--pathspec-from-file=-",
-                    "--pathspec-file-nul",
-                ]),
-                Some(&names),
-            )?;
+        if names.is_empty() {
+            return Ok(None);
         }
-        Ok(tmp)
+        let tmp = Self::new(root)?;
+        tmp.copy_index(root)?;
+        run(
+            tmp.command(root).args([
+                "add",
+                "-N",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+            ]),
+            Some(&names),
+        )?;
+        Ok(Some(tmp))
     }
     pub fn snapshot(&self, root: &Path) -> Result<String> {
         self.copy_index(root)?;
@@ -269,21 +276,25 @@ impl Repo {
         .map(String::from)
         .collect();
         let staged = Changes::stat(command(&root).args(DIFF).arg("--cached"))?;
-        let tmp = Scratch::with_new_files(&root)?;
-        let work = Changes::stat(tmp.command(&root).args(DIFF))?;
+        let tmp = Scratch::with_new_files_if_needed(&root)?;
+        let diff_cmd = |tmp: &Option<Scratch>| match tmp {
+            Some(scratch) => scratch.command(&root),
+            None => command(&root),
+        };
+        let work = Changes::stat(diff_cmd(&tmp).args(DIFF))?;
         let total = if staged.files.is_empty() {
             work.total()
         } else if work.files.is_empty() {
             staged.total()
         } else {
             let baseline = if current.head.bytes().all(|b| b == b'0') {
-                text(run(tmp.command(&root).arg("mktree"), Some(&[]))?)?
+                text(run(diff_cmd(&tmp).arg("mktree"), Some(&[]))?)?
                     .trim()
                     .to_owned()
             } else {
                 current.head.clone()
             };
-            Changes::stat(tmp.command(&root).args(DIFF).arg(baseline))?.total()
+            Changes::stat(diff_cmd(&tmp).args(DIFF).arg(baseline))?.total()
         };
         Ok(Self {
             location: Location { current, main },
@@ -352,8 +363,11 @@ pub(super) fn local_patch(root: &Path, staged: bool, paths: &[String]) -> Result
         cmd.args(DIFF).arg("--cached");
         cmd
     } else {
-        scratch = Scratch::with_new_files(root)?;
-        let mut cmd = scratch.command(root);
+        scratch = Scratch::with_new_files_if_needed(root)?;
+        let mut cmd = match &scratch {
+            Some(tmp) => tmp.command(root),
+            None => command(root),
+        };
         cmd.args(DIFF);
         cmd
     };

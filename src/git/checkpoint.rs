@@ -15,9 +15,9 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     path::{Component, Path, PathBuf},
-    sync::Arc,
 };
 
+mod aggregates;
 mod changes;
 mod preflight;
 mod records;
@@ -25,21 +25,19 @@ mod restore;
 #[cfg(test)]
 mod tests;
 
+use aggregates::{Aggregates, Patch};
 use changes::{change, relative};
 use preflight::prepare;
 use records::{clear, updates};
 pub use records::{history_bytes, move_history, trim_history, turns};
-pub(super) use records::{notify, rebuild};
+pub(super) use records::{ensure_session, notify, rebuild};
 pub use restore::reverted;
 pub(super) use restore::{recovery, restore_failed, restored};
 #[derive(Default)]
 pub(super) struct History {
     pub live: HashMap<ChatId, Changes>,
     pub sessions: HashMap<ChatId, Changes>,
-    // The server can replace a turn's aggregate multiple times, including with
-    // an empty diff. Keep that separate from reconstructed historical changes.
-    aggregates: HashMap<(ChatId, String), Arc<str>>,
-    order: HashMap<ChatId, Vec<String>>,
+    aggregates: Aggregates,
     recorded: HashMap<ChatId, HashMap<String, Vec<Value>>>,
     serial: u64,
     reading: Option<Reading>,
@@ -64,7 +62,7 @@ struct Reading {
     started: bool,
 }
 enum Source {
-    Diff(Arc<str>),
+    Diff(Patch),
     Change(Value),
 }
 #[derive(Clone)]
@@ -185,8 +183,7 @@ pub(super) fn page(s: &mut State, token: u64, r: &Value) {
         }) {
             return fail(s, token, "文件变更记录不完整".into());
         }
-        let key = (reading.id, t.to_owned());
-        if let Some(diff) = h.aggregates.get(&key) {
+        if let Some(diff) = h.aggregates.get(reading.id, t) {
             if !diff.is_empty() {
                 reading.patches.push(Source::Diff(diff.clone()));
             }

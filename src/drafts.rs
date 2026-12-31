@@ -178,6 +178,11 @@ impl State {
         self.sessions[id].meta.thread = Some(thread);
         self.write_draft(id, SaveScope::Full, Some(previous));
     }
+    pub fn trim_drafts(&self) {
+        if let Some(store) = &self.drafts {
+            store.trim();
+        }
+    }
     pub fn close_drafts(&mut self) {
         self.flush_draft();
         if let Some(store) = self.drafts.take()

@@ -27,9 +27,19 @@ pub fn is_solid() -> bool {
 pub fn muted() -> Color {
     Color::srgba(0xdadadaff)
 }
-thread_local! {static ACCENT: std::cell::Cell<u32> = const { std::cell::Cell::new(0xffffffff) };}
+thread_local! {
+    static ACCENT: std::cell::Cell<u32> = const { std::cell::Cell::new(0xffffffff) };
+    static TODAY: std::cell::Cell<Option<chrono::NaiveDate>> = const { std::cell::Cell::new(None) };
+}
 pub fn accent() -> Color {
     Color::srgba(ACCENT.get())
+}
+pub fn today() -> chrono::NaiveDate {
+    TODAY.get().unwrap_or_else(|| {
+        let d = chrono::Local::now().date_naive();
+        TODAY.set(Some(d));
+        d
+    })
 }
 pub fn label(value: impl Into<String>, size: f32, weight: f32) -> El {
     text(value.into())
@@ -40,6 +50,7 @@ pub fn label(value: impl Into<String>, size: f32, weight: f32) -> El {
 pub(crate) fn begin_frame(s: &State, cx: &mut Cx<State>) {
     cx.zoom(s.prefs.ui_size.clamp(70., 160.) / 100.);
     ACCENT.set(s.prefs.accent);
+    TODAY.set(Some(chrono::Local::now().date_naive()));
     let surface_pref = &s.wallpaper.appearance.sidebar;
     let solid = !s.wallpaper.has_wallpaper();
     BACKDROP.set(BackdropProfile {

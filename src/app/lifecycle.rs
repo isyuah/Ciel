@@ -17,13 +17,13 @@ impl State {
                 Err(e) => self.notices.report(e.to_string()),
             }
         }
-        if let Err(e) = self.wallpaper.setup(wallpaper, &waker) {
-            self.notices.report(e);
-        }
         let limits = rune::ImageLimits::new()
             .with_first_frame_only(true)
             .with_gpu_only(!cfg!(test) && !rune::is_headless());
         let cache = rune::ImageCache::new(waker.clone()).with_default_limits(limits);
+        if let Err(e) = self.wallpaper.setup(wallpaper, &cache, &waker) {
+            self.notices.report(e);
+        }
         let logo = cache.load_scaled(ui::LOGO, 192., 1.);
         if cfg!(test) || rune::is_headless() {
             logo.wait().expect("内置图标解码失败");
@@ -65,10 +65,10 @@ impl State {
     }
 
     pub(crate) fn enable_wallpaper(&mut self) {
-        if let Err(e) = self
-            .wallpaper
-            .enable_wallpaper(self.waker.as_ref().unwrap())
-        {
+        if let Err(e) = self.wallpaper.enable_wallpaper(
+            self.cache.as_ref().unwrap(),
+            self.waker.as_ref().unwrap(),
+        ) {
             self.notices.report(e);
         } else if self.settings {
             self.save_after_load = true;
@@ -76,10 +76,11 @@ impl State {
     }
 
     pub(crate) fn load(&mut self, path: Option<PathBuf>) {
-        if let Err(e) = self
-            .wallpaper
-            .load(path.clone(), self.waker.as_ref().unwrap())
-        {
+        if let Err(e) = self.wallpaper.load(
+            path.clone(),
+            self.cache.as_ref().unwrap(),
+            self.waker.as_ref().unwrap(),
+        ) {
             if let Some(file) = path {
                 self.wallpaper.forget(&file);
             }
@@ -87,6 +88,12 @@ impl State {
         } else if self.settings {
             self.save_after_load = true;
         }
+    }
+
+    pub(crate) fn set_hardware_cache(&mut self, enabled: bool) {
+        self.wallpaper
+            .set_hardware_cache(enabled, self.waker.as_ref().unwrap());
+        self.save();
     }
 
     pub(crate) fn save(&mut self) {
@@ -111,6 +118,7 @@ impl State {
         }
         self.settings = !self.settings;
         if !self.settings {
+            self.wallpaper.trim_memory(false);
             self.save_after_load = self.wallpaper.loading();
             if !self.save_after_load {
                 self.save();

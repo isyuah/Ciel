@@ -48,18 +48,27 @@ pub(super) fn is_active(c: &Chat) -> bool {
         || c.turn_state.failed
         || matches!(c.meta.status.as_str(), "active" | "systemError")
 }
+fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let h = haystack.as_bytes();
+        let n = needle_lower.as_bytes();
+        return n.len() <= h.len()
+            && h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n));
+    }
+    haystack.to_lowercase().contains(needle_lower)
+}
+
 fn matches(c: &Chat, query: &str, group: &str) -> bool {
     query.is_empty()
-        || [
-            &c.meta.name,
-            &c.meta.nickname,
-            &c.meta.agent_role,
-            &c.meta.preview,
-            group,
-            &c.workspace.project.to_string_lossy(),
-        ]
-        .iter()
-        .any(|value| value.to_lowercase().contains(query))
+        || contains_ignore_case(&c.meta.name, query)
+        || contains_ignore_case(&c.meta.nickname, query)
+        || contains_ignore_case(&c.meta.agent_role, query)
+        || contains_ignore_case(&c.meta.preview, query)
+        || contains_ignore_case(group, query)
+        || contains_ignore_case(&c.workspace.project.to_string_lossy(), query)
 }
 pub(super) fn expanded(s: &State, id: ChatId) -> bool {
     if s.nav.activity || !s.nav.query.text.trim().is_empty() {
@@ -238,7 +247,7 @@ impl<'a> Groups<'a> {
                 .as_str()
                 .and_then(|k| by_section.get(k));
             if !matches(c, query, group)
-                && !section.is_some_and(|&i| sections[i].name.to_lowercase().contains(query))
+                && !section.is_some_and(|&i| contains_ignore_case(sections[i].name, query))
             {
                 continue;
             }

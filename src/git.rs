@@ -326,6 +326,10 @@ fn repository(s: &State) -> Option<&Repo> {
         .filter(|_| s.git.scanned.as_deref() == Some(target(s)))
 }
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    if s.menu != Some(Menu::Git) {
+        s.git.history.sessions.clear();
+        s.git.history.live.clear();
+    }
     let mut changed = false;
     if let Some(job) = &s.git.job {
         let result = match job.rx.try_recv() {
@@ -386,6 +390,7 @@ impl State {
             page,
             ..Default::default()
         };
+        checkpoint::ensure_session(self, id);
         self.git.refresh = true;
         self.menu = Some(Menu::Git);
     }
@@ -428,6 +433,9 @@ impl State {
 }
 fn page(s: &mut State, page: Page) {
     s.git.drawer.select(page);
+    if page == Page::Session {
+        checkpoint::ensure_session(s, s.git.drawer.id);
+    }
     s.git.epoch += 1;
     s.git.remote = None;
     if page == Page::Remote {

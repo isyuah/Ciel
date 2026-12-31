@@ -48,6 +48,10 @@ impl Item {
                     + vec_bytes(&cmd.interactions, |(id, text)| {
                         id.capacity() + text.capacity()
                     })
+                    + cmd
+                        .log
+                        .get()
+                        .map_or(0, |_| self.body.len().saturating_mul(2) + 4096)
             }
             Detail::Tool {
                 integration,
@@ -97,6 +101,14 @@ impl Item {
                 | UserPart::Skill(url) => url.capacity(),
             })
     }
+    pub(super) fn release_view(&mut self) {
+        if let Detail::Command(cmd) = &mut self.detail {
+            cmd.log.take();
+        }
+        for change in &mut self.changes {
+            change.release_view();
+        }
+    }
 }
 
 impl History {
@@ -119,11 +131,25 @@ impl History {
     // Reconstruct the terminal and diff views lazily when the user returns.
     pub fn release_views(&mut self) {
         for item in &mut self.items {
-            if let Detail::Command(cmd) = &mut item.detail {
-                cmd.log.take();
-            }
-            for change in &mut item.changes {
-                change.release_view();
+            item.release_view();
+        }
+    }
+
+    pub fn release_collapsed_views(&mut self) {
+        let mut group_open = false;
+        let mut in_group = false;
+        for item in &mut self.items {
+            if matches!(item.kind, super::Kind::Work(_)) {
+                if !in_group {
+                    in_group = true;
+                    group_open = item.group_open;
+                }
+                if !group_open || !item.expanded {
+                    item.release_view();
+                }
+            } else {
+                in_group = false;
+                group_open = false;
             }
         }
     }

@@ -8,9 +8,24 @@ use rune::{Color, El, TextStyle, Tx, row, text};
 use rune_kit::{FenceContext, MarkdownStyle, ZoomPan, mermaid};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
+pub(super) fn raw_source(src: &str) -> El {
+    text(src.to_owned())
+        .font(TextStyle::new(14., 400.).mono().lh(22.))
+        .color(ui::muted())
+        .w_full()
+        .wrap_anywhere()
+        .selectable(true)
+        .padding(12.)
+}
+
 // Rune's automatic Mermaid fallback bypasses both the diagram and code frames.
 // Keep the fallback inside the diagram frame so it receives the same copy action.
+// For closed drawable fences, skip building a throwaway diagram here because
+// `diagram_frame` renders the interactive canvas via `mermaid::drawing`.
 pub(super) fn fallback(src: &str, ctx: &FenceContext<'_>) -> Option<El> {
+    if !ctx.open && mermaid::may_draw(src) {
+        return Some(rune::el());
+    }
     let state = mermaid::FenceState::new(ctx.streaming, ctx.open);
     if let Some(card) = mermaid::diagram(src, ctx.style, state, None) {
         return Some(card);
@@ -18,15 +33,7 @@ pub(super) fn fallback(src: &str, ctx: &FenceContext<'_>) -> Option<El> {
     if ctx.streaming && ctx.open && mermaid::may_draw(src) {
         return Some(rune::el());
     }
-    Some(
-        text(src.to_owned())
-            .font(TextStyle::new(14., 400.).mono().lh(22.))
-            .color(ui::muted())
-            .w_full()
-            .wrap_anywhere()
-            .selectable(true)
-            .padding(12.),
-    )
+    Some(raw_source(src))
 }
 
 // Each Markdown message tracks only its own interactive diagrams.
@@ -48,12 +55,7 @@ impl Charts {
     ) -> El {
         let id = copies.id.clone();
         let key = format!("chart-{id}-{index}");
-        let diagram = Mermaid {
-            source: source.into(),
-            style: style.clone(),
-            width,
-            svg: Rc::new(drawing.to_svg()),
-        };
+        let diagram = Mermaid::new(source.into(), style.clone(), width);
         let size = [width, drawing.size[1].clamp(200., 500.)];
         let chart = self
             .views
@@ -123,7 +125,7 @@ fn controls(
 ) -> El {
     let reset = lens.clone();
     let minus = lens.clone();
-    let svg = diagram.svg.clone();
+    let svg_diagram = diagram.clone();
     let controls_bar = row()
         .pin(Some(8.), None, None, Some(8.))
         .center_y()
@@ -157,6 +159,7 @@ fn controls(
     }))
     .child(
         ui::button("SVG").on_press(move |_: &mut State, tx: &mut Tx| {
+            let svg = svg_diagram.svg();
             crate::media::save("Mermaid", "svg", svg.as_bytes().to_vec(), tx)
         }),
     )

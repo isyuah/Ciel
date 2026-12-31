@@ -98,13 +98,9 @@ fn redirect(base: &Url, location: &str, followed: usize) -> Option<Url> {
 fn header<'a>(response: &'a Response<Body>, name: &str) -> Option<&'a str> {
     response.headers().get(name)?.to_str().ok()
 }
-fn get(mut url: Url, accept: &str, deadline: Instant) -> Option<(Url, Response<Body>)> {
-    if !allowed(&url) {
-        return None;
-    }
-    for followed in 0..=REDIRECTS {
-        let remaining = deadline.checked_duration_since(Instant::now())?;
-        url.set_fragment(None);
+fn shared_agent() -> &'static Agent {
+    static AGENT: std::sync::OnceLock<Agent> = std::sync::OnceLock::new();
+    AGENT.get_or_init(|| {
         let config = Agent::config_builder()
             .tls_config(
                 TlsConfig::builder()
@@ -113,13 +109,26 @@ fn get(mut url: Url, accept: &str, deadline: Instant) -> Option<(Url, Response<B
             )
             .proxy(None)
             .max_redirects(0)
-            .timeout_global(Some(remaining))
             .timeout_resolve(Some(Duration::from_secs(3)))
             .timeout_connect(Some(Duration::from_secs(3)))
             .build();
-        let agent = Agent::with_parts(config, DefaultConnector::default(), PublicResolver);
+        Agent::with_parts(config, DefaultConnector::default(), PublicResolver)
+    })
+}
+
+fn get(mut url: Url, accept: &str, deadline: Instant) -> Option<(Url, Response<Body>)> {
+    if !allowed(&url) {
+        return None;
+    }
+    let agent = shared_agent();
+    for followed in 0..=REDIRECTS {
+        let remaining = deadline.checked_duration_since(Instant::now())?;
+        url.set_fragment(None);
         let response = agent
             .get(url.as_str())
+            .config()
+            .timeout_global(Some(remaining))
+            .build()
             .header(
                 "User-Agent",
                 concat!("Ciel/", env!("CARGO_PKG_VERSION"), " (Link Preview)"),

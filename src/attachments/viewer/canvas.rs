@@ -7,13 +7,10 @@ pub(super) fn picture(
     scale: f32,
 ) -> (El, Option<Rc<String>>) {
     match &v.pictures {
-        Pictures::Mermaid(Mermaid {
-            source,
-            style,
-            width,
-            svg,
-        }) => {
-            let canvas = if let Some(drawing) = rune_kit::mermaid::drawing(source, style, *width) {
+        Pictures::Mermaid(diagram) => {
+            let canvas = if let Some(drawing) =
+                rune_kit::mermaid::drawing(&diagram.source, &diagram.style, diagram.width)
+            {
                 let content = el()
                     .key("mermaid-fullscreen")
                     .hit()
@@ -37,7 +34,7 @@ pub(super) fn picture(
                     .center()
                     .child(label("图表无法渲染", 14., 500.))
             };
-            (canvas, Some(svg.clone()))
+            (canvas, Some(diagram.svg()))
         }
         _ => {
             let image = v.display(cache, size, scale);

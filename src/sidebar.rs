@@ -112,8 +112,36 @@ fn collapsible_groups(s: &State) -> impl Iterator<Item = Group> + '_ {
     sections.chain(projects)
 }
 
+pub(super) fn group_fold_state(s: &State) -> (bool, bool) {
+    let catalog = &s.nav.catalog;
+    let has_groups = catalog
+        .sections
+        .iter()
+        .any(|sec| sec.id != catalog::PINNED)
+        || !catalog.projects.is_empty();
+    if !has_groups {
+        return (false, false);
+    }
+    let closed = &s.nav.closed;
+    let all_closed = catalog
+        .sections
+        .iter()
+        .filter(|sec| sec.id != catalog::PINNED)
+        .all(|sec| {
+            closed
+                .iter()
+                .any(|g| matches!(g, Group::Section(id) if id == &sec.id))
+        })
+        && catalog.projects.iter().all(|proj| {
+            closed
+                .iter()
+                .any(|g| matches!(g, Group::Project(id) if id == &proj.id))
+        });
+    (true, all_closed)
+}
+
 pub fn has_collapsible_groups(s: &State) -> bool {
-    collapsible_groups(s).next().is_some()
+    group_fold_state(s).0
 }
 
 fn toggle_group(s: &mut State, path: &Group, tx: &mut Tx) {

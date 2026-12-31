@@ -46,7 +46,10 @@ pub(crate) fn app() -> App<State> {
         .color_scheme(rune::ColorScheme::Dark)
         .font_smoothing(rune::FontSmoothing::System)
         .srgb_blend(true)
-        .transparent(true)
+        .pipeline_cache_app_id(desktop::APP_ID);
+    #[cfg(not(windows))]
+    let app = app.transparent(true);
+    let app = app
         .on_active_trim(State::trim_memory)
         .on_rest(State::trim_memory)
         .on_visibility(|s, visible, _| s.wallpaper.visibility(visible))

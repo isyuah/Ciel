@@ -1,8 +1,6 @@
 mod diagram;
 
-#[cfg(test)]
-use crate::ChatId;
-use crate::{State, ui};
+use crate::{ChatId, State, ui};
 use rune::{El, Tx, col, row};
 use rune_kit::{Markdown, MarkdownRenderers, mermaid};
 use rune_theme_opencode::icons as ic;
@@ -43,6 +41,21 @@ impl Feedback {
             id,
             checked,
         }
+    }
+    pub fn discard_chat(&mut self, chat: ChatId) {
+        let prefix = format!("{chat}/");
+        self.wrapped.retain(|k, _| !k.starts_with(&prefix));
+        self.folded.retain(|k, _| !k.starts_with(&prefix));
+        self.charts.retain(|k, _| !k.starts_with(&prefix));
+        self.active.retain(|(k, ..)| !k.starts_with(&prefix));
+    }
+    pub fn trim_memory(&mut self, active: ChatId, visible: bool) {
+        if !visible {
+            self.charts.clear();
+            return;
+        }
+        let prefix = format!("{active}/");
+        self.charts.retain(|k, _| k.starts_with(&prefix));
     }
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         let before = self.active.len();
@@ -132,7 +145,14 @@ pub fn wire(
                 message,
             )
         })
-        .code_frame_key((native_ui, width.to_bits(), copies))
+        .code_frame_key((
+            native_ui,
+            width.to_bits(),
+            &copies.id,
+            &copies.checked,
+            &copies.wrapped,
+            &copies.folded,
+        ))
         .diff_frame(move |_, frame| {
             with_copy(
                 crate::output::fragment(frame.source),
@@ -144,10 +164,27 @@ pub fn wire(
             )
         })
         .diagram_frame(move |card, frame| {
-            if !frame.open
-                && let Some(drawing) = mermaid::drawing(frame.source, &style, width)
-            {
-                return charts.canvas(drawing, &diagram, frame.index, frame.source, &style, width);
+            if !frame.open {
+                if let Some(drawing) = mermaid::drawing(frame.source, &style, width) {
+                    return charts.canvas(
+                        drawing,
+                        &diagram,
+                        frame.index,
+                        frame.source,
+                        &style,
+                        width,
+                    );
+                }
+                if mermaid::may_draw(frame.source) {
+                    return with_copy(
+                        diagram::raw_source(frame.source),
+                        "Mermaid",
+                        frame.source,
+                        &diagram,
+                        Part::Fence(frame.index),
+                        message,
+                    );
+                }
             }
             with_copy(
                 card,

@@ -32,6 +32,10 @@ impl Posters {
         self.ready.retain(|path, _| recent.contains(path));
     }
 
+    pub fn clear_ready(&mut self) {
+        self.ready.clear();
+    }
+
     pub fn get(&mut self, path: &Path, wake: &Waker) -> Option<&Pixels> {
         if self.pending.is_none() && !self.ready.contains_key(path) {
             let (send, result) = mpsc::sync_channel(1);

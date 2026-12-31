@@ -1,4 +1,6 @@
 #[cfg(windows)]
+mod cache;
+#[cfg(windows)]
 mod posters;
 
 use std::{
@@ -65,12 +67,18 @@ impl Surface {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Appearance {
     pub background: Background,
     pub dim: f32,
     pub blur: f32,
+    #[serde(default = "default_true")]
+    pub hardware_cache: bool,
     #[serde(flatten)]
     pub sidebar: Surface,
     pub content: Surface,
@@ -85,6 +93,7 @@ impl Default for Appearance {
             background: Background::Solid,
             dim: 43.0,
             blur: 0.0,
+            hardware_cache: true,
             sidebar: Surface::default(),
             content: Surface {
                 glass: Glass::Plain,
@@ -181,14 +190,30 @@ impl Media {
     }
 }
 
+fn is_video_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| VIDEOS.iter().any(|v| v.eq_ignore_ascii_case(ext)))
+}
+
+struct PendingMedia {
+    path: Option<PathBuf>,
+    media: Media,
+    cached: Option<PathBuf>,
+    hot_swap: bool,
+}
+
 #[derive(Default)]
 pub struct Wallpaper {
     pub appearance: Appearance,
     pub paused: bool,
     current: Option<Media>,
-    pending: Option<(Option<PathBuf>, Media)>,
+    playing_cached: Option<PathBuf>,
+    pending: Option<PendingMedia>,
     hidden: bool,
     restoring: bool,
+    #[cfg(windows)]
+    cache: cache::VideoCache,
     #[cfg(windows)]
     thumbnails: std::cell::RefCell<posters::Posters>,
     #[cfg(not(windows))]
@@ -196,10 +221,15 @@ pub struct Wallpaper {
 }
 
 impl Wallpaper {
-    pub fn setup(&mut self, wallpaper: Option<PathBuf>, waker: &Waker) -> Result<(), String> {
+    pub fn setup(
+        &mut self,
+        wallpaper: Option<PathBuf>,
+        cache: &ImageCache,
+        waker: &Waker,
+    ) -> Result<(), String> {
         if wallpaper.is_some() {
             self.restoring = true;
-            self.replace(wallpaper, waker)?;
+            self.replace(wallpaper, cache, waker)?;
             self.appearance.background = Background::Wallpaper;
             return Ok(());
         }
@@ -210,20 +240,25 @@ impl Wallpaper {
         }
         let source = self.appearance.path.take();
         self.restoring = true;
-        self.replace(source, waker)
+        self.replace(source, cache, waker)
     }
 
-    pub fn load(&mut self, path: Option<PathBuf>, waker: &Waker) -> Result<(), String> {
+    pub fn load(
+        &mut self,
+        path: Option<PathBuf>,
+        cache: &ImageCache,
+        waker: &Waker,
+    ) -> Result<(), String> {
         self.restoring = false;
-        self.replace(path, waker)?;
+        self.replace(path, cache, waker)?;
         self.appearance.background = Background::Wallpaper;
         Ok(())
     }
 
-    pub fn enable_wallpaper(&mut self, waker: &Waker) -> Result<(), String> {
+    pub fn enable_wallpaper(&mut self, cache: &ImageCache, waker: &Waker) -> Result<(), String> {
         let path = self.appearance.path.clone();
         self.restoring = true;
-        self.replace(path, waker)?;
+        self.replace(path, cache, waker)?;
         self.appearance.background = Background::Wallpaper;
         Ok(())
     }
@@ -231,8 +266,126 @@ impl Wallpaper {
     pub fn clear(&mut self) {
         self.appearance.background = Background::Solid;
         self.current = None;
+        self.playing_cached = None;
         self.pending = None;
         self.paused = false;
+        #[cfg(windows)]
+        self.cache.cancel();
+    }
+
+    pub fn is_using_cache(&self) -> bool {
+        self.playing_cached.is_some()
+    }
+
+    pub fn is_transcoding(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.cache.active()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    pub fn set_hardware_cache(&mut self, enabled: bool, waker: &Waker) {
+        if self.appearance.hardware_cache == enabled {
+            return;
+        }
+        self.appearance.hardware_cache = enabled;
+        #[cfg(windows)]
+        if !enabled {
+            self.cache.cancel();
+        }
+        if self.appearance.background != Background::Wallpaper {
+            return;
+        }
+        if let Some(pending) = &self.pending {
+            if !pending.hot_swap {
+                if let Some(source) = pending.path.clone().filter(|p| is_video_path(p)) {
+                    self.select_video(source, waker);
+                }
+                return;
+            }
+            // Keep an in-flight original when recovering a failed cached player.
+            if self.current.is_none() {
+                return;
+            }
+            self.pending = None;
+        }
+        let Some(orig) = self.appearance.path.clone().filter(|p| is_video_path(p)) else {
+            return;
+        };
+        if let Some(Media::Video(video)) = &self.current {
+            video.set_max_output_size(enabled.then_some((1920, 1080)));
+        }
+        if enabled && self.playing_cached.is_none() {
+            #[cfg(windows)]
+            if let Some(hit) = self.cache.select(&orig, waker) {
+                self.queue_video(orig, Some(hit), true, waker);
+            }
+        } else if !enabled && self.playing_cached.is_some() {
+            self.queue_video(orig, None, true, waker);
+        }
+    }
+
+    fn select_video(&mut self, source: PathBuf, waker: &Waker) {
+        #[cfg(windows)]
+        let cached = if self.appearance.hardware_cache {
+            self.cache.select(&source, waker)
+        } else {
+            self.cache.cancel();
+            None
+        };
+        #[cfg(not(windows))]
+        let cached = None;
+        self.queue_video(source, cached, false, waker);
+    }
+
+    fn queue_video(
+        &mut self,
+        source: PathBuf,
+        cached: Option<PathBuf>,
+        hot_swap: bool,
+        waker: &Waker,
+    ) {
+        let playback_file = cached.as_ref().unwrap_or(&source).clone();
+        let start_time = match &self.current {
+            Some(Media::Video(player)) if hot_swap => {
+                let t = player.time();
+                (t.is_finite() && t > 0.25).then_some(t)
+            }
+            _ => None,
+        };
+        let video = Player::wallpaper(playback_file);
+        video.set_waker(waker.clone());
+        if cached.is_none() && self.appearance.hardware_cache {
+            video.set_max_output_size(Some((1920, 1080)));
+        }
+        if let Some(t) = start_time {
+            video.seek_fast(t);
+        }
+        if !self.hidden {
+            video.preload();
+            if !hot_swap || !self.paused {
+                video.play();
+            }
+        }
+        self.pending = Some(PendingMedia {
+            path: Some(source),
+            media: Media::Video(video),
+            cached,
+            hot_swap,
+        });
+    }
+
+    pub fn trim_memory(&mut self, keep_posters: bool) {
+        if !keep_posters {
+            #[cfg(windows)]
+            self.thumbnails.get_mut().clear_ready();
+            #[cfg(not(windows))]
+            self.thumbnails.get_mut().clear();
+        }
     }
 
     pub fn has_wallpaper(&self) -> bool {
@@ -242,11 +395,12 @@ impl Wallpaper {
     pub fn is_custom(&self) -> bool {
         self.appearance.path.is_some()
     }
-    fn replace(&mut self, path: Option<PathBuf>, waker: &Waker) -> Result<(), String> {
-        let images = || {
-            let limits = rune::ImageLimits::new().with_gpu_only(!rune::is_headless());
-            ImageCache::new(waker.clone()).with_default_limits(limits)
-        };
+    fn replace(
+        &mut self,
+        path: Option<PathBuf>,
+        cache: &ImageCache,
+        waker: &Waker,
+    ) -> Result<(), String> {
         let media = if let Some(file) = &path {
             if !file.is_file() {
                 return Err(format!("找不到壁纸 {}", file.display()));
@@ -257,69 +411,118 @@ impl Wallpaper {
                 .to_string_lossy()
                 .to_lowercase();
             if VIDEOS.contains(&ext.as_str()) {
-                let video = Player::wallpaper(file.clone());
-                video.set_waker(waker.clone());
-                if !self.hidden {
-                    video.preload();
-                    video.play();
-                }
-                Media::Video(video)
+                self.select_video(file.clone(), waker);
+                return Ok(());
             } else if PICTURES.contains(&ext.as_str()) {
-                Media::Picture(images().file_scaled(file, 4096.0, 1.0))
+                Media::Picture(cache.file_scaled(file, 4096.0, 1.0))
             } else {
                 return Err("请选择 PNG、JPEG、WebP 或 MP4、M4V、MOV 文件".into());
             }
         } else {
-            Media::Picture(images().load(DEFAULT))
+            Media::Picture(cache.load_scaled(DEFAULT, 2560.0, 1.0))
         };
         if rune::is_headless()
             && let Media::Picture(image) = &media
         {
             image.wait().map_err(|e| e.to_string())?;
         }
+        #[cfg(windows)]
+        self.cache.cancel();
         // Keep showing the previous wallpaper until the replacement is decoded.
-        self.pending = Some((path, media));
+        self.pending = Some(PendingMedia {
+            path,
+            media,
+            cached: None,
+            hot_swap: false,
+        });
         Ok(())
     }
 
-    pub fn poll(&mut self, visible: bool) -> Result<bool, String> {
+    pub fn poll(&mut self, visible: bool, waker: Option<&Waker>) -> Result<bool, String> {
         if self.hidden == visible {
             self.visibility(visible);
         }
-        if let Some((_, media)) = &self.pending {
-            match media.ready() {
+        let mut cache_changed = false;
+        #[cfg(windows)]
+        if self.pending.is_none()
+            && let Some(outcome) = self.cache.poll()
+        {
+            cache_changed = true;
+            if let cache::Outcome::Ready { source, cached } = outcome
+                && self.appearance.hardware_cache
+                && self.appearance.background == Background::Wallpaper
+                && self.appearance.path.as_deref() == Some(source.as_path())
+                && self.playing_cached.is_none()
+            {
+                self.queue_video(source, Some(cached), true, waker.unwrap());
+            }
+        }
+        if let Some(pending) = &self.pending {
+            match pending.media.ready() {
                 Ok(true) => {
-                    let (path, media) = self.pending.take().unwrap();
-                    self.current = Some(media);
-                    if !self.restoring
-                        && let Some(file) = &path
-                    {
-                        self.appearance.remember(file.clone());
-                        #[cfg(windows)]
-                        self.thumbnails.get_mut().retain(&self.appearance.recent);
-                        #[cfg(not(windows))]
-                        self.thumbnails
-                            .get_mut()
-                            .retain(|p, _| self.appearance.recent.contains(p));
+                    let pending = self.pending.take().unwrap();
+                    self.current = Some(pending.media);
+                    self.playing_cached = pending.cached;
+                    if !pending.hot_swap {
+                        if !self.restoring
+                            && let Some(file) = &pending.path
+                        {
+                            self.appearance.remember(file.clone());
+                            #[cfg(windows)]
+                            self.thumbnails.get_mut().retain(&self.appearance.recent);
+                            #[cfg(not(windows))]
+                            self.thumbnails
+                                .get_mut()
+                                .retain(|p, _| self.appearance.recent.contains(p));
+                        }
+                        self.appearance.path = pending.path;
+                        self.paused = false;
                     }
-                    self.appearance.path = path;
-                    self.paused = false;
                     self.visibility(visible);
                     return Ok(true);
                 }
                 Err(e) => {
-                    if let Some((Some(path), _)) = self.pending.take() {
+                    let pending = self.pending.take().unwrap();
+                    #[cfg(windows)]
+                    if let Some(cached) = pending.cached {
+                        let waker = waker.unwrap();
+                        let source = pending.path.unwrap();
+                        drop(pending.media);
+                        self.cache.repair(&source, cached, waker);
+                        if !pending.hot_swap {
+                            self.queue_video(source, None, false, waker);
+                        }
+                        return Ok(true);
+                    }
+                    if pending.hot_swap {
+                        return Err(e);
+                    }
+                    #[cfg(windows)]
+                    self.cache.cancel();
+                    if let Some(path) = pending.path {
                         self.forget(&path);
                     }
                     return Err(e);
                 }
-                Ok(false) => return Ok(false),
+                Ok(false) => return Ok(cache_changed),
             }
         }
         if let Some(Media::Video(video)) = &self.current
             && let PlayerState::Failed(e) = video.state()
         {
+            #[cfg(windows)]
+            if let Some(cached) = self.playing_cached.take() {
+                let waker = waker.unwrap();
+                let source = self.appearance.path.clone().unwrap();
+                self.queue_video(source.clone(), None, true, waker);
+                self.current = None;
+                if self.appearance.hardware_cache {
+                    self.cache.repair(&source, cached, waker);
+                }
+                return Ok(true);
+            }
             self.current = None;
+            self.playing_cached = None;
             self.appearance.path = None;
             return Err(e);
         }
@@ -327,7 +530,7 @@ impl Wallpaper {
         let changed = self.thumbnails.get_mut().poll(&self.appearance.recent);
         #[cfg(not(windows))]
         let changed = false;
-        Ok(changed)
+        Ok(changed || cache_changed)
     }
 
     pub fn empty(&self) -> bool {
@@ -350,8 +553,13 @@ impl Wallpaper {
                 video.pause();
             }
         }
-        if let Some((_, Media::Video(video))) = &self.pending {
-            if visible {
+        if let Some(PendingMedia {
+            media: Media::Video(video),
+            hot_swap,
+            ..
+        }) = &self.pending
+        {
+            if visible && (!*hot_swap || !self.paused) {
                 video.play();
             } else {
                 video.pause();
@@ -415,7 +623,10 @@ impl Wallpaper {
         if !self.has_wallpaper() {
             // Rune decodes video on demand. Mount a pending video even while still showing solid UI.
             if !self.hidden
-                && let Some((_, Media::Video(video))) = &self.pending
+                && let Some(PendingMedia {
+                    media: Media::Video(video),
+                    ..
+                }) = &self.pending
             {
                 return layer().child(video_layer(video));
             }
@@ -435,7 +646,10 @@ impl Wallpaper {
         }
         // Rune decodes video on demand. Mount the pending player so it can produce a first frame.
         if !self.hidden
-            && let Some((_, Media::Video(video))) = &self.pending
+            && let Some(PendingMedia {
+                media: Media::Video(video),
+                ..
+            }) = &self.pending
         {
             background = background.child(video_layer(video));
         }
@@ -491,7 +705,11 @@ fn recent_wallpaper_switch_and_removal_leave_selected_background_visible() {
     rt.frame(0.);
     rt.settle_all();
     rt.click("wallpaper-0");
-    let (_, Media::Picture(image)) = rt.state.wallpaper.pending.as_ref().unwrap() else {
+    let PendingMedia {
+        media: Media::Picture(image),
+        ..
+    } = rt.state.wallpaper.pending.as_ref().unwrap()
+    else {
         panic!()
     };
     image.wait().unwrap();
@@ -509,4 +727,24 @@ fn recent_wallpaper_switch_and_removal_leave_selected_background_visible() {
     rt.frame(0.05);
     assert_eq!(rt.state.wallpaper.appearance.background, Background::Solid);
     assert!(!rt.state.wallpaper.has_wallpaper());
+}
+
+#[test]
+fn hardware_cache_defaults_on_for_legacy_appearance_and_toggles_in_settings() {
+    let legacy: Appearance = serde_json::from_str(r#"{"background":"Wallpaper"}"#).unwrap();
+    assert!(legacy.hardware_cache);
+
+    let mut rt = crate::app().headless_runtime((1080., 800.), rune::Env::new(true, 1.));
+    let _rx = crate::test_support::connect(&mut rt.state);
+    rt.state.settings = true;
+    rt.frame(0.05);
+    rt.click("bg-wallpaper");
+    rt.frame(0.05);
+    assert!(rt.state.wallpaper.appearance.hardware_cache);
+    rt.click("wallpaper-hardware-cache");
+    rt.frame(0.05);
+    assert!(!rt.state.wallpaper.appearance.hardware_cache);
+    rt.click("wallpaper-hardware-cache");
+    rt.frame(0.05);
+    assert!(rt.state.wallpaper.appearance.hardware_cache);
 }

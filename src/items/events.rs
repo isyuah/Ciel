@@ -1,8 +1,16 @@
 use super::*;
 
 impl History {
+    fn lookup_index(&mut self, turn: &str, id: &str) -> Option<usize> {
+        self.scratch_key.clear();
+        self.scratch_key.reserve(turn.len() + 1 + id.len());
+        self.scratch_key.push_str(turn);
+        self.scratch_key.push('/');
+        self.scratch_key.push_str(id);
+        self.index.get(&self.scratch_key).copied()
+    }
     pub fn patch_updated(&mut self, turn: &str, id: &str, changes: &Value) {
-        if let Some(&i) = self.index.get(&format!("{turn}/{id}"))
+        if let Some(i) = self.lookup_index(turn, id)
             && self.items[i].live()
         {
             self.items[i].changes = Change::list(changes);
@@ -11,7 +19,7 @@ impl History {
         }
     }
     pub fn delta(&mut self, turn: &str, id: &str, text: &str) {
-        if let Some(&i) = self.index.get(&format!("{turn}/{id}"))
+        if let Some(i) = self.lookup_index(turn, id)
             && self.items[i].live()
         {
             let item = &mut self.items[i];
@@ -25,7 +33,7 @@ impl History {
         }
     }
     pub fn progress(&mut self, turn: &str, id: &str, event: &Value) {
-        let Some(&i) = self.index.get(&format!("{turn}/{id}")) else {
+        let Some(i) = self.lookup_index(turn, id) else {
             return;
         };
         let item = &mut self.items[i];
@@ -183,7 +191,7 @@ impl History {
                 let Some(id) = p["itemId"].as_str() else {
                     return;
                 };
-                let Some(&i) = self.index.get(&format!("{turn}/{id}")) else {
+                let Some(i) = self.lookup_index(turn, id) else {
                     return;
                 };
                 let item = &mut self.items[i];
