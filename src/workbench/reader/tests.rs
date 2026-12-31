@@ -118,7 +118,7 @@ fn source_selection_notes_and_terminal_coexist_across_tabs() {
 
 #[test]
 fn reload_anchors_exact_lines_and_never_guesses_between_duplicates() {
-    let mut doc = Document::new("开头\n中😀文\n结尾".into());
+    let mut doc = Document::new(Loaded::new("开头\n中😀文\n结尾".into()));
     doc.jump(Location {
         start: 2,
         end: 2,
@@ -126,10 +126,87 @@ fn reload_anchors_exact_lines_and_never_guesses_between_duplicates() {
     });
     assert_eq!(&doc.edit.text[doc.edit.focus..], "文\n结尾");
     let note = doc.snippet(std::env::current_dir().unwrap().join("x.rs"), true);
-    let moved = Document::new("\n开头\n中😀文\n结尾".into());
+    let moved = Document::new(Loaded::new("\n开头\n中😀文\n结尾".into()));
     assert_eq!(moved.locate(&note).unwrap().start, 3);
-    let ambiguous = Document::new("中😀文\n开头\n中😀文".into());
+    let ambiguous = Document::new(Loaded::new("中😀文\n开头\n中😀文".into()));
     assert!(ambiguous.locate(&note).is_none());
+    let repeated = Document::new(Loaded::new("x\n}\n}\n}\ny".into()));
+    let overlap = Code {
+        start: 5,
+        end: 6,
+        text: "}\n}".into(),
+        ..note
+    };
+    assert!(repeated.locate(&overlap).is_none());
+}
+
+fn finish_search(file: &mut Tab) {
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let find = file.find.as_mut().unwrap();
+    while !find.poll(file.document.as_mut().unwrap()) {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn reload_preserves_the_current_match_and_independent_note() {
+    let mut file = Tab {
+        find: Some(Find::new(std::sync::Arc::new(|| {}))),
+        ..Default::default()
+    };
+    file.update(Ok(Loaded::new("a hit\nb hit\n三 hit".into())));
+    let doc = file.document.as_ref().unwrap();
+    let code = doc.snippet(std::env::current_dir().unwrap().join("x.rs"), true);
+    file.note = Some(Note {
+        location: doc.locate(&code),
+        code,
+        text: TextEdit::new("草稿"),
+        previous: None,
+    });
+    file.find.as_mut().unwrap().query = TextEdit::new("hit");
+    file.search();
+    file.seek(-1);
+    finish_search(&mut file);
+    let doc = file.document.as_mut().unwrap();
+    assert_eq!(doc.location().start, 3);
+    doc.reveal = None;
+    file.update(Ok(Loaded::new(
+        "新增\na hit\nb hit\n三 hit\n末尾 hit".into(),
+    )));
+    finish_search(&mut file);
+    let doc = file.document.as_ref().unwrap();
+    assert_eq!(doc.edit.selected(), "hit");
+    assert_eq!(doc.location().start, 4);
+    assert_eq!(doc.reveal, None);
+    assert_eq!(file.find.as_ref().unwrap().position(), (3, 4));
+    let note = file.note.as_ref().unwrap();
+    assert_eq!(note.location.unwrap().start, 2);
+    assert_eq!(note.text.text, "草稿");
+    file.seek(1);
+    assert_eq!(file.document.as_ref().unwrap().location().start, 5);
+
+    file.search();
+    file.find.as_mut().unwrap().query = TextEdit::new("三");
+    file.search();
+    file.document.as_mut().unwrap().edit.set_caret(0);
+    finish_search(&mut file);
+    assert_eq!(file.find.as_ref().unwrap().position(), (1, 1));
+    assert_eq!(file.document.as_ref().unwrap().edit.range(), (0, 0));
+}
+
+#[test]
+fn replacing_a_comment_with_the_same_label_refreshes_its_text() {
+    let doc = Document::new(Loaded::new("let a = 1;".into()));
+    let mut code = doc.snippet(std::env::current_dir().unwrap().join("x.rs"), true);
+    let mut draft = TextEdit::default();
+    for text in ["第一条", "更新后"] {
+        code.comment = text.into();
+        let len = draft.text.len();
+        code.insert(&mut draft, 0..len);
+        let entries = doc.comments(&draft, &code.path);
+        assert_eq!(entries[0].comment.as_ref().unwrap().0, text);
+    }
 }
 
 #[test]
@@ -216,11 +293,11 @@ fn watcher_reports_replacements_deletion_and_recreation() {
     fs::write(&path, "before\r\n").unwrap();
     let watch = Watch::start(1, path.clone(), None).unwrap();
     let next = || watch.updates.recv_timeout(Duration::from_secs(4)).unwrap();
-    assert_eq!(next().unwrap(), "before\n");
+    assert_eq!(next().unwrap().text, "before\n");
     fs::write(&path, "after").unwrap();
-    assert_eq!(next().unwrap(), "after");
+    assert_eq!(next().unwrap().text, "after");
     fs::remove_file(&path).unwrap();
     assert!(next().is_err());
     fs::write(&path, "restored").unwrap();
-    assert_eq!(next().unwrap(), "restored");
+    assert_eq!(next().unwrap().text, "restored");
 }

@@ -77,8 +77,12 @@ fn toolbar(s: &State, id: u64, file: &Tab) -> El {
     )
 }
 fn find_bar(id: u64, find: &Find) -> El {
-    let count = find.hits.len();
-    let index = if count == 0 { 0 } else { find.current + 1 };
+    let (index, count) = find.position();
+    let position = if find.pending() {
+        "查找中…".to_owned()
+    } else {
+        format!("{index}/{count}")
+    };
     row()
         .key("file-find-bar")
         .w_full()
@@ -102,7 +106,7 @@ fn find_bar(id: u64, find: &Find) -> El {
                     true
                 }),
         )
-        .child(label(format!("{index}/{count}"), 12., 510.).color(muted()))
+        .child(label(position, 12., 510.).color(muted()))
         .child(
             icon_button(&ic::CHEVRON_LEFT, "上一处  Shift+Enter")
                 .size(25., 25.)
@@ -278,7 +282,7 @@ pub(in crate::workbench) fn view(s: &State) -> El {
     }
     if let Some(find) = &file.find {
         base = base.child(find_bar(id, find));
-        if let Some(&i) = find.hits.get(find.current) {
+        if let Some(i) = find.hit {
             editor = editor.text_highlight(TextHighlight::new(
                 i..i + find.query.text.len(),
                 Tone::Warning.ink().alpha(0.42),
@@ -286,7 +290,7 @@ pub(in crate::workbench) fn view(s: &State) -> El {
         }
     }
     if let Some(note) = &file.note {
-        if let Some(loc) = doc.locate(&note.code) {
+        if let Some(loc) = note.location {
             editor = editor.line_room(
                 loc.end - 1,
                 108.,
@@ -299,19 +303,18 @@ pub(in crate::workbench) fn view(s: &State) -> El {
         }
     }
     let mut detached = 0;
-    for (range, key) in s.current().input.draft.text.pills() {
-        if file.note.as_ref().and_then(|note| note.previous.as_deref()) == Some(key) {
+    let comments = doc.comments(&s.current().input.draft.text, &file.path);
+    for cached in comments.iter() {
+        if file.note.as_ref().and_then(|note| note.previous.as_deref()) == Some(&*cached.key) {
             continue;
         }
-        let Some(code) =
-            Code::decode(key).filter(|code| code.path == file.path && !code.comment.is_empty())
-        else {
+        let Some((text, location)) = &cached.comment else {
             continue;
         };
-        if let Some(loc) = doc.locate(&code) {
-            let previous = key.to_owned();
+        if let Some(loc) = location {
+            let previous = cached.key.clone();
             let comment = row()
-                .key(format!("note-{}", range.start))
+                .key(format!("note-{}", cached.offset))
                 .h(30.)
                 .w_full()
                 .radius(7.)
@@ -322,13 +325,13 @@ pub(in crate::workbench) fn view(s: &State) -> El {
                 .hover_fill(accent().alpha(0.2))
                 .child(label("批注", 12., 580.).color(accent()))
                 .child(
-                    label(&code.comment, 13., 490.)
+                    label(text, 13., 490.)
                         .shrink()
                         .truncate()
-                        .help(code.comment.clone()),
+                        .help(text.clone()),
                 )
                 .on_press(move |s: &mut State, tx: &mut Tx| {
-                    revisit(s, code.clone(), &previous, tx)
+                    revisit(s, Code::decode(&previous).unwrap(), &previous, tx)
                 });
             editor = editor.line_room(loc.end - 1, 34., comment.max_w(text_width).sticky_left(0.));
         } else {

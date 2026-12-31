@@ -87,6 +87,7 @@ pub(super) fn selected(s: &mut State, id: u64, comment: bool, tx: &mut Tx) {
             .is_none_or(|note| note.previous.is_none() && note.text.text.is_empty())
         {
             file.note = Some(Note {
+                location: file.document.as_ref().unwrap().locate(&code),
                 code,
                 text: TextEdit::default(),
                 previous: None,
@@ -113,8 +114,9 @@ fn open_note(s: &mut State, code: Code, previous: Option<String>, tx: &mut Tx) {
     open(s, code.path.clone(), Some(location), tx);
     let id = active(s).unwrap();
     let file = tab(s, id);
+    let location = file.document.as_ref().and_then(|doc| doc.locate(&code));
     if let Some(doc) = &mut file.document
-        && let Some(loc) = doc.locate(&code)
+        && let Some(loc) = location
     {
         doc.jump(loc);
     }
@@ -128,6 +130,7 @@ fn open_note(s: &mut State, code: Code, previous: Option<String>, tx: &mut Tx) {
         } else {
             let text = TextEdit::new(code.comment.clone());
             file.note = Some(Note {
+                location,
                 code,
                 text,
                 previous,

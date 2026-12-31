@@ -1,11 +1,18 @@
 use super::*;
-use std::{fs, io::Read, sync::mpsc, thread, time::Duration};
+use std::{
+    cell::{RefCell, RefMut},
+    fs,
+    io::Read,
+    sync::{Arc, mpsc},
+    thread,
+    time::Duration,
+};
 
 // One observer for the visible document. Dropping it cancels the wait immediately;
 // results from a closed or superseded tab cannot reach its replacement.
 pub(super) struct Watch {
     pub id: u64,
-    pub updates: mpsc::Receiver<Result<String, String>>,
+    pub updates: mpsc::Receiver<Result<Loaded, String>>,
     _stop: mpsc::Sender<()>,
 }
 impl Watch {
@@ -47,7 +54,22 @@ impl Watch {
     }
 }
 
-fn load(path: &Path) -> Result<String, String> {
+// Build the line index on the file watcher thread. Even after decoding a
+// 16 MiB UTF-16 file to UTF-8, every offset fits in a u32.
+pub(super) struct Loaded {
+    pub text: String,
+    starts: Vec<u32>,
+}
+impl Loaded {
+    pub fn new(text: String) -> Self {
+        let starts = std::iter::once(0)
+            .chain(text.match_indices('\n').map(|(i, _)| (i + 1) as u32))
+            .collect();
+        Self { text, starts }
+    }
+}
+
+fn load(path: &Path) -> Result<Loaded, String> {
     const LIMIT: u64 = 16 * 1024 * 1024;
     let file = fs::File::open(path).map_err(|e| format!("打开文件失败，{e}"))?;
     let meta = file.metadata().map_err(|e| e.to_string())?;
@@ -71,24 +93,29 @@ fn load(path: &Path) -> Result<String, String> {
     }
     .filter(|s| !s.contains('\0'))
     .ok_or("二进制文件或不支持的文本编码")?;
-    Ok(if text.contains('\r') {
+    Ok(Loaded::new(if text.contains('\r') {
         text.replace("\r\n", "\n").replace('\r', "\n")
     } else {
         text
-    })
+    }))
 }
 
 pub(super) struct Document {
     pub edit: TextEdit,
     pub layout: rune_kit::CodeLayoutHandle,
-    starts: Vec<usize>,
+    starts: Vec<u32>,
     pub reveal: Option<usize>,
+    comments: RefCell<Vec<CachedComment>>,
 }
+
+pub(super) struct CachedComment {
+    pub offset: usize,
+    pub key: Arc<str>,
+    pub comment: Option<(String, Option<Location>)>,
+}
+
 impl Document {
-    pub fn new(text: String) -> Self {
-        let starts = std::iter::once(0)
-            .chain(text.match_indices('\n').map(|(i, _)| i + 1))
-            .collect();
+    pub fn new(Loaded { text, starts }: Loaded) -> Self {
         let mut edit = TextEdit::new(text);
         edit.set_caret(0);
         Self {
@@ -96,17 +123,49 @@ impl Document {
             layout: Default::default(),
             starts,
             reveal: None,
+            comments: Default::default(),
         }
     }
+    pub fn clear_comments(&mut self) {
+        self.comments.get_mut().clear();
+    }
+    pub fn comments(&self, draft: &TextEdit, path: &Path) -> RefMut<'_, Vec<CachedComment>> {
+        // Replacing a pill can change its payload without changing the label
+        // or TextEdit's content revision. Cache by the actual pill identity.
+        let mut entries = self.comments.borrow_mut();
+        let mut used = 0;
+        for (range, key) in draft.pills().filter(|(_, key)| key.starts_with("code:")) {
+            if let Some(entry) = entries.get_mut(used).filter(|e| &*e.key == key) {
+                entry.offset = range.start;
+            } else {
+                entries.truncate(used);
+                let comment = Code::decode(key)
+                    .filter(|code| code.path == path && !code.comment.is_empty())
+                    .map(|code| {
+                        let location = self.locate(&code);
+                        (code.comment, location)
+                    });
+                entries.push(CachedComment {
+                    offset: range.start,
+                    key: key.into(),
+                    comment,
+                });
+            }
+            used += 1;
+        }
+        entries.truncate(used);
+        entries
+    }
     pub fn line(&self, byte: usize) -> usize {
-        self.starts.partition_point(|&offset| offset <= byte)
+        self.starts
+            .partition_point(|&offset| offset as usize <= byte)
     }
     fn range(&self, first: usize, last: usize) -> std::ops::Range<usize> {
-        let start = self.starts[first.min(self.starts.len()) - 1];
+        let start = self.starts[first.min(self.starts.len()) - 1] as usize;
         let end = self
             .starts
             .get(last)
-            .map_or(self.edit.text.len(), |n| n - 1);
+            .map_or(self.edit.text.len(), |&n| n as usize - 1);
         start..end
     }
     pub fn jump(&mut self, location: Location) {
@@ -130,7 +189,12 @@ impl Document {
         Location {
             start,
             end,
-            column: (a == b).then(|| self.edit.text[self.starts[start - 1]..a].chars().count() + 1),
+            column: (a == b).then(|| {
+                self.edit.text[self.starts[start - 1] as usize..a]
+                    .chars()
+                    .count()
+                    + 1
+            }),
         }
     }
     pub fn snippet(&self, path: PathBuf, full_lines: bool) -> Code {
@@ -156,30 +220,70 @@ impl Document {
         if code.source == Source::Before {
             return None;
         }
+        self.locate_lines(code.start, code.end, &code.text)
+    }
+    pub fn restore(&mut self, old: &Self) {
+        let (a, b) = old.edit.range();
+        let start = old.line(a);
+        let end = old.line(b.saturating_sub(1).max(a));
+        let range = old.range(start, end);
+        let text = &old.edit.text[range.clone()];
+        if let Some(loc) = self.locate_lines(start, end, text) {
+            let next = self.starts[loc.start - 1] as usize;
+            let remap = |byte: usize| (next + (byte - range.start)).min(self.edit.text.len());
+            self.reveal = (old.reveal == Some(a)).then(|| remap(a));
+            self.edit
+                .set_selection(remap(old.edit.anchor), remap(old.edit.focus));
+        } else {
+            // An edited block has no reliable selection. Keep the caret near
+            // the old line, on a valid UTF-8 boundary.
+            let line = old.line(old.edit.focus);
+            let column = old.edit.focus - old.starts[line - 1] as usize;
+            let row = self.range(line, line);
+            let offset = (row.start + column).min(row.end);
+            self.edit
+                .set_caret(self.edit.text.floor_char_boundary(offset));
+        }
+    }
+    fn locate_lines(&self, start: usize, end: usize, snippet: &str) -> Option<Location> {
+        let span = end - start;
         let matches = |line: usize| {
-            let end = line.checked_add(code.end - code.start)?;
+            let end = line.checked_add(span)?;
             if end > self.starts.len() {
                 return None;
             }
             let text = &self.edit.text[self.range(line, end)];
-            (text == code.text).then_some(Location {
+            (text == snippet).then_some(Location {
                 start: line,
                 end,
                 column: None,
             })
         };
-        if let Some(loc) = matches(code.start) {
+        if let Some(loc) = matches(start) {
             return Some(loc);
         }
-        if code.text.trim().is_empty() {
+        if snippet.trim().is_empty() {
             return None;
         }
-        let mut hits = self
-            .edit
-            .text
-            .match_indices(&code.text)
-            .filter(|(i, _)| *i == 0 || self.edit.text.as_bytes()[i - 1] == b'\n')
-            .filter_map(|(i, _)| matches(self.line(i)));
+        // Include both boundaries so a partial line cannot hide a valid match.
+        // The first and last occurrence also detect overlapping multi-line blocks.
+        let text = &self.edit.text;
+        let needle = format!("\n{snippet}\n");
+        let first = matches(1);
+        let last = self
+            .starts
+            .len()
+            .checked_sub(span)
+            .filter(|&line| line > 1)
+            .and_then(matches);
+        let middle = text.find(&needle);
+        if middle != text.rfind(&needle) {
+            return None;
+        }
+        let mut hits = first
+            .into_iter()
+            .chain(middle.and_then(|i| matches(self.line(i + 1))))
+            .chain(last);
         let only = hits.next()?;
         hits.next().is_none().then_some(only)
     }

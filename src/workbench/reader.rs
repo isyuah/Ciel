@@ -1,4 +1,5 @@
 mod feedback;
+mod find;
 mod source;
 #[cfg(test)]
 mod tests;
@@ -10,8 +11,9 @@ use crate::{
     references::{Code, Reference, Source},
 };
 pub(crate) use feedback::{annotate_diff, diff_code, insert_code, note_input, revisit};
+use find::Find;
 use rune::{Key, KeyEvent, TextEdit};
-use source::{Document, Watch};
+use source::{Document, Loaded, Watch};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -78,6 +80,7 @@ struct Closed {
     note: Option<Note>,
 }
 struct Note {
+    location: Option<Location>,
     code: Code,
     text: TextEdit,
     previous: Option<String>,
@@ -94,16 +97,10 @@ struct Tab {
     width: f32,
     wrap: bool,
 }
-#[derive(Default)]
-struct Find {
-    query: TextEdit,
-    hits: Vec<usize>,
-    current: usize,
-}
 impl Tab {
-    fn update(&mut self, result: Result<String, String>) {
-        let text = match result {
-            Ok(text) => text,
+    fn update(&mut self, result: Result<Loaded, String>) {
+        let loaded = match result {
+            Ok(loaded) => loaded,
             Err(error) => {
                 self.error = Some(error);
                 return;
@@ -113,55 +110,28 @@ impl Tab {
         if self
             .document
             .as_ref()
-            .is_some_and(|doc| doc.edit.text == text)
+            .is_some_and(|doc| doc.edit.text == loaded.text)
         {
             return;
         }
-        let mut doc = Document::new(text);
+        let mut doc = Document::new(loaded);
         if let Some(loc) = self.target.take() {
             doc.jump(loc);
         } else if let Some(old) = &self.document {
-            let selected = old.snippet(self.path.clone(), true);
-            if let Some(loc) = doc.locate(&selected) {
-                let base = old.edit.line_range(selected.start - 1).start;
-                let next = doc.edit.line_range(loc.start - 1).start;
-                let remap = |byte: usize| (next + (byte - base)).min(doc.edit.text.len());
-                doc.edit
-                    .set_selection(remap(old.edit.anchor), remap(old.edit.focus));
+            doc.restore(old);
+        }
+        if let Some(note) = &mut self.note {
+            note.location = doc.locate(&note.code);
+            if self.document.is_none()
+                && let Some(loc) = note.location
+            {
+                doc.jump(loc);
             }
         }
-        if let Some(note) = &self.note
-            && let Some(loc) = doc.locate(&note.code)
-        {
-            doc.jump(loc);
+        if let Some(find) = &mut self.find {
+            find.request(&doc, true);
         }
         self.document = Some(doc);
-        if self.find.is_some() {
-            self.search();
-        }
-    }
-    fn search(&mut self) {
-        let find = self.find.as_mut().unwrap();
-        let doc = self.document.as_mut().unwrap();
-        find.current = 0;
-        find.hits.clear();
-        let query = &find.query.text;
-        if !query.is_empty() {
-            find.hits
-                .extend(doc.edit.text.match_indices(query.as_str()).map(|(i, _)| i));
-            self.seek(0);
-        }
-    }
-    fn seek(&mut self, step: isize) {
-        let find = self.find.as_mut().unwrap();
-        if find.hits.is_empty() {
-            return;
-        }
-        find.current = (find.current as isize + step).rem_euclid(find.hits.len() as isize) as usize;
-        let doc = self.document.as_mut().unwrap();
-        let start = find.hits[find.current];
-        doc.edit.set_selection(start, start + find.query.text.len());
-        doc.reveal = Some(start);
     }
 }
 
@@ -325,10 +295,11 @@ pub fn toggle(s: &mut State, tx: &mut Tx) {
     }
 }
 fn start_find(s: &mut State, id: u64, tx: &mut Tx) {
+    let wake = s.waker.clone().unwrap();
     let file = tab(s, id);
     if let Some(doc) = &file.document {
         let selected = doc.edit.selected();
-        let find = file.find.get_or_insert_with(Find::default);
+        let find = file.find.get_or_insert_with(|| Find::new(wake));
         if !selected.is_empty() && !selected.contains('\n') && selected.len() <= 256 {
             find.query = TextEdit::new(selected);
             file.search();
@@ -361,8 +332,16 @@ pub fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
 pub(super) fn poll(s: &mut State, _tx: &mut Tx) -> bool {
     let active = active(s);
     let reader = &mut s.workbench.reader;
+    if let Some(watch) = reader.watch.take_if(|w| Some(w.id) != active) {
+        let file = reader.docs.get_mut(&watch.id).unwrap();
+        if let Some(find) = &mut file.find {
+            find.release_source();
+        }
+        if let Some(doc) = &mut file.document {
+            doc.clear_comments();
+        }
+    }
     let Some(id) = active.filter(|id| reader.docs.contains_key(id)) else {
-        reader.watch = None;
         return false;
     };
     if reader.watch.as_ref().is_none_or(|w| w.id != id) {
@@ -375,9 +354,14 @@ pub(super) fn poll(s: &mut State, _tx: &mut Tx) -> bool {
         }
     }
     let updates = &reader.watch.as_ref().unwrap().updates;
+    let file = reader.docs.get_mut(&id).unwrap();
+    let mut changed = false;
     if let Ok(result) = updates.try_recv() {
-        reader.docs.get_mut(&id).unwrap().update(result);
-        return true;
+        file.update(result);
+        changed = true;
     }
-    false
+    if let (Some(find), Some(doc)) = (&mut file.find, &mut file.document) {
+        changed |= find.poll(doc);
+    }
+    changed
 }
