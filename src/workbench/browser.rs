@@ -126,8 +126,7 @@ impl Browser {
                 self.closing.push(engine.stop());
                 for (&id, page) in &self.tabs {
                     if page.owner == old && !page.url.is_empty() {
-                        existing.send(id, Action::Open(page.url.clone()));
-                        existing.send(id, Action::Resize(page.viewport()));
+                        existing.send(id, Action::Open(page.url.clone(), page.viewport(), None));
                         if self.showing == Some(id) {
                             self.showing = None;
                         }
@@ -191,8 +190,7 @@ impl Browser {
             let engine = Engine::start(wake)?;
             for (&id, tab) in &self.tabs {
                 if id != opening && tab.owner == chat && !tab.url.is_empty() {
-                    engine.send(id, Action::Open(tab.url.clone()));
-                    engine.send(id, Action::Resize(tab.viewport()));
+                    engine.send(id, Action::Open(tab.url.clone(), tab.viewport(), None));
                 }
             }
             entry.insert(engine);
@@ -290,8 +288,7 @@ fn navigate(s: &mut State, id: u64, url: String, tx: &mut Tx) {
         return;
     }
     let size = page.viewport();
-    send(s, id, Action::Open(url));
-    send(s, id, Action::Resize(size));
+    send(s, id, Action::Open(url, size, None));
     tx.request_poll();
 }
 pub fn open(s: &mut State, url: String, tx: &mut Tx) {

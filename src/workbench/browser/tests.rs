@@ -83,12 +83,15 @@ fn wait(rt: &mut Runtime<State>, until: impl Fn(&State) -> bool) {
     }
     settle(rt);
 }
-fn command(rt: &mut Runtime<State>, name: &str, args: &[&str]) -> Value {
+fn request(rt: &mut Runtime<State>, name: &str, args: &[&str]) -> Value {
     let name = name.to_owned();
     let args = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let client = thread::spawn(move || agent::request(&name, &args));
     wait(rt, |_| client.is_finished());
-    let result: Value = serde_json::from_slice(&client.join().unwrap().unwrap()).unwrap();
+    serde_json::from_slice(&client.join().unwrap().unwrap()).unwrap()
+}
+fn command(rt: &mut Runtime<State>, name: &str, args: &[&str]) -> Value {
+    let result = request(rt, name, args);
     if let Some(error) = result.get("error") {
         rt.state.workbench.browser.shutdown();
         panic!("{error}");
@@ -286,7 +289,13 @@ fn local_page_interaction_and_reference() {
     command(
         &mut rt,
         &name,
-        &["click", &button["x"].to_string(), &button["y"].to_string()],
+        &[
+            "click",
+            &typed["tab"].to_string(),
+            &typed["version"].to_string(),
+            &button["x"].to_string(),
+            &button["y"].to_string(),
+        ],
     );
     let doc = command(&mut rt, &name, &["read"]);
     assert!(doc["text"].as_str().unwrap().contains("已保存"));
@@ -302,10 +311,8 @@ fn local_page_interaction_and_reference() {
     assert_eq!(reader::active(&rt.state), Some(id));
     rt.click("web-device");
     settle(&mut rt);
-    assert_eq!(
-        command(&mut rt, &name, &["read"])["viewport"],
-        json!([390, 844])
-    );
+    let mobile = command(&mut rt, &name, &["read"]);
+    assert_eq!(mobile["viewport"], json!([390, 844]));
     let other = dir.path().join("另一个.html");
     std::fs::write(
         &other,
@@ -317,6 +324,9 @@ fn local_page_interaction_and_reference() {
     rt.paste(other.to_str().unwrap());
     rt.key(Key::Enter.into());
     wait(&mut rt, |s| s.workbench.browser.tabs[&id].title == "详情");
+    let old = mobile["version"].to_string();
+    let stale = request(&mut rt, &name, &["type", &id.to_string(), &old, "过期输入"]);
+    assert!(stale["error"].as_str().unwrap().contains("read"));
     rt.click("web-back");
     wait(&mut rt, |s| {
         s.workbench.browser.tabs[&id].title == "本地预览"
@@ -333,9 +343,31 @@ fn local_page_interaction_and_reference() {
         let page = &s.workbench.browser.tabs[&second];
         page.frame.is_some() && page.title == "本地预览"
     });
+    let doc = command(&mut rt, &name, &["read", &second.to_string()]);
+    let button = &doc["controls"][1];
+    let version = doc["version"].to_string();
+    rt.update(|s, tx| reader::select(s, id, tx));
+    settle(&mut rt);
+    command(
+        &mut rt,
+        &name,
+        &[
+            "click",
+            &second.to_string(),
+            &version,
+            &button["x"].to_string(),
+            &button["y"].to_string(),
+        ],
+    );
+    let saved = command(&mut rt, &name, &["read"]);
+    assert!(saved["text"].as_str().unwrap().contains("已保存"));
+    assert_eq!(reader::active(&rt.state), Some(id));
+    rt.update(|s, tx| reader::select(s, second, tx));
+    settle(&mut rt);
     rt.click(&format!("file-close-{second}"));
     settle(&mut rt);
     assert_eq!(reader::active(&rt.state), Some(source));
+    assert!(request(&mut rt, &name, &["read"])["error"].is_string());
     rt.click(&format!("file-select-{id}"));
     settle(&mut rt);
     assert_eq!(reader::active(&rt.state), Some(id));
@@ -437,7 +469,13 @@ fn agent_opens_local_service_and_user_can_quote_http_errors() {
     command(
         &mut rt,
         &name,
-        &["click", &link["x"].to_string(), &link["y"].to_string()],
+        &[
+            "click",
+            &page["tab"].to_string(),
+            &page["version"].to_string(),
+            &link["x"].to_string(),
+            &link["y"].to_string(),
+        ],
     );
     wait(&mut rt, |s| {
         s.workbench
@@ -447,6 +485,15 @@ fn agent_opens_local_service_and_user_can_quote_http_errors() {
             .any(|p| p.title == "popup" && p.frame.is_some())
     });
     assert_eq!(rt.state.workbench.browser.tabs.len(), 2);
+    let popup = reader::active(&rt.state).unwrap();
+    assert_ne!(id, popup);
+    assert_eq!(command(&mut rt, &name, &["read"])["tab"], id);
+    let popup_doc = command(&mut rt, &name, &["read", &popup.to_string()]);
+    assert_eq!(popup_doc["title"], "popup");
+    assert_eq!(
+        command(&mut rt, &name, &["tabs"]).as_array().unwrap().len(),
+        2
+    );
     rt.update(|s, _| s.disconnect(std::io::Error::other("test disconnect")));
     settle(&mut rt);
     assert!(rt.state.workbench.browser.bridges.is_empty());

@@ -16,7 +16,7 @@ mod actions;
 pub(super) const EVENT_CAPACITY: usize = 128;
 
 pub(super) enum Action {
-    Open(String),
+    Open(String, [u32; 2], Option<agent::Reply>),
     Attach(String),
     Dismiss(String),
     Close,
@@ -115,6 +115,8 @@ impl Engine {
 struct Page {
     target: String,
     session: String,
+    snapshot: Option<agent::Snapshot>,
+    detached: bool,
     visible: bool,
     navigating: bool,
     streaming: bool,
@@ -158,7 +160,7 @@ impl Worker {
             if let Some(id) = self
                 .pages
                 .iter()
-                .find_map(|(&id, p)| (p.refresh && !p.navigating).then_some(id))
+                .find_map(|(&id, p)| (p.refresh && !p.navigating && !p.detached).then_some(id))
             {
                 self.pages.get_mut(&id).unwrap().refresh = false;
                 if let Err(err) = self.sync(id) {
@@ -218,6 +220,16 @@ impl Worker {
         let method = msg["method"].as_str().unwrap_or_default();
         let Some(session) = msg["sessionId"].as_str() else {
             let info = &p["targetInfo"];
+            if matches!(
+                method,
+                "Target.detachedFromTarget" | "Target.targetDestroyed"
+            ) && let Some((&id, _)) = self
+                .pages
+                .iter()
+                .find(|(_, page)| p["sessionId"] == page.session || p["targetId"] == page.target)
+            {
+                self.detach(id);
+            }
             if method == "Target.targetCreated"
                 && info["type"] == "page"
                 && let Some(target) = info["targetId"].as_str()
@@ -263,10 +275,12 @@ impl Worker {
                 }
             }
             "Page.frameStartedNavigating" if p["frameId"] == page.target => {
+                page.snapshot = None;
                 page.navigating = true;
                 self.emit(id, Event::Loading(true));
             }
             "Page.frameNavigated" if p["frame"]["parentId"].is_null() => {
+                page.snapshot = None;
                 page.navigating = true;
                 page.requests.clear();
             }
@@ -277,6 +291,9 @@ impl Worker {
             "Page.loadEventFired" | "Page.navigatedWithinDocument" | "Page.frameStoppedLoading"
                 if p["frameId"].is_null() || p["frameId"] == page.target =>
             {
+                if method == "Page.navigatedWithinDocument" {
+                    page.snapshot = None;
+                }
                 page.navigating = false;
                 page.refresh = true;
                 self.emit(id, Event::Loading(false));
@@ -285,9 +302,7 @@ impl Worker {
                 self.send(id, "Page.handleJavaScriptDialog", json!({"accept":false}))?;
                 self.emit(id, Event::Issue("页面弹窗已取消".into()));
             }
-            "Inspector.targetCrashed" | "Inspector.detached" => {
-                self.emit(id, Event::Error("网页已关闭，请重新打开".into()))
-            }
+            "Inspector.targetCrashed" | "Inspector.detached" => self.detach(id),
             "Runtime.exceptionThrown" => {
                 let e = &p["exceptionDetails"];
                 let text = e["exception"]["description"]
@@ -342,6 +357,17 @@ impl Worker {
             _ => (),
         }
         Ok(None)
+    }
+    fn detach(&mut self, id: u64) {
+        let page = self.pages.get_mut(&id).unwrap();
+        if !page.detached {
+            page.detached = true;
+            page.snapshot = None;
+            page.navigating = false;
+            page.streaming = false;
+            self.frames.lock().unwrap().remove(&id);
+            self.emit(id, Event::Error("网页已关闭，请刷新重试".into()));
+        }
     }
     fn issue(&self, id: u64, text: &str) {
         // A noisy console must not block input or navigation updates.

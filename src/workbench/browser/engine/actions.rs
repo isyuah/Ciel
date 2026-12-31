@@ -1,5 +1,6 @@
 use super::*;
-use agent::Operation;
+use agent::{Input, Operation};
+use std::sync::atomic::AtomicU64;
 
 impl Worker {
     // Chromium may still be swapping renderers at frameNavigated. Wait for DOM
@@ -73,6 +74,8 @@ impl Worker {
             Page {
                 target,
                 session,
+                snapshot: None,
+                detached: false,
                 visible: false,
                 navigating: false,
                 streaming: false,
@@ -90,21 +93,37 @@ impl Worker {
         }
         Ok(())
     }
-    fn open(&mut self, id: u64, url: &str) -> Result<()> {
-        if !self.pages.contains_key(&id) {
+    fn open(&mut self, id: u64, url: &str, size: [u32; 2]) -> Result<()> {
+        if self.pages.get(&id).is_none_or(|p| p.detached) {
+            let visible = self.pages.get(&id).is_some_and(|p| p.visible);
+            if let Some(page) = self.pages.remove(&id) {
+                self.send(0, "Target.closeTarget", json!({"targetId":page.target}))?;
+            }
             let result = self.call(0, "Target.createTarget", json!({"url":"about:blank"}))?;
             let target = result["targetId"]
                 .as_str()
                 .context("无法新建网页")?
                 .to_owned();
             self.attach(id, target)?;
+            self.pages.get_mut(&id).unwrap().visible = visible;
         }
+        self.resize(id, size)?;
         self.pages.get_mut(&id).unwrap().navigating = true;
         let r = self.call(id, "Page.navigate", json!({"url":url}))?;
         if let Some(error) = r["errorText"].as_str() {
             self.pages.get_mut(&id).unwrap().navigating = false;
             bail!("页面加载失败，{error}")
         }
+        Ok(())
+    }
+    fn resize(&mut self, id: u64, [width, height]: [u32; 2]) -> Result<()> {
+        let page = self.pages.get_mut(&id).context("标签页已关闭")?;
+        page.snapshot = None;
+        self.send(
+            id,
+            "Emulation.setDeviceMetricsOverride",
+            json!({"width":width,"height":height,"deviceScaleFactor":1,"mobile":false}),
+        )?;
         Ok(())
     }
     fn evaluate(&mut self, id: u64, expr: &str) -> Result<Value> {
@@ -161,8 +180,25 @@ impl Worker {
         Ok(element)
     }
     pub(super) fn perform(&mut self, id: u64, action: Action) -> Result<()> {
+        let user_input = match &action {
+            Action::Mouse(event) => event["type"] != "mouseMoved",
+            Action::Go(_) | Action::Reload | Action::Key(_) | Action::Text(_) => true,
+            _ => false,
+        };
+        if user_input && let Some(page) = self.pages.get_mut(&id) {
+            page.snapshot = None;
+        }
         match action {
-            Action::Open(url) => self.open(id, &url)?,
+            Action::Open(url, size, None) => self.open(id, &url, size)?,
+            Action::Open(url, size, Some(reply)) => {
+                if reply.active() {
+                    let result = self.open_for_agent(id, &url, size);
+                    if let Err(err) = &result {
+                        self.emit(id, Event::Error(err.to_string()));
+                    }
+                    reply.finish(result);
+                }
+            }
             Action::Attach(target) => self.attach(id, target)?,
             Action::Dismiss(target) => {
                 self.send(0, "Target.closeTarget", json!({"targetId":target}))?;
@@ -184,13 +220,7 @@ impl Worker {
                     self.send(id, "Page.stopScreencast", json!({}))?;
                 }
             }
-            Action::Resize([width, height]) => {
-                self.send(
-                    id,
-                    "Emulation.setDeviceMetricsOverride",
-                    json!({"width":width,"height":height,"deviceScaleFactor":1,"mobile":false}),
-                )?;
-            }
+            Action::Resize(size) => self.resize(id, size)?,
             Action::Go(delta) => self.history(id, delta)?,
             Action::Reload => {
                 self.send(id, "Page.reload", json!({}))?;
@@ -227,31 +257,61 @@ impl Worker {
             }
             Action::Agent(op, reply) => {
                 if reply.active() {
-                    let result = self.automate(id, op);
-                    if let Err(err) = &result {
-                        self.emit(id, Event::Error(err.to_string()));
-                    }
+                    let result = self.automate(id, op, &reply);
                     reply.finish(result);
                 }
             }
         }
         Ok(())
     }
-    fn automate(&mut self, id: u64, op: Operation) -> Result<Value> {
-        match op {
-            Operation::Open(url) => {
-                self.open(id, &url)?;
-                let until = Instant::now() + Duration::from_secs(5);
-                while self.pages[&id].navigating
-                    && Instant::now() < until
-                    && !self.cancelled.load(Ordering::Acquire)
-                {
-                    self.receive()?;
-                }
-                return Ok(json!({"ok":true,"loading":self.pages[&id].navigating}));
+    fn open_for_agent(&mut self, id: u64, url: &str, size: [u32; 2]) -> Result<Value> {
+        self.open(id, url, size)?;
+        let until = Instant::now() + Duration::from_secs(5);
+        while self.pages[&id].navigating
+            && Instant::now() < until
+            && !self.cancelled.load(Ordering::Acquire)
+        {
+            self.receive()?;
+        }
+        Ok(json!({"ok":true,"tab":id,"loading":self.pages[&id].navigating}))
+    }
+    fn automate(&mut self, id: u64, op: Operation, reply: &agent::Reply) -> Result<Value> {
+        const STALE: &str = "页面已变化，请重新 read 当前标签页";
+        if matches!(op, Operation::Read(_)) {
+            static VERSION: AtomicU64 = AtomicU64::new(1);
+            let version = VERSION.fetch_add(1, Ordering::Relaxed);
+            let page = self.pages.get_mut(&id).context(STALE)?;
+            if page.navigating || page.detached {
+                bail!(STALE);
             }
-            Operation::Read => return self.evaluate(id, include_str!("../snapshot.js")),
-            Operation::Click(x, y) => {
+            page.snapshot = Some(reply.snapshot(version));
+            let mut snapshot = self.evaluate(id, include_str!("../snapshot.js"))?;
+            if self.pages[&id].snapshot.is_none() {
+                bail!(STALE);
+            }
+            snapshot["tab"] = json!(id);
+            snapshot["version"] = json!(version);
+            return Ok(snapshot);
+        }
+        let Operation::Input {
+            action, version, ..
+        } = op
+        else {
+            unreachable!()
+        };
+        // Process navigation events already in the socket before dispatching any input.
+        self.call(id, "Page.getFrameTree", json!({}))?;
+        let page = self.pages.get_mut(&id).unwrap();
+        if !reply.active()
+            || !page
+                .snapshot
+                .as_ref()
+                .is_some_and(|v| v.matches(version, reply))
+        {
+            bail!(STALE);
+        }
+        match action {
+            Input::Click(x, y) => {
                 for kind in ["mousePressed", "mouseReleased"] {
                     self.call(
                         id,
@@ -260,10 +320,10 @@ impl Worker {
                     )?;
                 }
             }
-            Operation::Type(text) => {
+            Input::Type(text) => {
                 self.call(id, "Input.insertText", json!({"text":text}))?;
             }
-            Operation::Key(key) => {
+            Input::Key(key) => {
                 for kind in ["keyDown", "keyUp"] {
                     self.call(
                         id,
@@ -272,14 +332,14 @@ impl Worker {
                     )?;
                 }
             }
-            Operation::Scroll(delta) => {
+            Input::Scroll(delta) => {
+                page.snapshot = None;
                 self.call(
                     id,
                     "Input.dispatchMouseEvent",
                     json!({"type":"mouseWheel","x":20,"y":20,"deltaX":0,"deltaY":delta}),
                 )?;
             }
-            Operation::Errors => unreachable!(),
         }
         Ok(json!({"ok":true}))
     }
