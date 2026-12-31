@@ -119,7 +119,7 @@ impl Worker {
     fn resize(&mut self, id: u64, [width, height]: [u32; 2]) -> Result<()> {
         let page = self.pages.get_mut(&id).context("标签页已关闭")?;
         page.snapshot = None;
-        self.send(
+        self.call(
             id,
             "Emulation.setDeviceMetricsOverride",
             json!({"width":width,"height":height,"deviceScaleFactor":1,"mobile":false}),
@@ -180,11 +180,15 @@ impl Worker {
         Ok(element)
     }
     pub(super) fn perform(&mut self, id: u64, action: Action) -> Result<()> {
-        let user_input = match &action {
-            Action::Mouse(event) => event["type"] != "mouseMoved",
-            Action::Go(_) | Action::Reload | Action::Key(_) | Action::Text(_) => true,
-            _ => false,
-        };
+        let user_input = matches!(
+            &action,
+            Action::Mouse(_)
+                | Action::Scroll { .. }
+                | Action::Go(_)
+                | Action::Reload
+                | Action::Key(_)
+                | Action::Text(_)
+        );
         if user_input && let Some(page) = self.pages.get_mut(&id) {
             page.snapshot = None;
         }
@@ -225,8 +229,31 @@ impl Worker {
             Action::Reload => {
                 self.send(id, "Page.reload", json!({}))?;
             }
+            Action::Move {
+                point: [x, y],
+                drag,
+            } => {
+                let params = if let Some(clicks) = drag {
+                    json!({"type":"mouseMoved", "x":x, "y":y, "button":"left", "buttons":1, "clickCount":clicks})
+                } else {
+                    json!({"type":"mouseMoved", "x":x, "y":y})
+                };
+                self.call(id, "Input.dispatchMouseEvent", params)?;
+            }
             Action::Mouse(params) => {
-                self.send(id, "Input.dispatchMouseEvent", params)?;
+                self.call(id, "Input.dispatchMouseEvent", params)?;
+            }
+            Action::Scroll {
+                point: [x, y],
+                delta: [dx, dy],
+            } => {
+                self.call(
+                    id,
+                    "Input.dispatchMouseEvent",
+                    json!({
+                        "type": "mouseWheel", "deltaX": dx, "deltaY": dy, "x": x, "y": y,
+                    }),
+                )?;
             }
             Action::Key(params) => {
                 self.send(id, "Input.dispatchKeyEvent", params)?;

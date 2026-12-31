@@ -134,8 +134,14 @@ pub(super) fn page(id: u64, p: &Tab, scale: f32) -> El {
         })
         .on_pointer_move_local(move |s: &mut State, e, tx| {
             if !e.pressing && !picking {
-                let mouse = json!({"type":"mouseMoved", "x":e.x/scale, "y":e.y/scale});
-                send(s, id, Action::Mouse(mouse));
+                send(
+                    s,
+                    id,
+                    Action::Move {
+                        point: [e.x / scale, e.y / scale],
+                        drag: None,
+                    },
+                );
             }
             tx.live_only();
         })
@@ -155,7 +161,16 @@ pub(super) fn page(id: u64, p: &Tab, scale: f32) -> El {
             let kind = match d.phase {
                 Phase::Down => "mousePressed",
                 Phase::Up => "mouseReleased",
-                _ => "mouseMoved",
+                _ => {
+                    return send(
+                        s,
+                        id,
+                        Action::Move {
+                            point: [x, y],
+                            drag: Some(d.clicks.max(1)),
+                        },
+                    );
+                }
             };
             let mouse = json!({
                 "type": kind, "button": "left", "buttons": u8::from(d.phase != Phase::Up),
@@ -164,11 +179,14 @@ pub(super) fn page(id: u64, p: &Tab, scale: f32) -> El {
             send(s, id, Action::Mouse(mouse));
         })
         .on_wheel(move |s: &mut State, e, tx| {
-            let mouse = json!({
-                "type": "mouseWheel", "deltaX": -e.dx/scale, "deltaY": -e.dy/scale,
-                "x": e.x/scale, "y": e.y/scale,
-            });
-            send(s, id, Action::Mouse(mouse));
+            send(
+                s,
+                id,
+                Action::Scroll {
+                    point: [e.x / scale, e.y / scale],
+                    delta: [-e.dx / scale, -e.dy / scale],
+                },
+            );
             if tab(s, id).selection.take().is_none() {
                 tx.live_only();
             }

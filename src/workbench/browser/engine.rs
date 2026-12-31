@@ -12,6 +12,8 @@ use std::{
 use tungstenite::{Message, WebSocket};
 
 mod actions;
+mod queue;
+use queue::Commands;
 
 pub(super) const EVENT_CAPACITY: usize = 128;
 
@@ -24,6 +26,8 @@ pub(super) enum Action {
     Resize([u32; 2]),
     Go(i32),
     Reload,
+    Move { point: [f32; 2], drag: Option<u32> },
+    Scroll { point: [f32; 2], delta: [f32; 2] },
     Mouse(Value),
     Key(Value),
     Text(String),
@@ -53,7 +57,7 @@ pub(super) enum Event {
 // and command replies travel separately and cannot be displaced by a frame.
 type Frames = Arc<Mutex<HashMap<u64, Vec<u8>>>>;
 pub(super) struct Engine {
-    commands: mpsc::Sender<(u64, Action)>,
+    commands: Arc<Commands>,
     pub events: mpsc::Receiver<(u64, Event)>,
     frames: Frames,
     worker: thread::JoinHandle<()>,
@@ -61,7 +65,8 @@ pub(super) struct Engine {
 }
 impl Engine {
     pub fn start(wake: rune::Waker) -> io::Result<Self> {
-        let (commands, rx) = mpsc::channel();
+        let commands = Arc::new(Commands::default());
+        let rx = Arc::downgrade(&commands);
         let (tx, events) = mpsc::sync_channel(EVENT_CAPACITY);
         let frames = Frames::default();
         let output = frames.clone();
@@ -102,7 +107,7 @@ impl Engine {
         })
     }
     pub fn send(&self, id: u64, action: Action) {
-        let _ = self.commands.send((id, action));
+        self.commands.push(id, action);
     }
     pub fn frames(&self) -> HashMap<u64, Vec<u8>> {
         std::mem::take(&mut *self.frames.lock().unwrap())
@@ -138,7 +143,7 @@ impl Worker {
             (self.wake)();
         }
     }
-    fn run(&mut self, rx: mpsc::Receiver<(u64, Action)>) -> Result<()> {
+    fn run(&mut self, rx: std::sync::Weak<Commands>) -> Result<()> {
         self.call(0, "Target.setDiscoverTargets", json!({"discover":true}))?;
         self.call(0, "Browser.setDownloadBehavior", json!({"behavior":"deny"}))?;
         loop {
@@ -146,15 +151,15 @@ impl Worker {
                 if self.cancelled.load(Ordering::Acquire) {
                     return Ok(());
                 }
-                match rx.try_recv() {
-                    Ok((id, action)) => {
-                        if let Err(err) = self.perform(id, action) {
-                            tracing::warn!(stage = "action", tab = id, "浏览器操作失败");
-                            self.emit(id, Event::Error(err.to_string()));
-                        }
-                    }
-                    Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
-                    Err(mpsc::TryRecvError::Empty) => break,
+                let Some(commands) = rx.upgrade() else {
+                    return Ok(());
+                };
+                let Some((id, action)) = commands.pop() else {
+                    break;
+                };
+                if let Err(err) = self.perform(id, action) {
+                    tracing::warn!(stage = "action", tab = id, "浏览器操作失败");
+                    self.emit(id, Event::Error(err.to_string()));
                 }
             }
             if let Some(id) = self
