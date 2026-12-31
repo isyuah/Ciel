@@ -109,7 +109,7 @@ impl Workbench {
     pub fn disconnect(&mut self) {
         self.browser.disconnect();
         self.terminals
-            .retain(|_, term| !matches!(term.status, Status::Closing(_)));
+            .retain(|_, term| !matches!(term.status, Status::Closing(_) | Status::Reaping { .. }));
         for term in self.terminals.values_mut() {
             term.disconnect();
         }
@@ -251,6 +251,7 @@ pub fn quote(s: &mut State, content: String, tx: &mut Tx) {
 }
 
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    process::retry_cleanup(s, std::time::Instant::now(), tx);
     let mut changed = activity::poll(s, tx);
     changed |= reader::poll(s, tx);
     changed |= browser::poll(s, tx);

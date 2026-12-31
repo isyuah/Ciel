@@ -17,6 +17,10 @@ pub enum Status {
     Starting,
     Running,
     Closing(crate::ChatId),
+    Reaping {
+        retry_at: Option<std::time::Instant>,
+        delay: std::time::Duration,
+    },
     Finished(String),
 }
 

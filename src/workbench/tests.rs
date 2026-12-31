@@ -76,6 +76,41 @@ fn failed_kill_keeps_the_terminal_available_for_retry() {
 }
 
 #[test]
+fn discarded_terminals_retry_without_a_panel_and_stop_on_exit_or_ack() {
+    for exit_first in [true, false] {
+        let (mut s, requests) = test_support::connected();
+        let chat = s.sessions.active;
+        let mut tx = Tx::default();
+        new_terminal(&mut s, &mut tx);
+        resize(&mut s, 1, Size::default());
+        let spawn = requests.try_recv().unwrap();
+        s.receive(json!({"id":spawn["id"],"result":{}})).unwrap();
+        discard(&mut s, chat);
+        let kill = requests.try_recv().unwrap();
+        s.receive(json!({"id":kill["id"],"error":{"message":"busy"}}))
+            .unwrap();
+        assert!(s.workbench.running());
+        assert!(!s.workbench.panels.contains_key(&chat));
+        let now = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        process::retry_cleanup(&mut s, now, &mut tx);
+        let retry = requests.try_recv().unwrap();
+        assert_eq!(retry["params"], kill["params"]);
+        process::retry_cleanup(&mut s, now, &mut tx);
+        assert!(requests.try_recv().is_err());
+        if exit_first {
+            s.receive(json!({"method":"process/exited","params":retry["params"]}))
+                .unwrap();
+            s.receive(json!({"id":retry["id"],"error":{"message":"gone"}}))
+                .unwrap();
+        } else {
+            s.receive(json!({"id":retry["id"],"result":{}})).unwrap();
+        }
+        assert!(!s.workbench.running());
+        assert!(!s.notices.has_error());
+    }
+}
+
+#[test]
 fn adoption_preserves_commands_and_routes_pending_closes_to_the_new_chat() {
     let (mut s, requests) = test_support::connected();
     let mut tx = Tx::default();

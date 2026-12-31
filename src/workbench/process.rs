@@ -2,6 +2,7 @@ use super::*;
 use crate::terminal::Size;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::json;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy)]
 pub enum Request {
@@ -91,6 +92,35 @@ pub fn write(s: &mut State, id: u64, text: String) {
     }
 }
 
+fn kill(s: &mut State, id: u64) {
+    s.request(
+        rpc::Request::Workbench(Request::Kill(id)),
+        json!({"processHandle":handle(id)}),
+    );
+}
+
+pub(super) fn retry_cleanup(s: &mut State, now: Instant, tx: &mut Tx) {
+    let mut due = Vec::new();
+    for (&id, term) in &mut s.workbench.terminals {
+        if let Status::Reaping { retry_at, .. } = &mut term.status
+            && let Some(at) = *retry_at
+        {
+            if at > now {
+                tx.wake_after(at - now);
+            } else {
+                *retry_at = None;
+                due.push(id);
+            }
+        }
+    }
+    for id in due {
+        if !s.rpc.ready {
+            break;
+        }
+        kill(s, id);
+    }
+}
+
 pub(super) fn close(s: &mut State, chat: ChatId, id: u64) {
     let Some(term) = s.workbench.terminal(id) else {
         return;
@@ -100,10 +130,7 @@ pub(super) fn close(s: &mut State, chat: ChatId, id: u64) {
         Status::Starting => term.status = Status::Closing(chat),
         Status::Running => {
             term.status = Status::Closing(chat);
-            s.request(
-                rpc::Request::Workbench(Request::Kill(id)),
-                json!({"processHandle":handle(id)}),
-            );
+            kill(s, id);
         }
         _ => {
             s.workbench.terminals.remove(&id);
@@ -121,10 +148,7 @@ pub fn response(s: &mut State, req: Request, r: &Value) {
                 return;
             };
             if matches!(term.status, Status::Closing(_)) {
-                s.request(
-                    rpc::Request::Workbench(Request::Kill(id)),
-                    json!({"processHandle":handle(id)}),
-                );
+                kill(s, id);
             } else if matches!(term.status, Status::Starting) {
                 term.status = Status::Running;
                 let text = std::mem::take(&mut term.pending);
@@ -189,17 +213,39 @@ pub fn failed(s: &mut State, req: Request, error: &Value) {
             }
         }
         Request::Kill(id) => {
-            if let Some(term) = s.workbench.terminals.get_mut(&id)
-                && let Status::Closing(chat) = term.status
-            {
-                if let Some(panel) = s.workbench.panels.get_mut(&chat) {
-                    term.status = Status::Running;
-                    panel.term.tabs.push(id);
-                    panel.term.selected.get_or_insert(id);
-                    panel.term.open = true;
-                }
+            let Some(term) = s.workbench.terminals.get_mut(&id) else {
+                return;
+            };
+            if let Status::Reaping { retry_at, delay } = &mut term.status {
+                *delay = (*delay * 2).min(Duration::from_secs(30));
+                *retry_at = Some(Instant::now() + *delay);
+                tracing::warn!(
+                    terminal = id,
+                    retry_secs = delay.as_secs(),
+                    "重试关闭已删除会话的终端失败"
+                );
+                return;
+            }
+            let Status::Closing(chat) = term.status else {
+                return;
+            };
+            if let Some(panel) = s.workbench.panels.get_mut(&chat) {
+                term.status = Status::Running;
+                panel.term.tabs.push(id);
+                panel.term.selected.get_or_insert(id);
+                panel.term.open = true;
                 s.notices
                     .report_from(req.method(), format!("终端 {id} 关闭失败，{message}"));
+            } else {
+                let delay = Duration::from_secs(1);
+                term.status = Status::Reaping {
+                    retry_at: Some(Instant::now() + delay),
+                    delay,
+                };
+                s.notices.report_from(
+                    req.method(),
+                    format!("终端 {id} 关闭失败，将自动重试，{message}"),
+                );
             }
         }
     }
@@ -216,9 +262,15 @@ pub fn notify(s: &mut State, method: &str, p: &Value) -> bool {
     let Some(term) = s.workbench.terminal(id) else {
         return false;
     };
-    if matches!(term.status, Status::Closing(_)) && method == "process/exited" {
-        s.workbench.terminals.remove(&id);
-        s.workbench.remove_terminal(id);
+    if matches!(term.status, Status::Closing(_) | Status::Reaping { .. }) {
+        if method == "process/exited" {
+            let retrying = matches!(term.status, Status::Reaping { .. });
+            s.workbench.terminals.remove(&id);
+            if retrying {
+                s.notices.clear_error_from(Request::Kill(id).method());
+                return true;
+            }
+        }
         return false;
     }
     match method {
@@ -244,7 +296,6 @@ pub fn notify(s: &mut State, method: &str, p: &Value) -> bool {
 
 // Drain only during teardown. The normal RPC pump has stopped at this point.
 pub fn shutdown_terminals(s: &mut State) {
-    use std::time::{Duration, Instant};
     let Some(server) = s.rpc.server.as_mut() else {
         return;
     };
@@ -252,7 +303,7 @@ pub fn shutdown_terminals(s: &mut State) {
     for (&id, term) in &s.workbench.terminals {
         if matches!(
             term.status,
-            Status::Running | Status::Starting | Status::Closing(_)
+            Status::Running | Status::Starting | Status::Closing(_) | Status::Reaping { .. }
         ) {
             let token = handle(id);
             if server
