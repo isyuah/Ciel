@@ -42,8 +42,11 @@ pub fn view(s: &State, scale: f32) -> El {
                 )
                 .child(ghost("重新启动").key("terminal-restart").h(25.).on_press(
                     move |s: &mut State, tx: &mut Tx| {
+                        let old = &s.workbench.terminals[&id];
+                        let mut term = Terminal::new(old.cwd().to_owned(), old.profile);
+                        term.title.clone_from(&old.title);
                         close(s, id, tx);
-                        new_terminal(s, tx);
+                        insert_terminal(s, term, tx);
                     },
                 ));
         }

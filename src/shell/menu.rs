@@ -24,6 +24,7 @@ pub enum Menu {
     Model,
     Commands,
     Palette,
+    Workbench(crate::workbench::TabMenu),
     QuickOpen,
     Files,
     Skills,
@@ -262,6 +263,7 @@ pub(super) fn overlay(s: &State, m: Menu, reduce: bool, window: (f32, f32)) -> E
         Menu::Context => crate::tooltip::context(s).panel().hit(),
         Menu::Model => crate::picker::view(s, reduce),
         Menu::Palette => crate::palette::view(s, window.1),
+        Menu::Workbench(menu) => crate::workbench::tab_menu(s, menu),
         Menu::QuickOpen | Menu::Permission | Menu::Commands | Menu::Files | Menu::Skills => {
             composer::menu(s, m)
         }

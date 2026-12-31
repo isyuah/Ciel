@@ -3,6 +3,9 @@ use crate::ui::*;
 use rune::{Color, El, el, row};
 use rune_theme_opencode::icons as ic;
 
+mod menu;
+pub(crate) use menu::{TabMenu, menu};
+
 #[derive(Default)]
 pub(super) struct Group {
     pub open: bool,
@@ -67,8 +70,8 @@ impl Group {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Kind {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
     Terminal,
     File,
 }
@@ -120,7 +123,7 @@ fn tab(s: &State, kind: Kind, id: u64, selected: bool, pinned: bool) -> El {
                 &ic::TERMINAL
             };
             (
-                format!("{} {id}", term.name()),
+                term.caption(id),
                 term.cwd().to_string_lossy().into_owned(),
                 symbol,
                 matches!(term.status, Status::Closing(_)),
@@ -164,6 +167,9 @@ fn tab(s: &State, kind: Kind, id: u64, selected: bool, pinned: bool) -> El {
         .radius(8.)
         .px(3.)
         .hover_fill(Color::WHITE.alpha(0.065))
+        .on_secondary_press(move |s: &mut State, _, _| {
+            s.menu = Some(crate::Menu::Workbench(TabMenu::Tab(kind, id)));
+        })
         .on_payload_drop_as(move |s: &mut State, drag: &Drag, _, tx| {
             if drag.chat != s.sessions.active {
                 return;
@@ -280,6 +286,14 @@ pub(super) fn surface(s: &State, kind: Kind) -> El {
                     .key("terminal-new")
                     .size(27., 27.)
                     .on_press(new_terminal),
+            )
+            .child(
+                icon_button(&ic::CHEVRON_DOWN, "选择终端类型")
+                    .key("terminal-profiles")
+                    .size(22., 27.)
+                    .on_press(|s: &mut State| {
+                        s.menu = Some(crate::Menu::Workbench(TabMenu::Profiles))
+                    }),
             )
             .child(commands);
     } else {

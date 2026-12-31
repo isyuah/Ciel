@@ -4,6 +4,7 @@ mod layout;
 mod process;
 pub(crate) mod reader;
 mod tabs;
+pub(crate) use tabs::{TabMenu, menu as tab_menu};
 #[cfg(test)]
 mod tests;
 mod view;
@@ -26,6 +27,7 @@ pub(crate) use workspace::flush;
 
 #[derive(Default)]
 pub struct Workbench {
+    rename: rune::TextEdit,
     panels: HashMap<ChatId, Panel>,
     terminals: HashMap<u64, Terminal>,
     serial: u64,
@@ -184,6 +186,14 @@ fn select(s: &mut State, id: u64, tx: &mut Tx) {
 }
 
 pub fn new_terminal(s: &mut State, tx: &mut Tx) {
+    if let Some(profile) = crate::terminal::profiles().first() {
+        launch(s, profile, tx);
+    } else {
+        s.toast("未找到可用的终端程序");
+    }
+}
+
+pub fn launch(s: &mut State, profile: &'static crate::terminal::Profile, tx: &mut Tx) {
     if s.settings {
         s.toggle_settings();
     }
@@ -193,10 +203,14 @@ pub fn new_terminal(s: &mut State, tx: &mut Tx) {
         s.toast("请先选择项目目录");
         return;
     }
+    insert_terminal(s, Terminal::new(cwd, profile), tx);
+}
+
+fn insert_terminal(s: &mut State, term: Terminal, tx: &mut Tx) {
     let bench = &mut s.workbench;
     bench.serial += 1;
     let id = bench.serial;
-    bench.terminals.insert(id, Terminal::new(cwd));
+    bench.terminals.insert(id, term);
     bench
         .panels
         .entry(s.sessions.active)

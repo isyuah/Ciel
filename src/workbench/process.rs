@@ -46,7 +46,7 @@ pub fn resize(s: &mut State, id: u64, size: Size) {
             term.sent_size = size;
             let params = json!({
                 "processHandle": handle(id),
-                "command": term.command,
+                "command": term.profile.command(),
                 "cwd": term.start_dir,
                 "tty": true,
                 "size": size,

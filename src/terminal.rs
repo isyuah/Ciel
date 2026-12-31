@@ -2,6 +2,8 @@ mod directory;
 mod input;
 mod render;
 mod screen;
+mod shell;
+pub use shell::{Profile, Shell, profiles};
 mod view;
 
 use crate::{State, workbench};
@@ -27,7 +29,8 @@ pub enum Status {
 
 pub struct Terminal {
     pub start_dir: PathBuf,
-    pub command: Vec<String>,
+    pub profile: &'static Profile,
+    pub title: Option<String>,
     pub status: Status,
     pub screen: Screen,
     pub sent_size: Size,
@@ -40,10 +43,11 @@ pub struct Terminal {
 }
 
 impl Terminal {
-    pub fn new(start_dir: PathBuf) -> Self {
+    pub fn new(start_dir: PathBuf, profile: &'static Profile) -> Self {
         Self {
             start_dir,
-            command: shell(),
+            profile,
+            title: None,
             status: Status::New,
             screen: Screen::new(),
             sent_size: Size::default(),
@@ -58,12 +62,10 @@ impl Terminal {
     pub fn cwd(&self) -> &std::path::Path {
         self.screen.directory().unwrap_or(&self.start_dir)
     }
-    pub fn name(&self) -> &str {
-        std::path::Path::new(&self.command[0])
-            .file_stem()
-            .unwrap()
-            .to_str()
-            .unwrap()
+    pub fn caption(&self, id: u64) -> String {
+        self.title
+            .clone()
+            .unwrap_or_else(|| format!("{} {id}", self.profile.name))
     }
     pub fn finish(&mut self, message: String) {
         self.pending = String::new();
@@ -78,35 +80,4 @@ impl Terminal {
         }
         self.finish("Codex 连接已断开".into());
     }
-}
-
-#[cfg(windows)]
-fn shell() -> Vec<String> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let pwsh = std::env::split_paths(&path)
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join("pwsh.exe"))
-        .find(|file| file.is_file());
-    let program = pwsh.unwrap_or_else(|| {
-        std::env::var_os("SystemRoot")
-            .map(|root| PathBuf::from(root).join("System32/WindowsPowerShell/v1.0/powershell.exe"))
-            .unwrap_or_else(|| PathBuf::from("powershell.exe"))
-    });
-    vec![
-        program.to_string_lossy().into_owned(),
-        "-NoLogo".into(),
-        "-NoExit".into(),
-        "-Command".into(),
-        directory::PROMPT.into(),
-    ]
-}
-#[cfg(not(windows))]
-fn shell() -> Vec<String> {
-    vec![
-        std::env::var("SHELL")
-            .ok()
-            .filter(|path| std::path::Path::new(path).is_file())
-            .unwrap_or_else(|| "/bin/sh".into()),
-        "-i".into(),
-    ]
 }

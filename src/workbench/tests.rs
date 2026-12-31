@@ -12,6 +12,42 @@ fn output(id: u64, text: &str) -> Value {
 }
 
 #[test]
+fn selected_shell_and_renamed_tab_survive_workspace_restore() {
+    let mut rt = crate::app().headless_runtime((1080., 720.), Env::new(true, 1.));
+    let _requests = test_support::connect(&mut rt.state);
+    rt.frame(0.);
+    rt.update(new_terminal);
+    rt.frame(0.02);
+    rt.settle_all();
+    rt.click("terminal-profiles");
+    rt.frame(0.02);
+    rt.settle_all();
+    let profile = crate::terminal::profiles().last().unwrap();
+    rt.click(&format!("shell-{:?}", profile.shell));
+    rt.frame(0.02);
+    rt.settle_all();
+    let (x, y) = rt.find("terminal-select-2").unwrap();
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(0.02);
+    rt.settle_all();
+    rt.click("terminal-rename");
+    rt.frame(0.02);
+    rt.settle_all();
+    rt.key(Key::Command('a').into());
+    rt.paste("构建");
+    rt.key(Key::Enter.into());
+    rt.frame(0.02);
+    let chat = rt.state.sessions.active;
+    let saved = rt.state.workbench.snapshot(chat).unwrap().unwrap();
+    let mut restored = Workbench::default();
+    restored.restore(chat, &saved, true).unwrap();
+    let term = &restored.terminals[&restored.active(chat).unwrap()];
+    assert_eq!(term.title.as_deref(), Some("构建"));
+    assert_eq!(term.profile.shell, profile.shell);
+}
+
+#[test]
 fn screen_handles_split_utf8_cursor_queries_selection_and_alternate_buffer() {
     let mut screen = Screen::new();
     for byte in "\x1b[31m中文\x1b[0m abc".bytes() {

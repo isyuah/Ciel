@@ -16,8 +16,15 @@ pub(super) enum StoredTab {
 #[derive(Serialize, Deserialize)]
 struct Snapshot {
     files: StoredGroup<StoredTab>,
-    terminals: StoredGroup<PathBuf>,
+    terminals: StoredGroup<StoredTerminal>,
     activity: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredTerminal {
+    cwd: PathBuf,
+    shell: crate::terminal::Shell,
+    title: Option<String>,
 }
 
 // Runtime tab IDs are process-local. Persist selection and pinning by position.
@@ -75,8 +82,14 @@ impl Workbench {
             Some(page) => browser::stored(page),
             None => StoredTab::File(self.reader.stored(id)),
         });
-        let terminals =
-            StoredGroup::capture(&panel.term, |id| self.terminals[&id].cwd().to_owned());
+        let terminals = StoredGroup::capture(&panel.term, |id| {
+            let term = &self.terminals[&id];
+            StoredTerminal {
+                cwd: term.cwd().to_owned(),
+                shell: term.profile.shell,
+                title: term.title.clone(),
+            }
+        });
         serde_json::to_string(&Snapshot {
             files,
             terminals,
@@ -116,14 +129,22 @@ impl Workbench {
             }
         }
         // Only the visible terminal starts a new shell, after the RPC connection is ready.
-        let terminals = saved.terminals.restore(saved.activity, |cwd| {
-            if !cwd.is_absolute() || !cwd.is_dir() {
-                return None;
-            }
-            self.serial += 1;
-            self.terminals.insert(self.serial, Terminal::new(cwd));
-            Some(self.serial)
-        });
+        let terminals =
+            saved
+                .terminals
+                .restore(saved.activity, |StoredTerminal { cwd, shell, title }| {
+                    if !cwd.is_absolute() || !cwd.is_dir() {
+                        return None;
+                    }
+                    let profile = crate::terminal::profiles()
+                        .iter()
+                        .find(|p| p.shell == shell)?;
+                    let mut term = Terminal::new(cwd, profile);
+                    term.title = title;
+                    self.serial += 1;
+                    self.terminals.insert(self.serial, term);
+                    Some(self.serial)
+                });
         let panel = self.panels.entry(chat).or_default();
         if panel.term.tabs.is_empty() {
             panel.activity = saved.activity;
