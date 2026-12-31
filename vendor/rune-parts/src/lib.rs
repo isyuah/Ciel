@@ -18,6 +18,7 @@
 #![forbid(unsafe_code)]
 
 mod catalog;
+mod chat;
 mod check;
 mod note;
 mod outline;
@@ -25,6 +26,7 @@ mod outline;
 pub mod view;
 
 pub use catalog::{CATALOG, Kids, PartSpec, Tone, docs, spec};
+pub use chat::{ChatOutline, parse_chat_outline};
 pub use check::{BudgetProfile, Issue, check, check_outline};
 pub use note::{Block, parse_note};
 pub use outline::{Node, Part, parse_outline, to_plain};

@@ -5,7 +5,7 @@ description: Render inline interface mockups, comparisons, and status summaries 
 
 Ciel renders native Rune Parts. For inline UI previews, comparisons and compact status panels, prefer a fenced `ui` outline when it clarifies the answer. Keep ordinary explanations in Markdown and use Mermaid for diagrams. Respect explicit output formats. Controls in an outline are visual examples. Describe actual completed actions only when supported by evidence.
 
-Start each line with a part name. Indent children by two spaces per level, starting at column zero. Use at most 120 nonblank lines, four nested frames and 32 words per line. Use the reader's language for labels.
+Start each line with a part name. Indent children by two spaces per level, starting at column zero. Use at most 256 nonblank lines and 12 nested frames per outline. Aim for 32 words or fewer per line. Use the reader's language for labels.
 
 - Containers: `row` arranges siblings, `col` stacks them. `box [Title]`, `screen [Title]` and `phone [Title]` frame children. Place `arrow` between siblings for a transition.
 - Content: `title Words`, `text Words`, `item [{tone}] Label [· detail]`, `kv Label: [{tone}] value [· detail]`, `chips one, two` and `rule`. Tones include `{done}`, `{risk}`, `{proposal}`, `{working}` and `{accent}`.

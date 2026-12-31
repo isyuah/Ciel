@@ -105,18 +105,12 @@ fn split_detail(s: &str) -> (String, String) {
 
 pub(crate) fn parse_part(line: &str) -> Part {
     let line = line.trim();
-    let (name, rest) = line.split_once(' ').unwrap_or((line, ""));
+    let (name, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
     let rest = rest.trim();
     let mut p = Part { name: name.to_owned(), ..Part::default() };
     match name {
         "say" => {
-            let (head, words) = match rest.split_once(": ") {
-                Some((h, w)) => (h, w),
-                None => match rest.strip_suffix(':') {
-                    Some(h) => (h, ""),
-                    None => ("", rest),
-                },
-            };
+            let (head, words) = rest.split_once([':', '：']).unwrap_or(("", rest));
             let (who, how) = match head.split_once('{') {
                 Some((who, how)) => (who.trim(), Some(how.trim_end().trim_end_matches('}').trim().to_owned())),
                 None => (head.trim(), None),
@@ -126,7 +120,7 @@ pub(crate) fn parse_part(line: &str) -> Part {
             p.text = words.trim().to_owned();
         }
         "kv" => {
-            let (label, value) = rest.split_once(':').unwrap_or((rest, ""));
+            let (label, value) = rest.split_once([':', '：']).unwrap_or((rest, ""));
             let (tone, value) = tone_prefix(value.trim());
             p.key = label.trim().to_owned();
             p.tone = tone;

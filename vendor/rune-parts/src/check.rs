@@ -5,7 +5,7 @@ use std::fmt;
 
 use crate::catalog::{CATALOG, Kids, names};
 use crate::note::{Block, parse_note};
-use crate::outline::{Node, indent_of, parse_outline, to_plain};
+use crate::outline::{Node, Part, indent_of, parse_outline, to_plain};
 
 /// How much an outline may hold where it draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,8 +23,8 @@ pub struct BudgetProfile {
 impl BudgetProfile {
     /// A compact card: read at a glance.
     pub const CARD: BudgetProfile = BudgetProfile { words: Some(150), leaf_words: 22, depth: 3, nodes: 60 };
-    /// A chat reply in OpenCode (Rune): more room, still one screen.
-    pub const CHAT: BudgetProfile = BudgetProfile { words: None, leaf_words: 32, depth: 4, nodes: 120 };
+    /// Chat rendering treats the line word count as authoring guidance.
+    pub const CHAT: BudgetProfile = BudgetProfile { words: None, leaf_words: 32, depth: 12, nodes: 256 };
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,7 +52,7 @@ pub fn check(note: &str, profile: &BudgetProfile) -> Vec<Issue> {
                     out.push(Issue { line, msg: "the ui fence is never closed".into() });
                 }
                 words += to_plain(&nodes).split_whitespace().count();
-                out.extend(check_outline(&src, profile).into_iter().map(|i| Issue { line: i.line + line, ..i }));
+                out.extend(check_nodes(&src, &nodes, profile).into_iter().map(|i| Issue { line: i.line + line, ..i }));
             }
             Block::Fence { .. } => {}
         }
@@ -65,6 +65,10 @@ pub fn check(note: &str, profile: &BudgetProfile) -> Vec<Issue> {
 
 /// Checks one outline (a ```` ```ui ```` fence's body), lines counted in the outline.
 pub fn check_outline(src: &str, profile: &BudgetProfile) -> Vec<Issue> {
+    check_nodes(src, &parse_outline(src), profile)
+}
+
+fn check_nodes(src: &str, nodes: &[Node], profile: &BudgetProfile) -> Vec<Issue> {
     let mut out = Vec::new();
     for (i, l) in src.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
         if l.starts_with('\t') {
@@ -73,12 +77,11 @@ pub fn check_outline(src: &str, profile: &BudgetProfile) -> Vec<Issue> {
             out.push(Issue { line: i + 1, msg: "indent by two spaces a level".into() });
         }
     }
-    let nodes = parse_outline(src);
     if nodes.is_empty() {
         out.push(Issue { line: 1, msg: "the ui fence is empty".into() });
     }
     let mut count = 0;
-    walk(&nodes, None, 0, profile, &mut count, &mut out);
+    walk(nodes, None, 0, profile, &mut count, &mut out);
     if count > profile.nodes {
         out.push(Issue { line: 1, msg: format!("{count} lines; the most is {}. Split it or show less", profile.nodes) });
     }
@@ -119,15 +122,20 @@ fn walk(nodes: &[Node], parent: Option<&Node>, depth: usize, profile: &BudgetPro
         if words > profile.leaf_words {
             out.push(issue(format!("{words} words on one line; the most is {}", profile.leaf_words)));
         }
-        let p = &n.part;
-        match spec.name {
-            "toggle" if !matches!(p.tone.as_deref(), Some("on" | "off")) => out.push(issue("`toggle` needs {on} or {off} before its label".into())),
-            "say" if p.key.is_empty() => out.push(issue("`say` needs a speaker: `say Kit: words`".into())),
-            "kv" if p.key.is_empty() || p.text.is_empty() => out.push(issue("`kv` is written `kv Label: value`".into())),
-            "item" | "title" | "text" | "from" | "tools" | "chips" if p.text.is_empty() => out.push(issue(format!("`{}` needs words after it", spec.name))),
-            _ => {}
+        if let Some(msg) = part_error(&n.part) {
+            out.push(issue(msg));
         }
         walk(&n.kids, Some(n), depth, profile, count, out);
+    }
+}
+
+pub(crate) fn part_error(p: &Part) -> Option<String> {
+    match p.name.as_str() {
+        "toggle" if !matches!(p.tone.as_deref(), Some("on" | "off")) => Some("`toggle` needs {on} or {off} before its label".into()),
+        "say" if p.key.is_empty() => Some("`say` needs a speaker: `say Kit: words`".into()),
+        "kv" if p.key.is_empty() || p.text.is_empty() => Some("`kv` is written `kv Label: value`".into()),
+        "item" | "title" | "text" | "from" | "tools" | "chips" if p.text.is_empty() => Some(format!("`{}` needs words after it", p.name)),
+        _ => None,
     }
 }
 

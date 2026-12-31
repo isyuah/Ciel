@@ -152,7 +152,7 @@ fn repeated_outline_errors_report_the_line_without_the_source() {
     capture(dir.path(), || {
         for _ in 0..2 {
             let _ = crate::parts::render(
-                "screen\n  row\n    col\n      box\n        row\n          text private-example",
+                "screen\n  col\n    box\n      col\n        private-example 详情",
                 600.,
                 rune::el(),
             );
@@ -161,12 +161,8 @@ fn repeated_outline_errors_report_the_line_without_the_source() {
     let entries = read(dir.path());
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0]["fields"]["line"], 5);
-    assert!(
-        entries[0]["fields"]["reason"]
-            .as_str()
-            .unwrap()
-            .contains("5 deep")
-    );
+    assert_eq!(entries[0]["fields"]["reason"], "unknown part");
+    assert_eq!(entries[0]["fields"]["fallback"], false);
     assert!(!entries[0].to_string().contains("private-example"));
 }
 

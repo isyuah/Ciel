@@ -1,7 +1,7 @@
 use crate::{preferences::Generative, ui};
 use rune::{Color, El};
 use rune_parts::{
-    BudgetProfile, check_outline, parse_outline,
+    Issue, parse_chat_outline,
     view::{PartsTheme, Plain, outline},
 };
 
@@ -37,7 +37,7 @@ pub fn instructions(existing: &str, mode: Generative) -> String {
     )
 }
 
-fn report_fallback(source: &str, line: usize, reason: &str) {
+fn report_issue(source: &str, issue: &Issue, fallback: bool) {
     use std::{
         cell::RefCell,
         collections::VecDeque,
@@ -58,30 +58,20 @@ fn report_fallback(source: &str, line: usize, reason: &str) {
             recent.pop_front();
         }
         recent.push_back(key);
-        // Unknown part names may contain arbitrary assistant output.
-        let reason = if reason.starts_with("unknown part") {
-            "未知组件"
-        } else {
-            reason
-        };
-        tracing::warn!(line, reason, "Rune Parts 校验失败，显示源码");
+        tracing::warn!(line = issue.line, reason = %issue.msg, fallback, "Rune Parts 格式异常");
     });
 }
 
 pub fn render(source: &str, width: f32, fallback: El) -> El {
-    let budget = BudgetProfile::CHAT;
-    if let Some((index, _)) = source
-        .lines()
-        .enumerate()
-        .filter(|(_, line)| !line.trim().is_empty())
-        .nth(budget.nodes)
-    {
-        report_fallback(source, index + 1, "超过聊天界面节点上限");
-        return fallback;
-    }
-    if let Some(issue) = check_outline(source, &budget).first() {
-        report_fallback(source, issue.line, &issue.msg);
-        return fallback;
+    let parsed = match parse_chat_outline(source) {
+        Ok(parsed) => parsed,
+        Err(issue) => {
+            report_issue(source, &issue, true);
+            return fallback;
+        }
+    };
+    if let Some(issue) = &parsed.repaired {
+        report_issue(source, issue, false);
     }
     let theme = PartsTheme {
         text: Color::WHITE,
@@ -101,7 +91,7 @@ pub fn render(source: &str, width: f32, fallback: El) -> El {
         accent: ui::accent(),
     };
     ui::code_surface().padding(12.).radius(15.).child(outline(
-        &parse_outline(source),
+        &parsed.nodes,
         width - 24.,
         &theme,
         &Plain,
@@ -109,6 +99,8 @@ pub fn render(source: &str, width: f32, fallback: El) -> El {
 }
 #[test]
 fn skill_examples_match_the_bundled_renderer() {
+    use rune_parts::BudgetProfile;
+
     let prompt = instructions("original", Generative::Ciel);
     assert!(prompt.starts_with("original"));
     assert!(rune_parts::check(&prompt, &BudgetProfile::CHAT).is_empty());
@@ -117,4 +109,52 @@ fn skill_examples_match_the_bundled_renderer() {
             .iter()
             .any(|b| matches!(b, rune_parts::Block::Ui { open: false, .. }))
     );
+}
+
+#[test]
+fn chat_outline_bounds_frames_and_lines_without_truncating_text() {
+    let mut source = String::new();
+    for level in 0..12 {
+        source.push_str(&format!("{}box {level}\n", "  ".repeat(level)));
+    }
+    let long = "word ".repeat(40);
+    source.push_str(&format!("{}text {long}\n", "  ".repeat(12)));
+    let parsed = parse_chat_outline(&source).unwrap();
+    assert!(parsed.repaired.is_none());
+    let mut branch = &parsed.nodes;
+    for _ in 0..12 {
+        branch = &branch[0].kids;
+    }
+    assert_eq!(branch[0].part.text, long.trim());
+
+    source.push_str(&format!(
+        "{}box Too deep\n{}item Still here",
+        "  ".repeat(12),
+        "  ".repeat(13)
+    ));
+    let parsed = parse_chat_outline(&source).unwrap();
+    assert_eq!(parsed.repaired.unwrap().line, 14);
+    assert!(rune_parts::to_plain(&parsed.nodes).contains("Still here"));
+
+    let mut lines = "text a\n\n".repeat(256);
+    assert_eq!(parse_chat_outline(&lines).unwrap().nodes.len(), 256);
+    lines.push_str("text b");
+    assert_eq!(parse_chat_outline(&lines).err().unwrap().line, 513);
+}
+
+#[test]
+fn chat_outline_recovers_bad_lines_and_keeps_children_in_order() {
+    let source = "box 状态\n\t标题 {tone} 原文 · 详情\n    kv 键：值\n  toggle 缺少状态\n   item 内容\n  say 小明：你好\n    tools 读取\n    text 继续\n  kv 不完整";
+    let parsed = parse_chat_outline(source).unwrap();
+    assert_eq!(parsed.repaired.unwrap().line, 2);
+    let kids = &parsed.nodes[0].kids;
+    assert_eq!(kids[0].part.text, "标题 {tone} 原文 · 详情");
+    assert_eq!(kids[1].part.key, "键");
+    assert_eq!(kids[1].part.text, "值");
+    assert_eq!(kids[2].part.text, "toggle 缺少状态");
+    assert_eq!(kids[3].part.name, "item");
+    assert_eq!(kids[4].part.key, "小明");
+    assert_eq!(kids[4].kids[0].part.text, "读取");
+    assert_eq!(kids[5].part.text, "继续");
+    assert_eq!(kids[6].part.text, "kv 不完整");
 }
