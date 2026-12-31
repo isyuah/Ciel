@@ -15,7 +15,7 @@ fn connected() -> (State, Receiver<Value>) {
     let (mut state, requests) = crate::test_support::connected();
     state.sessions.threads.insert("thread".into(), ChatId(0));
     state.sessions[ChatId(0)].meta.thread = Some("thread".into());
-    state.sessions[ChatId(0)].session.resumed = true;
+    state.sessions[ChatId(0)].session.subscription = crate::chat::Subscription::Subscribed;
     state.sessions[ChatId(0)].session.generative = Some(state.prefs.generative);
     state.config.models = vec![
         json!({"model":"voice","inputModalities":["audio","text"]}),

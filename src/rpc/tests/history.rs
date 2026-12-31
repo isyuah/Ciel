@@ -288,7 +288,7 @@ fn revert_restores_only_the_server_prefix_and_fork_includes_the_selected_turn() 
         .unwrap();
     assert_eq!(state.sessions.threads["copy"], ChatId(1));
     assert!(state.sessions[ChatId(1)].input.draft.empty());
-    state.sessions[ChatId(0)].session.resumed = false;
+    state.sessions[ChatId(0)].session.subscription = crate::chat::Subscription::Inactive;
     state.change_history(HistoryAction::RevertBefore(1));
     let load = requests.try_recv().unwrap();
     assert_eq!(load["method"], "thread/resume");
@@ -311,7 +311,7 @@ fn revert_restores_only_the_server_prefix_and_fork_includes_the_selected_turn() 
 fn compact_resumes_unloaded_thread_before_starting_compaction() {
     let (mut state, requests) = connected();
     state.sessions[ChatId(0)].meta.thread = Some("thread-compact".into());
-    state.sessions[ChatId(0)].session.resumed = false;
+    state.sessions[ChatId(0)].session.subscription = crate::chat::Subscription::Inactive;
     state.compact();
     assert!(state.sessions[ChatId(0)].turn_state.compacting);
     let resume = requests.try_recv().unwrap();
@@ -322,7 +322,7 @@ fn compact_resumes_unloaded_thread_before_starting_compaction() {
     state
         .receive(json!({"id":resume["id"],"result":{"thread":{"id":"thread-compact"}}}))
         .unwrap();
-    assert!(state.sessions[ChatId(0)].session.resumed);
+    assert!(state.sessions[ChatId(0)].session.subscribed());
     assert!(state.sessions[ChatId(0)].turn_state.compacting);
     let compact = requests.try_recv().unwrap();
     assert_eq!(compact["method"], "thread/compact/start");

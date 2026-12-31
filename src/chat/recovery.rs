@@ -21,7 +21,7 @@ impl State {
                 c.history.finish_turn(&turn);
                 c.turn_state.plan.finish("interrupted");
             }
-            c.session.resumed = false;
+            c.session.subscription = Subscription::Inactive;
             c.runtime.usage_loaded = false;
             c.runtime.route_fetched = false;
             c.runtime.metrics.clear_live();
@@ -47,7 +47,7 @@ impl State {
     pub fn ensure_usage(&mut self) {
         let id = self.sessions.active;
         let c = &self.sessions[id];
-        if c.session.resumed || c.runtime.usage_loaded || c.meta.deleted {
+        if c.session.subscribed() || c.runtime.usage_loaded || c.meta.deleted {
             return;
         }
         let (Some(thread), Some(path), Some(waker)) = (
@@ -86,7 +86,7 @@ impl State {
             if c.meta.thread.as_deref() == Some(probe.thread.as_str()) {
                 c.runtime.usage_loaded = true;
                 if let Some(usage) = result
-                    && (!c.session.resumed || c.runtime.usage.is_none())
+                    && (!c.session.subscribed() || c.runtime.usage.is_none())
                 {
                     c.runtime.usage = Some(usage);
                     selected = true;

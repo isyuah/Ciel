@@ -175,7 +175,7 @@ fn browser_mode_is_bound_on_send_and_revoked_when_the_turn_finishes() {
     assert_eq!(settings::mode(&rt.state, id), agent::Mode::Verify);
     let s = &mut rt.state;
     s.bind_thread(id, "mode-test".into());
-    s.sessions[id].session.resumed = true;
+    s.sessions[id].session.subscription = crate::chat::Subscription::Subscribed;
     s.sessions[id].session.generative = Some(s.prefs.generative);
     s.sessions[id].input.draft.text.insert("验证");
     s.submit(crate::chat::SendMode::Queue, &mut Tx::default());

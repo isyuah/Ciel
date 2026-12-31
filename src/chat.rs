@@ -18,6 +18,8 @@ mod compact;
 mod draft;
 mod send;
 mod state;
+mod subscription;
+pub(crate) use subscription::Subscription;
 #[cfg(test)]
 mod tests;
 mod title;
@@ -62,10 +64,12 @@ impl Chat {
         self.outbox.delivery.clear_failed();
     }
     pub fn resumed_from(&mut self, response: &Value) {
-        if !self.session.resumed {
+        // Warm resumes keep turn overrides on the server. Preserve the original
+        // policy so clearing an override still restores the user's defaults.
+        if self.session.subscription == Subscription::Inactive || self.session.access.is_none() {
             self.session.access = Some(Box::new(crate::controls::AccessPolicy::read(response)));
         }
-        self.session.resumed = true;
+        self.session.subscription = Subscription::Subscribed;
         self.runtime.resolved_model = response["model"].as_str().map(str::to_owned);
     }
     pub fn clear_retry_notice(&mut self) {

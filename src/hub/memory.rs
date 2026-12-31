@@ -3,7 +3,6 @@ use rune::el;
 
 #[derive(Default)]
 pub(super) struct Memory {
-    pub(super) loaded: Option<String>,
     pub(super) changing: Option<String>,
     modes: HashMap<String, bool>,
     status: Option<(u64, bool)>,
@@ -15,12 +14,8 @@ pub(super) fn load(s: &mut State) {
     send(s, Op::Memory, json!({}));
     if let Some(thread) = loaded(s) {
         send(s, Op::Summary, json!({"threadId":thread}));
-    } else if let Some(thread) = &s.hub.thread {
-        send(
-            s,
-            Op::Resume,
-            json!({"threadId":thread,"excludeTurns":true}),
-        );
+    } else if s.hub.thread.is_some() {
+        s.subscribe_for_memory(s.hub.chat);
     }
 }
 fn set(s: &mut State, enable: bool) {
@@ -41,16 +36,6 @@ pub(super) fn response(s: &mut State, op: Op, r: &Value) {
                 s.hub.memory.status = Some((n, ready));
             } else {
                 s.hub.warn("记忆状态数据不完整");
-            }
-        }
-        Op::Resume => {
-            if r["thread"]["id"].as_str() != s.hub.thread.as_deref() {
-                s.hub.warn("恢复的会话与请求不符");
-                return;
-            }
-            s.hub.memory.loaded = s.hub.thread.clone();
-            if visible(s, Tab::Memory) {
-                send(s, Op::Summary, json!({"threadId":s.hub.thread}));
             }
         }
         Op::Summary => {
@@ -157,7 +142,9 @@ pub(super) fn view(s: &State) -> El {
         );
         if let Some(summary) = &m.summary {
             current = current.child(note(summary));
-        } else if h.pending.contains_key(&Op::Resume) || h.pending.contains_key(&Op::Summary) {
+        } else if h.pending.contains_key(&Op::Summary)
+            || s.current().session.subscription.changing()
+        {
             current = current.child(note("正在读取会话记忆…"));
         }
         body = body.child(current);

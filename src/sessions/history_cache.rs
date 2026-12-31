@@ -42,14 +42,19 @@ impl State {
             return false;
         }
         self.sessions.history_cache.remove(id);
-        let chat = &mut self.sessions[id];
-        if chat.meta.deleted || (chat.history.items.is_empty() && chat.history.turns.is_empty()) {
+        let chat = &self.sessions[id];
+        if chat.meta.deleted
+            || (!chat.session.subscribed()
+                && chat.history.items.is_empty()
+                && chat.history.turns.is_empty())
+        {
             return false;
         }
-        if !chat.can_release_history() {
+        if !self.can_evict(id) {
             self.sessions.history_cache.pinned.insert(id);
             return false;
         }
+        let chat = &mut self.sessions[id];
         chat.history.release_views();
         let cost = chat.history.heap_bytes() + git::history_bytes(self, id);
         self.sessions.history_cache.bytes += cost;
@@ -57,19 +62,30 @@ impl State {
         self.trim_cold(COLD_BYTES)
     }
 
+    fn can_evict(&self, id: ChatId) -> bool {
+        let chat = &self.sessions[id];
+        chat.can_release_history()
+            && !chat.turn_state.plan.creating()
+            && !self.auto_title.in_progress(id)
+            && !self.nav.deleting(id)
+            && !self.hub.using_thread(chat.meta.thread.as_deref().unwrap())
+    }
+
     fn trim_cold(&mut self, budget: usize) -> bool {
         let mut released = false;
-        while self.sessions.history_cache.bytes > budget
+        while (budget == 0 && !self.sessions.history_cache.order.is_empty())
+            || self.sessions.history_cache.bytes > budget
             || self.sessions.history_cache.order.len() > COLD_CHATS
         {
             let (id, cost) = self.sessions.history_cache.order.pop_front().unwrap();
             self.sessions.history_cache.bytes -= cost;
-            if !self.sessions[id].can_release_history() {
+            if !self.can_evict(id) {
                 self.sessions.history_cache.pinned.insert(id);
                 continue;
             }
             self.discard_history(id);
             git::trim_history(self, id);
+            self.release_subscription(id);
             tracing::debug!(
                 chat = id.0,
                 bytes = cost,
@@ -122,7 +138,7 @@ impl State {
             .pinned
             .iter()
             .copied()
-            .filter(|&id| self.sessions[id].can_release_history())
+            .filter(|&id| self.can_evict(id))
             .collect();
         for id in ready {
             self.park_history(id);
@@ -182,6 +198,128 @@ mod tests {
             .unwrap(),
         );
         chat
+    }
+
+    fn subscribed(id: usize) -> Chat {
+        let mut chat = loaded(id);
+        chat.resumed_from(&json!({"approvalPolicy":"on-request"}));
+        chat
+    }
+
+    #[test]
+    fn only_evicted_idle_subscriptions_are_released() {
+        let (mut s, requests) = crate::test_support::connected();
+        for i in 1..=9 {
+            let id = s.sessions.push(subscribed(i));
+            s.park_history(id);
+        }
+        let read_only = s.sessions.push(loaded(10));
+        s.park_history(read_only);
+        assert!(requests.try_recv().is_err());
+        // Activity can start after a chat was added to the cold cache.
+        s.sessions[ChatId(2)].turn_state.id = Some("turn".into());
+        s.sessions[ChatId(3)].meta.status = "waitingOnApproval".into();
+        s.sessions[ChatId(4)].turn_state.compacting = true;
+        s.sessions[ChatId(5)].history.loading = true;
+        s.sessions[ChatId(6)].turn_state.id = Some("turn".into());
+        s.send_generated(ChatId(6), "queued".into());
+        s.sessions[ChatId(6)].turn_state.id = None;
+        s.sessions[ChatId(7)].meta.subagent = true;
+        s.sessions[ChatId(8)].meta.archived = true;
+        s.select(ChatId(9), &mut Tx::default());
+        assert!(s.trim_cold(0));
+        let release = requests.try_recv().unwrap();
+        assert_eq!(release["method"], "thread/unsubscribe");
+        assert_eq!(release["params"]["threadId"], "1");
+        assert!(!s.sessions[read_only].history.loaded);
+        for i in [2, 3, 4, 5, 6, 9] {
+            assert!(s.sessions[ChatId(i)].history.loaded);
+        }
+        s.trim_cold(0);
+        assert!(requests.try_recv().is_err());
+    }
+
+    #[test]
+    fn quick_return_waits_for_unsubscribe_and_retries_after_close_in_either_order() {
+        for close_first in [true, false] {
+            let (mut s, requests) = crate::test_support::connected();
+            let id = s.sessions.push(subscribed(1));
+            s.sessions[id].session.generative = Some(s.prefs.generative);
+            s.sessions[id]
+                .input
+                .draft
+                .text
+                .insert("queued while returning");
+            s.park_history(id);
+            s.trim_cold(0);
+            let release = requests.try_recv().unwrap();
+            let mut tx = Tx::default();
+            s.select(id, &mut tx);
+            let page = requests.try_recv().unwrap();
+            assert_eq!(page["method"], "thread/turns/list");
+            s.receive(json!({"id":page["id"],"result":{"data":[]}}))
+                .unwrap();
+            s.submit(crate::chat::SendMode::Queue, &mut tx);
+            assert!(requests.try_recv().is_err());
+            s.receive(json!({"id":release["id"],"result":{"status":"unsubscribed"}}))
+                .unwrap();
+            let resume = requests.try_recv().unwrap();
+            assert_eq!(resume["method"], "thread/resume");
+            assert_eq!(
+                resume["params"],
+                json!({"threadId":"1","excludeTurns":true})
+            );
+            let closed = json!({"method":"thread/closed","params":{"threadId":"1"}});
+            let error = json!({"id":resume["id"],"error":{"message":"thread 1 is closing; retry thread/resume after the thread is closed"}});
+            let events = if close_first {
+                [closed, error]
+            } else {
+                [error, closed]
+            };
+            for event in events {
+                s.receive(event).unwrap();
+            }
+            let retry = requests.try_recv().unwrap();
+            assert_eq!(retry["method"], "thread/resume");
+            assert!(requests.try_recv().is_err());
+            s.receive(json!({"id":retry["id"],"result":{"thread":{"id":"1"}}}))
+                .unwrap();
+            let send = requests.try_recv().unwrap();
+            assert_eq!(send["method"], "turn/start");
+            assert_eq!(send["params"]["input"][0]["text"], "queued while returning");
+            assert!(requests.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn failed_release_and_restore_keep_history_readable_and_allow_retry() {
+        let (mut s, requests) = crate::test_support::connected();
+        let id = s.sessions.push(subscribed(1));
+        s.sessions[id].session.config = json!({"web_search":"cached"});
+        s.park_history(id);
+        s.trim_cold(0);
+        let release = requests.try_recv().unwrap();
+        s.receive(json!({"id":release["id"],"error":{"code":-32601}}))
+            .unwrap();
+        assert!(requests.try_recv().is_err());
+        let mut tx = Tx::default();
+        s.select(id, &mut tx);
+        let resume = requests.try_recv().unwrap();
+        assert_eq!(resume["params"]["config"]["web_search"], "cached");
+        let page = requests.try_recv().unwrap();
+        s.receive(json!({"id":resume["id"],"result":{"thread":{"id":"other"}}}))
+            .unwrap();
+        s.receive(json!({"id":page["id"],"result":{"data":[]}}))
+            .unwrap();
+        assert!(s.current().history.loaded);
+        assert!(!s.current().session.subscribed());
+        s.select(id, &mut tx);
+        let retry = requests.try_recv().unwrap();
+        assert_eq!(retry["method"], "thread/resume");
+        s.receive(json!({"id":retry["id"],"result":{"thread":{"id":"1"}}}))
+            .unwrap();
+        assert!(s.current().session.subscribed());
+        assert!(requests.try_recv().is_err());
     }
 
     #[test]

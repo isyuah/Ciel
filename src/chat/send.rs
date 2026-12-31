@@ -89,6 +89,7 @@ impl State {
     pub fn advance(&mut self, id: ChatId) {
         let c = &mut self.sessions[id];
         if c.outbox.state != QueueState::Running
+            || c.session.subscription.changing()
             || c.outbox.delivery.sending().is_some()
             || c.outbox.queue.is_empty()
             || c.history.loading
@@ -119,13 +120,13 @@ impl State {
         let reconfigure = c.turn_state.id.is_none()
             && config != c.session.config
             && (c.session.config.is_object() || config != json!({}));
-        if (!c.session.resumed || reconfigure) && c.meta.thread.is_some() {
+        if (!c.session.subscribed() || reconfigure) && c.meta.thread.is_some() {
             let mut params = json!({"threadId":c.meta.thread,"excludeTurns":true});
             if reconfigure || config != json!({}) {
                 params["config"] = config;
             }
             self.chat_request(Request::Resume(id), params);
-        } else if !c.session.resumed {
+        } else if !c.session.subscribed() {
             self.chat_request(
                 Request::Project(id),
                 json!({"cwd":self.sessions[id].workspace.project,"excludeOrigins":true}),

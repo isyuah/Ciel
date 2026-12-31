@@ -14,6 +14,7 @@ impl State {
             return;
         }
         if self.sessions[id].busy()
+            || self.sessions[id].session.subscription.changing()
             || self.sessions[id].waiting()
             || self.sessions[id].meta.status == "active"
         {
@@ -21,7 +22,7 @@ impl State {
             return;
         }
         self.sessions[id].turn_state.compacting = true;
-        if self.sessions[id].session.resumed {
+        if self.sessions[id].session.subscribed() {
             self.start_compact(id);
         } else {
             self.chat_request(

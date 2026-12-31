@@ -400,7 +400,7 @@ fn archived(s: &mut State, id: ChatId, archived: bool) {
     }
     s.sessions[id].meta.archived = archived;
     if archived {
-        s.sessions[id].session.resumed = false;
+        s.sessions[id].session.subscription = crate::chat::Subscription::Inactive;
         s.sessions[id].outbox.state.pause();
     } else if s.nav.undo.is_some_and(|(target, _)| target == id) {
         s.nav.undo = None;
@@ -416,7 +416,7 @@ fn closed(s: &mut State, id: ChatId) {
     s.nav.invalidate();
     s.workbench.revoke_browser(id);
     let c = &mut s.sessions[id];
-    c.session.resumed = false;
+    c.session.subscription = crate::chat::Subscription::Inactive;
     c.turn_state.compacting = false;
     c.meta.status = "notLoaded".into();
     c.clear_retry_notice();
@@ -570,6 +570,10 @@ pub fn notify(s: &mut State, method: &str, p: &Value) {
         "thread/archived" => archived(s, id, true),
         "thread/unarchived" => archived(s, id, false),
         "thread/deleted" => deleted(s, id),
+        "thread/closed" if s.eviction_closed(id) => {
+            s.sessions[id].meta.status = "notLoaded".into();
+            s.nav.invalidate();
+        }
         "thread/closed" => closed(s, id),
         "thread/reverted" => reverted(s, id),
         "thread/readState/changed" => apply_receipt(s, thread, &p["readState"]),

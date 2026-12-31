@@ -45,6 +45,43 @@ fn wake_probes_once_and_a_reply_cancels_restart() {
     assert!(s.rpc.probe.is_none());
 }
 #[test]
+fn subscription_timeout_unblocks_reopening_and_ignores_the_late_reply() {
+    let (mut s, requests) = connected();
+    let mut tx = Tx::default();
+    let id = ChatId(0);
+    s.register(&json!({"id":"other"}));
+    let other = s.sessions.threads["other"];
+    s.sessions[other].history.loaded = true;
+    s.select(other, &mut tx);
+    s.release_subscription(id);
+    let release = requests.try_recv().unwrap();
+    assert_eq!(release["method"], "thread/unsubscribe");
+    s.select(id, &mut tx);
+    let page = requests.try_recv().unwrap();
+    s.receive(json!({"id":page["id"],"result":{"data":[]}}))
+        .unwrap();
+    send(&mut s, "waiting", SendMode::Queue);
+    let now = SystemTime::now();
+    s.rpc.next_check = Some(now);
+    s.rpc
+        .pending
+        .get_mut(&release["id"].as_u64().unwrap())
+        .unwrap()
+        .1 -= Duration::from_secs(60);
+    assert!(s.health(now, &mut tx));
+    let resume = requests.try_recv().unwrap();
+    assert_eq!(resume["method"], "thread/resume");
+    assert_eq!(requests.try_recv().unwrap()["method"], "thread/loaded/list");
+    s.receive(json!({"id":resume["id"],"result":{"thread":{"id":"thread"}}}))
+        .unwrap();
+    assert_eq!(requests.try_recv().unwrap()["method"], "turn/start");
+    s.receive(json!({"id":release["id"],"result":{"status":"unsubscribed"}}))
+        .unwrap();
+    assert!(s.current().session.subscribed());
+    assert!(requests.try_recv().is_err());
+}
+
+#[test]
 fn rollout_usage_recovers_for_unloaded_thread_without_resuming_and_refreshes_on_update() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("rollout.jsonl");

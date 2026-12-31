@@ -129,7 +129,7 @@ fn paginated_checkpoint_waits_for_revert_and_can_retry_after_rejection() {
     let (mut s, rx) = crate::test_support::connected();
     let c = &mut s.sessions[ChatId(0)];
     c.meta.thread = Some("thread".into());
-    c.session.resumed = true;
+    c.session.subscription = crate::chat::Subscription::Subscribed;
     c.workspace.project = working.0.clone();
     let item = crate::items::Item::parse(
         "first",

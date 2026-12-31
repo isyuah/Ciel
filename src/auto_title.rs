@@ -53,6 +53,15 @@ pub(crate) struct Titles {
 }
 
 impl Titles {
+    pub(crate) fn in_progress(&self, id: ChatId) -> bool {
+        self.first.contains_key(&id)
+            || self.queue.iter().any(|job| job.id == id)
+            || self
+                .active
+                .as_ref()
+                .is_some_and(|active| active.job.id == id)
+    }
+
     pub(crate) fn disconnect(&mut self) {
         if self.active.is_some() || !self.first.is_empty() || !self.queue.is_empty() {
             tracing::warn!(

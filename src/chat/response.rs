@@ -75,6 +75,8 @@ impl State {
             }
             Request::Revert(id) => self.reverted(id, r),
             Request::Turns(id, _) => self.turns_loaded(id, r),
+            Request::Unsubscribe(id) => self.unsubscribe_finished(id, r["status"].as_str()),
+            Request::Resubscribe(id, _) => self.subscription_restored(id, r),
             Request::Start(id) | Request::Resume(id) => self.session_ready(id, r, req)?,
             Request::Send(id) => self.send_accepted(id, r)?,
             Request::Steer(id) => {

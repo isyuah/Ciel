@@ -101,7 +101,7 @@ fn mcp_inventory_places_the_next_entry_below_the_full_tool_description() {
 fn scoped_mcp_pages_and_oauth_completion_use_the_selected_registration() {
     let (mut s, requests) = connected();
     s.sessions[ChatId(0)].meta.thread = Some("thread".into());
-    s.sessions[ChatId(0)].session.resumed = true;
+    s.sessions[ChatId(0)].session.subscription = crate::chat::Subscription::Subscribed;
     s.open_hub();
     next(&requests, "config/read");
     assert_eq!(
@@ -227,13 +227,17 @@ fn skills_use_paths_and_memory_reset_needs_explicit_confirmation() {
     );
     rt.click("hub-memory");
     next(&requests, "memory/status");
-    assert_eq!(next(&requests, "thread/resume")["threadId"], "saved");
+    let resume = requests.try_recv().unwrap();
+    assert_eq!(resume["method"], "thread/resume");
+    assert_eq!(resume["params"]["threadId"], "saved");
     answer(
         &mut rt.state,
         Op::ToggleSkill,
         json!({"effectiveEnabled":false}),
     );
-    answer(&mut rt.state, Op::Resume, json!({"thread":{"id":"saved"}}));
+    rt.state
+        .receive(json!({"id":resume["id"], "result":{"thread":{"id":"saved"}}}))
+        .unwrap();
     assert_eq!(next(&requests, "thread/memory/read")["threadId"], "saved");
     rt.click("hub-memory-off");
     assert_eq!(

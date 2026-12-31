@@ -49,6 +49,9 @@ impl Chat {
         self.meta.thread.is_some()
             && !self.meta.deleted
             && !self.busy()
+            && !self.session.subscription.changing()
+            && !self.turn_state.compacting
+            && !self.outbox.state.stopping()
             && !self.history.loading
             && self.outbox.queue.is_empty()
             && !self.waiting()
@@ -163,7 +166,7 @@ impl State {
                     json!({"threadId":chat.meta.thread,"lastTurnId":turn,"excludeTurns":true});
                 self.chat_request(Request::Fork(id), params);
             }
-            HistoryAction::RevertBefore(item) if chat.session.resumed => self.revert(id, item),
+            HistoryAction::RevertBefore(item) if chat.session.subscribed() => self.revert(id, item),
             HistoryAction::RevertBefore(item) => {
                 let params = json!({"threadId":chat.meta.thread,"excludeTurns":true});
                 self.chat_request(Request::BeforeRevert(id, item), params);

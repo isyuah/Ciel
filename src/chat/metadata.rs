@@ -63,7 +63,7 @@ impl State {
             c.runtime.rollout_path = Some(path);
             c.runtime.usage_loaded = false;
         }
-        if !fresh && !c.session.resumed && c.meta.metadata_updated > prev_updated {
+        if !fresh && !c.session.subscribed() && c.meta.metadata_updated > prev_updated {
             c.runtime.usage_loaded = false;
             c.runtime.route_fetched = false;
         }

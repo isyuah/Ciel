@@ -12,6 +12,8 @@ pub enum Request {
     Revert(ChatId),
     Start(ChatId),
     Resume(ChatId),
+    Unsubscribe(ChatId),
+    Resubscribe(ChatId, bool),
     Mode(ChatId, crate::preferences::Generative),
     Send(ChatId),
     Steer(ChatId),
@@ -33,7 +35,11 @@ impl Request {
             Self::Mode(..) => "thread/inject_items",
             Self::Fork(_) => "thread/fork",
             Self::Revert(_) => "thread/revert",
-            Self::BeforeCompact(_) | Self::BeforeRevert(..) | Self::Resume(_) => "thread/resume",
+            Self::BeforeCompact(_)
+            | Self::BeforeRevert(..)
+            | Self::Resume(_)
+            | Self::Resubscribe(..) => "thread/resume",
+            Self::Unsubscribe(_) => "thread/unsubscribe",
             Self::Send(_) => "turn/start",
             Self::Steer(_) => "turn/steer",
             Self::Stop(_) => "turn/interrupt",
@@ -50,6 +56,8 @@ impl State {
     }
     pub fn chat_failed(&mut self, req: Request, error: &Value) {
         match req {
+            Request::Unsubscribe(id) => return self.unsubscribe_finished(id, None),
+            Request::Resubscribe(id, retry) => return self.resubscribe_failed(id, retry, error),
             Request::Project(id)
             | Request::Start(id)
             | Request::Resume(id)

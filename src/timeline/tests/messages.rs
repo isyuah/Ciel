@@ -165,7 +165,7 @@ fn optimistic_message_shows_spinner_and_in_place_retry() {
     let requests = crate::test_support::connect(&mut rt.state);
     rt.state.sessions[ChatId(0)].meta.thread = Some("t".into());
     rt.state.sessions.threads.insert("t".into(), ChatId(0));
-    rt.state.sessions[ChatId(0)].session.resumed = true;
+    rt.state.sessions[ChatId(0)].session.subscription = crate::chat::Subscription::Subscribed;
     rt.state.sessions[ChatId(0)].session.generative = Some(rt.state.prefs.generative);
     rt.state.sessions[ChatId(0)]
         .input

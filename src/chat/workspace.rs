@@ -42,6 +42,7 @@ impl State {
         self.record_visit(id);
         self.activate_history(id, tx);
         self.prefs.last_thread = self.current().meta.thread.clone();
+        self.restore_subscription(id);
         if self.current().meta.thread.is_some() && !self.current().history.loaded {
             self.earlier();
         }

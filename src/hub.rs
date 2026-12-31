@@ -54,7 +54,6 @@ enum Op {
     Roots,
     Hooks,
     Memory,
-    Resume,
     Summary,
     Mode(bool),
     Reset,
@@ -91,7 +90,6 @@ impl Request {
             Op::Roots => "skills/extraRoots/set",
             Op::Hooks => "hooks/list",
             Op::Memory => "memory/status",
-            Op::Resume => "thread/resume",
             Op::Summary => "thread/memory/read",
             Op::Mode(_) => "thread/memoryMode/set",
             Op::Reset => "memory/reset",
@@ -137,6 +135,11 @@ pub struct Panel {
     memory: memory::Memory,
 }
 impl Panel {
+    pub(crate) fn using_thread(&self, thread: &str) -> bool {
+        self.memory.changing.as_deref() == Some(thread)
+            || (self.thread.as_deref() == Some(thread) && self.pending.contains_key(&Op::Summary))
+    }
+
     fn busy(&self) -> bool {
         self.pending.keys().any(|op| op.writes())
     }
@@ -208,8 +211,13 @@ fn cwds(s: &State) -> Value {
 }
 fn loaded(s: &State) -> Option<&str> {
     let thread = s.current().meta.thread.as_deref()?;
-    (s.current().session.resumed || s.hub.memory.loaded.as_deref() == Some(thread))
-        .then_some(thread)
+    s.current().session.subscribed().then_some(thread)
+}
+
+pub(crate) fn subscription_ready(s: &mut State, id: ChatId) {
+    if s.hub.chat == id && visible(s, Tab::Memory) {
+        send(s, Op::Summary, json!({"threadId":s.hub.thread}));
+    }
 }
 fn read_config(s: &mut State) {
     s.hub.version = None;
@@ -317,9 +325,7 @@ pub fn response(s: &mut State, req: Request, r: &Value) {
         Op::Apps | Op::Connectors | Op::Brands => integrations::response(s, req.op, r),
         Op::Skills | Op::File | Op::ToggleSkill | Op::Roots => skills::response(s, req.op, r),
         Op::Hooks => hooks::response(s, r),
-        Op::Memory | Op::Resume | Op::Summary | Op::Mode(_) | Op::Reset => {
-            memory::response(s, req.op, r)
-        }
+        Op::Memory | Op::Summary | Op::Mode(_) | Op::Reset => memory::response(s, req.op, r),
         Op::Catalog
         | Op::Search
         | Op::Installed
@@ -372,9 +378,6 @@ pub fn notify(s: &mut State, method: &str, p: &Value) {
         "hook/started" | "hook/completed" => hooks::notify(s, p),
         "thread/closed" => {
             let thread = p["threadId"].as_str();
-            if s.hub.memory.loaded.as_deref() == thread {
-                s.hub.memory.loaded = None;
-            }
             s.hub.mcp.closed(thread);
         }
         _ => (),

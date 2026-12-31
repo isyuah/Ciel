@@ -14,7 +14,7 @@ fn approve(button: &str) -> (State, Receiver<Value>) {
     s.sessions.current_mut().meta.thread = Some("source".into());
     s.set_plan(ChatId(0), true);
     let c = s.sessions.current_mut();
-    c.session.resumed = true;
+    c.session.subscription = crate::chat::Subscription::Subscribed;
     c.session.generative = Some(s.prefs.generative);
     c.workspace.project = "workspace".into();
     c.workspace.project_id = Some("project".into());

@@ -26,7 +26,7 @@ fn echo_before_or_after_response_leaves_one_user_message() {
 fn reset_after_queued_turn_restores_the_session_policy_on_the_server() {
     let (mut state, requests) = connected();
     let c = &mut state.sessions[ChatId(0)];
-    c.session.resumed = false;
+    c.session.subscription = crate::chat::Subscription::Inactive;
     c.resumed_from(&json!({
         "activePermissionProfile":{"id":":workspace"},
         "approvalPolicy":"on-request", "approvalsReviewer":"user",

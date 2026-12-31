@@ -175,7 +175,7 @@ fn direct_send_uses_only_current_crop_and_preserves_composer() {
     let generative = rt.state.prefs.generative;
     let chat = rt.state.sessions.current_mut();
     chat.meta.thread = Some("thread".into());
-    chat.session.resumed = true;
+    chat.session.subscription = crate::chat::Subscription::Subscribed;
     chat.session.generative = Some(generative);
     chat.input.draft.text.insert("保留这条草稿");
     chat.input

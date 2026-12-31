@@ -62,6 +62,7 @@ pub(super) fn start(s: &mut State) {
     if s.git.reviews.contains_key(&id)
         || (!separate
             && (c.history.loading
+                || c.session.subscription.changing()
                 || c.busy()
                 || c.waiting()
                 || c.meta.archived
@@ -74,7 +75,7 @@ pub(super) fn start(s: &mut State) {
     }
     let thread = c.meta.thread.clone();
     let create = separate || thread.is_none();
-    let resumed = c.session.resumed;
+    let resumed = c.session.subscribed();
     let project = &s.git.drawer.project;
     let project_id = if other_project {
         crate::sidebar::project_id(s, project)

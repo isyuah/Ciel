@@ -25,6 +25,10 @@ struct Execution {
     generative: Generative,
 }
 impl Plan {
+    pub fn creating(&self) -> bool {
+        self.creating.is_some()
+    }
+
     pub fn cancel(&mut self) {
         self.creating = None;
     }
