@@ -16,6 +16,22 @@ pub(super) struct Jobs {
     error: Option<String>,
     due: Option<Instant>,
     selected: Option<String>,
+    pub(super) find: Option<LogFind>,
+}
+
+#[derive(Default)]
+pub(super) struct LogFind {
+    pub query: find::Query,
+    revision: Option<(u64, u64)>,
+    matches: Vec<rune_kit::AnsiMatch>,
+}
+
+impl Jobs {
+    pub(super) fn command<'a>(&self, s: &'a State, chat: ChatId) -> Option<&'a Item> {
+        let h = &s.sessions[chat].history;
+        let item = &h.items[h.index_of(self.selected.as_ref()?)?];
+        matches!(item.detail, Detail::Command(_)).then_some(item)
+    }
 }
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,6 +52,7 @@ pub fn show(s: &mut State, tx: &mut Tx) {
     panel.term.open = true;
     panel.activity = true;
     panel.jobs.selected = None;
+    panel.jobs.find = None;
     mark_changed(s, tx);
     tx.focus("terminal-commands", false);
     refresh(s);
@@ -143,11 +160,8 @@ fn stop(s: &mut State, process: Option<&str>) {
 
 pub(super) fn view(s: &State, jobs: &Jobs) -> El {
     let history = &s.current().history;
-    if let Some(key) = &jobs.selected
-        && let Some(index) = history.index_of(key)
-        && matches!(history.items[index].detail, Detail::Command(_))
-    {
-        return output(s, &history.items[index]);
+    if let Some(item) = jobs.command(s, s.sessions.active) {
+        return output(s, item, jobs.find.as_ref());
     }
     let mut header = row()
         .w_full()
@@ -311,7 +325,10 @@ fn command_row(s: &State, item: &Item) -> El {
                 .role("button")
                 .label(command.to_owned())
                 .help(command.to_owned())
-                .on_press(move |s: &mut State| choose(s, Some(row_key.clone())))
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    choose(s, Some(row_key.clone()));
+                    tx.focus("agent-output", false);
+                })
                 .child(
                     label(command, 12., 450.)
                         .font(TextStyle::new(12., 450.).mono())
@@ -331,12 +348,9 @@ fn command_row(s: &State, item: &Item) -> El {
     entry
 }
 fn choose(s: &mut State, key: Option<String>) {
-    s.workbench
-        .panels
-        .get_mut(&s.sessions.active)
-        .unwrap()
-        .jobs
-        .selected = key;
+    let jobs = &mut s.workbench.panels.get_mut(&s.sessions.active).unwrap().jobs;
+    jobs.selected = key;
+    jobs.find = None;
 }
 fn log<'a>(s: &'a State, chat: ChatId, key: &str) -> &'a rune_kit::AnsiLog {
     let history = &s.sessions[chat].history;
@@ -346,7 +360,47 @@ fn log<'a>(s: &'a State, chat: ChatId, key: &str) -> &'a rune_kit::AnsiLog {
     };
     cmd.log(item)
 }
-fn output(s: &State, item: &Item) -> El {
+pub(super) fn refresh_find(s: &mut State, chat: ChatId, reset: bool, tx: &mut Tx) -> bool {
+    let jobs = &mut s.workbench.panels.get_mut(&chat).unwrap().jobs;
+    let Some(find) = &mut jobs.find else {
+        return false;
+    };
+    let history = &s.sessions[chat].history;
+    let item = &history.items[history.index_of(jobs.selected.as_ref().unwrap()).unwrap()];
+    let Detail::Command(cmd) = &item.detail else {
+        unreachable!()
+    };
+    let log = cmd.log(item);
+    let revision = (item.revision(), log.revision());
+    if !reset && (find.query.input.text.is_empty() || find.revision == Some(revision)) {
+        return false;
+    }
+    find.revision = Some(revision);
+    find.matches = log.find_matches(&find.query.input.text, find.query.case);
+    let reveal = reset || find.query.count == 0;
+    find.query.update(find.matches.len(), reset);
+    if reveal {
+        reveal_find(s, chat, tx);
+    }
+    true
+}
+
+pub(super) fn reveal_find(s: &State, chat: ChatId, tx: &mut Tx) {
+    let jobs = &s.workbench.panels[&chat].jobs;
+    let find = jobs.find.as_ref().unwrap();
+    if let Some(hit) = find.matches.get(find.query.pos) {
+        let line = log(s, chat, jobs.selected.as_ref().unwrap())
+            .line(hit.line)
+            .unwrap();
+        tx.scroll_center_highlight_in_instant(
+            "agent-output",
+            format!("l-{}", line.seq()),
+            "command-hit",
+        );
+    }
+}
+
+fn output(s: &State, item: &Item, find: Option<&LogFind>) -> El {
     let chat = s.sessions.active;
     let key = item.key.clone();
     let log_key = key.clone();
@@ -373,6 +427,7 @@ fn output(s: &State, item: &Item) -> El {
         .child(label(crate::output::status(item), 12., 500.).color(muted()));
     if !item.body.is_empty() {
         header = header
+            .child(find::Target::Command(chat).button())
             .children(browser::command_shortcut(s, item))
             .child(
                 icon_button(&ic::COPY, "复制命令输出")
@@ -389,20 +444,51 @@ fn output(s: &State, item: &Item) -> El {
                 },
             ));
     }
-    let body = rune_kit::LogView::new(move |s: &State| log(s, chat, &log_key))
+    let mut body = rune_kit::LogView::new(move |s: &State| log(s, chat, &log_key))
         .style(TextStyle::new(size, 450.).mono().lh(size + 6.))
         .plain()
         .scroll_bar()
         .wrap_anywhere(true)
         .selectable(true)
-        .stick_bottom(item.live())
-        .build(s, kit(true));
+        .stick_bottom(item.live() && find.is_none());
+    if let Some(find) = find {
+        body = body
+            .highlights_version((
+                &find.query.input.text,
+                find.query.case,
+                find.query.pos,
+                find.revision,
+            ))
+            .line_highlights(move |s, index| {
+                let Some(find) = &s.workbench.panels[&chat].jobs.find else {
+                    return vec![];
+                };
+                let first = find.matches.partition_point(|m| m.line < index);
+                find.matches[first..]
+                    .iter()
+                    .take_while(|m| m.line == index)
+                    .enumerate()
+                    .map(|(n, m)| {
+                        let active = first + n == find.query.pos;
+                        let mark = kit(true).find_highlight(m.range.clone(), active);
+                        if active {
+                            mark.key("command-hit")
+                        } else {
+                            mark
+                        }
+                    })
+                    .collect()
+            });
+    }
+    let body = body.build(s, kit(true)).key("command-log");
     col()
         .key("agent-output")
+        .focusable(true)
         .w_full()
         .grow(1.)
         .shrink()
         .min_h(0.)
         .child(header)
+        .children(find.map(|f| find::Target::Command(chat).bar(&f.query)))
         .child(body.grow(1.).shrink().min_h(0.))
 }

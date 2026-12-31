@@ -46,6 +46,7 @@ impl EventListener for Events {
 }
 
 pub struct Screen {
+    pub(crate) find: Option<super::find::GridFind>,
     pub(crate) service: std::cell::OnceCell<Option<String>>,
     pub size: Size,
     pub(super) term: Term<Events>,
@@ -73,6 +74,7 @@ impl Screen {
         let term = Term::new(config, &size, events.clone());
         Self {
             size,
+            find: None,
             term,
             events,
             parser: Processor::default(),
@@ -85,6 +87,7 @@ impl Screen {
     pub fn resize(&mut self, size: Size) {
         self.size = size;
         self.term.resize(size);
+        self.mark_find_dirty();
         self.invalidate();
     }
     fn invalidate(&mut self) {
@@ -109,6 +112,7 @@ impl Screen {
         Some(self.update())
     }
     fn update(&mut self) -> String {
+        self.mark_find_dirty();
         self.service.take();
         let cache = self.cache.get_mut();
         match self.term.damage() {

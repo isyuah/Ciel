@@ -12,6 +12,74 @@ fn output(id: u64, text: &str) -> Value {
 }
 
 #[test]
+fn output_find_routes_by_focus_and_scrolls_to_decoded_command_hits() {
+    let mut rt = crate::app().headless_runtime((1120., 780.), Env::new(true, 1.));
+    let _requests = test_support::connect(&mut rt.state);
+    let chat = rt.state.sessions.active;
+    let text = format!(
+        "{}前\x1b[32m目标\x1b[0m\n{}后目标\n{}",
+        "prefix\n".repeat(65),
+        "middle\n".repeat(100),
+        "last\n".repeat(60)
+    );
+    rt.state.sessions[chat].history.event("item/completed",&json!({"turnId":"turn","item":{"type":"commandExecution","id":"cmd","command":"cargo check","aggregatedOutput":text,"status":"completed"}}),false);
+    rt.frame(0.);
+    rt.update(new_terminal);
+    rt.frame(0.02);
+    rt.settle_all();
+    rt.state
+        .workbench
+        .terminal(1)
+        .unwrap()
+        .screen
+        .feed(text.as_bytes());
+    rt.key(Key::Command('f').into());
+    rt.frame(0.02);
+    rt.paste("目标");
+    rt.frame(0.02);
+    let screen = &rt.state.workbench.terminals[&1].screen;
+    assert_eq!(screen.find.as_ref().unwrap().query.count, 2);
+    assert!(screen.scrolled());
+    rt.key(Key::Escape.into());
+    rt.frame(0.02);
+    assert!(rt.state.workbench.terminals[&1].screen.find.is_none());
+    rt.update(show_commands);
+    rt.frame(0.02);
+    rt.settle_all();
+    rt.click("show-command-turn/cmd");
+    rt.frame(0.02);
+    rt.settle_all();
+    rt.key(Key::Command('f').into());
+    rt.frame(0.02);
+    rt.paste("目标");
+    for step in 0..2 {
+        if step == 1 {
+            rt.key(Key::Enter.into());
+        }
+        rt.frame(0.02);
+        rt.settle_all();
+        let query = &rt.state.workbench.panels[&chat]
+            .jobs
+            .find
+            .as_ref()
+            .unwrap()
+            .query;
+        assert_eq!((query.pos, query.count), (step, 2));
+        let view = rt.presented("agent-output").unwrap().0;
+        let hit = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("command-hit"))
+            .expect("mounted command hit")
+            .rect;
+        assert!(
+            hit[1] >= view[1] + 70. && hit[1] + hit[3] <= view[1] + view[3],
+            "step {step} {hit:?} {view:?}"
+        );
+    }
+}
+
+#[test]
 fn selected_shell_and_renamed_tab_survive_workspace_restore() {
     let mut rt = crate::app().headless_runtime((1080., 720.), Env::new(true, 1.));
     let _requests = test_support::connect(&mut rt.state);

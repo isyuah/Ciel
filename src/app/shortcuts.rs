@@ -145,6 +145,9 @@ pub fn handle(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     {
         return false;
     }
+    if crate::workbench::find::key(s, key, tx) {
+        return true;
+    }
     // Keep workspace shortcuts reachable while a shell or embedded page owns focus.
     let global =
         !key.mods.alt && key.mods.shift && matches!(key.key, Key::Command('t' | 'p' | 'f'));

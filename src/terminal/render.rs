@@ -105,6 +105,7 @@ impl Screen {
         let mut pinned = Vec::new();
         let colors = self.term.colors();
         let mut wraps = false;
+        let mut matches = self.find.as_ref().map(|f| f.row(line));
         for col in 0..self.size.cols {
             let point = Point::new(line, Column(col as usize));
             let cell = &self.term.grid()[point];
@@ -120,12 +121,17 @@ impl Screen {
                 ink = ink.alpha(0.65);
             }
             let selected = selection.is_some_and(|range| range.contains(point));
+            let hit = matches.as_mut().and_then(|m| m.color(point));
             if selected
+                || hit.is_some()
                 || bg != Ansi::Named(NamedColor::Background)
                 || colors[NamedColor::Background].is_some()
             {
                 let fill = if selected {
                     Color::srgba(0x555555ff)
+                } else if let Some(bg) = hit {
+                    ink = Color::WHITE;
+                    bg
                 } else {
                     color(colors, bg)
                 };

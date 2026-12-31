@@ -1,5 +1,6 @@
 mod activity;
 pub(crate) mod browser;
+pub(crate) mod find;
 mod layout;
 mod process;
 pub(crate) mod reader;
@@ -301,5 +302,6 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
             changed = true;
         }
     }
+    changed |= find::poll(s, tx);
     changed
 }

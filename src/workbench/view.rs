@@ -125,6 +125,7 @@ pub fn view(s: &State, scale: f32) -> El {
         );
     }
     footer = footer
+        .child(find::Target::Terminal(id).button())
         .child(
             icon_button(
                 &ic::COPY,
@@ -156,6 +157,12 @@ pub fn view(s: &State, scale: f32) -> El {
                 quote(s, output, tx);
             }),
         );
-    base.child(terminal::view(term, id, s.prefs.code_size, scale))
-        .child(footer)
+    base.children(
+        term.screen
+            .find
+            .as_ref()
+            .map(|find| find::Target::Terminal(id).bar(&find.query)),
+    )
+    .child(terminal::view(term, id, s.prefs.code_size, scale))
+    .child(footer)
 }

@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn matches(body: &str, term: &str, case: bool) -> Vec<std::ops::Range<usize>> {
+pub(crate) fn matches(body: &str, term: &str, case: bool) -> Vec<std::ops::Range<usize>> {
     if term.is_empty() {
         return vec![];
     }

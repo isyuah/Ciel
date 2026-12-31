@@ -66,7 +66,7 @@ mod tests;
 pub use global::{failed, global, notify, response};
 pub use local::{bar, close, highlight, markdown, open, source_match, switch};
 pub use matching::excerpt;
-use matching::matches;
+pub(crate) use matching::matches;
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let global = global::poll(s, tx);
     let local = local::poll(s, tx);

@@ -1,4 +1,5 @@
 mod directory;
+mod find;
 mod input;
 mod render;
 mod screen;
