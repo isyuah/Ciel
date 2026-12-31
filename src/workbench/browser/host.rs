@@ -5,6 +5,7 @@ use std::{
     net::{Ipv4Addr, TcpStream},
     path::PathBuf,
     process::{Child, Command, Stdio},
+    sync::{Arc, Mutex, Weak},
     thread,
     time::{Duration, Instant},
 };
@@ -36,13 +37,38 @@ fn executable() -> Result<PathBuf> {
         .context("请先安装 Microsoft Edge 或 Google Chrome")
 }
 
-// A private profile gives each chat its own browser process, storage and endpoint.
+// Only workers hold strong references. Closing the last chat shuts down
+// Chromium and drops the temporary profile, even if Ciel stays open.
+#[derive(Clone, Default)]
+pub(super) struct Pool(Arc<Mutex<Weak<Host>>>);
+
+impl Pool {
+    pub fn connect(&self, cancelled: &AtomicBool) -> Result<(Arc<Host>, WebSocket<TcpStream>)> {
+        let mut slot = self.0.lock().unwrap();
+        if cancelled.load(Ordering::Acquire) {
+            bail!("浏览器已关闭")
+        }
+        let host = if let Some(host) = slot.upgrade() {
+            host
+        } else {
+            let host = Arc::new(Host::start(cancelled)?);
+            *slot = Arc::downgrade(&host);
+            host
+        };
+        drop(slot);
+        let socket = host.connect()?;
+        Ok((host, socket))
+    }
+}
+
 pub(super) struct Host {
     child: Child,
     profile: TempDir,
+    port: u16,
+    path: String,
 }
 impl Host {
-    pub fn start(cancelled: &AtomicBool) -> Result<(Self, WebSocket<TcpStream>)> {
+    fn start(cancelled: &AtomicBool) -> Result<Self> {
         let profile = tempfile::Builder::new().prefix("ciel-web-").tempdir()?;
         let mut cmd = Command::new(executable()?);
         #[cfg(windows)]
@@ -68,8 +94,17 @@ impl Host {
             .stderr(Stdio::null())
             .spawn()
             .context("浏览器启动失败")?;
-        let mut host = Self { child, profile };
-        let (port, path) = host.endpoint(cancelled)?;
+        let mut host = Self {
+            child,
+            profile,
+            port: 0,
+            path: String::new(),
+        };
+        (host.port, host.path) = host.endpoint(cancelled)?;
+        Ok(host)
+    }
+    fn connect(&self) -> Result<WebSocket<TcpStream>> {
+        let (port, path) = (self.port, &self.path);
         let tcp = TcpStream::connect_timeout(
             &(Ipv4Addr::LOCALHOST, port).into(),
             Duration::from_secs(3),
@@ -81,7 +116,7 @@ impl Host {
             .map_err(|_| anyhow::anyhow!("无法连接内置浏览器"))?;
         ws.get_ref()
             .set_read_timeout(Some(Duration::from_millis(12)))?;
-        Ok((host, ws))
+        Ok(ws)
     }
     fn endpoint(&mut self, cancelled: &AtomicBool) -> Result<(u16, String)> {
         let deadline = Instant::now() + Duration::from_secs(12);

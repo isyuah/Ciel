@@ -25,11 +25,12 @@ impl Commands {
                 }
                 match (previous, &mut action) {
                     (Action::Move { drag: a, .. }, Action::Move { drag: b, .. })
-                        if a.is_some() == b.is_some() =>
+                        if a.is_some() != b.is_some() =>
                     {
-                        ()
+                        break;
                     }
-                    (Action::Resize(_), Action::Resize(_)) => (),
+                    (Action::Move { .. }, Action::Move { .. })
+                    | (Action::Resize(_), Action::Resize(_)) => (),
                     (Action::Scroll { delta: old, .. }, Action::Scroll { delta, .. }) => {
                         delta[0] += old[0];
                         delta[1] += old[1];

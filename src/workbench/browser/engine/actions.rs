@@ -2,12 +2,57 @@ use super::*;
 use agent::{Input, Operation};
 use std::sync::atomic::AtomicU64;
 
+#[cfg(test)]
+mod tests;
+
 impl Worker {
+    pub(super) fn freeze_idle(&mut self, now: Instant) {
+        if self.agent_active.load(Ordering::Acquire) {
+            return;
+        }
+        // Do one page per check so an idle chat cannot delay a foreground
+        // command behind a long batch of CDP calls.
+        let Some(id) = self.pages.iter().find_map(|(&id, page)| {
+            let Visibility::Hidden(since) = page.visibility else {
+                return None;
+            };
+            (!page.detached && !page.navigating && now.duration_since(since) >= FREEZE_AFTER)
+                .then_some(id)
+        }) else {
+            return;
+        };
+        let result = self.call(id, "Page.setWebLifecycleState", json!({"state":"frozen"}));
+        let page = self.pages.get_mut(&id).unwrap();
+        match result {
+            Ok(_) => {
+                page.visibility = Visibility::Frozen;
+                page.snapshot = None;
+                page.requests.clear();
+            }
+            Err(_) => {
+                tracing::warn!(stage = "freeze", tab = id, "暂停后台网页失败");
+                page.visibility = Visibility::Hidden(now);
+            }
+        }
+    }
+    fn resume(&mut self, id: u64) -> Result<()> {
+        let Some(page) = self.pages.get(&id) else {
+            return Ok(());
+        };
+        if page.detached || page.visibility == Visibility::Visible {
+            return Ok(());
+        }
+        if page.visibility == Visibility::Frozen {
+            self.call(id, "Page.setWebLifecycleState", json!({"state":"active"}))?;
+        }
+        self.pages.get_mut(&id).unwrap().visibility = Visibility::Hidden(Instant::now());
+        Ok(())
+    }
     // Chromium may still be swapping renderers at frameNavigated. Wait for DOM
     // readiness or load completion before querying history or starting a stream.
     pub(super) fn sync(&mut self, id: u64) -> Result<()> {
         let page = &self.pages[&id];
-        if page.visible && !page.streaming {
+        if page.visibility == Visibility::Visible && !page.streaming {
             self.call(id, "Page.bringToFront", json!({}))?;
             self.pages.get_mut(&id).unwrap().streaming = true;
             if let Err(e) = self.call(
@@ -76,7 +121,7 @@ impl Worker {
                 session,
                 snapshot: None,
                 detached: false,
-                visible: false,
+                visibility: Visibility::Hidden(Instant::now()),
                 navigating: false,
                 streaming: false,
                 refresh: true,
@@ -95,17 +140,28 @@ impl Worker {
     }
     fn open(&mut self, id: u64, url: &str, size: [u32; 2]) -> Result<()> {
         if self.pages.get(&id).is_none_or(|p| p.detached) {
-            let visible = self.pages.get(&id).is_some_and(|p| p.visible);
+            let visible = self
+                .pages
+                .get(&id)
+                .is_some_and(|p| p.visibility == Visibility::Visible);
             if let Some(page) = self.pages.remove(&id) {
                 self.send(0, "Target.closeTarget", json!({"targetId":page.target}))?;
             }
-            let result = self.call(0, "Target.createTarget", json!({"url":"about:blank"}))?;
+            let result = self.call(
+                0,
+                "Target.createTarget",
+                json!({"url":"about:blank", "browserContextId":self.context}),
+            )?;
             let target = result["targetId"]
                 .as_str()
                 .context("无法新建网页")?
                 .to_owned();
             self.attach(id, target)?;
-            self.pages.get_mut(&id).unwrap().visible = visible;
+            if visible {
+                self.pages.get_mut(&id).unwrap().visibility = Visibility::Visible;
+            }
+        } else {
+            self.resume(id)?;
         }
         self.resize(id, size)?;
         self.pages.get_mut(&id).unwrap().navigating = true;
@@ -214,14 +270,22 @@ impl Worker {
                 }
             }
             Action::Show(visible) => {
+                if visible {
+                    self.resume(id)?;
+                }
                 let Some(page) = self.pages.get_mut(&id) else {
                     return Ok(());
                 };
-                page.visible = visible;
-                page.refresh = visible;
-                if !visible && page.streaming {
-                    page.streaming = false;
-                    self.send(id, "Page.stopScreencast", json!({}))?;
+                if visible {
+                    page.visibility = Visibility::Visible;
+                    page.refresh = true;
+                } else {
+                    page.visibility = Visibility::Hidden(Instant::now());
+                    self.frames.lock().unwrap().remove(&id);
+                    if page.streaming {
+                        page.streaming = false;
+                        self.send(id, "Page.stopScreencast", json!({}))?;
+                    }
                 }
             }
             Action::Resize(size) => self.resize(id, size)?,
@@ -304,6 +368,7 @@ impl Worker {
     }
     fn automate(&mut self, id: u64, op: Operation, reply: &agent::Reply) -> Result<Value> {
         const STALE: &str = "页面已变化，请重新 read 当前标签页";
+        self.resume(id)?;
         if matches!(op, Operation::Read(_)) {
             static VERSION: AtomicU64 = AtomicU64::new(1);
             let version = VERSION.fetch_add(1, Ordering::Relaxed);

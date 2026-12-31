@@ -1,4 +1,4 @@
-use super::{host::Host, *};
+use super::*;
 use anyhow::{Context, Result, bail};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,6 +16,7 @@ mod queue;
 use queue::Commands;
 
 pub(super) const EVENT_CAPACITY: usize = 128;
+const FREEZE_AFTER: Duration = Duration::from_secs(60);
 
 pub(super) enum Action {
     Open(String, [u32; 2], Option<agent::Reply>),
@@ -62,9 +63,10 @@ pub(super) struct Engine {
     frames: Frames,
     worker: thread::JoinHandle<()>,
     cancelled: Arc<AtomicBool>,
+    agent_active: Arc<AtomicBool>,
 }
 impl Engine {
-    pub fn start(wake: rune::Waker) -> io::Result<Self> {
+    pub fn start(pool: host::Pool, wake: rune::Waker) -> io::Result<Self> {
         let commands = Arc::new(Commands::default());
         let rx = Arc::downgrade(&commands);
         let (tx, events) = mpsc::sync_channel(EVENT_CAPACITY);
@@ -72,22 +74,19 @@ impl Engine {
         let output = frames.clone();
         let cancelled = Arc::new(AtomicBool::new(false));
         let stop = cancelled.clone();
+        let agent_active = Arc::new(AtomicBool::new(false));
+        let busy = agent_active.clone();
         let worker = thread::Builder::new()
             .name("ciel-browser".into())
             .spawn(move || {
                 crate::crash::register_thread();
-                let result = Host::start(&stop).and_then(|(mut host, socket)| {
-                    let mut worker = Worker {
-                        socket,
-                        next: 0,
-                        pages: HashMap::new(),
-                        frames: output,
-                        events: tx.clone(),
-                        wake: wake.clone(),
-                        cancelled: stop.clone(),
-                    };
+                let result = pool.connect(&stop).and_then(|(host, socket)| {
+                    let mut worker =
+                        Worker::new(socket, output, tx.clone(), wake.clone(), stop.clone(), busy);
                     let result = worker.run(rx);
-                    host.close(&mut worker.socket);
+                    if let Some(mut last) = Arc::into_inner(host) {
+                        last.close(&mut worker.socket);
+                    }
                     result
                 });
                 if let Err(error) = result
@@ -104,25 +103,37 @@ impl Engine {
             frames,
             worker,
             cancelled,
+            agent_active,
         })
+    }
+    pub fn set_agent_active(&self, active: bool) {
+        self.agent_active.store(active, Ordering::Release);
     }
     pub fn send(&self, id: u64, action: Action) {
         self.commands.push(id, action);
+        self.worker.thread().unpark();
     }
     pub fn frames(&self) -> HashMap<u64, Vec<u8>> {
         std::mem::take(&mut *self.frames.lock().unwrap())
     }
     pub fn stop(self) -> thread::JoinHandle<()> {
         self.cancelled.store(true, Ordering::Release);
+        self.worker.thread().unpark();
         self.worker
     }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Visibility {
+    Visible,
+    Hidden(Instant),
+    Frozen,
 }
 struct Page {
     target: String,
     session: String,
     snapshot: Option<agent::Snapshot>,
     detached: bool,
-    visible: bool,
+    visibility: Visibility,
     navigating: bool,
     streaming: bool,
     refresh: bool,
@@ -130,23 +141,66 @@ struct Page {
 }
 struct Worker {
     socket: WebSocket<TcpStream>,
+    context: String,
     next: u64,
     pages: HashMap<u64, Page>,
     frames: Frames,
     events: mpsc::SyncSender<(u64, Event)>,
     wake: rune::Waker,
     cancelled: Arc<AtomicBool>,
+    agent_active: Arc<AtomicBool>,
 }
 impl Worker {
+    fn new(
+        socket: WebSocket<TcpStream>,
+        frames: Frames,
+        events: mpsc::SyncSender<(u64, Event)>,
+        wake: rune::Waker,
+        cancelled: Arc<AtomicBool>,
+        agent_active: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            socket,
+            context: String::new(),
+            next: 0,
+            pages: HashMap::new(),
+            frames,
+            events,
+            wake,
+            cancelled,
+            agent_active,
+        }
+    }
     fn emit(&self, id: u64, event: Event) {
         if self.events.send((id, event)).is_ok() {
             (self.wake)();
         }
     }
-    fn run(&mut self, rx: std::sync::Weak<Commands>) -> Result<()> {
+    fn initialize(&mut self) -> Result<()> {
+        // The CDP connection owns this chat's off-the-record storage. Even
+        // an unexpected disconnect disposes only the corresponding context.
+        let result = self.call(
+            0,
+            "Target.createBrowserContext",
+            json!({"disposeOnDetach":true}),
+        )?;
+        self.context = result["browserContextId"]
+            .as_str()
+            .context("无法创建浏览器上下文")?
+            .to_owned();
         self.call(0, "Target.setDiscoverTargets", json!({"discover":true}))?;
-        self.call(0, "Browser.setDownloadBehavior", json!({"behavior":"deny"}))?;
+        self.call(
+            0,
+            "Browser.setDownloadBehavior",
+            json!({"behavior":"deny","browserContextId":self.context}),
+        )?;
+        Ok(())
+    }
+    fn run(&mut self, rx: std::sync::Weak<Commands>) -> Result<()> {
+        self.initialize()?;
+        let mut next_idle_check = Instant::now() + FREEZE_AFTER;
         loop {
+            let mut idle = false;
             for _ in 0..64 {
                 if self.cancelled.load(Ordering::Acquire) {
                     return Ok(());
@@ -155,6 +209,7 @@ impl Worker {
                     return Ok(());
                 };
                 let Some((id, action)) = commands.pop() else {
+                    idle = true;
                     break;
                 };
                 if let Err(err) = self.perform(id, action) {
@@ -162,17 +217,29 @@ impl Worker {
                     self.emit(id, Event::Error(err.to_string()));
                 }
             }
-            if let Some(id) = self
-                .pages
-                .iter()
-                .find_map(|(&id, p)| (p.refresh && !p.navigating && !p.detached).then_some(id))
-            {
+            let now = Instant::now();
+            if now >= next_idle_check {
+                self.freeze_idle(now);
+                next_idle_check = now + Duration::from_secs(1);
+            }
+            if let Some(id) = self.pages.iter().find_map(|(&id, p)| {
+                (p.refresh && !p.navigating && !p.detached && p.visibility != Visibility::Frozen)
+                    .then_some(id)
+            }) {
                 self.pages.get_mut(&id).unwrap().refresh = false;
                 if let Err(err) = self.sync(id) {
                     self.emit(id, Event::Error(err.to_string()));
                 }
             }
             self.receive()?;
+            if idle
+                && self
+                    .pages
+                    .values()
+                    .all(|p| p.detached || p.visibility == Visibility::Frozen)
+            {
+                thread::park_timeout(Duration::from_secs(1));
+            }
         }
     }
     fn send(&mut self, id: u64, method: &str, params: Value) -> Result<u64> {
@@ -237,6 +304,7 @@ impl Worker {
             }
             if method == "Target.targetCreated"
                 && info["type"] == "page"
+                && info["browserContextId"] == self.context
                 && let Some(target) = info["targetId"].as_str()
                 && let Some((&opener, _)) = self
                     .pages
@@ -265,7 +333,7 @@ impl Worker {
         let page = self.pages.get_mut(&id).unwrap();
         match method {
             "Page.screencastFrame" => {
-                let visible = page.visible && page.streaming;
+                let visible = page.visibility == Visibility::Visible && page.streaming;
                 self.send(
                     id,
                     "Page.screencastFrameAck",

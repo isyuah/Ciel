@@ -29,6 +29,7 @@ pub(super) struct Browser {
     pub tabs: HashMap<u64, Tab>,
     pub recent: HashMap<ChatId, u64>,
     clearing: std::collections::HashSet<ChatId>,
+    pool: host::Pool,
     engines: HashMap<ChatId, Engine>,
     closing: Vec<std::thread::JoinHandle<()>>,
     showing: Option<u64>,
@@ -187,7 +188,7 @@ impl Browser {
     }
     fn start(&mut self, chat: ChatId, opening: u64, wake: rune::Waker) -> std::io::Result<()> {
         if let std::collections::hash_map::Entry::Vacant(entry) = self.engines.entry(chat) {
-            let engine = Engine::start(wake)?;
+            let engine = Engine::start(self.pool.clone(), wake)?;
             for (&id, tab) in &self.tabs {
                 if id != opening && tab.owner == chat && !tab.url.is_empty() {
                     engine.send(id, Action::Open(tab.url.clone(), tab.viewport(), None));
@@ -495,6 +496,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         if let Some(id) = browser.showing {
             browser.send(id, Action::Show(false));
             let tab = browser.tabs.get_mut(&id).unwrap();
+            tab.frame = None;
             tab.decoding = None;
             tab.next_frame = None;
         }
@@ -505,6 +507,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     }
     let mut events = Vec::new();
     for (&chat, engine) in &browser.engines {
+        engine.set_agent_active(browser.bridges.contains_key(&chat));
         events.extend(
             engine
                 .events

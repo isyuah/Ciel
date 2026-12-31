@@ -348,6 +348,7 @@ fn local_page_interaction_and_reference() {
     let version = doc["version"].to_string();
     rt.update(|s, tx| reader::select(s, id, tx));
     settle(&mut rt);
+    assert!(rt.state.workbench.browser.tabs[&second].frame.is_none());
     command(
         &mut rt,
         &name,
@@ -363,7 +364,9 @@ fn local_page_interaction_and_reference() {
     assert!(saved["text"].as_str().unwrap().contains("已保存"));
     assert_eq!(reader::active(&rt.state), Some(id));
     rt.update(|s, tx| reader::select(s, second, tx));
-    settle(&mut rt);
+    wait(&mut rt, |s| {
+        s.workbench.browser.tabs[&second].frame.is_some()
+    });
     rt.click(&format!("file-close-{second}"));
     settle(&mut rt);
     assert_eq!(reader::active(&rt.state), Some(source));
