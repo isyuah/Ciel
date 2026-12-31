@@ -285,13 +285,7 @@ pub(super) fn capture(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if s.viewer.is_some() {
-        match key.key {
-            Key::Left => s.next_image(false),
-            Key::Right => s.next_image(true),
-            Key::Escape => s.close_viewer(tx),
-            _ => (),
-        }
-        return true;
+        return s.viewer_key(key, tx);
     }
     handle(s, key, tx)
 }

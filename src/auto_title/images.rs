@@ -30,6 +30,9 @@ impl Images {
                 Attachment::Clipboard { bytes, .. } => {
                     Some(cache.load_scaled_with_limits(bytes.clone(), MAX_SIDE, 1., limits))
                 }
+                Attachment::Annotated(image) => {
+                    Some(cache.load_scaled_with_limits(image.output.clone(), MAX_SIDE, 1., limits))
+                }
                 Attachment::File(_) | Attachment::Audio(_) => None,
             })
             .take(MAX_IMAGES)

@@ -7,6 +7,7 @@ pub struct LinkMenu {
     selection: Option<String>,
     audio: bool,
     pub(super) image: Option<ImageLoad>,
+    draft_index: Option<usize>,
 }
 fn quote(s: &mut State, tx: &mut Tx) {
     let selection = s.link_menu.take().unwrap().selection.unwrap();
@@ -27,6 +28,7 @@ impl LinkMenu {
             address: String::new(),
             path: Some(path),
             image: None,
+            draft_index: None,
             selection: None,
             audio: false,
         });
@@ -47,6 +49,7 @@ impl LinkMenu {
             address: String::new(),
             path: None,
             image: None,
+            draft_index: None,
             selection: Some(text),
             audio: false,
         });
@@ -56,6 +59,16 @@ impl LinkMenu {
         let menu = s.link_menu.as_mut().unwrap();
         menu.audio = true;
         menu.path = crate::audio::path(address);
+    }
+    pub fn draft_image(s: &mut State, index: usize, press: PointerPress, tx: &mut Tx) {
+        let file = &s.current().input.draft.files[index];
+        let full = crate::media::export(&file.image_part(), s.cache.as_ref().unwrap());
+        let address = match file {
+            Attachment::Image(path) => path.to_string_lossy().into_owned(),
+            _ => file.name(),
+        };
+        Self::image(s, address, full, press, tx);
+        s.link_menu.as_mut().unwrap().draft_index = Some(index);
     }
     pub fn image(
         s: &mut State,
@@ -103,6 +116,7 @@ impl LinkMenu {
             address,
             audio: false,
             image: image.map(ImageLoad::new),
+            draft_index: None,
             path,
             selection: tx
                 .text_selection()
@@ -146,10 +160,16 @@ impl LinkMenu {
                 .child(
                     ui::action(&ic::OPEN_FILE, label, false)
                         .key("open-link")
+                        .disabled(self.image.is_some() && s.viewer.is_some())
                         .on_press(|s: &mut State, tx: &mut Tx| {
                             let menu = s.link_menu.take().unwrap();
-                            if let Some(load) = menu.image {
-                                s.viewer = Some(Viewer::image(menu.address, load.handle));
+                            if let Some(index) = menu.draft_index {
+                                s.open_image(index);
+                            } else if let Some(load) = menu.image {
+                                s.viewer = Some(match menu.path {
+                                    Some(path) => Viewer::new(&Attachment::Image(path), None),
+                                    None => Viewer::image(menu.address, load.handle),
+                                });
                             } else {
                                 open(s, &menu.address, tx);
                             }

@@ -1,8 +1,16 @@
 use super::*;
 
 mod canvas;
+mod controls;
+mod editing;
+mod feedback;
+#[cfg(test)]
+mod tests;
+use editing::Editor;
+use markup::{Drawing, Edit, Point, Region};
+
 impl State {
-    pub(super) fn open_image(&mut self, index: usize) {
+    pub(crate) fn open_image(&mut self, index: usize) {
         self.viewer = Some(Viewer::new(
             &self.current().input.draft.files[index],
             Some(index),
@@ -14,6 +22,16 @@ impl State {
     }
     pub fn next_image(&mut self, forward: bool) {
         let viewer = self.viewer.as_mut().unwrap();
+        if viewer.pending.is_some() {
+            return;
+        }
+        if viewer.editor.changed
+            || !viewer.editor.prompt.text.is_empty()
+            || viewer.editor.caption.is_some()
+        {
+            viewer.message = Some("请先引用或发送当前图片，按 Esc 可放弃更改".into());
+            return;
+        }
         let Some(index) = viewer.draft_index else {
             viewer.step(forward);
             return;
@@ -29,7 +47,7 @@ impl State {
                 % files.len();
             if matches!(
                 files[next],
-                Attachment::Image(_) | Attachment::Clipboard { .. }
+                Attachment::Image(_) | Attachment::Clipboard { .. } | Attachment::Annotated(_)
             ) {
                 self.open_image(next);
                 break;
@@ -88,6 +106,9 @@ pub struct Viewer {
     pictures: Pictures,
     index: usize,
     raster: RefCell<Option<Raster>>,
+    editor: Editor,
+    pending: Option<feedback::Pending>,
+    message: Option<String>,
 }
 
 impl Viewer {
@@ -98,8 +119,14 @@ impl Viewer {
         Self::open("Mermaid".into(), Pictures::Mermaid(diagram), 0)
     }
     pub fn new(file: &Attachment, draft_index: Option<usize>) -> Self {
-        let part = file.image_part();
+        let part = match file {
+            Attachment::Annotated(image) => UserPart::ImageData(image.original.clone()),
+            _ => file.image_part(),
+        };
         let mut viewer = Self::open(file.name(), Pictures::Gallery(Rc::new(vec![part])), 0);
+        if let Attachment::Annotated(image) = file {
+            viewer.editor.drawing = image.drawing.clone();
+        }
         viewer.draft_index = draft_index;
         viewer
     }
@@ -118,6 +145,9 @@ impl Viewer {
             pictures,
             index,
             raster: RefCell::default(),
+            editor: Editor::default(),
+            pending: None,
+            message: None,
         }
     }
     pub(super) fn step(&mut self, forward: bool) {
@@ -211,9 +241,11 @@ impl Viewer {
 }
 
 pub fn viewer(v: &Viewer, cache: &ImageCache, window: (f32, f32), scale: f32) -> El {
+    let editable = !matches!(v.pictures, Pictures::Mermaid(_));
+    let extra = if editable { controls::HEIGHT + 10. } else { 0. };
     let size = [
         (window.0 - 40.).max(1.),
-        (window.1 - TITLEBAR_HEIGHT - 82.).max(1.),
+        (window.1 - TITLEBAR_HEIGHT - 82. - extra).max(1.),
     ];
     let (picture, mermaid_svg) = canvas::picture(v, cache, size, scale);
     let zoom = v.zoom.scale();
@@ -223,42 +255,67 @@ pub fn viewer(v: &Viewer, cache: &ImageCache, window: (f32, f32), scale: f32) ->
     };
     let multiple = v.draft_index.is_some() || count > 1;
     let mut bar = row()
+        .key("picture-heading")
+        .w_full()
+        .h(32.)
         .center_y()
         .gap(8.)
-        .child(label(&v.name, 14., 550.).truncate().max_w(360.))
+        .child(
+            label(&v.name, 14., 550.)
+                .truncate()
+                .shrink()
+                .min_w(0.)
+                .grow(1.),
+        )
+        .children(v.message.as_ref().map(|message| {
+            label(message, 13., 520.)
+                .key("picture-message")
+                .color(Tone::Warning.ink())
+                .truncate()
+                .max_w(410.)
+                .help(message.clone())
+        }))
         .children((count > 1).then(|| {
-            label(format!("{} / {count}", v.index + 1), 13., 500.).color(crate::ui::muted())
+            label(format!("{} / {count}", v.index + 1), 13., 500.)
+                .key("picture-count")
+                .color(crate::ui::muted())
         }))
         .children(multiple.then(|| {
-            icon_button(&ic::CHEVRON_LEFT, "上一张").on_press(|s: &mut State| s.next_image(false))
+            icon_button(&ic::CHEVRON_LEFT, "上一张")
+                .key("picture-previous")
+                .on_press(|s: &mut State| s.next_image(false))
         }))
         .children(multiple.then(|| {
-            icon_button(&ic::CHEVRON_RIGHT, "下一张").on_press(|s: &mut State| s.next_image(true))
+            icon_button(&ic::CHEVRON_RIGHT, "下一张")
+                .key("picture-next")
+                .on_press(|s: &mut State| s.next_image(true))
         }))
         .child(
-            icon_button(&ic::MINUS, "缩小").on_press(|s: &mut State, tx: &mut Tx| {
-                s.viewer.as_mut().unwrap().zoom.zoom_by(0.8, tx)
-            }),
+            icon_button(&ic::MINUS, "缩小")
+                .key("picture-zoom-out")
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    s.viewer.as_mut().unwrap().zoom.zoom_by(0.8, tx)
+                }),
         )
         .child(
-            button(if zoom == 1. {
-                "适应窗口".into()
-            } else {
-                format!("{:.0}%", 100. * zoom)
-            })
-            .on_press(|s: &mut State, tx: &mut Tx| s.viewer.as_mut().unwrap().zoom.fit(tx)),
+            ghost(&format!("{:.0}%", 100. * zoom))
+                .key("picture-fit")
+                .help("适应窗口")
+                .on_press(|s: &mut State, tx: &mut Tx| s.viewer.as_mut().unwrap().zoom.fit(tx)),
         )
         .child(
-            icon_button(&ic::PLUS, "放大").on_press(|s: &mut State, tx: &mut Tx| {
-                s.viewer.as_mut().unwrap().zoom.zoom_by(1.25, tx)
-            }),
+            icon_button(&ic::PLUS, "放大")
+                .key("picture-zoom-in")
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    s.viewer.as_mut().unwrap().zoom.zoom_by(1.25, tx)
+                }),
         );
     if let Some(svg) = mermaid_svg {
         bar = bar
-            .child(button("SVG").on_press(move |_: &mut State, tx: &mut Tx| {
+            .child(ghost("SVG").on_press(move |_: &mut State, tx: &mut Tx| {
                 crate::media::save("Mermaid", "svg", svg.as_bytes().to_vec(), tx)
             }))
-            .child(button("PNG").on_press(|_: &mut State, tx: &mut Tx| {
+            .child(ghost("PNG").on_press(|_: &mut State, tx: &mut Tx| {
                 tx.capture_subtree(
                     "mermaid-fullscreen",
                     |s: &mut State, result, tx| match result {
@@ -273,16 +330,32 @@ pub fn viewer(v: &Viewer, cache: &ImageCache, window: (f32, f32), scale: f32) ->
             .key("close-image")
             .on_press(State::close_viewer),
     );
+    let ready = match &v.pictures {
+        Pictures::Rendered(image) => image.handle.is_ready(),
+        Pictures::Gallery(_) => v
+            .raster
+            .borrow()
+            .as_ref()
+            .is_some_and(|r| r.requested.handle.is_ready() || r.previous.is_some()),
+        Pictures::Mermaid(_) => false,
+    };
+    let background = code_surface();
+    let background = if is_solid() {
+        background
+    } else {
+        background.fill(Color::srgba(0x101010f5))
+    };
     appear(
-        col()
+        background
+            .radius(0.)
             .key("lightbox")
             .pin(Some(0.), Some(TITLEBAR_HEIGHT), Some(0.), Some(0.))
             .padding(20.)
-            .fill(Color::BLACK.alpha(0.91))
             .hit()
             .items_center()
             .gap(10.)
+            .child(bar)
             .child(picture)
-            .child(bar),
+            .children(editable.then(|| controls::feedback_bar(v, ready))),
     )
 }

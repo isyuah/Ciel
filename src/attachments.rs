@@ -14,6 +14,7 @@ pub enum Attachment {
     Audio(PathBuf),
     Image(PathBuf),
     Clipboard { name: String, bytes: Arc<[u8]> },
+    Annotated(Arc<Annotated>),
 }
 impl From<PathBuf> for Attachment {
     fn from(path: PathBuf) -> Self {
@@ -52,7 +53,9 @@ impl Attachment {
             Self::Audio(_) if !modes.iter().any(|v| v == "audio") => {
                 Some("当前模型不支持音频，将以文件路径发送")
             }
-            Self::Image(_) | Self::Clipboard { .. } if !modes.iter().any(|v| v == "image") => {
+            Self::Image(_) | Self::Clipboard { .. } | Self::Annotated(_)
+                if !modes.iter().any(|v| v == "image") =>
+            {
                 Some("当前模型不支持图片输入")
             }
             _ => None,
@@ -66,12 +69,14 @@ impl Attachment {
                 .to_string_lossy()
                 .into_owned(),
             Self::Clipboard { name, .. } => name.clone(),
+            Self::Annotated(image) => image.name.clone(),
         }
     }
-    fn image_part(&self) -> UserPart {
+    pub(crate) fn image_part(&self) -> UserPart {
         match self {
             Self::Image(path) => UserPart::Image(path.clone()),
             Self::Clipboard { bytes, .. } => UserPart::ImageData(bytes.clone()),
+            Self::Annotated(image) => UserPart::ImageData(image.output.clone()),
             _ => unreachable!("viewer requires an image"),
         }
     }
@@ -79,8 +84,16 @@ impl Attachment {
         match self {
             Self::Image(p) => Some(cache.file_scaled(p, size, 1.)),
             Self::Clipboard { bytes, .. } => Some(cache.load_scaled(bytes.clone(), size, 1.)),
+            Self::Annotated(image) => Some(cache.load_scaled(image.output.clone(), size, 1.)),
             _ => None,
         }
+    }
+    pub fn outgoing(&self) -> impl Iterator<Item = Self> {
+        let original = match self {
+            Self::Annotated(image) => image.extra_image(),
+            _ => None,
+        };
+        std::iter::once(self.clone()).chain(original)
     }
     pub fn input(&self, model: &Value) -> Value {
         match self {
@@ -90,18 +103,23 @@ impl Attachment {
             Self::File(path) => json!({"type":"mention","name":self.name(),"path":path}),
             Self::Audio(path) => json!({"type":"localAudio","path":path}),
             Self::Image(path) => json!({"type":"localImage","path":path}),
-            Self::Clipboard { bytes, .. } => {
-                json!({"type":"image","url":format!("data:image/png;base64,{}",STANDARD.encode(bytes))})
-            }
+            Self::Clipboard { bytes, .. } => image_input(bytes),
+            Self::Annotated(image) => image_input(&image.output),
         }
     }
 }
 
+fn image_input(bytes: &[u8]) -> Value {
+    json!({"type":"image","url":format!("data:image/png;base64,{}",STANDARD.encode(bytes))})
+}
+
 mod input;
+mod markup;
 mod strip;
 #[cfg(test)]
 mod tests;
 mod viewer;
 
+pub use markup::Annotated;
 pub use strip::strip;
 pub use viewer::{Mermaid, Viewer, viewer};

@@ -44,16 +44,21 @@ impl State {
             );
             return;
         }
+        c.input.prompt_height = None;
+        let draft = std::mem::take(&mut c.input.draft);
+        c.input.draft.text.focused = draft.text.focused;
+        tx.focus("prompt", false);
+        self.enqueue_draft(draft, mode, tx);
+    }
+    pub(crate) fn enqueue_draft(&mut self, draft: Draft, mode: SendMode, tx: &mut Tx) {
+        let id = self.sessions.active;
+        let c = &mut self.sessions[id];
         let mode = if c.busy() && !c.outbox.state.stopping() {
             mode
         } else {
             SendMode::Queue
         };
-        c.input.prompt_height = None;
         c.outbox.delivery.clear_failed();
-        let draft = std::mem::take(&mut c.input.draft);
-        c.input.draft.text.focused = draft.text.focused;
-        tx.focus("prompt", false);
         c.outbox.next_message += 1;
         let message = Outgoing {
             id: c.outbox.next_message,

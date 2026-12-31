@@ -1,8 +1,8 @@
 #[cfg(feature = "memory-profile")]
 use crate::memory_profile;
 use crate::{
-    Menu, State, account, attachments, composer, config, desktop, git, hub, link_preview, links,
-    magpie, queue, requests, search, sidebar, timeline, update, wallpaper,
+    Menu, State, account, composer, config, desktop, git, hub, link_preview, links, magpie, queue,
+    requests, search, sidebar, timeline, update, wallpaper,
 };
 use rune::Tx;
 
@@ -34,7 +34,7 @@ impl State {
         changed |= config::poll_catalog(self);
         changed |= self.audio.poll(tx);
         changed |= self.inline_images.poll(&mut self.sessions);
-        changed |= self.viewer.as_mut().is_some_and(attachments::Viewer::poll);
+        changed |= self.poll_viewer(tx);
         changed |= self.link_menu.as_mut().is_some_and(links::LinkMenu::poll);
         changed |= self.poll_server(tx);
         changed |= crate::workbench::poll(self, tx);

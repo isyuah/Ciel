@@ -50,9 +50,11 @@ impl Draft {
         use crate::items::UserPart;
         self.files
             .iter()
+            .flat_map(Attachment::outgoing)
             .map(|f| match f {
-                Attachment::Image(p) => UserPart::Image(p.clone()),
-                Attachment::Clipboard { bytes, .. } => UserPart::ImageData(bytes.clone()),
+                Attachment::Image(p) => UserPart::Image(p),
+                Attachment::Clipboard { bytes, .. } => UserPart::ImageData(bytes),
+                Attachment::Annotated(image) => UserPart::ImageData(image.output.clone()),
                 Attachment::Audio(p) => UserPart::Audio(p.to_string_lossy().into_owned()),
                 Attachment::File(p) => UserPart::File(p.to_string_lossy().into_owned()),
             })
@@ -60,7 +62,7 @@ impl Draft {
     }
     pub(super) fn input(&self, model: &Value) -> Vec<Value> {
         let (mut text, elements, mut input) = crate::references::input(&self.text, &self.quotes);
-        for f in &self.files {
+        for f in self.files.iter().flat_map(Attachment::outgoing) {
             let part = f.input(model);
             // Codex consumes mentions as metadata. Include file references in the prompt too.
             if part["type"] == "mention" {

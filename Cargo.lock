@@ -220,6 +220,7 @@ dependencies = [
  "rune-markdown",
  "rune-notify",
  "rune-parts",
+ "rune-svg",
  "rune-theme-opencode",
  "rune-url",
  "rusqlite",

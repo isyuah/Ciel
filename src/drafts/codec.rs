@@ -33,6 +33,15 @@ pub(super) fn attachment(row: &rusqlite::Row<'_>) -> rusqlite::Result<Attachment
         "file" => Attachment::File(path()?),
         "image" => Attachment::Image(path()?),
         "audio" => Attachment::Audio(path()?),
+        "annotated" => Attachment::Annotated(
+            crate::attachments::Annotated {
+                name: row.get(1)?,
+                output: row.get::<_, Vec<u8>>(2)?.into(),
+                drawing: decode(row, 3)?,
+                original: row.get::<_, Vec<u8>>(4)?.into(),
+            }
+            .into(),
+        ),
         "clipboard" => {
             let bytes = row.get::<_, Vec<u8>>(2)?.into();
             match row.get::<_, Option<String>>(1)? {
@@ -50,21 +59,34 @@ pub(super) fn write_files(
     message: Option<i64>,
     files: &[Attachment],
 ) -> rusqlite::Result<()> {
-    let mut insert = db.prepare_cached(if message.is_some() {
-        "INSERT INTO queued_attachments(scope,position,kind,path,png,message_id) VALUES(?1,?2,?3,?4,?5,?6)
-         ON CONFLICT(scope,message_id,position) DO UPDATE SET kind=excluded.kind,path=excluded.path,png=excluded.png
-         WHERE kind<>excluded.kind OR path IS NOT excluded.path OR png IS NOT excluded.png"
+    let insert_sql = if message.is_some() {
+        "INSERT INTO queued_attachments(scope,position,kind,path,png,drawing,original,message_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)"
     } else {
-        "INSERT INTO attachments(scope,position,kind,path,png) VALUES(?1,?2,?3,?4,?5)
-         ON CONFLICT(scope,position) DO UPDATE SET kind=excluded.kind,path=excluded.path,png=excluded.png
-         WHERE kind<>excluded.kind OR path IS NOT excluded.path OR png IS NOT excluded.png"
-    })?;
+        "INSERT INTO attachments(scope,position,kind,path,png,drawing,original) VALUES(?1,?2,?3,?4,?5,?6,?7)"
+    };
+    let mut insert = db.prepare_cached(&format!(
+        "{insert_sql} ON CONFLICT DO UPDATE SET kind=excluded.kind,path=excluded.path,png=excluded.png,
+         drawing=excluded.drawing,original=excluded.original
+         WHERE kind<>excluded.kind OR path IS NOT excluded.path OR png IS NOT excluded.png
+         OR drawing IS NOT excluded.drawing OR original IS NOT excluded.original"
+    ))?;
     let parameter_count = insert.parameter_count();
     for (position, file) in files.iter().enumerate() {
+        let mut drawing = None;
+        let mut original = None;
         let (kind, path, png) = match file {
             Attachment::File(p) => ("file", Some(p.as_path()), None),
             Attachment::Image(p) => ("image", Some(p.as_path()), None),
             Attachment::Audio(p) => ("audio", Some(p.as_path()), None),
+            Attachment::Annotated(image) => {
+                drawing = Some(serde_json::to_string(&image.drawing).map_err(encode_error)?);
+                original = Some(image.original.as_ref());
+                (
+                    "annotated",
+                    Some(Path::new(&image.name)),
+                    Some(image.output.as_ref()),
+                )
+            }
             Attachment::Clipboard { name, bytes } => (
                 "clipboard",
                 Some(std::path::Path::new(name)),
@@ -72,7 +94,16 @@ pub(super) fn write_files(
             ),
         };
         let path = path.map(|p| p.to_string_lossy());
-        let values = params![key, position as i64, kind, path, png, message];
+        let values = params![
+            key,
+            position as i64,
+            kind,
+            path,
+            png,
+            drawing,
+            original,
+            message
+        ];
         insert.execute(&values[..parameter_count])?;
     }
     Ok(())

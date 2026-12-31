@@ -36,14 +36,7 @@ pub fn strip(s: &State, scale: f32) -> El {
                         .h_full()
                         .pixels_fit(image.pixels(), SurfaceFit::Fill)
                         .on_secondary_press(move |s: &mut State, p, tx| {
-                            let file = &s.current().input.draft.files[index];
-                            let full =
-                                crate::media::export(&file.image_part(), s.cache.as_ref().unwrap());
-                            let address = match file {
-                                Attachment::Image(path) => path.to_string_lossy().into_owned(),
-                                _ => file.name(),
-                            };
-                            crate::links::LinkMenu::image(s, address, full, p, tx);
+                            crate::links::LinkMenu::draft_image(s, index, p, tx);
                         })
                         .on_press(move |s: &mut State| s.open_image(index)),
                 );
@@ -69,6 +62,20 @@ pub fn strip(s: &State, scale: f32) -> El {
                     .center()
                     .child(icon(symbol, 21.).color(accent()))
                     .child(label(name, 12., 510.).truncate().w_full()),
+            );
+        }
+        if let Attachment::Annotated(image) = file {
+            let kind = if image.drawing.with_original() {
+                "选区 + 原图"
+            } else if image.drawing.region().is_some() {
+                "选区"
+            } else {
+                "批注"
+            };
+            tile = tile.child(
+                badge(kind, Tone::Neutral)
+                    .fill(Color::srgba(0x212121ff))
+                    .pin(Some(4.), None, None, Some(4.)),
             );
         }
         if let Some(hint) = file.warning(model) {

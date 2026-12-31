@@ -25,6 +25,9 @@ impl State {
             self.notices.report(format!("无法打开草稿，{e}"));
             return;
         }
+        if id != self.sessions.active {
+            self.viewer = None;
+        }
         self.tip = None;
         self.rail = Default::default();
         self.sessions.switcher = None;

@@ -1,6 +1,49 @@
 use super::*;
 
 #[test]
+fn editable_images_restore_with_their_original_and_delivery_choice() {
+    use std::sync::Arc;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("images.sqlite3");
+    let open = || Store::open(&path, Arc::new(|| {})).unwrap();
+    let mut s = State::new();
+    s.drafts = Some(open());
+    let image = Attachment::Annotated(Arc::new(crate::attachments::Annotated {
+        name: "示例.png".into(),
+        drawing: serde_json::from_value(serde_json::json!({
+            "edits": [{"Crop":{"x":10,"y":15,"width":60,"height":80}}],
+            "include_original": true
+        }))
+        .unwrap(),
+        original: vec![1, 2, 3].into(),
+        output: vec![4, 5].into(),
+    }));
+    let chat = s.sessions.current_mut();
+    let key = chat.scope();
+    chat.input.draft.files.push(image);
+    chat.outbox.queue.push_back(Outgoing {
+        id: 1,
+        draft: chat.input.draft.clone(),
+        options: Options::default(),
+        mode: crate::chat::SendMode::Queue,
+    });
+    s.save_draft(s.sessions.active);
+    s.close_drafts();
+    let mut store = open();
+    let (draft, queue) = store.read(&key).unwrap();
+    for saved in [&draft, &queue[0].draft] {
+        let Attachment::Annotated(image) = &saved.files[0] else {
+            panic!()
+        };
+        assert_eq!(&*image.output, &[4, 5]);
+        assert_eq!(&*image.original, &[1, 2, 3]);
+        assert_eq!(image.drawing.region().unwrap().width, 60);
+        assert_eq!(saved.user_parts().len(), 2);
+    }
+    store.finish().unwrap();
+}
+
+#[test]
 fn independent_drafts_follow_new_threads_and_restore_attachments() {
     use std::sync::Arc;
     let file = std::env::temp_dir().join(format!("ciel-{}-drafts.sqlite3", std::process::id()));

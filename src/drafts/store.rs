@@ -53,6 +53,19 @@ fn open_writer(path: &Path) -> rusqlite::Result<Connection> {
             )?;
         }
     }
+    for table in ["attachments", "queued_attachments"] {
+        let exists: bool = migration.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name='drawing')",
+            [table],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            migration.execute_batch(&format!(
+                "ALTER TABLE {table} ADD COLUMN drawing TEXT;
+                 ALTER TABLE {table} ADD COLUMN original BLOB;"
+            ))?;
+        }
+    }
     migration.commit()?;
     Ok(writer)
 }
@@ -110,7 +123,7 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?;
         let text = restore_text(body, marks)?;
         let files = tx
-            .prepare("SELECT kind,path,png FROM attachments WHERE scope=?1 ORDER BY position")?
+            .prepare("SELECT kind,path,png,drawing,original FROM attachments WHERE scope=?1 ORDER BY position")?
             .query_map([key], attachment)?
             .collect::<rusqlite::Result<_>>()?;
         let mut queue = VecDeque::new();
@@ -119,7 +132,7 @@ impl Store {
                 "SELECT message_id,body,marks,options,steer,quotes FROM queued_messages WHERE scope=?1 ORDER BY position"
             )?;
             let mut attachments = tx.prepare(
-                "SELECT kind,path,png FROM queued_attachments WHERE scope=?1 AND message_id=?2 ORDER BY position"
+                "SELECT kind,path,png,drawing,original FROM queued_attachments WHERE scope=?1 AND message_id=?2 ORDER BY position"
             )?;
             let mut rows = messages.query([key])?;
             while let Some(row) = rows.next()? {
