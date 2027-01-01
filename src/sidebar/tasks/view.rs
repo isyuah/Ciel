@@ -1,5 +1,5 @@
 use super::{
-    Disposition, Lane, layout,
+    Lane, layout,
     list::{Layout, Row},
     rows,
 };
@@ -194,7 +194,7 @@ fn selection(s: &State) -> El {
                 .disabled(count == 0)
                 .on_press(|s: &mut State, tx: &mut Tx| {
                     let keys: Vec<_> = s.nav.tasks.selection.iter().cloned().collect();
-                    super::apply(s, &keys, Disposition::Settled(super::super::now()), tx);
+                    actions::settle(s, "task-batch-settle", &keys, tx);
                 }),
         )
         .child(
@@ -204,7 +204,7 @@ fn selection(s: &State) -> El {
         )
 }
 
-fn heading(s: &State, lane: Lane, count: usize) -> El {
+fn heading(s: &State, lane: Lane, count: usize, pending: crate::drafts::Pending) -> El {
     let mut line = row()
         .w_full()
         .h(34.)
@@ -214,6 +214,10 @@ fn heading(s: &State, lane: Lane, count: usize) -> El {
         .radius(9.)
         .child(label(lane.label(), 13.5, 550.).color(muted()))
         .child(el().grow(1.))
+        .children(super::details::pending(
+            pending,
+            super::super::width(s) < 250. || pending.queued > 99 || pending.drafts > 9,
+        ))
         .child(label(count.to_string(), 12.5, 490.).color(Color::WHITE.alpha(0.62)));
     if lane.can_collapse(!s.nav.query.text.trim().is_empty()) {
         let expanded = s.prefs.tasks.expanded.contains(&lane);
@@ -245,8 +249,8 @@ fn heading(s: &State, lane: Lane, count: usize) -> El {
 
 fn entry(s: &State, layout: &Layout, index: usize, now: i64) -> El {
     match &layout.rows[index] {
-        Row::Heading(lane, count) => heading(s, *lane, *count),
-        Row::Group(key) => rows::group(s, key, &layout.tasks[key], index),
+        Row::Heading(lane, count, pending) => heading(s, *lane, *count, *pending),
+        Row::Group(key, pending) => rows::group(s, key, &layout.tasks[key], index, *pending),
         Row::Chat(chat) => rows::chat(s, layout, chat, index, now),
         Row::More => ghost(if s.sessions.loading {
             "加载中…"

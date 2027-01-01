@@ -1,3 +1,4 @@
+mod completion;
 mod details;
 mod groups;
 mod list;
@@ -16,12 +17,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::{cell::OnceCell, rc::Rc};
 
+use completion::{Completion, undo_completion};
+pub(super) use completion::{apply, apply_checked};
 pub(super) use details::{CLOCK, PIN};
 pub(crate) use groups::bind;
 pub(super) use groups::{assign, combine, create, dissolve, new_member};
 pub(super) use list::{Lane, layout, reveal};
-pub(crate) use reminders::poll;
 pub(super) use reminders::{custom_time, due_label, presets};
+pub(crate) use reminders::{open_draft_reminder, poll};
 pub(crate) use store::{load, save};
 pub(super) use view::content;
 
@@ -54,25 +57,6 @@ pub(super) struct Item {
     pub pinned: bool,
     order: Option<i64>,
     reminded: bool,
-}
-
-struct CompletedItem {
-    key: String,
-    before: Option<Item>,
-    after: Item,
-}
-
-struct Completion {
-    items: Vec<CompletedItem>,
-    expires: f64,
-}
-
-impl Completion {
-    fn retain_unchanged(&mut self, prefs: &TaskPreferences) {
-        // Undo must not override a new turn or later edits to any item in the batch.
-        self.items
-            .retain(|item| prefs.items.get(&item.key) == Some(&item.after));
-    }
 }
 
 #[derive(Default)]
@@ -165,19 +149,13 @@ impl TaskPreferences {
 
     pub(super) fn restore_drafts(&self, sessions: &mut crate::sessions::Sessions) {
         for scope in self.members.keys() {
-            if let Some(path) = scope.strip_prefix("project:") {
-                sessions.workspace(path.into(), crate::chat::WorkspaceKind::Project);
-            } else if scope == "loose" {
-                sessions.workspace(
-                    std::env::home_dir()
-                        .unwrap_or_else(|| sessions[sessions.active].workspace.project.clone()),
-                    crate::chat::WorkspaceKind::Loose,
-                );
-            }
+            sessions.restore_workspace(scope);
         }
     }
 
     pub(crate) fn forget_drafts(&mut self) -> bool {
+        let count = self.items.len();
+        self.items.retain(|key, _| !local_scope(key));
         let mut affected = HashSet::new();
         self.members.retain(|scope, id| {
             if scope.starts_with("thread:") {
@@ -187,7 +165,7 @@ impl TaskPreferences {
             false
         });
         if affected.is_empty() {
-            return false;
+            return count != self.items.len();
         }
         for id in self.members.values() {
             affected.remove(id);
@@ -265,12 +243,28 @@ pub(super) fn key_for(s: &State, id: ChatId) -> String {
     s.prefs.tasks.key(s.sessions[parent].scope())
 }
 
-pub(super) fn draft_edited(s: &mut State) {
-    if s.prefs.tasks.enabled
-        && s.current().meta.thread.is_none()
-        && let Some(layout) = s.nav.tasks.cached.get()
-        && (layout.drafts.contains(&s.sessions.active) != s.has_draft(s.current())
-            || !s.nav.query.text.trim().is_empty())
+fn local_scope(key: &str) -> bool {
+    key == "loose"
+        || key
+            .strip_prefix("project:")
+            .is_some_and(|path| !path.is_empty())
+}
+
+pub(crate) fn draft_changed(s: &mut State, id: ChatId) {
+    let chat = &s.sessions[id];
+    let local = chat.meta.thread.is_none();
+    let pending = s.pending_content(chat);
+    // A reused workspace slot must not inherit the previous draft's reminder or completion.
+    if local
+        && pending.empty()
+        && !chat.busy()
+        && !chat.has_optimistic_message()
+        && s.prefs.tasks.items.remove(&chat.scope()).is_some()
+    {
+        changed(s);
+    } else if let Some(layout) = s.nav.tasks.cached.get()
+        && (layout.pending.get(&id).copied().unwrap_or_default() != pending
+            || local && !s.nav.query.text.trim().is_empty())
     {
         s.nav.tasks.invalidate();
     }
@@ -286,73 +280,6 @@ pub(super) fn toggle_pin(s: &mut State, key: String) {
 pub(super) fn finish_selection(s: &mut State) {
     s.nav.tasks.selection.clear();
     s.nav.tasks.choosing = false;
-}
-
-pub(super) fn apply(s: &mut State, keys: &[String], disposition: Disposition, tx: &mut Tx) {
-    let entries = layout(s);
-    if keys.iter().any(|key| {
-        entries
-            .tasks
-            .get(key)
-            .is_none_or(|task| !task.allows(disposition))
-    }) {
-        s.toast(match disposition {
-            Disposition::Later(_) => "请先处理草稿、错误或待确认的请求",
-            Disposition::Settled(_) => "请先处理草稿、运行中的任务或待确认的请求",
-            Disposition::Open => "该事项已移除",
-        });
-        return;
-    }
-    let prefs = &mut s.prefs.tasks;
-    let order = chrono::Utc::now().timestamp_micros();
-    let mut completed = Vec::new();
-    for key in keys {
-        let before = prefs.items.get(key).copied();
-        let after = Item {
-            disposition,
-            order: Some(order),
-            pinned: before.is_some_and(|item| item.pinned),
-            reminded: false,
-        };
-        if matches!(disposition, Disposition::Settled(_)) {
-            if matches!(entries.tasks[key].lane, Lane::Settled) {
-                continue;
-            }
-            completed.push(CompletedItem {
-                key: key.clone(),
-                before,
-                after,
-            });
-        }
-        prefs.items.insert(key.clone(), after);
-    }
-    if !completed.is_empty() {
-        prefs.expanded.remove(&Lane::Settled);
-        s.nav.tasks.completion = Some(Completion {
-            items: completed,
-            expires: tx.clock() + 6.,
-        });
-    }
-    finish_selection(s);
-    changed(s);
-    tx.request_poll();
-}
-
-fn undo_completion(s: &mut State, tx: &mut Tx) {
-    let Some(mut completion) = s.nav.tasks.completion.take() else {
-        return;
-    };
-    let prefs = &mut s.prefs.tasks;
-    completion.retain_unchanged(prefs);
-    for item in completion.items {
-        if let Some(before) = item.before {
-            prefs.items.insert(item.key, before);
-        } else {
-            prefs.items.remove(&item.key);
-        }
-    }
-    changed(s);
-    tx.request_poll();
 }
 
 pub(super) fn archived(s: &mut State, id: ChatId) {

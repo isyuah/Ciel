@@ -1,6 +1,56 @@
 use super::*;
 
 #[test]
+fn unopened_drafts_and_queues_report_the_same_counts_after_loading() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("unopened.sqlite3");
+    let open = || Store::open(&path, std::sync::Arc::new(|| {})).unwrap();
+    let mut s = State::new();
+    s.drafts = Some(open());
+    for name in ["queue", "attachment", "quote", "text"] {
+        s.register(&serde_json::json!({"id":name,"cwd":"D:/Ciel"}));
+        let id = s.sessions.threads[name];
+        let c = &mut s.sessions[id];
+        match name {
+            "attachment" => c.input.draft.files.push(Attachment::File("file.md".into())),
+            "quote" => c.input.draft.quotes.push("引用".into()),
+            "text" => {
+                c.input.draft.text.insert("文字");
+            }
+            _ => {}
+        }
+        for id in 1..=2 {
+            c.outbox.queue.push_back(Outgoing {
+                id,
+                draft: Draft {
+                    text: TextEdit::new("待发送"),
+                    ..Default::default()
+                },
+                options: Default::default(),
+                mode: crate::chat::SendMode::Queue,
+            });
+        }
+        s.save_draft(id);
+    }
+    s.close_drafts();
+    let mut s = State::new();
+    s.drafts = Some(open());
+    assert_eq!(s.drafts.as_ref().unwrap().pending_threads().count(), 4);
+    for name in ["queue", "attachment", "quote", "text"] {
+        s.register(&serde_json::json!({"id":name,"cwd":"D:/Ciel"}));
+        let id = s.sessions.threads[name];
+        let before = s.pending_content(&s.sessions[id]);
+        assert_eq!(before.queued, 2);
+        assert_eq!(before.drafts, usize::from(name != "queue"));
+        assert!(s.sessions[id].outbox.queue.is_empty());
+        s.load_draft(id).unwrap();
+        assert_eq!(s.pending_content(&s.sessions[id]), before);
+        assert!(s.sessions[id].outbox.state.paused());
+    }
+    s.close_drafts();
+}
+
+#[test]
 fn workspace_survives_an_empty_draft_thread_binding_and_restart_until_deleted() {
     use crate::workbench::{self, reader};
     let dir = tempfile::tempdir().unwrap();

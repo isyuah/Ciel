@@ -27,6 +27,39 @@ fn secondary_ink() -> Color {
     Color::WHITE.alpha(if is_solid() { 0.6 } else { 0.78 })
 }
 
+pub(super) fn pending(count: crate::drafts::Pending, compact: bool) -> Option<El> {
+    if count.empty() {
+        return None;
+    }
+    let mut tags = row().key("pending").center_y().gap(4.);
+    if count.drafts != 0 {
+        let help = format!("{} 份草稿", count.drafts);
+        let tag = if compact {
+            icon(&ic::PENCIL_LINE, 14.).color(Tone::Accent.ink())
+        } else {
+            let text = if count.drafts == 1 {
+                "草稿".to_owned()
+            } else {
+                help.clone()
+            };
+            badge(text, Tone::Accent).px(5.).h(18.)
+        };
+        tags = tags.child(tag.key("drafts").help(help));
+    }
+    if count.queued != 0 {
+        let help = format!("{} 条消息待发送", count.queued);
+        let tag = if compact {
+            signal(&count.queued.to_string(), &ic::BULLET_LIST, Tone::Warning)
+        } else {
+            badge(format!("待发送 {}", count.queued), Tone::Warning)
+                .px(5.)
+                .h(18.)
+        };
+        tags = tags.child(tag.key("queued").help(help));
+    }
+    Some(tags)
+}
+
 fn monogram(name: &str) -> El {
     let mut parts = name
         .split(|c: char| !c.is_alphanumeric())

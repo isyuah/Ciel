@@ -4,7 +4,7 @@ use crate::State;
 impl Layout {
     fn sortable(&self, index: usize) -> Option<&str> {
         match &self.rows[index] {
-            Row::Group(key) => Some(key),
+            Row::Group(key, _) => Some(key),
             Row::Chat(chat) if chat.depth == 0 => Some(&chat.key),
             _ => None,
         }
@@ -33,7 +33,7 @@ impl Layout {
             current = next;
             if let Some(key) = self.sortable(current)
                 && self.tasks[key].lane == lane
-                && !self.tasks[key].has_draft
+                && !self.tasks[key].has_local
             {
                 result = key;
             }
@@ -45,7 +45,7 @@ impl Layout {
         let lane = self.tasks[source].lane;
         let mut order: Vec<_> = (0..self.rows.len())
             .filter_map(|i| self.sortable(i))
-            .filter(|key| self.tasks[*key].lane == lane && !self.tasks[*key].has_draft)
+            .filter(|key| self.tasks[*key].lane == lane && !self.tasks[*key].has_local)
             .collect();
         let start = order.iter().position(|key| *key == source).unwrap();
         let end = order.iter().position(|key| *key == destination).unwrap();

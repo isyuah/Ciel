@@ -93,9 +93,12 @@ pub(in crate::sidebar) fn new_member(s: &mut State, group: u64, source: ChatId, 
 }
 
 pub(crate) fn bind(s: &mut State, id: ChatId, previous: &str) {
+    let scope = s.sessions[id].scope();
+    if scope == previous {
+        return;
+    }
     let prefs = &mut s.prefs.tasks;
     if let Some(group) = prefs.members.remove(previous) {
-        let scope = s.sessions[id].scope();
         prefs.items.remove(&scope);
         let old = prefs.members.insert(scope, group);
         if let Some(old) = old
@@ -103,6 +106,9 @@ pub(crate) fn bind(s: &mut State, id: ChatId, previous: &str) {
         {
             prefs.prune(old);
         }
+        changed(s);
+    } else if let Some(item) = prefs.items.remove(previous) {
+        prefs.items.insert(scope, item);
         changed(s);
     }
 }

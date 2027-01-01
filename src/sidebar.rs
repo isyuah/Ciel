@@ -27,8 +27,8 @@ pub use sync::{
     Request, disconnect, failed, mark_read, notify, ready, receipt, receipts, response, selected,
 };
 pub(crate) use tasks::{
-    TaskPreferences, bind as bind_task, load as load_tasks, poll as poll_tasks,
-    resume as resume_task, save as save_tasks, set_task_mode,
+    TaskPreferences, bind as bind_task, draft_changed, load as load_tasks, open_draft_reminder,
+    poll as poll_tasks, resume as resume_task, save as save_tasks, set_task_mode,
 };
 
 use crate::{ChatId, State};
@@ -335,7 +335,7 @@ impl Navigation {
 }
 
 pub fn draft_edited(s: &mut State) {
-    tasks::draft_edited(s);
+    tasks::draft_changed(s, s.sessions.active);
     if s.current().meta.thread.is_none()
         && let Some(list) = s
             .nav

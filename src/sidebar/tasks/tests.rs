@@ -2,6 +2,223 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn local_reminder_returns_to_the_draft_and_expires_when_cleared() {
+    let mut s = State::new();
+    let mut tx = Tx::default();
+    set_task_mode(&mut s, 1, &mut tx);
+    let original = s.sessions.active;
+    s.new_chat(&mut tx);
+    let local = s.sessions.active;
+    s.sessions[local].input.draft.text.insert("留到明天");
+    s.draft_edited(&mut tx);
+    apply(
+        &mut s,
+        &["loose".into()],
+        Disposition::Later(Some(30)),
+        &mut tx,
+    );
+    s.select(original, &mut tx);
+    assert!(reminders::tick(&mut s, &mut tx, 30));
+    let order = s.prefs.tasks.item("loose").order.unwrap();
+    open_draft_reminder(&mut s, order, &mut tx);
+    assert_eq!(s.sessions.active, local);
+    assert_eq!(s.current().input.draft.text.text, "留到明天");
+    apply(&mut s, &["loose".into()], Disposition::Settled(31), &mut tx);
+    s.sessions[local].input.draft.text = TextEdit::default();
+    s.draft_edited(&mut tx);
+    assert!(!s.prefs.tasks.items.contains_key("loose"));
+    s.sessions[local].input.draft.text.insert("下一个需求");
+    s.draft_edited(&mut tx);
+    s.select(original, &mut tx);
+    open_draft_reminder(&mut s, order, &mut tx);
+    assert_eq!(s.sessions.active, original);
+    assert_eq!(layout(&s).tasks["loose"].lane, Lane::Inbox);
+}
+
+#[test]
+fn an_empty_group_can_be_completed_and_restored() {
+    let mut s = State::new();
+    let mut tx = Tx::default();
+    set_task_mode(&mut s, 1, &mut tx);
+    let local = s.sessions.active;
+    create(&mut s, local, "空白事项".into());
+    apply(&mut s, &[group_key(1)], Disposition::Settled(10), &mut tx);
+    assert!(s.prefs.tasks.groups.is_empty());
+    assert!(layout(&s).tasks.is_empty());
+    undo_completion(&mut s, &mut tx);
+    assert_eq!(s.prefs.tasks.groups[&1], "空白事项");
+    assert_eq!(layout(&s).tasks["group:1"].members, [local]);
+}
+
+#[test]
+fn drafts_follow_existing_threads_and_local_tasks_without_blocking_completion() {
+    let mut s = State::new();
+    let mut tx = Tx::default();
+    set_task_mode(&mut s, 1, &mut tx);
+    let a = session(&mut s, "first");
+    let b = session(&mut s, "second");
+    s.sessions.active = a;
+    create(&mut s, a, "交付".into());
+    assign(&mut s, b, Some(1));
+    let key = group_key(1);
+    assert!(layout(&s).tasks[&key].pending.empty());
+    s.sessions[a].input.draft.text.insert("未发需求");
+    s.draft_edited(&mut tx);
+    assert_eq!(layout(&s).tasks[&key].pending.drafts, 1);
+    s.sessions[b]
+        .input
+        .draft
+        .files
+        .push(crate::attachments::Attachment::File("design.md".into()));
+    s.save_draft(b);
+    assert_eq!(layout(&s).tasks[&key].pending.drafts, 2);
+    apply(
+        &mut s,
+        std::slice::from_ref(&key),
+        Disposition::Settled(5),
+        &mut tx,
+    );
+    assert_eq!(layout(&s).tasks[&key].lane, Lane::Settled);
+    assert_eq!(s.sessions[a].input.draft.text.text, "未发需求");
+    assert_eq!(s.sessions[b].input.draft.files.len(), 1);
+    s.sessions[a].input.draft.text = TextEdit::default();
+    s.draft_edited(&mut tx);
+    assert_eq!(layout(&s).tasks[&key].pending.drafts, 1);
+    assert_eq!(layout(&s).tasks[&key].lane, Lane::Settled);
+
+    s.new_chat(&mut tx);
+    let local = s.sessions.active;
+    s.sessions[local].input.draft.text.insert("继续写");
+    s.draft_edited(&mut tx);
+    apply(
+        &mut s,
+        &["loose".into()],
+        Disposition::Later(Some(80)),
+        &mut tx,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("tasks.json");
+    crate::preferences::write_json(file.clone(), &s.prefs.tasks).unwrap();
+    s.prefs.tasks = store::read(&file).unwrap();
+    s.switch_workspace(
+        "D:/Other".into(),
+        crate::chat::WorkspaceKind::Project,
+        &mut tx,
+    );
+    let project = s.sessions.active;
+    let scope = s.current().scope();
+    assert_eq!(layout(&s).tasks[&scope].lane, Lane::Later);
+    assert!(!s.prefs.tasks.items.contains_key("loose"));
+    apply(
+        &mut s,
+        std::slice::from_ref(&scope),
+        Disposition::Settled(10),
+        &mut tx,
+    );
+    assert_eq!(layout(&s).tasks[&scope].lane, Lane::Settled);
+    s.bind_thread(project, "sent".into());
+    assert!(!s.prefs.tasks.items.contains_key(&scope));
+    started(&mut s, project);
+    assert_eq!(layout(&s).tasks["thread:sent"].lane, Lane::Inbox);
+}
+
+#[test]
+fn completion_releases_only_empty_slots_and_undo_respects_reuse() {
+    let mut s = State::new();
+    let mut tx = Tx::default();
+    set_task_mode(&mut s, 1, &mut tx);
+    let a = session(&mut s, "root");
+    create(&mut s, a, "工作".into());
+    new_member(&mut s, 1, a, &mut tx);
+    let draft = s.sessions.active;
+    let keys = [group_key(1)];
+    apply(&mut s, &keys, Disposition::Settled(10), &mut tx);
+    assert_eq!(layout(&s).tasks[&keys[0]].members, [a]);
+    undo_completion(&mut s, &mut tx);
+    assert_eq!(key_for(&s, draft), keys[0]);
+    apply(&mut s, &keys, Disposition::Settled(11), &mut tx);
+    s.sessions[draft].input.draft.text.insert("其他工作");
+    s.draft_edited(&mut tx);
+    undo_completion(&mut s, &mut tx);
+    assert_ne!(key_for(&s, draft), keys[0]);
+    assign(&mut s, draft, Some(1));
+    apply(&mut s, &keys, Disposition::Later(Some(90)), &mut tx);
+    s.sessions[a].meta.status = "waitingOnUserInput".into();
+    s.nav.activity_changed();
+    reminders::tick(&mut s, &mut tx, 42);
+    assert_eq!(layout(&s).tasks[&keys[0]].lane, Lane::Inbox);
+    apply(&mut s, &keys, Disposition::Settled(43), &mut tx);
+    assert_eq!(layout(&s).tasks[&keys[0]].lane, Lane::Inbox);
+    assert_eq!(s.sessions[draft].input.draft.text.text, "其他工作");
+}
+
+#[test]
+fn batch_settlement_confirms_queued_messages_and_rechecks_activity() {
+    let mut rt = crate::app().headless_runtime((1180., 820.), rune::Env::new(true, 1.));
+    let _requests = crate::test_support::connect(&mut rt.state);
+    rt.update(|s, tx| {
+        set_task_mode(s, 1, tx);
+        let parent = session(s, "parent");
+        session(s, "other");
+        s.register(&json!({"id":"agent","parentThreadId":"parent","updatedAt":1}));
+        let agent = s.sessions.threads["agent"];
+        s.sessions.active = agent;
+        s.sessions[agent].turn_state.id = Some("busy".into());
+        for text in ["检查登录", "验证配置"] {
+            s.sessions[agent].input.draft.text.insert(text);
+            s.submit(crate::chat::SendMode::Queue, tx);
+        }
+        s.sessions[agent].outbox.state.pause();
+        s.sessions[agent].turn_state.id = None;
+        s.sessions.active = parent;
+        s.nav.activity_changed();
+    });
+    let click = |rt: &mut rune::Runtime<State>, key: &str| {
+        rt.frame(0.05);
+        rt.settle_all();
+        rt.frame(0.05);
+        assert!(rt.find(key).is_some(), "missing {key}");
+        rt.click(key);
+        rt.frame(0.05);
+    };
+    let agent = rt.state.sessions.threads["agent"];
+    let other = rt.state.sessions.threads["other"];
+    assert_eq!(layout(&rt.state).tasks["thread:parent"].pending.queued, 2);
+    click(&mut rt, "finish-thread:parent");
+    click(&mut rt, "task-queue-cancel");
+    assert_eq!(layout(&rt.state).tasks["thread:parent"].lane, Lane::Inbox);
+    for key in [
+        "task-batch",
+        "choose-thread:parent",
+        "choose-thread:other",
+        "task-batch-settle",
+    ] {
+        click(&mut rt, key);
+    }
+    rt.update(|s, _| {
+        s.sessions[other].meta.status = "active".into();
+        s.nav.activity_changed();
+    });
+    click(&mut rt, "task-queue-confirm");
+    assert_eq!(layout(&rt.state).tasks["thread:parent"].lane, Lane::Inbox);
+    rt.update(|s, _| {
+        s.sessions[other].meta.status.clear();
+        s.nav.activity_changed();
+    });
+    click(&mut rt, "task-batch-settle");
+    click(&mut rt, "task-queue-confirm");
+    for key in ["thread:parent", "thread:other"] {
+        assert_eq!(layout(&rt.state).tasks[key].lane, Lane::Settled);
+    }
+    let outbox = &rt.state.sessions[agent].outbox;
+    assert!(outbox.state.paused());
+    assert_eq!(outbox.queue.len(), 2);
+    assert_eq!(outbox.queue[0].draft.text.text, "检查登录");
+    click(&mut rt, "undo-completion");
+    assert_eq!(layout(&rt.state).tasks["thread:parent"].lane, Lane::Inbox);
+}
+
+#[test]
 fn grouped_draft_follows_workspace_and_becomes_a_real_thread() {
     let mut s = State::new();
     let mut tx = Tx::default();

@@ -8,7 +8,7 @@ use crate::{
 use rune::{Mark, MarkRange, TextEdit, Tx, Waker};
 use rusqlite::{Connection, params};
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fs,
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, Sender},
@@ -24,6 +24,39 @@ mod tests;
 
 use snapshot::{SaveScope, Update};
 pub use store::Store;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Pending {
+    pub drafts: usize,
+    pub queued: usize,
+}
+
+impl Pending {
+    pub fn empty(self) -> bool {
+        self.drafts == 0 && self.queued == 0
+    }
+}
+
+impl std::ops::AddAssign for Pending {
+    fn add_assign(&mut self, other: Self) {
+        self.drafts += other.drafts;
+        self.queued += other.queued;
+    }
+}
+
+impl crate::sessions::Sessions {
+    pub(crate) fn restore_workspace(&mut self, scope: &str) {
+        if let Some(path) = scope.strip_prefix("project:") {
+            self.workspace(path.into(), crate::chat::WorkspaceKind::Project);
+        } else if scope == "loose" {
+            self.workspace(
+                std::env::home_dir().unwrap_or_else(|| self[self.active].workspace.project.clone()),
+                crate::chat::WorkspaceKind::Loose,
+            );
+        }
+    }
+}
+
 impl Chat {
     fn can_move_draft(&self) -> bool {
         self.meta.thread.is_none()
@@ -59,12 +92,8 @@ impl State {
         let file = Appearance::file()?.with_file_name("drafts.sqlite3");
         fs::create_dir_all(file.parent().unwrap())?;
         let store = Store::open(&file, waker)?;
-        for scope in store.unloaded.union(&store.unloaded_workspaces) {
-            if let Some(path) = scope.strip_prefix("project:") {
-                let path = PathBuf::from(path);
-                self.sessions
-                    .workspace(path, crate::chat::WorkspaceKind::Project);
-            }
+        for scope in store.unloaded.keys().chain(&store.unloaded_workspaces) {
+            self.sessions.restore_workspace(scope);
         }
         self.drafts = Some(store);
         self.load_draft(self.sessions.active)?;
@@ -76,7 +105,7 @@ impl State {
         };
         let c = &mut self.sessions[id];
         let key = c.scope();
-        if store.unloaded.contains(&key) {
+        if store.unloaded.contains_key(&key) {
             let (draft, queue) = store.read(&key)?;
             c.input.draft = draft;
             if !queue.is_empty() {
@@ -103,12 +132,20 @@ impl State {
         }
         Ok(())
     }
+    pub(crate) fn pending_content(&self, c: &Chat) -> Pending {
+        if let Some(store) = &self.drafts
+            && !store.unloaded.is_empty()
+            && let Some(&pending) = store.unloaded.get(&c.scope())
+        {
+            return pending;
+        }
+        Pending {
+            drafts: usize::from(!c.saved_draft().empty()),
+            queued: c.outbox.queue.len(),
+        }
+    }
     pub fn has_draft(&self, c: &Chat) -> bool {
-        !c.saved_draft().empty()
-            || !c.outbox.queue.is_empty()
-            || self.drafts.as_ref().is_some_and(|store| {
-                !store.unloaded.is_empty() && store.unloaded.contains(&c.scope())
-            })
+        !self.pending_content(c).empty()
     }
     pub fn draft_edited(&mut self, tx: &mut Tx) {
         crate::sidebar::draft_edited(self);
@@ -150,6 +187,7 @@ impl State {
         if self.sessions[id].meta.thread.is_none() {
             self.nav.invalidate();
         }
+        crate::sidebar::draft_changed(self, id);
         self.write_draft(id, SaveScope::Full, None);
     }
     pub(crate) fn save_workspace(&mut self, id: ChatId, previous: Option<String>) {
@@ -190,7 +228,7 @@ impl State {
         }
         let c = &self.sessions[id];
         let key = c.scope();
-        if store.unloaded.contains(&key) {
+        if store.unloaded.contains_key(&key) {
             return;
         }
         let update = Update::capture(c, key, previous, scope);

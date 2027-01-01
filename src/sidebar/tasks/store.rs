@@ -32,6 +32,7 @@ pub(super) fn read(file: &Path) -> io::Result<TaskPreferences> {
             .any(|key| tasks.items.contains_key(key))
         || tasks.items.keys().any(|key| {
             !key.starts_with("thread:")
+                && !super::local_scope(key)
                 && !key
                     .strip_prefix("group:")
                     .and_then(|id| id.parse().ok())

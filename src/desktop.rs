@@ -89,14 +89,18 @@ fn notification_url(s: &mut State, url: &str, tx: &mut Tx) {
     let Some(click) = rune_notify::click_from_url_with_scheme(url, NOTIFICATION_SCHEME) else {
         return;
     };
-    let Some(thread) = click
-        .get("threadId")
-        .filter(|id| !id.trim().is_empty() && !id.chars().any(char::is_control))
-    else {
-        return;
-    };
-    s.desktop.open = Some(thread.to_owned());
-    tx.request_poll();
+    handle_click(s, click.get("threadId"), click.get("draftReminder"), tx);
+}
+
+fn handle_click(s: &mut State, thread: Option<&str>, reminder: Option<&str>, tx: &mut Tx) {
+    if let Some(thread) =
+        thread.filter(|id| !id.trim().is_empty() && !id.chars().any(char::is_control))
+    {
+        s.desktop.open = Some(thread.to_owned());
+        tx.request_poll();
+    } else if let Some(order) = reminder.and_then(|id| id.parse().ok()) {
+        crate::sidebar::open_draft_reminder(s, order, tx);
+    }
 }
 
 #[cfg(windows)]
@@ -141,17 +145,15 @@ pub fn app(mut app: App<State>) -> App<State> {
     let reopen = handle.clone();
     let clicks = handle.clone();
     rune_notify::on_click(move |click| {
-        let Some(thread) = click.get("threadId").map(str::to_owned) else {
-            return;
-        };
+        let thread = click.get("threadId").map(str::to_owned);
+        let reminder = click.get("draftReminder").map(str::to_owned);
         if let Some(token) = click.activation_token() {
             clicks.activate(token);
         } else {
             clicks.open();
         }
         clicks.update(move |s, tx| {
-            s.desktop.open = Some(thread);
-            tx.request_poll();
+            handle_click(s, thread.as_deref(), reminder.as_deref(), tx);
         });
     });
     app.on_open_args(move |_, _, _| reopen.open())
@@ -244,7 +246,7 @@ pub fn close(s: &mut State) {
     s.desktop.feedback.clear();
 }
 
-pub(crate) fn task_reminder(s: &mut State, thread: &str, title: &str, tx: &Tx) {
+pub(crate) fn task_reminder(s: &mut State, field: &str, id: &str, title: &str, tx: &Tx) {
     if cfg!(test) || rune::is_headless() || !s.prefs.desktop.notify_reminder {
         return;
     }
@@ -253,8 +255,8 @@ pub(crate) fn task_reminder(s: &mut State, thread: &str, title: &str, tx: &Tx) {
         .feedback
         .chime
         .system_sound(s.prefs.desktop.sound, tx.clock());
-    let notice = rune_notify::Notification::new(format!("ciel-reminder-{thread}"), "事项提醒")
-        .info("threadId", thread)
+    let notice = rune_notify::Notification::new(format!("ciel-reminder-{id}"), "事项提醒")
+        .info(field, id)
         .body(title.chars().take(80).collect::<String>())
         .sound(sound);
     if !rune_notify::post(&notice) {

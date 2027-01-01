@@ -57,9 +57,9 @@ fn remind(s: &mut State, key: &str, tx: &mut Tx) {
     let group = key
         .strip_prefix("group:")
         .and_then(|value| value.parse::<u64>().ok());
-    let thread = layout(s)
-        .tasks
-        .get(key)
+    let entries = layout(s);
+    let task = entries.tasks.get(key);
+    let thread = task
         .and_then(|task| s.sessions[task.target].meta.thread.clone())
         .or_else(|| key.strip_prefix("thread:").map(str::to_owned))
         .or_else(|| {
@@ -83,11 +83,36 @@ fn remind(s: &mut State, key: &str, tx: &mut Tx) {
                 .and_then(|id| s.sessions.threads.get(id))
                 .map(|&id| s.sessions[id].title())
         })
-        .unwrap_or_else(|| "待处理事项".into());
+        .unwrap_or_else(|| {
+            if task.is_some_and(|entry| entry.has_local) {
+                "待处理草稿".into()
+            } else {
+                "待处理事项".into()
+            }
+        });
     if let Some(thread) = thread {
-        crate::desktop::task_reminder(s, &thread, &title, tx);
+        crate::desktop::task_reminder(s, "threadId", &thread, &title, tx);
+    } else if let Some(order) = s.prefs.tasks.item(key).order
+        && task.is_some()
+    {
+        crate::desktop::task_reminder(s, "draftReminder", &order.to_string(), &title, tx);
     }
     s.toast(format!("事项到期，{title}"));
+}
+
+// Only accept a local reminder that still belongs to a visible draft. Notification
+// links carry the reminder's order token instead of a project path or message.
+pub(crate) fn open_draft_reminder(s: &mut State, order: i64, tx: &mut Tx) {
+    if let Some(task) = layout(s)
+        .tasks
+        .values()
+        .find(|task| task.has_local && task.item.order == Some(order) && task.item.reminded)
+    {
+        s.sessions.open = None;
+        s.sessions.open_restoring = false;
+        s.viewer = None;
+        s.select(task.target, tx);
+    }
 }
 
 // Called after RPC dispatch, including while settings or the classic sidebar is open.
@@ -138,7 +163,7 @@ pub(super) fn tick(s: &mut State, tx: &mut Tx, now: i64) -> bool {
                             && (previous.is_some() || task.item.order.is_none()))
             }
         };
-        if wake && !task.has_draft {
+        if wake {
             s.prefs.tasks.promote(key.clone(), task.item.reminded);
             changed = true;
         }

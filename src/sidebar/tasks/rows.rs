@@ -17,6 +17,7 @@ fn quick_actions(key: &str, task: Option<&Task>, info: El, more: El, anchor: Str
     if let Some(task) = task {
         if task.allows(Disposition::Later(None)) && task.lane != Lane::Settled {
             let target = key.to_owned();
+            let anchor = anchor.clone();
             buttons = buttons.child(
                 icon_button(&details::CLOCK, "稍后提醒")
                     .size(24., 23.)
@@ -40,12 +41,11 @@ fn quick_actions(key: &str, task: Option<&Task>, info: El, more: El, anchor: Str
                     .size(24., 23.)
                     .key(format!("finish-{key}"))
                     .on_press(move |s: &mut State, tx: &mut Tx| {
-                        let next = if restore {
-                            Disposition::Open
+                        if restore {
+                            super::apply(s, std::slice::from_ref(&target), Disposition::Open, tx);
                         } else {
-                            Disposition::Settled(super::super::now())
-                        };
-                        super::apply(s, std::slice::from_ref(&target), next, tx);
+                            actions::settle(s, &anchor, std::slice::from_ref(&target), tx);
+                        }
                     }),
             );
             width += 24.;
@@ -62,7 +62,13 @@ fn quick_actions(key: &str, task: Option<&Task>, info: El, more: El, anchor: Str
         .child(buttons.pin(None, Some(0.), Some(0.), None))
 }
 
-pub(super) fn group(s: &State, key: &str, task: &Task, index: usize) -> El {
+pub(super) fn group(
+    s: &State,
+    key: &str,
+    task: &Task,
+    index: usize,
+    pending: crate::drafts::Pending,
+) -> El {
     let id = task.group.unwrap();
     let name = &s.prefs.tasks.groups[&id];
     let closed = s.prefs.tasks.collapsed.contains(&id) && s.nav.query.text.trim().is_empty();
@@ -176,9 +182,22 @@ pub(super) fn group(s: &State, key: &str, task: &Task, index: usize) -> El {
             format!("task-{key}"),
         ));
     }
-    base(s, key, task, index, 38.)
+    let height = layout(s).rows[index].height() - 2.;
+    let content = if let Some(tags) = details::pending(pending, false) {
+        col()
+            .min_w(0.)
+            .grow(1.)
+            .shrink()
+            .justify_center()
+            .gap(2.)
+            .child(open.h(26.).w_full())
+            .child(tags.pl(18.))
+    } else {
+        open
+    };
+    base(s, key, task, index, height)
         .on_secondary_press(move |s: &mut State, _, _| actions::open(s, target.clone()))
-        .child(open)
+        .child(content)
 }
 
 fn surface(height: f32) -> El {
@@ -222,7 +241,7 @@ fn base(s: &State, key: &str, task: &Task, index: usize, height: f32) -> El {
             line = line.fill(accent().alpha(0.16));
         }
     } else if matches!(task.lane, Lane::Pinned | Lane::Inbox)
-        && !task.has_draft
+        && !task.has_local
         && !layout(s).filtered
     {
         let target = key.to_owned();
@@ -338,9 +357,7 @@ pub(super) fn chat(s: &State, list: &Layout, entry: &ChatRow, index: usize, now:
     }
     let state = if child { Status::of(c) } else { task.status };
     let root = (!child).then_some(task);
-    let info = if c.meta.thread.is_none() && !c.busy() {
-        label("草稿", 12., 530.).color(Tone::Accent.ink())
-    } else if state >= Status::Input && super::super::width(s) < 250. {
+    let info = if state >= Status::Input && super::super::width(s) < 250. {
         let (name, _, tone) = state.style();
         let short = if state == Status::Approval {
             "待审批"
@@ -348,6 +365,11 @@ pub(super) fn chat(s: &State, list: &Layout, entry: &ChatRow, index: usize, now:
             "待输入"
         };
         label(short, 11.5, 530.).color(tone.ink()).help(name)
+    } else if c.meta.thread.is_none()
+        && state == Status::Idle
+        && root.is_none_or(|task| task.lane != Lane::Later && !task.item.reminded)
+    {
+        el()
     } else {
         details::status(root, state, now, c.meta.updated)
     };
@@ -381,6 +403,17 @@ pub(super) fn chat(s: &State, list: &Layout, entry: &ChatRow, index: usize, now:
     } else {
         c.title()
     };
+    let mut pending = list.pending.get(&id).copied().unwrap_or_default();
+    if !s.nav.tasks.agents.contains(&id)
+        && s.nav.query.text.trim().is_empty()
+        && let Some(agents) = list.agents.get(&id)
+    {
+        for agent in agents {
+            if let Some(value) = list.pending.get(agent) {
+                pending += *value;
+            }
+        }
+    }
     let mut open = col()
         .key(format!("chat-{id}"))
         .h_full()
@@ -394,18 +427,29 @@ pub(super) fn chat(s: &State, list: &Layout, entry: &ChatRow, index: usize, now:
         .label(&title)
         .child(detail.key("details"))
         .child(
-            label(
-                title,
-                14.5,
-                if c.meta.unread || active { 610. } else { 520. },
-            )
-            .key("title")
-            .color(if active || state >= Status::Unread {
-                Color::WHITE
-            } else {
-                Color::WHITE.alpha(0.92)
-            })
-            .truncate(),
+            row()
+                .key("subject")
+                .w_full()
+                .center_y()
+                .gap(5.)
+                .child(
+                    label(
+                        title,
+                        14.5,
+                        if c.meta.unread || active { 610. } else { 520. },
+                    )
+                    .key("title")
+                    .color(if active || state >= Status::Unread {
+                        Color::WHITE
+                    } else {
+                        Color::WHITE.alpha(0.92)
+                    })
+                    .min_w(0.)
+                    .grow(1.)
+                    .shrink()
+                    .truncate(),
+                )
+                .children(details::pending(pending, super::super::width(s) < 250.)),
         )
         .on_press(move |s: &mut State, tx: &mut Tx| s.select(id, tx));
     if !c.workspace.branch.is_empty() {

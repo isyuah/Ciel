@@ -3,7 +3,7 @@ use super::*;
 use super::codec::{attachment, decode, restore_text};
 pub struct Store {
     reader: Connection,
-    pub(super) unloaded: HashSet<String>,
+    pub(super) unloaded: HashMap<String, Pending>,
     pub(super) unloaded_workspaces: HashSet<String>,
     updates: Sender<Update>,
     pub(super) errors: Receiver<String>,
@@ -78,9 +78,32 @@ impl Store {
         if let Err(error) = reader.execute_batch("PRAGMA cache_size=-512;") {
             tracing::warn!(%error, "设置草稿读取缓存上限失败");
         }
+        // A queue owns a drafts row even if the composer is empty. Keep the index
+        // small and defer loading queued messages and attachments until selection.
         let unloaded = reader
-            .prepare("SELECT scope FROM drafts")?
-            .query_map([], |r| r.get(0))?
+            .prepare(
+                "SELECT d.scope, coalesce(q.total, 0),
+                        d.quotes <> '[]' OR EXISTS (SELECT 1 FROM attachments WHERE scope=d.scope),
+                        CASE WHEN q.total IS NOT NULL THEN d.body END
+                 FROM drafts d LEFT JOIN (
+                     SELECT scope, count(*) AS total FROM queued_messages GROUP BY scope
+                 ) q ON d.scope=q.scope",
+            )?
+            .query_map([], |r| {
+                let total = r.get::<_, i64>(1)?;
+                let queued = usize::try_from(total)
+                    .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(1, total))?;
+                let draft = queued == 0
+                    || r.get::<_, bool>(2)?
+                    || !r.get::<_, String>(3)?.trim().is_empty();
+                Ok((
+                    r.get(0)?,
+                    Pending {
+                        drafts: usize::from(draft),
+                        queued,
+                    },
+                ))
+            })?
             .collect::<rusqlite::Result<_>>()?;
         let unloaded_workspaces = reader
             .prepare("SELECT scope FROM workspaces")?
@@ -180,6 +203,11 @@ impl Store {
             },
             queue,
         ))
+    }
+    pub(crate) fn pending_threads(&self) -> impl Iterator<Item = (&str, Pending)> {
+        self.unloaded
+            .iter()
+            .filter_map(|(scope, &pending)| scope.strip_prefix("thread:").map(|id| (id, pending)))
     }
     pub(super) fn read_workspace(&self, key: &str) -> rusqlite::Result<String> {
         self.reader

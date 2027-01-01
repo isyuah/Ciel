@@ -1,11 +1,8 @@
 use super::{Disposition, Item, Status};
 use crate::sidebar::{activity, listing, project_name};
-use crate::{ChatId, State};
+use crate::{ChatId, State, drafts::Pending};
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::{HashMap, HashSet},
-    rc::Rc,
-};
+use std::{collections::HashMap, rc::Rc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(in crate::sidebar) enum Lane {
@@ -47,19 +44,26 @@ pub(in crate::sidebar) struct Task {
     pub lane: Lane,
     pub rank: i64,
     pub item: Item,
-    pub has_draft: bool,
+    pub has_local: bool,
+    pub pending: Pending,
 }
 
 impl Task {
     pub fn allows(&self, next: Disposition) -> bool {
         match next {
             Disposition::Open => true,
-            Disposition::Later(_) => !self.has_draft && self.status < Status::Error,
-            Disposition::Settled(_) => !self.has_draft && !self.busy && self.status < Status::Input,
+            Disposition::Later(_) => self.status < Status::Error,
+            Disposition::Settled(_) => !self.busy && self.status < Status::Input,
         }
     }
 
-    fn summarize(&mut self, s: &State, agents: &HashMap<ChatId, Vec<ChatId>>, query: &str) -> bool {
+    fn summarize(
+        &mut self,
+        s: &State,
+        agents: &HashMap<ChatId, Vec<ChatId>>,
+        pending: &HashMap<ChatId, Pending>,
+        query: &str,
+    ) -> bool {
         let filter = s.nav.tasks.project.as_deref();
         let title_match = !query.is_empty()
             && self
@@ -70,6 +74,9 @@ impl Task {
             let children = agents.get(&member).into_iter().flatten().copied();
             for id in std::iter::once(member).chain(children) {
                 let chat = &s.sessions[id];
+                if let Some(value) = pending.get(&id) {
+                    self.pending += *value;
+                }
                 let status = Status::of(chat);
                 self.busy |= chat.busy() || matches!(status, Status::Running | Status::Compacting);
                 self.current |= !s.stress && s.sessions.active == id;
@@ -98,7 +105,7 @@ impl Task {
             }
         }
         self.lane = self.classify();
-        self.rank = if self.has_draft {
+        self.rank = if self.has_local && self.item.disposition == Disposition::Open {
             i64::MAX
         } else {
             self.item
@@ -115,8 +122,7 @@ impl Task {
             Disposition::Open if self.item.pinned => Lane::Pinned,
             Disposition::Open
                 if matches!(self.status, Status::Running | Status::Compacting)
-                    && !self.item.reminded
-                    && !self.has_draft =>
+                    && !self.item.reminded =>
             {
                 Lane::Working
             }
@@ -133,8 +139,8 @@ pub(super) struct ChatRow {
 }
 
 pub(super) enum Row {
-    Heading(Lane, usize),
-    Group(String),
+    Heading(Lane, usize, Pending),
+    Group(String, Pending),
     Chat(ChatRow),
     More,
     Empty,
@@ -158,7 +164,13 @@ impl Row {
     pub fn height(&self) -> f32 {
         match self {
             Self::Heading(..) | Self::More => 35.,
-            Self::Group(_) => 40.,
+            Self::Group(_, pending) => {
+                if pending.empty() {
+                    40.
+                } else {
+                    58.
+                }
+            }
             Self::Chat(row) => row.height,
             Self::Empty => 54.,
         }
@@ -166,8 +178,8 @@ impl Row {
 
     pub fn key(&self) -> String {
         match self {
-            Self::Heading(lane, _) => format!("task-heading-{lane:?}"),
-            Self::Group(key) => format!("task-{key}"),
+            Self::Heading(lane, ..) => format!("task-heading-{lane:?}"),
+            Self::Group(key, _) => format!("task-{key}"),
             Self::Chat(row) => format!("nav-{}", row.id),
             Self::More => "task-more".into(),
             Self::Empty => "task-empty".into(),
@@ -178,7 +190,7 @@ impl Row {
 #[derive(Default)]
 pub(in crate::sidebar) struct Layout {
     pub tasks: HashMap<String, Task>,
-    pub drafts: HashSet<ChatId>,
+    pub pending: HashMap<ChatId, Pending>,
     pub agents: HashMap<ChatId, Vec<ChatId>>,
     pub(super) rows: Vec<Row>,
     pub(super) split: usize,
@@ -213,7 +225,7 @@ impl Layout {
         layout.filtered = !query.is_empty() || s.nav.tasks.project.is_some();
         let mut lanes: HashMap<Lane, Vec<String>> = HashMap::new();
         for (key, task) in &mut layout.tasks {
-            if task.summarize(s, &layout.agents, &query) {
+            if task.summarize(s, &layout.agents, &layout.pending, &query) {
                 lanes.entry(task.lane).or_default().push(key.clone());
             }
         }
@@ -263,22 +275,27 @@ impl Layout {
                 continue;
             }
             let parent = activity::root(s, id, &mut roots);
+            let pending = s.pending_content(chat);
+            if !pending.empty() {
+                self.pending.insert(id, pending);
+            }
             if parent != id {
                 self.agents.entry(parent).or_default().push(id);
                 continue;
             }
-            if chat.meta.subagent && !chat.waiting() && id != s.sessions.active {
+            if chat.meta.subagent && !chat.waiting() && id != s.sessions.active && pending.empty() {
                 continue;
             }
             let scope = chat.scope();
             let prefs = &s.prefs.tasks;
             let group = prefs.group(&scope);
-            if chat.meta.thread.is_none() {
-                if s.has_draft(chat) {
-                    self.drafts.insert(id);
-                } else if group.is_none() && !chat.busy() {
-                    continue;
-                }
+            if chat.meta.thread.is_none()
+                && pending.empty()
+                && group.is_none()
+                && !chat.busy()
+                && !chat.has_optimistic_message()
+            {
+                continue;
             }
             let key = prefs.key(scope);
             let item = prefs.item(&key);
@@ -293,10 +310,22 @@ impl Layout {
                 updated: 0,
                 lane: Lane::Inbox,
                 rank: 0,
-                has_draft: false,
+                has_local: false,
+                pending: Pending::default(),
             });
             task.members.push(id);
-            task.has_draft |= chat.meta.thread.is_none();
+            task.has_local |= chat.meta.thread.is_none();
+        }
+        // A group can be visible while a different page of its members is still loading.
+        if let Some(store) = &s.drafts {
+            for (thread, pending) in store.pending_threads() {
+                if !s.sessions.threads.contains_key(thread)
+                    && let Some(group) = s.prefs.tasks.group(&format!("thread:{thread}"))
+                    && let Some(task) = self.tasks.get_mut(&super::group_key(group))
+                {
+                    task.pending += pending;
+                }
+            }
         }
     }
 
@@ -310,7 +339,11 @@ impl Layout {
         };
         keys.sort_unstable_by(|a, b| (order(a), a).cmp(&(order(b), b)));
         if lane.foldable() {
-            self.rows.push(Row::Heading(lane, keys.len()));
+            let mut pending = Pending::default();
+            for key in &keys {
+                pending += self.tasks[key].pending;
+            }
+            self.rows.push(Row::Heading(lane, keys.len(), pending));
         }
         let closed = lane.can_collapse(searching) && !s.prefs.tasks.expanded.contains(&lane);
         if closed && lane == Lane::Settled {
@@ -323,8 +356,13 @@ impl Layout {
             }
             let mut collapsed = closed;
             if let Some(group) = task.group {
-                self.rows.push(Row::Group(key.clone()));
                 collapsed |= s.prefs.tasks.collapsed.contains(&group) && !searching;
+                let summary = if collapsed {
+                    task.pending
+                } else {
+                    Pending::default()
+                };
+                self.rows.push(Row::Group(key.clone(), summary));
             }
             let depth = u8::from(task.group.is_some());
             for &member in &task.members {

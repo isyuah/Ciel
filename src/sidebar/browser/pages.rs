@@ -59,13 +59,22 @@ pub(in crate::sidebar) fn load(s: &mut State) {
 }
 
 pub(in crate::sidebar) fn restore_tasks(s: &mut State) {
-    let ids: Vec<_> = s
+    let drafts = s
+        .drafts
+        .iter()
+        .filter(|_| s.prefs.tasks.enabled)
+        .flat_map(|store| store.pending_threads())
+        .map(|(thread, _)| thread);
+    let mut ids: Vec<_> = s
         .prefs
         .tasks
         .restore_threads()
+        .chain(drafts)
         .filter(|id| !s.sessions.threads.contains_key(*id))
         .map(str::to_owned)
         .collect();
+    ids.sort_unstable();
+    ids.dedup();
     for chunk in ids.chunks(80) {
         let mut p = params();
         p["includedThreadIds"] = json!(chunk);

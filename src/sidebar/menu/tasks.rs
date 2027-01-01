@@ -11,6 +11,7 @@ pub(super) enum Page {
     Name(Owner),
     Later(Vec<String>),
     Custom(Vec<String>),
+    ConfirmQueue { keys: Vec<String>, queued: usize },
 }
 
 #[derive(Clone, Copy)]
@@ -37,6 +38,88 @@ pub(in crate::sidebar) fn open(s: &mut State, key: String) {
 pub(in crate::sidebar) fn later(s: &mut State, anchor: String, keys: Vec<String>) {
     s.nav.menu.anchor = anchor;
     page(s, Page::Later(keys));
+}
+
+pub(in crate::sidebar) fn settle(s: &mut State, anchor: &str, keys: &[String], tx: &mut Tx) {
+    s.nav.menu.anchor = anchor.to_owned();
+    tasks::apply(s, keys, Disposition::Settled(super::super::now()), tx);
+}
+
+pub(in crate::sidebar) fn confirm_queue(s: &mut State, keys: &[String], queued: usize) {
+    page(
+        s,
+        Page::ConfirmQueue {
+            keys: keys.to_vec(),
+            queued,
+        },
+    );
+}
+
+fn queue_prompt(s: &State, keys: &[String], queued: usize) -> El {
+    let tasks = tasks::layout(s);
+    let mut names = keys
+        .iter()
+        .filter_map(|key| tasks.tasks.get(key))
+        .filter(|task| task.lane != Lane::Settled && task.pending.queued > 0)
+        .map(|task| {
+            task.group
+                .map(|id| s.prefs.tasks.groups[&id].clone())
+                .unwrap_or_else(|| s.sessions[task.target].title())
+        });
+    let mut body = col()
+        .key("confirm-queue")
+        .gap(8.)
+        .padding(5.)
+        .child(label(format!("还有 {queued} 条消息待发送"), 14., 600.).key("title"));
+    for (index, name) in names.by_ref().take(3).enumerate() {
+        body = body.child(
+            label(name, 13., 500.)
+                .key(format!("name-{index}"))
+                .color(muted())
+                .truncate(),
+        );
+    }
+    let more = names.count();
+    if more > 0 {
+        body = body.child(
+            label(format!("另有 {more} 个事项"), 13., 500.)
+                .key("more")
+                .color(muted()),
+        );
+    }
+    let keys = keys.to_vec();
+    body.child(
+        label(
+            "完成后，消息会保留在原会话中，等待你手动继续发送。",
+            13.,
+            470.,
+        )
+        .key("hint")
+        .wrap_anywhere(),
+    )
+    .child(
+        row()
+            .key("actions")
+            .w_full()
+            .center_y()
+            .gap(6.)
+            .child(el().grow(1.))
+            .child(ghost("返回处理").key("task-queue-cancel").on_press(close))
+            .child(
+                primary("保留队列并完成")
+                    .key("task-queue-confirm")
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        close(s);
+                        tasks::apply_checked(
+                            s,
+                            &keys,
+                            Disposition::Settled(super::super::now()),
+                            Some(queued),
+                            tx,
+                        );
+                    }),
+            ),
+    )
 }
 
 fn select_project(s: &mut State, id: Option<String>, tx: &mut Tx) {
@@ -349,7 +432,7 @@ fn actions(s: &State, key: &str, mut list: El) -> El {
 pub(super) fn conversation(s: &State, id: ChatId, mut list: El) -> El {
     let scope = s.sessions[id].scope();
     let group = s.prefs.tasks.group(&scope);
-    if group.is_none() && s.sessions[id].meta.thread.is_some() {
+    if group.is_none() && (s.sessions[id].meta.thread.is_some() || s.has_draft(&s.sessions[id])) {
         list = actions(s, &scope, list);
     }
     list.child(
@@ -370,6 +453,7 @@ pub(super) fn conversation(s: &State, id: ChatId, mut list: El) -> El {
 pub(super) fn view(s: &State, page: &Page) -> El {
     match page {
         Page::Projects => project_menu(s),
+        Page::ConfirmQueue { keys, queued } => queue_prompt(s, keys, *queued),
         Page::Task(key) => actions(s, key, col().key("task-actions")),
         Page::Move(id) => move_menu(s, *id),
         Page::Name(owner) => form(
