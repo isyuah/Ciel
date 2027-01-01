@@ -62,9 +62,15 @@ pub(crate) use project::poll;
 pub(crate) use query::matches_query;
 pub use view::view;
 impl State {
-    pub fn toggle_palette(&mut self, tx: &mut Tx) {
+    pub fn toggle_palette(&mut self, commands: bool, tx: &mut Tx) {
         if self.menu == Some(Menu::Palette) {
-            self.close_palette(tx);
+            if self.palette.project.is_some()
+                || self.palette.query.text.trim_start().starts_with('>') == commands
+            {
+                self.close_palette(tx);
+            } else {
+                self.set_palette_commands(commands, tx);
+            }
             return;
         }
         self.tip = None;
@@ -76,8 +82,12 @@ impl State {
             _ => None,
         };
         self.menu = Some(Menu::Palette);
-        tx.focus("palette-query", false);
-        tx.scroll_to_y("palette-list", 0.);
+        if commands {
+            self.set_palette_commands(true, tx);
+        } else {
+            tx.focus("palette-query", false);
+            tx.scroll_to_y("palette-list", 0.);
+        }
     }
     pub fn close_palette(&mut self, tx: &mut Tx) {
         self.menu = None;
@@ -141,8 +151,14 @@ impl State {
         self.palette.filter(self.sessions.active);
         tx.scroll_to_y("palette-list", 0.);
     }
-    fn palette_commands(&mut self, tx: &mut Tx) {
-        self.palette.query.insert(">");
+    fn set_palette_commands(&mut self, commands: bool, tx: &mut Tx) {
+        let query = self.palette.query.text.trim_start();
+        let terms = query.trim_start_matches('>').trim_start();
+        self.palette.query = TextEdit::new(if commands {
+            format!(">{terms}")
+        } else {
+            terms.to_owned()
+        });
         self.filter_palette(tx);
         tx.focus("palette-query", false);
     }

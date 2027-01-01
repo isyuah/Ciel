@@ -129,8 +129,8 @@ pub(super) fn palette_button() -> El {
         .key("search")
         .h(26.)
         .px(7.)
-        .help("切换会话与命令  Ctrl+K 或 Ctrl+Shift+P")
-        .on_press(State::toggle_palette)
+        .help("综合搜索  Ctrl+K    查找命令  Ctrl+Shift+P")
+        .on_press(|s: &mut State, tx: &mut Tx| s.toggle_palette(false, tx))
 }
 
 fn filter(nav: &Navigation) -> El {

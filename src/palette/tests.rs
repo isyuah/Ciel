@@ -2,6 +2,38 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn shortcuts_switch_between_search_and_commands_in_place() {
+    let mut rt = crate::app().headless_runtime((1000., 740.), rune::Env::new(true, 1.));
+    rt.state.register(&json!({"id":"a", "name":"对话内查找"}));
+    let commands = KeyEvent {
+        key: Key::Command('p'),
+        mods: rune::Mods::CTRL | rune::Mods::SHIFT,
+    };
+    rt.frame(0.);
+    rt.key(commands.clone());
+    rt.frame(0.02);
+    assert_eq!(rt.state.palette.query.text, ">");
+    rt.paste("对话内查找");
+    rt.frame(0.02);
+    assert_eq!(rt.state.palette.query.text, ">对话内查找");
+    rt.key(Key::Command('k').into());
+    rt.frame(0.02);
+    assert_eq!(rt.state.palette.query.text, "对话内查找");
+    assert!(
+        rt.state
+            .palette
+            .results
+            .iter()
+            .any(|&i| matches!(rt.state.palette.entries[i].action, Action::Chat(_)))
+    );
+    rt.key(commands);
+    rt.frame(0.02);
+    rt.key(Key::Enter.into());
+    rt.frame(0.02);
+    assert!(rt.state.search.local.finding);
+}
+
+#[test]
 fn enter_returns_to_the_previous_visit_even_after_clearing_a_filter() {
     let mut rt = crate::app().headless_runtime((840., 590.), rune::Env::new(true, 1.));
     crate::timeline::navigation_demo(&mut rt.state);

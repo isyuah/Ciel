@@ -78,7 +78,7 @@ fn shortcuts(s: &State) -> El {
             ghost("命令")
                 .key("palette-commands")
                 .child(keycap(">"))
-                .on_press(State::palette_commands),
+                .on_press(|s: &mut State, tx: &mut Tx| s.set_palette_commands(true, tx)),
         )
         .child(el().grow(1.));
     if !s.settings {

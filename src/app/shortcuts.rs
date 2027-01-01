@@ -194,7 +194,8 @@ pub fn handle(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     match (c, shift) {
         ('p', false) => crate::composer::quick_open(s, tx),
         ('t', true) => crate::workbench::reader::reopen(s, tx),
-        ('k', false) | ('p', true) => s.toggle_palette(tx),
+        ('k', false) => s.toggle_palette(false, tx),
+        ('p', true) => s.toggle_palette(true, tx),
         ('n', false) => s.new_here(tx),
         ('n', true) => s.new_chat(tx),
         ('b', false) => s.toggle_sidebar(),
