@@ -210,7 +210,6 @@ pub(in crate::sidebar) struct Layout {
     pub(super) rows: Vec<Row>,
     pub(super) split: usize,
     pub filtered: bool,
-    pub shelf_height: f32,
 }
 
 pub(in crate::sidebar) fn layout(s: &State) -> Rc<Layout> {
@@ -255,14 +254,13 @@ impl Layout {
                 layout.end_inbox(s);
             }
             let keys = lanes.remove(&lane).unwrap_or_default();
-            if !keys.is_empty() || lane.foldable() && query.is_empty() {
+            if !keys.is_empty() || lane == Lane::Settled && query.is_empty() {
                 layout.append_lane(s, lane, keys, !query.is_empty());
             }
         }
         if !query.is_empty() {
             layout.end_inbox(s);
         }
-        layout.shelf_height = layout.rows[layout.split..].iter().map(Row::height).sum();
         layout
     }
 
@@ -435,12 +433,7 @@ pub(in crate::sidebar) fn reveal(s: &mut State, id: ChatId, tx: &mut rune::Tx) {
         s.toast("该会话已移出列表");
         return;
     };
-    let (pane, start) = if index < entries.split {
-        ("history", 0)
-    } else {
-        ("task-shelves", entries.split)
-    };
-    let y: f32 = entries.rows[start..index].iter().map(Row::height).sum();
-    tx.scroll_to_instant(pane, 0., (y - 60.).max(0.));
+    let y: f32 = entries.rows[..index].iter().map(Row::height).sum();
+    tx.scroll_to_instant("history", 0., (y - 60.).max(0.));
     tx.focus("nav-rename", false);
 }

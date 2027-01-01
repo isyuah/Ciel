@@ -644,6 +644,39 @@ fn switch_and_combine_from_settings_and_batch_bar() {
 }
 
 #[test]
+fn expanding_settled_uses_the_whole_history_and_scrolls_with_inbox() {
+    let mut rt = crate::app().headless_runtime((1180., 820.), rune::Env::new(true, 1.));
+    let _requests = crate::test_support::connect(&mut rt.state);
+    rt.update(|s, tx| {
+        set_task_mode(s, 1, tx);
+        new_session(s, "current");
+        for i in 0..80 {
+            session(s, &format!("old-{i:02}"));
+        }
+    });
+    rt.frame(0.05);
+    rt.settle_all();
+    rt.frame(0.05);
+    let [_, top, _, height] = rt.presented("history").unwrap().0;
+    let (_, collapsed) = rt.find("task-heading-Settled").unwrap();
+    assert!(collapsed > top + height - 50., "{collapsed} {top} {height}");
+    rt.click("task-heading-Settled");
+    rt.frame(0.05);
+    rt.settle_all();
+    rt.frame(0.05);
+    let (x, expanded) = rt.find("task-heading-Settled").unwrap();
+    assert!(expanded < top + 150.);
+    rt.wheel(x, expanded + 90., -240.);
+    rt.frame(0.05);
+    assert!(rt.scroll_offset_f64("history").unwrap().1 > 100.);
+    rt.update(|_, tx| tx.scroll_to_bottom_instant("history"));
+    rt.frame(0.05);
+    rt.click("finish-thread:old-79");
+    rt.frame(0.05);
+    assert_eq!(layout(&rt.state).tasks["thread:old-79"].lane, Lane::Inbox);
+}
+
+#[test]
 fn drag_and_quick_actions_work_across_shelves() {
     let mut rt = crate::app().headless_runtime((1180., 820.), rune::Env::new(true, 1.));
     let _requests = crate::test_support::connect(&mut rt.state);

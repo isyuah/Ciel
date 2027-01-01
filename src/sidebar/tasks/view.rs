@@ -14,6 +14,21 @@ use rune_theme_opencode::icons as ic;
 
 pub(in crate::sidebar) fn content(s: &State, pane: El) -> El {
     let rows = layout(s);
+    let mut history = col()
+        .key("history")
+        .grow(1.)
+        .shrink()
+        .min_h(0.)
+        .scroll(ScrollSpec::default())
+        .clip_fade(0., 6., 0., 6.)
+        .child(list(s, 0, rows.split, "history-tasks"));
+    if rows.split < rows.rows.len() {
+        // Only spare space pushes the collapsed sections to the bottom.
+        history = history
+            .child(el().key("task-space").grow(1.))
+            .child(divider().key("task-split"))
+            .child(list(s, rows.split, rows.rows.len(), "task-sections"));
+    }
     let mut pane = pane
         .child(if s.nav.tasks.choosing {
             selection(s)
@@ -21,7 +36,7 @@ pub(in crate::sidebar) fn content(s: &State, pane: El) -> El {
             header(s)
         })
         .child(toolbar(s))
-        .child(viewport(s, 0, rows.split, "history").grow(1.));
+        .child(scroll(history));
     if let Some(completion) = &s.nav.tasks.completion {
         pane = pane.child(
             row()
@@ -38,21 +53,16 @@ pub(in crate::sidebar) fn content(s: &State, pane: El) -> El {
                 ),
         );
     }
-    if rows.split < rows.rows.len() {
-        pane = pane.child(divider().key("task-split")).child(
-            viewport(s, rows.split, rows.rows.len(), "task-shelves").h(rows.shelf_height.min(260.)),
-        );
-    }
     pane
 }
 
-fn viewport(s: &State, start: usize, end: usize, name: &'static str) -> El {
+fn list(s: &State, start: usize, end: usize, name: &'static str) -> El {
     let rows = layout(s);
     let keys = rows.clone();
     let heights = rows.clone();
     let now = super::super::now();
-    let list = col()
-        .key(format!("{name}-tasks"))
+    col()
+        .key(name)
         .w_full()
         .virtual_rows(
             end - start,
@@ -62,16 +72,7 @@ fn viewport(s: &State, start: usize, end: usize, name: &'static str) -> El {
         )
         .virtual_rows_version(s.nav.tasks.version)
         .virtual_row_heights(move |_: &State, i| heights.rows[start + i].height())
-        .virtual_row_heights_version(s.nav.tasks.version);
-    scroll(
-        col()
-            .key(name)
-            .shrink()
-            .min_h(0.)
-            .scroll(ScrollSpec::default())
-            .clip_fade(0., 6., 0., 6.)
-            .child(list),
-    )
+        .virtual_row_heights_version(s.nav.tasks.version)
 }
 
 fn header(s: &State) -> El {
