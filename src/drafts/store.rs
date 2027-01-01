@@ -1,16 +1,26 @@
 use super::*;
 
 use super::codec::{attachment, decode, restore_text};
+
+struct Batch {
+    updates: Vec<Update>,
+    committed: Option<Sender<()>>,
+}
+
 pub struct Store {
     reader: Connection,
     pub(super) unloaded: HashMap<String, Pending>,
     pub(super) unloaded_workspaces: HashSet<String>,
-    updates: Sender<Update>,
+    updates: Sender<Batch>,
+    pending_binds: HashMap<String, Receiver<()>>,
     pub(super) errors: Receiver<String>,
     worker: thread::JoinHandle<()>,
     pub(super) due: Option<f64>,
 }
-fn open_writer(path: &Path) -> rusqlite::Result<Connection> {
+type Opened = (Store, crate::sidebar::TaskPreferences, Vec<Chat>);
+fn open_writer(
+    path: &Path,
+) -> anyhow::Result<(Connection, crate::sidebar::TaskPreferences, Vec<Chat>)> {
     let mut writer = Connection::open(path)?;
     writer.execute_batch(
             "PRAGMA journal_mode=WAL;
@@ -68,12 +78,14 @@ fn open_writer(path: &Path) -> rusqlite::Result<Connection> {
             ))?;
         }
     }
+    let tasks = storage::initialize(&migration, path)?;
+    let locals = storage::restore(&migration, &tasks)?;
     migration.commit()?;
-    Ok(writer)
+    Ok((writer, tasks, locals))
 }
 impl Store {
-    pub(super) fn open(path: &Path, wake: Waker) -> rusqlite::Result<Self> {
-        let mut writer = open_writer(path)?;
+    pub(super) fn open(path: &Path, wake: Waker) -> anyhow::Result<Opened> {
+        let (mut writer, tasks, locals) = open_writer(path)?;
         let reader = Connection::open(path)?;
         if let Err(error) = reader.execute_batch("PRAGMA cache_size=-512;") {
             tracing::warn!(%error, "设置草稿读取缓存上限失败");
@@ -109,32 +121,43 @@ impl Store {
             .prepare("SELECT scope FROM workspaces")?
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
-        let (updates, rx) = mpsc::channel::<Update>();
+        let (updates, rx) = mpsc::channel::<Batch>();
         let (report, errors) = mpsc::channel();
         let worker = thread::spawn(move || {
-            for update in rx {
-                if let Err(e) = update.write(&mut writer) {
-                    let target = if matches!(update, Update::Workspace { .. }) {
-                        "工作区"
-                    } else {
-                        "草稿"
-                    };
-                    if report.send(format!("{target}保存失败，{e}")).is_err() {
-                        break;
+            while let Ok(batch) = rx.recv() {
+                if let Err(error) = snapshot::write(&mut writer, &batch.updates) {
+                    if matches!(batch.updates.as_slice(), [Update::Trim]) {
+                        tracing::warn!(stage = "draft_trim", code = ?error.sqlite_error_code(), "草稿数据库维护失败");
+                        continue;
                     }
+                    // No later snapshot may overtake a rolled-back bind or deletion.
+                    tracing::error!(stage = "draft_transaction", code = ?error.sqlite_error_code(), "本地会话事务写入失败");
+                    drop(rx);
+                    let _ = report.send(format!(
+                        "本地会话保存失败，写入已暂停，请检查存储并重启 Ciel。{error}"
+                    ));
                     wake();
+                    break;
+                }
+                if let Some(committed) = batch.committed {
+                    let _ = committed.send(());
                 }
             }
         });
-        Ok(Self {
-            reader,
-            unloaded,
-            unloaded_workspaces,
-            updates,
-            errors,
-            worker,
-            due: None,
-        })
+        Ok((
+            Self {
+                reader,
+                unloaded,
+                unloaded_workspaces,
+                updates,
+                pending_binds: HashMap::new(),
+                errors,
+                worker,
+                due: None,
+            },
+            tasks,
+            locals,
+        ))
     }
     pub(super) fn read(&mut self, key: &str) -> rusqlite::Result<(Draft, VecDeque<Outgoing>)> {
         let tx = self.reader.transaction()?;
@@ -215,16 +238,38 @@ impl Store {
                 row.get(0)
             })
     }
-    pub(super) fn send(&self, update: Update) -> Result<(), String> {
+    pub(super) fn wait_for_bind(&mut self, key: &str) -> anyhow::Result<()> {
+        if let Some(committed) = self.pending_binds.remove(key) {
+            committed
+                .recv()
+                .map_err(|_| anyhow::anyhow!("本地会话绑定写入失败"))?;
+        }
+        Ok(())
+    }
+    pub(super) fn send(&mut self, updates: Vec<Update>) -> Result<(), String> {
+        // Only an unopened draft needs to read the new key back from the writer.
+        let committed = if let Some(Update::Bind(_, key)) = updates.first()
+            && (self.unloaded.contains_key(key) || self.unloaded_workspaces.contains(key))
+        {
+            let (done, wait) = mpsc::channel();
+            self.pending_binds.insert(key.clone(), wait);
+            Some(done)
+        } else {
+            None
+        };
         self.updates
-            .send(update)
-            .map_err(|_| "无法写入草稿，存储已关闭".to_owned())
+            .send(Batch { updates, committed })
+            .map_err(|_| "本地会话存储已关闭，请检查运行日志后重启 Ciel".to_owned())
     }
     pub(super) fn trim(&self) {
         if let Err(error) = self.reader.execute_batch("PRAGMA shrink_memory;") {
             tracing::warn!(%error, "释放草稿读取缓存失败");
         }
-        if self.updates.send(Update::Trim).is_err() {
+        let batch = Batch {
+            updates: vec![Update::Trim],
+            committed: None,
+        };
+        if self.updates.send(batch).is_err() {
             tracing::warn!("草稿写入线程已关闭，无法执行存储维护");
         }
     }

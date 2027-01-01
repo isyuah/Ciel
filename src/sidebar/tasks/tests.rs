@@ -9,30 +9,36 @@ fn local_reminder_returns_to_the_draft_and_expires_when_cleared() {
     let original = s.sessions.active;
     s.new_chat(&mut tx);
     let local = s.sessions.active;
+    let local_key = s.current().scope();
     s.sessions[local].input.draft.text.insert("留到明天");
     s.draft_edited(&mut tx);
     apply(
         &mut s,
-        &["loose".into()],
+        std::slice::from_ref(&local_key),
         Disposition::Later(Some(30)),
         &mut tx,
     );
     s.select(original, &mut tx);
     assert!(reminders::tick(&mut s, &mut tx, 30));
-    let order = s.prefs.tasks.item("loose").order.unwrap();
+    let order = s.prefs.tasks.item(&local_key).order.unwrap();
     open_draft_reminder(&mut s, order, &mut tx);
     assert_eq!(s.sessions.active, local);
     assert_eq!(s.current().input.draft.text.text, "留到明天");
-    apply(&mut s, &["loose".into()], Disposition::Settled(31), &mut tx);
+    apply(
+        &mut s,
+        std::slice::from_ref(&local_key),
+        Disposition::Settled(31),
+        &mut tx,
+    );
     s.sessions[local].input.draft.text = TextEdit::default();
     s.draft_edited(&mut tx);
-    assert!(!s.prefs.tasks.items.contains_key("loose"));
+    assert!(!s.prefs.tasks.items.contains_key(&local_key));
     s.sessions[local].input.draft.text.insert("下一个需求");
     s.draft_edited(&mut tx);
     s.select(original, &mut tx);
     open_draft_reminder(&mut s, order, &mut tx);
     assert_eq!(s.sessions.active, original);
-    assert_eq!(layout(&s).tasks["loose"].lane, Lane::Inbox);
+    assert_eq!(layout(&s).tasks[&local_key].lane, Lane::Inbox);
 }
 
 #[test]
@@ -88,18 +94,15 @@ fn drafts_follow_existing_threads_and_local_tasks_without_blocking_completion() 
 
     s.new_chat(&mut tx);
     let local = s.sessions.active;
+    let local_key = s.current().scope();
     s.sessions[local].input.draft.text.insert("继续写");
     s.draft_edited(&mut tx);
     apply(
         &mut s,
-        &["loose".into()],
+        std::slice::from_ref(&local_key),
         Disposition::Later(Some(80)),
         &mut tx,
     );
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("tasks.json");
-    crate::preferences::write_json(file.clone(), &s.prefs.tasks).unwrap();
-    s.prefs.tasks = store::read(&file).unwrap();
     s.switch_workspace(
         "D:/Other".into(),
         crate::chat::WorkspaceKind::Project,
@@ -108,7 +111,7 @@ fn drafts_follow_existing_threads_and_local_tasks_without_blocking_completion() 
     let project = s.sessions.active;
     let scope = s.current().scope();
     assert_eq!(layout(&s).tasks[&scope].lane, Lane::Later);
-    assert!(!s.prefs.tasks.items.contains_key("loose"));
+    assert_eq!(scope, local_key);
     apply(
         &mut s,
         std::slice::from_ref(&scope),
@@ -235,12 +238,12 @@ fn grouped_draft_follows_workspace_and_becomes_a_real_thread() {
         &mut tx,
     );
     let dest = s.sessions.active;
-    assert_ne!(dest, draft);
+    assert_eq!(dest, draft);
     assert_eq!(key_for(&s, dest), key_for(&s, root));
     s.bind_thread(dest, "new-member".into());
     assert_eq!(layout(&s).tasks["group:1"].members.len(), 2);
     assert_eq!(s.prefs.tasks.group("thread:new-member"), Some(1));
-    assert_eq!(s.prefs.tasks.group("loose"), None);
+    assert_eq!(s.prefs.tasks.members.len(), 2);
     super::super::notify(&mut s, "thread/deleted", &json!({"threadId":"root"}));
     assert_eq!(layout(&s).tasks["group:1"].members, vec![dest]);
     super::super::notify(&mut s, "thread/deleted", &json!({"threadId":"new-member"}));
@@ -264,7 +267,7 @@ fn choosing_a_project_before_typing_keeps_the_conversation_in_its_task() {
         &mut tx,
     );
     let dest = s.sessions.active;
-    assert_ne!(dest, original);
+    assert_eq!(dest, original);
     s.sessions[dest].input.draft.text.insert("检查配置");
     s.bind_thread(dest, "new-member".into());
     let key = key_for(&s, root);
@@ -294,8 +297,8 @@ fn switching_to_an_empty_draft_in_another_task_keeps_both_drafts_separate() {
         crate::chat::WorkspaceKind::Project,
         &mut tx,
     );
-    assert_eq!(s.sessions.active, target);
-    assert!(s.current().input.draft.empty());
+    assert_eq!(s.sessions.active, source);
+    assert!(s.sessions[target].input.draft.empty());
     assert_eq!(s.sessions[source].input.draft.text.text, "设计稿");
     assert_eq!(key_for(&s, source), key_for(&s, first));
     assert_eq!(key_for(&s, target), key_for(&s, second));
@@ -359,7 +362,10 @@ fn archived_singleton_cancels_reminder_and_custom_time_must_be_future() {
 
 #[test]
 fn overdue_group_wakes_once_after_restart_and_snoozed_work_keeps_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("drafts.sqlite3");
     let mut s = State::new();
+    s.open_store(&file, std::sync::Arc::new(|| {})).unwrap();
     let mut tx = Tx::default();
     let a = session(&mut s, "remind");
     let b = session(&mut s, "keep-running");
@@ -376,17 +382,17 @@ fn overdue_group_wakes_once_after_restart_and_snoozed_work_keeps_running() {
     );
     reminders::tick(&mut s, &mut tx, 15);
     assert_eq!(layout(&s).tasks[&key].lane, Lane::Later);
+    s.close_drafts();
     let mut restored = State::new();
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("task-sidebar.json");
-    crate::preferences::write_json(file.clone(), &s.prefs.tasks).unwrap();
     assert!(
         serde_json::to_value(&s.prefs)
             .unwrap()
             .get("tasks")
             .is_none()
     );
-    restored.prefs.tasks = store::read(&file).unwrap();
+    restored
+        .open_store(&file, std::sync::Arc::new(|| {}))
+        .unwrap();
     assert!(restored.prefs.tasks.enabled);
     restored.nav.invalidate();
     assert!(reminders::tick(&mut restored, &mut tx, 31));
@@ -398,6 +404,7 @@ fn overdue_group_wakes_once_after_restart_and_snoozed_work_keeps_running() {
     assert_eq!(tasks.tasks[&key].members.len(), 2);
     assert_eq!(tasks.tasks[&key].lane, Lane::Inbox);
     assert!(tasks.tasks[&key].item.reminded);
+    restored.close_drafts();
 }
 
 #[test]
@@ -652,4 +659,117 @@ fn group_returns_to_inbox_on_approval_and_done_survives_reading() {
     assert_eq!(layout(&s).tasks[&key].lane, Lane::Settled);
     resume(&mut s, b);
     assert_eq!(layout(&s).tasks[&key].lane, Lane::Inbox);
+}
+
+#[test]
+fn reopening_a_settled_thread_and_enqueuing_its_draft_commit_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("drafts.sqlite3");
+    let open = || {
+        let mut s = State::new();
+        s.open_store(&file, std::sync::Arc::new(|| {})).unwrap();
+        let id = session(&mut s, "existing");
+        s.sessions.active = id;
+        s.load_draft(id).unwrap();
+        s
+    };
+    let mut tx = Tx::default();
+    let mut s = open();
+    set_task_mode(&mut s, 1, &mut tx);
+    let key = s.current().scope();
+    s.sessions.current_mut().input.draft.text.insert("跟进");
+    s.draft_edited(&mut tx);
+    apply(
+        &mut s,
+        std::slice::from_ref(&key),
+        Disposition::Settled(10),
+        &mut tx,
+    );
+    s.close_drafts();
+
+    let db = rusqlite::Connection::open(&file).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail_enqueue BEFORE INSERT ON queued_messages
+         BEGIN SELECT RAISE(ABORT,'stop'); END;",
+    )
+    .unwrap();
+    let mut s = open();
+    assert_eq!(layout(&s).tasks[&key].lane, Lane::Settled);
+    assert_eq!(s.current().input.draft.text.text, "跟进");
+    s.sessions.current_mut().turn_state.id = Some("busy".into());
+    s.submit(crate::chat::SendMode::Queue, &mut tx);
+    s.close_drafts();
+    assert!(s.notices.has_error());
+    db.execute_batch("DROP TRIGGER fail_enqueue").unwrap();
+
+    let mut s = open();
+    assert_eq!(layout(&s).tasks[&key].lane, Lane::Settled);
+    assert_eq!(s.current().input.draft.text.text, "跟进");
+    assert!(s.current().outbox.queue.is_empty());
+    s.sessions.current_mut().turn_state.id = Some("busy".into());
+    s.submit(crate::chat::SendMode::Queue, &mut tx);
+    s.close_drafts();
+    let mut s = open();
+    assert_eq!(layout(&s).tasks[&key].lane, Lane::Inbox);
+    assert!(s.current().input.draft.empty());
+    assert_eq!(s.current().outbox.queue[0].draft.text.text, "跟进");
+    s.close_drafts();
+}
+
+#[test]
+fn multiple_new_members_keep_separate_drafts_in_the_same_project_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("drafts.sqlite3");
+    let mut s = State::new();
+    s.open_store(&file, std::sync::Arc::new(|| {})).unwrap();
+    let mut tx = Tx::default();
+    set_task_mode(&mut s, 1, &mut tx);
+    let a = session(&mut s, "root");
+    create(&mut s, a, "工作".into());
+    new_member(&mut s, 1, a, &mut tx);
+    let first = s.sessions.active;
+    s.sessions[first].input.draft.text.insert("设计稿");
+    s.draft_edited(&mut tx);
+    new_member(&mut s, 1, a, &mut tx);
+    let second = s.sessions.active;
+    assert_ne!(first, second);
+    s.sessions[second].input.draft.text.insert("验证稿");
+    s.draft_edited(&mut tx);
+    new_member(&mut s, 1, a, &mut tx);
+    let blank = s.current().scope();
+    s.switch_workspace(
+        "D:/Changed".into(),
+        crate::chat::WorkspaceKind::Project,
+        &mut tx,
+    );
+    s.close_drafts();
+    let mut s = State::new();
+    s.open_store(&file, std::sync::Arc::new(|| {})).unwrap();
+    session(&mut s, "root");
+    let tasks = layout(&s);
+    let task = &tasks.tasks["group:1"];
+    assert_eq!(task.members.len(), 4);
+    assert_eq!(task.pending.drafts, 2);
+    assert_eq!(s.prefs.tasks.group(&blank), Some(1));
+    let empty = task
+        .members
+        .iter()
+        .copied()
+        .find(|&id| s.sessions[id].scope() == blank)
+        .unwrap();
+    assert_eq!(
+        s.sessions[empty].workspace.project,
+        std::path::Path::new("D:/Changed")
+    );
+    for title in ["设计稿", "验证稿"] {
+        let id = task
+            .members
+            .iter()
+            .copied()
+            .find(|&id| s.local_title(id) == title)
+            .unwrap();
+        s.select(id, &mut tx);
+        assert_eq!(s.current().input.draft.text.text, title);
+    }
+    s.close_drafts();
 }

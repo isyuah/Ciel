@@ -80,10 +80,27 @@ impl State {
         if !loose {
             crate::sidebar::reveal_project(self, &project);
         }
-        self.new_in(project, kind, tx);
-        let dest = self.sessions.active;
-        if dest != from {
-            self.move_workspace_draft(from, dest);
+        if !self.sessions[from].can_move_draft() {
+            self.new_in(project, kind, tx);
+            return;
         }
+        self.move_local_session(from, project, kind);
+        self.select(from, tx);
+    }
+    pub(crate) fn move_local_session(&mut self, id: ChatId, project: PathBuf, kind: WorkspaceKind) {
+        let loose = kind == WorkspaceKind::Loose;
+        let project_id = if loose {
+            None
+        } else {
+            crate::sidebar::project_id(self, &project)
+        };
+        let workspace = &mut self.sessions[id].workspace;
+        workspace.project = project;
+        workspace.loose = loose;
+        workspace.project_id = project_id;
+        workspace.branch.clear();
+        workspace.server_project = None;
+        self.nav.invalidate();
+        self.save_local_session(id);
     }
 }

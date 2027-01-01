@@ -451,25 +451,20 @@ fn deleted(s: &mut State, id: ChatId) {
         .then(|| listing::neighbor(s, id))
         .flatten();
     closed(s, id);
-    s.remove_drafts(id);
+    s.delete_conversation(id);
     s.discard_history(id);
     crate::workbench::discard(s, id);
     let c = &mut s.sessions[id];
-    c.meta.deleted = true;
     c.turn_state.retry = None;
     c.outbox.delivery = Default::default();
     c.outbox.state.pause();
     let thread = c.meta.thread.as_ref().unwrap();
-    let task = s.prefs.tasks.forget(&c.scope());
     let visited = s.prefs.visits.remove(thread).is_some();
     let pinned = s.prefs.pinned.remove(thread);
     let plan = s.prefs.plan_threads.remove(thread);
     let browser = s.prefs.browser.remove_thread(thread);
     if s.prefs.detached_threads.remove(thread) || pinned || plan || visited || browser {
         s.save_prefs();
-    }
-    if task {
-        super::tasks::save(s);
     }
     s.sessions.recent.retain(|&i| i != id);
     s.nav.exports.remove(&id);

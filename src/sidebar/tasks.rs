@@ -20,17 +20,15 @@ use std::{cell::OnceCell, rc::Rc};
 use completion::{Completion, undo_completion};
 pub(super) use completion::{apply, apply_checked};
 pub(super) use details::{CLOCK, PIN};
-pub(crate) use groups::bind;
 pub(super) use groups::{assign, combine, create, dissolve, new_member};
 pub(super) use list::{Lane, layout, reveal};
 pub(super) use reminders::{custom_time, due_label, presets};
 pub(crate) use reminders::{open_draft_reminder, poll};
-pub(crate) use store::{load, save};
 pub(super) use view::content;
 
 // Unnamed tasks use the same stable thread/draft scope as draft storage. Named
 // tasks own their lifecycle independently of which member is loaded first.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct TaskPreferences {
     pub enabled: bool,
@@ -66,7 +64,6 @@ pub(super) struct Board {
     version: u64,
     dirty: bool,
     previous: HashMap<String, Status>,
-    load_failed: bool,
     deadline: Option<i64>,
     pub project: Option<String>,
     pub selection: HashSet<String>,
@@ -113,12 +110,11 @@ impl TaskPreferences {
         }
     }
 
-    pub(crate) fn forget(&mut self, scope: &str) -> bool {
+    pub(crate) fn forget(&mut self, scope: &str) {
         if let Some(id) = self.members.remove(scope) {
             self.prune(id);
-            true
         } else {
-            self.items.remove(scope).is_some()
+            self.items.remove(scope);
         }
     }
 
@@ -147,14 +143,28 @@ impl TaskPreferences {
             })
     }
 
-    pub(super) fn restore_drafts(&self, sessions: &mut crate::sessions::Sessions) {
-        for scope in self.members.keys() {
-            sessions.restore_workspace(scope);
+    pub(crate) fn contains(&self, scope: &str) -> bool {
+        self.members.contains_key(scope) || self.items.contains_key(scope)
+    }
+
+    pub(crate) fn remap(&mut self, previous: &str, scope: &str) {
+        if previous == scope || !self.contains(previous) {
+            return;
+        }
+        if let Some(group) = self.members.remove(previous) {
+            self.items.remove(scope);
+            if let Some(old) = self.members.insert(scope.to_owned(), group)
+                && old != group
+            {
+                self.prune(old);
+            }
+        } else if let Some(item) = self.items.remove(previous) {
+            self.forget(scope);
+            self.items.insert(scope.to_owned(), item);
         }
     }
 
-    pub(crate) fn forget_drafts(&mut self) -> bool {
-        let count = self.items.len();
+    pub(crate) fn forget_drafts(&mut self) {
         self.items.retain(|key, _| !local_scope(key));
         let mut affected = HashSet::new();
         self.members.retain(|scope, id| {
@@ -164,16 +174,12 @@ impl TaskPreferences {
             affected.insert(*id);
             false
         });
-        if affected.is_empty() {
-            return count != self.items.len();
-        }
         for id in self.members.values() {
             affected.remove(id);
         }
         for id in affected {
             self.remove_group(id);
         }
-        true
     }
 
     fn remove_group(&mut self, id: u64) {
@@ -199,9 +205,9 @@ pub(crate) fn set_task_mode(s: &mut State, index: usize, tx: &mut Tx) {
     if s.prefs.tasks.enabled == enabled {
         return;
     }
-    if s.nav.tasks.load_failed {
+    if s.drafts.is_none() && !cfg!(test) && !rune::is_headless() {
         s.notices
-            .report("事项文件读取失败，请检查 task-sidebar.json 后重启 Ciel");
+            .report("无法打开本地数据库，请检查运行日志后重启 Ciel");
         return;
     }
     let nav = &mut s.nav;
@@ -220,7 +226,7 @@ pub(crate) fn set_task_mode(s: &mut State, index: usize, tx: &mut Tx) {
     s.prefs.tasks.enabled = enabled;
     s.tip = None;
     s.menu = None;
-    save(s);
+    s.save_tasks();
     if enabled && s.rpc.ready {
         super::browser::pages::restore_tasks(s);
     }
@@ -228,6 +234,11 @@ pub(crate) fn set_task_mode(s: &mut State, index: usize, tx: &mut Tx) {
 }
 
 pub(super) fn changed(s: &mut State) {
+    invalidate(s);
+    s.save_tasks();
+}
+
+fn invalidate(s: &mut State) {
     if let Some(completion) = &mut s.nav.tasks.completion {
         completion.retain_unchanged(&s.prefs.tasks);
         if completion.items.is_empty() {
@@ -235,7 +246,6 @@ pub(super) fn changed(s: &mut State) {
         }
     }
     s.nav.tasks.invalidate();
-    save(s);
 }
 
 pub(super) fn key_for(s: &State, id: ChatId) -> String {
@@ -244,30 +254,30 @@ pub(super) fn key_for(s: &State, id: ChatId) -> String {
 }
 
 fn local_scope(key: &str) -> bool {
-    key == "loose"
-        || key
-            .strip_prefix("project:")
-            .is_some_and(|path| !path.is_empty())
+    key.starts_with("draft:")
 }
 
-pub(crate) fn draft_changed(s: &mut State, id: ChatId) {
+pub(crate) fn draft_changed(s: &mut State, id: ChatId) -> bool {
     let chat = &s.sessions[id];
     let local = chat.meta.thread.is_none();
     let pending = s.pending_content(chat);
-    // A reused workspace slot must not inherit the previous draft's reminder or completion.
+    // Retire an empty standalone draft together with its disposition.
     if local
         && pending.empty()
         && !chat.busy()
         && !chat.has_optimistic_message()
         && s.prefs.tasks.items.remove(&chat.scope()).is_some()
     {
-        changed(s);
-    } else if let Some(layout) = s.nav.tasks.cached.get()
+        s.nav.tasks.invalidate();
+        return true;
+    }
+    if let Some(layout) = s.nav.tasks.cached.get()
         && (layout.pending.get(&id).copied().unwrap_or_default() != pending
             || local && !s.nav.query.text.trim().is_empty())
     {
         s.nav.tasks.invalidate();
     }
+    false
 }
 
 pub(super) fn toggle_pin(s: &mut State, key: String) {
@@ -294,26 +304,32 @@ pub(super) fn archived(s: &mut State, id: ChatId) {
 
 pub(super) fn started(s: &mut State, id: ChatId) {
     // A background turn can start after snoozing. Only an explicit send cancels the reminder.
-    if !s.prefs.tasks.items.is_empty()
-        && matches!(
-            s.prefs.tasks.item(&key_for(s, id)).disposition,
-            Disposition::Settled(_)
-        )
-    {
-        resume(s, id);
-    }
-}
-
-pub(crate) fn resume(s: &mut State, id: ChatId) {
     if s.prefs.tasks.items.is_empty() {
         return;
     }
     let key = key_for(s, id);
-    let item = s.prefs.tasks.item(&key);
-    if item.disposition != Disposition::Open || item.reminded {
+    if matches!(
+        s.prefs.tasks.item(&key).disposition,
+        Disposition::Settled(_)
+    ) {
         s.prefs.tasks.promote(key, false);
         changed(s);
     }
+}
+
+// The caller persists the promotion together with the message that reopened it.
+pub(crate) fn resume(s: &mut State, id: ChatId) -> bool {
+    if s.prefs.tasks.items.is_empty() {
+        return false;
+    }
+    let key = key_for(s, id);
+    let item = s.prefs.tasks.item(&key);
+    if item.disposition == Disposition::Open && !item.reminded {
+        return false;
+    }
+    s.prefs.tasks.promote(key, false);
+    invalidate(s);
+    true
 }
 
 pub(super) fn selected(s: &mut State, id: ChatId) {
@@ -322,7 +338,7 @@ pub(super) fn selected(s: &mut State, id: ChatId) {
         let key = key_for(s, id);
         if !s.sessions.restoring_select && s.prefs.tasks.item(&key).reminded {
             s.prefs.tasks.items.get_mut(&key).unwrap().reminded = false;
-            save(s);
+            s.save_tasks();
         }
     }
 }

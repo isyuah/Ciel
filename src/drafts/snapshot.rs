@@ -30,7 +30,6 @@ impl From<&Outgoing> for Queued {
 
 pub(super) struct Snapshot {
     key: String,
-    previous: Option<String>,
     body: String,
     references: Marks,
     quotes: Vec<String>,
@@ -40,9 +39,6 @@ pub(super) struct Snapshot {
 }
 impl Snapshot {
     fn write(&self, db: &Connection) -> rusqlite::Result<()> {
-        if let Some(old) = &self.previous {
-            db.execute("DELETE FROM drafts WHERE scope=?1", [old])?;
-        }
         let quotes = serde_json::to_string(&self.quotes).map_err(encode_error)?;
         db.execute("INSERT INTO drafts(scope,body,quotes) VALUES(?1,?2,?3) ON CONFLICT(scope) DO UPDATE SET body=excluded.body,quotes=excluded.quotes", params![self.key,self.body,quotes])?;
         db.execute("DELETE FROM draft_references WHERE scope=?1", [&self.key])?;
@@ -115,30 +111,24 @@ impl Snapshot {
 
 pub(super) enum Update {
     Save(Snapshot),
-    Remove(String, Option<String>),
-    Workspace {
-        key: String,
-        previous: Option<String>,
-        body: Option<String>,
-    },
+    Remove(String),
+    Workspace(String, Option<String>),
+    Local(LocalSession),
+    Bind(String, String),
+    Forget(String),
+    Tasks(Box<crate::sidebar::TaskPreferences>),
     Clear,
     Trim,
 }
 impl Update {
-    pub(super) fn capture(
-        c: &Chat,
-        key: String,
-        previous: Option<String>,
-        scope: SaveScope,
-    ) -> Self {
+    pub(super) fn capture(c: &Chat, key: String, scope: SaveScope) -> Self {
         let full = matches!(scope, SaveScope::Full);
         let draft = c.saved_draft();
         if draft.empty() && c.outbox.queue.is_empty() && c.outbox.delivery.unsaved().is_none() {
-            Update::Remove(key, previous)
+            Update::Remove(key)
         } else {
             Update::Save(Snapshot {
                 key,
-                previous,
                 body: draft.text.text.clone(),
                 references: marks(&draft.text),
                 quotes: draft.quotes.clone(),
@@ -156,46 +146,45 @@ impl Update {
             })
         }
     }
-    pub(super) fn write(&self, db: &mut Connection) -> rusqlite::Result<()> {
-        if matches!(self, Self::Trim) {
-            if let Err(error) = db.execute_batch(
-                "PRAGMA shrink_memory; PRAGMA wal_checkpoint(PASSIVE); PRAGMA incremental_vacuum(64);",
-            ) {
-                tracing::warn!(%error, "草稿数据库维护失败");
-            }
-            return Ok(());
-        }
-        let tx = db.transaction()?;
+    fn apply(&self, db: &Connection) -> rusqlite::Result<()> {
         match self {
-            Self::Save(snapshot) => snapshot.write(&tx)?,
-            Self::Remove(key, old) => {
-                tx.execute(
-                    "DELETE FROM drafts WHERE scope IN (?1, ?2)",
-                    params![key, old],
-                )?;
+            Self::Save(snapshot) => snapshot.write(db)?,
+            Self::Remove(key) => {
+                db.execute("DELETE FROM drafts WHERE scope=?1", [key])?;
             }
-            Self::Workspace {
-                key,
-                previous,
-                body,
-            } => {
-                if let Some(previous) = previous {
-                    tx.execute("DELETE FROM workspaces WHERE scope=?1", [previous])?;
-                }
-                if let Some(body) = body {
-                    tx.execute(
-                        "INSERT INTO workspaces(scope,body) VALUES(?1,?2) ON CONFLICT(scope) DO UPDATE SET body=excluded.body",
-                        params![key, body],
-                    )?;
-                } else {
-                    tx.execute("DELETE FROM workspaces WHERE scope=?1", [key])?;
-                }
+            Self::Workspace(key, Some(body)) => {
+                db.execute("INSERT INTO workspaces(scope,body) VALUES(?1,?2) ON CONFLICT(scope) DO UPDATE SET body=excluded.body", params![key,body])?;
             }
+            Self::Workspace(key, None) => {
+                db.execute("DELETE FROM workspaces WHERE scope=?1", [key])?;
+            }
+            Self::Local(local) => local.write(db)?,
+            Self::Bind(old, new) => storage::rekey(db, old, new)?,
+            Self::Forget(key) => {
+                db.execute("DELETE FROM drafts WHERE scope=?1", [key])?;
+                db.execute("DELETE FROM workspaces WHERE scope=?1", [key])?;
+                db.execute("DELETE FROM local_sessions WHERE scope=?1", [key])?;
+            }
+            Self::Tasks(tasks) => storage::write_tasks(db, tasks)?,
             Self::Clear => {
-                tx.execute("DELETE FROM drafts", [])?;
+                db.execute("DELETE FROM drafts", [])?;
             }
             Self::Trim => unreachable!(),
         }
-        tx.commit()
+        Ok(())
     }
+}
+
+pub(super) fn write(db: &mut Connection, updates: &[Update]) -> rusqlite::Result<()> {
+    if matches!(updates, [Update::Trim]) {
+        db.execute_batch(
+            "PRAGMA shrink_memory; PRAGMA wal_checkpoint(PASSIVE); PRAGMA incremental_vacuum(64);",
+        )?;
+        return Ok(());
+    }
+    let tx = db.transaction()?;
+    for update in updates {
+        update.apply(&tx)?;
+    }
+    tx.commit()
 }

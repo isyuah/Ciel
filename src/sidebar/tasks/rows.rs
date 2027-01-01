@@ -398,8 +398,8 @@ pub(super) fn chat(s: &State, list: &Layout, entry: &ChatRow, index: usize, now:
             format!("chat-{id}"),
         ))
     };
-    let title = if c.meta.thread.is_none() && !c.input.draft.empty() {
-        c.input.draft.summary()
+    let title = if c.meta.thread.is_none() {
+        s.local_title(id)
     } else {
         c.title()
     };

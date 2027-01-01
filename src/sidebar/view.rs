@@ -1,6 +1,6 @@
 use super::{
-    Navigation, activity, browser, collapse_all_groups, expand_all_groups, group_fold_state,
-    listing, menu, rows, sync,
+    Navigation, activity, browser, collapse_all_groups, expand_all_groups, group_fold_state, menu,
+    rows, sync,
 };
 use crate::{Menu, shell::open_folder};
 use crate::{State, ui::*};
@@ -144,10 +144,7 @@ fn filter(nav: &Navigation) -> El {
 }
 
 fn header(s: &State) -> El {
-    let mut new_chat = action(&ic::NEW_SESSION, "新聊天", false).px(7.).gap(6.);
-    if listing::listing(s).loose_draft {
-        new_chat = new_chat.child(draft_tag());
-    }
+    let new_chat = action(&ic::NEW_SESSION, "新聊天", false).px(7.).gap(6.);
     row()
         .key("sidebar-header")
         .h(39.)

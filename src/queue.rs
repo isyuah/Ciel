@@ -72,9 +72,9 @@ impl State {
         self.advance(self.sessions.active);
     }
     fn resume_queue(&mut self) {
-        crate::sidebar::resume_task(self, self.sessions.active);
         self.sessions.current_mut().outbox.state.resume();
-        self.queue_changed();
+        self.save_submission(self.sessions.active);
+        self.advance(self.sessions.active);
     }
     fn clear_queue(&mut self, tx: &mut Tx) {
         let chat = self.sessions.current_mut();

@@ -15,7 +15,7 @@ use std::{
 #[derive(Debug)]
 pub(super) enum Entry {
     Heading(&'static str),
-    Group(Group, String, usize, Option<ChatId>),
+    Group(Group, String, usize),
     Chat(ChatId, usize, usize, bool, f32),
     Browse(Scope),
     ProjectPage,
@@ -47,7 +47,6 @@ struct Bucket<'a> {
     recent: i64,
     total: usize,
     chats: Vec<ChatId>,
-    draft: Option<ChatId>,
 }
 fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
     if needle_lower.is_empty() {
@@ -126,19 +125,20 @@ fn add_bucket(
     };
     let section = matches!(group, Group::Section(_));
     let scope = Scope::Group(group.clone());
-    rows.push(Entry::Group(
-        group,
-        bucket.name.to_owned(),
-        bucket.total,
-        bucket.draft,
-    ));
+    rows.push(Entry::Group(group, bucket.name.to_owned(), bucket.total));
     if s.prefs.project_flyout || progress == 0. {
         return;
     }
     if section {
         bucket.chats.sort_by_key(|&id| section_position(s, id));
     } else {
-        let key = |&id: &ChatId| (Reverse(s.sessions[id].meta.updated), id);
+        let key = |&id: &ChatId| {
+            (
+                s.sessions[id].meta.thread.is_some(),
+                Reverse(s.sessions[id].meta.updated),
+                id,
+            )
+        };
         if bucket.chats.len() > 5 {
             bucket.chats.select_nth_unstable_by_key(5, key);
             bucket.chats.truncate(5);
@@ -165,7 +165,6 @@ fn add_bucket(
 pub(super) struct Listing {
     pub(super) entries: Rc<Vec<Entry>>,
     pub drafts: HashSet<ChatId>,
-    pub loose_draft: bool,
 }
 pub(super) fn listing(s: &State) -> &Listing {
     if let Some(browser) = s.nav.docked() {
@@ -198,7 +197,6 @@ impl<'a> Groups<'a> {
                 recent: 0,
                 total: 0,
                 chats: vec![],
-                draft: None,
             })
             .collect();
         let projects: Vec<_> = catalog
@@ -210,7 +208,6 @@ impl<'a> Groups<'a> {
                 recent: project.recency_at.unwrap_or_default(),
                 total: 0,
                 chats: vec![],
-                draft: None,
             })
             .collect();
         let by_section: HashMap<_, _> = catalog
@@ -257,6 +254,7 @@ impl<'a> Groups<'a> {
                 .as_str()
                 .and_then(|k| by_section.get(k));
             if !matches(c, query, group)
+                && !(c.meta.thread.is_none() && contains_ignore_case(&s.local_title(id), query))
                 && !section.is_some_and(|&i| contains_ignore_case(sections[i].name, query))
             {
                 continue;
@@ -334,11 +332,9 @@ pub(super) fn build(s: &State, browser: Option<&Browser>) -> Listing {
     let mut pinned = vec![];
     let server_pins = by_section.contains_key(catalog::PINNED);
     let mut drafts = HashSet::new();
-    let mut loose_draft = false;
     for (id, c) in s.sessions.indexed() {
         if c.meta.thread.is_none() && s.has_draft(c) {
             drafts.insert(id);
-            loose_draft |= c.workspace.loose;
         }
         if c.meta.deleted
             || nav.archived != c.meta.archived
@@ -356,18 +352,8 @@ pub(super) fn build(s: &State, browser: Option<&Browser>) -> Listing {
             .as_str()
             .and_then(|p| by_section.get(p))
             .copied();
-        if c.meta.thread.is_none() && !c.busy() {
-            if !drafts.contains(&id) || c.workspace.loose {
-                continue;
-            }
-            if directory
-                && let Some(index) = project
-                && !filtered
-                && projects[index].draft.is_none()
-            {
-                projects[index].draft = Some(id);
-                continue;
-            }
+        if c.meta.thread.is_none() && !c.busy() && !s.has_local_session(id) {
+            continue;
         }
         if c.meta.subagent || c.meta.parent.is_some() {
             if let Some(&parent) = c
@@ -455,7 +441,6 @@ pub(super) fn build(s: &State, browser: Option<&Browser>) -> Listing {
     Listing {
         entries: Rc::new(rows),
         drafts,
-        loose_draft,
     }
 }
 fn section_position(s: &State, id: ChatId) -> (usize, Reverse<i64>) {
@@ -494,8 +479,13 @@ fn timeline(
         ids.sort_by_key(|&id| Reverse(s.sessions[id].meta.updated));
     }
     let today = crate::ui::today();
+    let mut drafts = Vec::new();
     let mut buckets = ["今天", "昨天", "过去七天", "更早"].map(|name| (name, Vec::new()));
     for &id in ids.iter() {
+        if s.sessions[id].meta.thread.is_none() {
+            drafts.push(id);
+            continue;
+        }
         let time = visit(id).map_or(s.sessions[id].meta.updated, |stamp| {
             stamp.div_euclid(1_000_000)
         });
@@ -510,6 +500,10 @@ fn timeline(
             _ => 3,
         };
         buckets[index].1.push(id);
+    }
+    if !drafts.is_empty() {
+        rows.push(Entry::Heading("未发送"));
+        append(rows, s, children, &drafts, 0);
     }
     for (name, group) in buckets {
         if !group.is_empty() {

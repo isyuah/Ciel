@@ -10,7 +10,10 @@ impl State {
         if meta.deleted {
             return None;
         }
-        self.prefs.visits.get(meta.thread.as_ref()?).copied()
+        match &meta.thread {
+            Some(thread) => self.prefs.visits.get(thread).copied(),
+            None => self.sessions.pending_visits.get(&id).copied(),
+        }
     }
 
     fn next_visit(&mut self) -> i64 {

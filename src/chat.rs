@@ -33,6 +33,7 @@ pub use usage::TokenUsage;
 pub use workspace::WorkspaceKind;
 #[derive(Default)]
 pub struct Chat {
+    pub(crate) local_id: std::cell::OnceCell<String>,
     pub meta: ThreadMeta,
     pub workspace: Workspace,
     pub session: SessionPolicy,

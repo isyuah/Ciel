@@ -38,7 +38,7 @@ pub(super) fn relative(updated: i64, now: i64) -> String {
         _ => date.format("%-m/%-d").to_string(),
     }
 }
-fn group(s: &State, key: &Group, name: &str, count: usize, draft: Option<ChatId>) -> El {
+fn group(s: &State, key: &Group, name: &str, count: usize) -> El {
     let flyout = s.prefs.project_flyout;
     let closed = flyout || (s.nav.closed.contains(key) && s.nav.query.text.trim().is_empty());
     let target = key.clone();
@@ -132,9 +132,6 @@ fn group(s: &State, key: &Group, name: &str, count: usize, draft: Option<ChatId>
             Tip::Project(dir.clone()).bind(label_area.key(format!("nav-{}", dir.display())));
     }
     line = line.child(label_area);
-    if let Some(id) = draft {
-        line = line.child(draft_tag().on_press(move |s: &mut State, tx: &mut Tx| s.select(id, tx)));
-    }
     if matches!(key, Group::Section(id) if id == catalog::PINNED) {
         return line;
     }
@@ -269,7 +266,7 @@ fn chat(
     }
     let selected = preview || (id == s.sessions.active && !s.stress && !floating);
     let title = if c.meta.thread.is_none() {
-        c.input.draft.summary()
+        s.local_title(id)
     } else if c.meta.subagent && !c.meta.nickname.is_empty() {
         c.meta.nickname.clone()
     } else {
@@ -404,7 +401,7 @@ fn chat(
                 .color(muted()),
         );
     }
-    if c.meta.thread.is_some() && s.has_draft(c) {
+    if s.has_draft(c) {
         line = line.child(draft_tag().on_press(move |s: &mut State, tx: &mut Tx| s.select(id, tx)));
     }
     if crate::git::is_worktree(s, id) {
@@ -469,7 +466,7 @@ fn entry(s: &State, item: &Entry, index: usize, now_secs: i64) -> El {
             .h(item.height())
             .center_y()
             .child(label(*name, 12., 540.).color(muted())),
-        Entry::Group(key, name, count, draft) => group(s, key, name, *count, *draft),
+        Entry::Group(key, name, count) => group(s, key, name, *count),
         Entry::Chat(id, depth, base, children, height) => {
             let id = *id;
             let row = chat(s, id, *depth, *base, *children, *height, now_secs);

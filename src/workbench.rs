@@ -266,7 +266,9 @@ pub(crate) fn close(s: &mut State, id: u64, tx: &mut Tx) {
 
 pub fn discard(s: &mut State, chat: ChatId) {
     s.workbench.dirty.remove(&chat);
-    s.delete_workspace(chat);
+    if !s.sessions[chat].meta.deleted {
+        s.delete_workspace(chat);
+    }
     s.workbench.revoke_browser(chat);
     if let Some(panel) = s.workbench.panels.remove(&chat) {
         s.workbench.reader.discard(chat);

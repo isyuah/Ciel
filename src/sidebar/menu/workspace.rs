@@ -115,7 +115,18 @@ pub(super) fn workspaces(s: &State) -> El {
             .child(
                 action(&ic::FOLDER_ADD_LEFT, "选择其他文件夹…", false)
                     .key("pick-workspace-browse")
-                    .on_press(open_folder),
+                    .on_press(|s: &mut State, tx: &mut Tx| {
+                        s.menu = None;
+                        let draft = s.sessions.active;
+                        tx.open_folder(
+                            FileDialogOptions::new(),
+                            move |s: &mut State, result, tx| match result {
+                                Ok(Some(dir)) => catalog::open_project(s, dir, Some(draft), tx),
+                                Ok(None) => (),
+                                Err(error) => s.notices.report(error.to_string()),
+                            },
+                        );
+                    }),
             )
             .child(
                 action(&ic::GRID_PLUS, "新建多目录项目…", false)
@@ -123,6 +134,7 @@ pub(super) fn workspaces(s: &State) -> El {
                     .on_press(|s: &mut State, tx: &mut Tx| {
                         let anchor = s.nav.menu.anchor.clone();
                         new_project(s, &anchor, tx);
+                        s.nav.menu.project.draft = Some(s.sessions.active);
                     }),
             );
     }

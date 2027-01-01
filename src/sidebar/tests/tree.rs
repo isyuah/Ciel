@@ -121,10 +121,10 @@ fn typing_and_selection_only_change_rows_when_draft_presence_changes() {
     let mut tx = Tx::default();
     s.new_chat(&mut tx);
     let id = s.sessions.active;
-    assert!(!listing::listing(&s).loose_draft);
+    assert!(!listing::listing(&s).drafts.contains(&id));
     s.sessions[id].input.draft.text.insert("写");
     s.draft_edited(&mut tx);
-    assert!(listing::listing(&s).loose_draft);
+    assert!(listing::listing(&s).drafts.contains(&id));
     let entries = listing::entries(&s).clone();
     s.sessions[id].input.draft.text.insert("下一条消息");
     s.draft_edited(&mut tx);
@@ -132,7 +132,7 @@ fn typing_and_selection_only_change_rows_when_draft_presence_changes() {
     assert!(std::rc::Rc::ptr_eq(&entries, listing::entries(&s)));
     s.sessions[id].input.draft = Default::default();
     s.draft_edited(&mut tx);
-    assert!(!listing::listing(&s).loose_draft);
+    assert!(!listing::listing(&s).drafts.contains(&id));
 }
 
 #[test]

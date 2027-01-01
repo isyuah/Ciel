@@ -42,11 +42,11 @@ impl State {
                 }
                 Err(e) => self.notices.report(e.to_string()),
             }
-            sidebar::load_tasks(self);
             if !benchmarking() {
                 self.updater.setup(&self.prefs.updates);
                 if let Err(e) = self.open_drafts(self.waker.clone().unwrap()) {
-                    self.notices.report(format!("无法读取草稿，{e}"));
+                    tracing::error!(stage = "draft_open", "无法加载事项和草稿");
+                    self.notices.report(format!("无法读取事项和草稿，{e}"));
                 }
                 self.connect();
             }

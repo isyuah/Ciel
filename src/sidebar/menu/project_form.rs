@@ -51,7 +51,7 @@ fn save_project_form(s: &mut State) {
     if let Some(id) = project_id {
         catalog::update_project(s, id, name, roots);
     } else {
-        catalog::create_project(s, name, roots);
+        catalog::create_project(s, name, roots, s.nav.menu.project.draft);
     }
 }
 

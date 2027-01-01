@@ -95,17 +95,7 @@ impl Sessions {
         id
     }
     pub fn workspace(&mut self, project: PathBuf, kind: WorkspaceKind) -> ChatId {
-        let loose = kind == WorkspaceKind::Loose;
-        let found = self
-            .indexed()
-            .find(|(_, c)| {
-                !c.meta.deleted
-                    && c.meta.thread.is_none()
-                    && c.workspace.loose == loose
-                    && (loose || c.workspace.project == project)
-            })
-            .map(|(id, _)| id);
-        found.unwrap_or_else(|| self.push(Chat::new(project, kind)))
+        self.push(Chat::new(project, kind))
     }
 }
 impl Index<ChatId> for Sessions {

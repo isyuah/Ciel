@@ -69,7 +69,9 @@ impl<T> StoredGroup<T> {
 
 impl Workbench {
     pub(crate) fn has_workspace(&self, chat: ChatId) -> bool {
-        self.panels.contains_key(&chat)
+        self.panels.get(&chat).is_some_and(|panel| {
+            panel.activity || !panel.files.tabs.is_empty() || !panel.term.tabs.is_empty()
+        })
     }
     pub(crate) fn snapshot(&self, chat: ChatId) -> serde_json::Result<Option<String>> {
         let Some(panel) = self.panels.get(&chat) else {
@@ -166,6 +168,9 @@ impl Workbench {
 
 pub(super) fn mark_changed(s: &mut State, tx: &mut Tx) {
     s.workbench.mark_changed(s.sessions.active, tx);
+    if s.current().meta.thread.is_none() {
+        s.nav.invalidate();
+    }
 }
 
 pub(super) fn poll(s: &mut State, tx: &mut Tx) {
@@ -181,7 +186,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) {
         }
     });
     for chat in due {
-        s.save_workspace(chat, None);
+        s.save_workspace(chat);
     }
 }
 
@@ -190,6 +195,6 @@ pub(crate) fn flush(s: &mut State) {
     s.workbench.dirty.clear();
     let chats: Vec<_> = s.workbench.panels.keys().copied().collect();
     for chat in chats {
-        s.save_workspace(chat, None);
+        s.save_workspace(chat);
     }
 }

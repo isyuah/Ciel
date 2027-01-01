@@ -70,7 +70,6 @@ pub(in crate::sidebar) fn apply_checked(
             return;
         }
     }
-    s.flush_draft();
     let order = chrono::Utc::now().timestamp_micros();
     let mut completed = Vec::new();
     for key in keys {
@@ -115,7 +114,6 @@ fn complete(
     after: Item,
 ) -> CompletedItem {
     let task = &entries.tasks[key];
-    let prefs = &mut s.prefs.tasks;
     let mut detached = Vec::new();
     for &member in &task.members {
         for id in std::iter::once(member)
@@ -128,12 +126,14 @@ fn complete(
             if chat.meta.thread.is_none()
                 && !entries.pending.contains_key(&id)
                 && !chat.has_optimistic_message()
-                && let Some(group) = prefs.members.remove(&chat.scope())
+                && !s.local_workspace(id)
+                && let Some(group) = s.prefs.tasks.members.remove(&s.sessions[id].scope())
             {
                 detached.push((id, group));
             }
         }
     }
+    let prefs = &mut s.prefs.tasks;
     let removed_group = task.group.filter(|_| !detached.is_empty()).and_then(|id| {
         if prefs.members.values().any(|&member| member == id) {
             return None;

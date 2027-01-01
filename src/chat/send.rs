@@ -81,8 +81,7 @@ impl State {
         if c.meta.unread && c.meta.thread.is_some() {
             crate::sidebar::mark_read(self, id);
         }
-        crate::sidebar::resume_task(self, id);
-        self.save_draft(id);
+        self.save_submission(id);
         tx.follow_edge();
         tx.scroll_to_bottom_instant("timeline");
         self.advance(id);

@@ -74,41 +74,6 @@ pub(in crate::sidebar) fn new_member(s: &mut State, group: u64, source: ChatId, 
     let workspace = &s.sessions[source].workspace;
     let kind = crate::chat::WorkspaceKind::from_loose(workspace.loose);
     let path = workspace.project.clone();
-    let draft = s.sessions.workspace(path.clone(), kind);
-    if s.prefs.tasks.group(&s.sessions[draft].scope()) == Some(group) {
-        s.select(draft, tx);
-        return;
-    }
-    if s.has_draft(&s.sessions[draft])
-        || s.sessions[draft].busy()
-        || s.prefs.tasks.group(&s.sessions[draft].scope()).is_some()
-    {
-        s.toast("当前工作区已有草稿，请先发送或清除草稿");
-        return;
-    }
     s.new_in(path, kind, tx);
-    if s.sessions.active == draft {
-        assign(s, draft, Some(group));
-    }
-}
-
-pub(crate) fn bind(s: &mut State, id: ChatId, previous: &str) {
-    let scope = s.sessions[id].scope();
-    if scope == previous {
-        return;
-    }
-    let prefs = &mut s.prefs.tasks;
-    if let Some(group) = prefs.members.remove(previous) {
-        prefs.items.remove(&scope);
-        let old = prefs.members.insert(scope, group);
-        if let Some(old) = old
-            && old != group
-        {
-            prefs.prune(old);
-        }
-        changed(s);
-    } else if let Some(item) = prefs.items.remove(previous) {
-        prefs.items.insert(scope, item);
-        changed(s);
-    }
+    assign(s, s.sessions.active, Some(group));
 }

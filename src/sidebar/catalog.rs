@@ -72,6 +72,56 @@ pub(super) struct Section {
     appearance: Option<Value>,
 }
 
+pub(super) struct OpenProject {
+    dir: PathBuf,
+    draft: Option<DraftOrigin>,
+}
+
+struct DraftOrigin {
+    id: ChatId,
+    project: PathBuf,
+    loose: bool,
+}
+
+impl OpenProject {
+    fn new(s: &State, dir: PathBuf, draft: Option<ChatId>) -> Self {
+        let draft = draft.map(|id| {
+            let workspace = &s.sessions[id].workspace;
+            DraftOrigin {
+                id,
+                project: workspace.project.clone(),
+                loose: workspace.loose,
+            }
+        });
+        Self { dir, draft }
+    }
+
+    pub(super) fn finish(self, s: &mut State, tx: &mut Tx) {
+        let Some(origin) = self.draft else {
+            new_chat(s, self.dir, tx);
+            return;
+        };
+        // A later workspace choice takes precedence over a delayed project/create reply.
+        let chat = &s.sessions[origin.id];
+        if chat.meta.deleted
+            || chat.meta.thread.is_some()
+            || chat.workspace.loose != origin.loose
+            || chat.workspace.project != origin.project
+        {
+            s.toast("项目已添加，原会话已变更");
+            return;
+        }
+        let kind = crate::chat::WorkspaceKind::Project;
+        if origin.id == s.sessions.active {
+            s.switch_workspace(self.dir, kind, tx);
+        } else if chat.can_move_draft() {
+            s.move_local_session(origin.id, self.dir, kind);
+        } else {
+            s.toast("项目已添加，原会话有待处理的消息");
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Catalog {
     pub projects: Vec<Project>,
@@ -85,8 +135,8 @@ pub(super) struct Catalog {
     project_epoch: u64,
     section_epoch: u64,
     loaded: bool,
-    pending_open: Option<PathBuf>,
-    creating: Option<PathBuf>,
+    pending_open: Option<OpenProject>,
+    creating: Option<OpenProject>,
     importing: Option<PathBuf>,
     moving: HashMap<ChatId, Option<String>>,
 }
@@ -332,43 +382,54 @@ pub(super) fn new_chat(s: &mut State, dir: PathBuf, tx: &mut Tx) {
     s.new_in(dir, crate::chat::WorkspaceKind::Project, tx);
 }
 pub fn open(s: &mut State, dir: PathBuf, tx: &mut Tx) {
+    open_project(s, dir, None, tx);
+}
+
+pub(super) fn open_project(s: &mut State, dir: PathBuf, draft: Option<ChatId>, tx: &mut Tx) {
     s.menu = None;
     if !s.rpc.ready {
         s.toast("请先连接 Codex 再打开项目");
         return;
     }
+    let destination = OpenProject::new(s, dir, draft);
     if !s.nav.catalog.loaded {
-        s.nav.catalog.pending_open = Some(dir);
+        s.nav.catalog.pending_open = Some(destination);
         projects(s);
-    } else if s.nav.catalog.matching(&dir, true).is_some() {
-        new_chat(s, dir, tx);
+    } else if s.nav.catalog.matching(&destination.dir, true).is_some() {
+        destination.finish(s, tx);
     } else {
-        create(s, dir);
+        create(s, destination);
     }
 }
-fn create(s: &mut State, dir: PathBuf) {
+fn create(s: &mut State, destination: OpenProject) {
     let catalog = &mut s.nav.catalog;
-    if catalog.matching(&dir, true).is_some() {
-        s.nav.open_dir = Some(dir);
+    if catalog.matching(&destination.dir, true).is_some() {
+        s.nav.open_dir = Some(destination);
         return;
     }
     if catalog
         .importing
         .as_ref()
-        .is_some_and(|p| path_key(p) == path_key(&dir))
+        .is_some_and(|p| same_path(p, &destination.dir))
     {
-        catalog.pending_open = Some(dir);
+        catalog.pending_open = Some(destination);
         return;
     }
     if catalog.creating.is_some() {
         s.toast("正在添加项目，请稍后再试");
         return;
     }
-    catalog.creating = Some(dir.clone());
-    send(s, Request::Create, project_params(&dir, false));
+    let params = project_params(&destination.dir, false);
+    catalog.creating = Some(destination);
+    send(s, Request::Create, params);
 }
 
-pub(super) fn create_project(s: &mut State, name: String, roots: Vec<PathBuf>) {
+pub(super) fn create_project(
+    s: &mut State,
+    name: String,
+    roots: Vec<PathBuf>,
+    draft: Option<ChatId>,
+) {
     if !s.rpc.ready {
         s.toast("请先连接 Codex 再创建项目");
         return;
@@ -396,7 +457,7 @@ pub(super) fn create_project(s: &mut State, name: String, roots: Vec<PathBuf>) {
             .as_nanos()
     );
     let payload: Vec<Value> = roots.iter().map(|dir| json!({"path": dir})).collect();
-    s.nav.catalog.creating = Some(roots[0].clone());
+    s.nav.catalog.creating = Some(OpenProject::new(s, roots[0].clone(), draft));
     send(
         s,
         Request::Create,

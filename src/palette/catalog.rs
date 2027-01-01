@@ -309,7 +309,11 @@ impl Palette {
         let mut recent = s
             .sessions
             .indexed()
-            .filter(|(id, c)| c.meta.thread.is_some() && !c.meta.deleted && !s.nav.deleting(*id))
+            .filter(|(id, c)| {
+                !c.meta.deleted
+                    && !s.nav.deleting(*id)
+                    && (c.meta.thread.is_some() || s.has_local_session(*id))
+            })
             .map(|(id, c)| {
                 let visit = s.visit_order(id);
                 let search_only = c.meta.archived || (c.meta.subagent && visit.is_none());
@@ -323,10 +327,15 @@ impl Palette {
         for (_, _, _, id) in recent {
             let chat = &s.sessions[id];
             let project = crate::sidebar::project_name(s, id);
+            let title = if chat.meta.thread.is_none() {
+                s.local_title(id)
+            } else {
+                chat.title()
+            };
             self.add(
                 Action::Chat(id),
                 &ic::SPEECH_BUBBLE,
-                &chat.title(),
+                &title,
                 &project,
                 &chat.meta.preview,
             );

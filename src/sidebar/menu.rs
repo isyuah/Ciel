@@ -18,6 +18,7 @@ const FILTER_KEY: &str = "sidebar-menu-filter";
 
 #[derive(Default)]
 pub(super) struct ProjectForm {
+    draft: Option<ChatId>,
     pub(super) project_id: Option<String>,
     pub(super) name: TextEdit,
     pub(super) roots: Vec<PathBuf>,
@@ -166,6 +167,7 @@ fn edit_project_roots(s: &mut State, id: &str, tx: &mut Tx) {
     let mut name = TextEdit::new(&project.name);
     name.set_selection(0, name.text.len());
     s.nav.menu.project = ProjectForm {
+        draft: None,
         project_id: Some(project.id.clone()),
         name,
         roots: project.roots.iter().map(|r| r.path.clone()).collect(),

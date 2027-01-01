@@ -21,9 +21,11 @@ fn available(s: &State, id: ChatId) -> bool {
 pub(super) fn start(s: &mut State, mods: Mods) {
     let origin = s.sessions.active;
     let candidates = || {
-        s.sessions
-            .indexed()
-            .filter(|(id, chat)| *id != origin && chat.meta.thread.is_some() && available(s, *id))
+        s.sessions.indexed().filter(|(id, chat)| {
+            *id != origin
+                && available(s, *id)
+                && (chat.meta.thread.is_some() || s.has_local_session(*id))
+        })
     };
     let mut recent: Vec<_> = candidates()
         .filter_map(|(id, _)| Some((Reverse(s.visit_order(id)?), id)))
@@ -134,7 +136,11 @@ pub(crate) fn switcher(s: &State) -> Option<El> {
         .min(count.saturating_sub(VISIBLE));
     for (i, &id) in switcher.ids.iter().enumerate().skip(start).take(VISIBLE) {
         let project = sidebar::project_name(s, id);
-        let title = s.sessions[id].title();
+        let title = if s.sessions[id].meta.thread.is_none() {
+            s.local_title(id)
+        } else {
+            s.sessions[id].title()
+        };
         let (symbol, tint) = if i == selected {
             (&ic::ARROW_RIGHT, ui::accent())
         } else {

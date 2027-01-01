@@ -144,7 +144,7 @@ fn new_chat_workspace_picker_filters_switches_and_carries_unsent_draft() {
         rt.state.current().workspace.project_id.as_deref(),
         Some("p-beta")
     );
-    // Unsent draft from the loose new chat was carried over to the empty project slot.
+    // The same draft follows the selected workspace.
     assert_eq!(rt.state.current().input.draft.text.text, "帮我检查路由配置");
 
     // Pre-populate Alpha with its own draft, then switch via top-bar trigger: both drafts stay safe.
@@ -165,10 +165,14 @@ fn new_chat_workspace_picker_filters_switches_and_carries_unsent_draft() {
         rt.state.current().workspace.project,
         PathBuf::from("D:/Alpha")
     );
-    assert_eq!(rt.state.current().input.draft.text.text, "Alpha 原有草稿");
-    assert!(rt.state.sessions.iter().any(|c| c.workspace.project
-        == std::path::Path::new("D:/Beta/web")
-        && c.input.draft.text.text == "帮我检查路由配置"));
+    assert_eq!(rt.state.current().input.draft.text.text, "帮我检查路由配置");
+    assert!(
+        rt.state
+            .sessions
+            .iter()
+            .any(|c| c.workspace.project == std::path::Path::new("D:/Alpha")
+                && c.input.draft.text.text == "Alpha 原有草稿")
+    );
 }
 
 #[test]
@@ -281,4 +285,103 @@ fn multi_root_project_form_creates_and_updates_project_roots() {
             {"path": "D:/Workspace/shared"}
         ])
     );
+}
+
+#[test]
+fn multiple_unbound_chats_are_reachable_by_sidebar_and_palette() {
+    let mut rt = crate::app().headless_runtime((1080., 800.), rune::Env::new(true, 1.));
+    rt.frame(0.);
+    for title in ["检查布局", "检查字体", "检查交互"] {
+        rt.key(rune::Key::Command('n').into());
+        rt.frame(0.02);
+        rt.paste(title);
+        rt.frame(0.02);
+    }
+    let ids: Vec<_> = rt
+        .state
+        .sessions
+        .indexed()
+        .filter(|(_, chat)| !chat.input.draft.empty())
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(ids.len(), 3);
+    for id in &ids {
+        assert!(rt.find(&format!("chat-{id}")).is_some());
+    }
+    rt.click(&format!("chat-{}", ids[0]));
+    rt.frame(0.02);
+    assert_eq!(rt.state.current().input.draft.text.text, "检查布局");
+    rt.key(rune::Key::Command('k').into());
+    rt.frame(0.02);
+    rt.paste("检查字体");
+    rt.frame(0.02);
+    rt.key(rune::Key::Enter.into());
+    rt.frame(0.02);
+    assert_eq!(rt.state.current().input.draft.text.text, "检查字体");
+}
+
+#[test]
+fn creating_a_multi_root_project_from_the_picker_only_moves_the_originating_draft() {
+    let mut rt = crate::app().headless_runtime((1180., 800.), rune::Env::new(true, 1.));
+    let _requests = crate::test_support::connect(&mut rt.state);
+    rt.update(|s, tx| {
+        s.new_chat(tx);
+        s.sessions.current_mut().input.draft.text.insert("前端");
+    });
+    let origin = rt.state.sessions.active;
+    rt.frame(0.05);
+    rt.click("welcome-project");
+    rt.frame(0.05);
+    rt.click("pick-workspace-new-multi");
+    rt.update(|s, _| {
+        menu::append_project_root(s, "D:/App/web".into());
+        menu::append_project_root(s, "D:/App/api".into());
+    });
+    rt.frame(0.05);
+    rt.click("save-project-form");
+    rt.update(|s, tx| {
+        s.new_chat(tx);
+        s.sessions.current_mut().input.draft.text.insert("其他工作");
+        catalog::response(
+            s,
+            Request::Create,
+            &serde_json::json!({"project":{
+                "id":"p", "name":"App", "roots":[{"path":"D:/App/web"},{"path":"D:/App/api"}]
+            }}),
+        )
+        .unwrap();
+    });
+    rt.frame(0.05);
+    let draft = &rt.state.sessions[origin];
+    assert_eq!(draft.workspace.project_id.as_deref(), Some("p"));
+    assert_eq!(draft.workspace.project, PathBuf::from("D:/App/web"));
+    assert_eq!(draft.input.draft.text.text, "前端");
+    assert!(rt.state.current().workspace.loose);
+    assert_eq!(rt.state.current().input.draft.text.text, "其他工作");
+}
+
+#[test]
+fn adding_an_unknown_folder_keeps_the_selected_draft_through_the_server_response() {
+    let (mut s, _requests) = crate::test_support::connected();
+    let mut tx = Tx::default();
+    catalog::response(
+        &mut s,
+        Request::Projects(0),
+        &serde_json::json!({"data":[]}),
+    )
+    .unwrap();
+    s.new_chat(&mut tx);
+    let draft = s.sessions.active;
+    s.sessions[draft].input.draft.text.insert("未发内容");
+    catalog::open_project(&mut s, "D:/New".into(), Some(draft), &mut tx);
+    catalog::response(
+        &mut s,
+        Request::Create,
+        &serde_json::json!({"project":{"id":"new","name":"New","roots":[{"path":"D:/New"}]}}),
+    )
+    .unwrap();
+    poll(&mut s, &mut tx);
+    assert_eq!(s.sessions.active, draft);
+    assert_eq!(s.current().workspace.project_id.as_deref(), Some("new"));
+    assert_eq!(s.current().input.draft.text.text, "未发内容");
 }

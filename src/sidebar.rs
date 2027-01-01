@@ -27,8 +27,8 @@ pub use sync::{
     Request, disconnect, failed, mark_read, notify, ready, receipt, receipts, response, selected,
 };
 pub(crate) use tasks::{
-    TaskPreferences, bind as bind_task, draft_changed, load as load_tasks, open_draft_reminder,
-    poll as poll_tasks, resume as resume_task, save as save_tasks, set_task_mode,
+    TaskPreferences, draft_changed, open_draft_reminder, poll as poll_tasks, resume as resume_task,
+    set_task_mode,
 };
 
 use crate::{ChatId, State};
@@ -36,7 +36,6 @@ use rune::{TextEdit, Tx};
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
 pub use view::{frame, view, width};
@@ -68,7 +67,7 @@ pub struct Navigation {
     rename: Option<ChatId>,
     name: TextEdit,
     undo: Option<(ChatId, Option<f64>)>,
-    open_dir: Option<PathBuf>,
+    open_dir: Option<catalog::OpenProject>,
     resizing: bool,
     minute: i64,
 }
@@ -263,7 +262,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         }
     }
     if let Some(dir) = s.nav.open_dir.take() {
-        catalog::new_chat(s, dir, tx);
+        dir.finish(s, tx);
         changed = true;
     }
     sync::poll(s, tx) || changed
@@ -334,16 +333,18 @@ impl Navigation {
     }
 }
 
-pub fn draft_edited(s: &mut State) {
-    tasks::draft_changed(s, s.sessions.active);
+pub fn draft_edited(s: &mut State) -> bool {
+    let removed = tasks::draft_changed(s, s.sessions.active);
     if s.current().meta.thread.is_none()
         && let Some(list) = s
             .nav
             .docked()
             .and_then(|b| b.rows.get())
             .or_else(|| s.nav.rows.get())
-        && list.drafts.contains(&s.sessions.active) != s.has_draft(s.current())
+        && (list.drafts.contains(&s.sessions.active) != s.has_draft(s.current())
+            || s.nav.filtering())
     {
         s.nav.invalidate();
     }
+    removed
 }

@@ -100,7 +100,7 @@ impl Task {
                         || listing::matches(chat, query, &project_name(s, id))
                         || chat.workspace.branch.to_lowercase().contains(query)
                         || chat.meta.thread.is_none()
-                            && chat.input.draft.summary().to_lowercase().contains(query);
+                            && s.local_title(id).to_lowercase().contains(query);
                 }
             }
         }
@@ -292,6 +292,7 @@ impl Layout {
             if chat.meta.thread.is_none()
                 && pending.empty()
                 && group.is_none()
+                && !s.local_workspace(id)
                 && !chat.busy()
                 && !chat.has_optimistic_message()
             {
