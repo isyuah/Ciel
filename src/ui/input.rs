@@ -9,6 +9,8 @@ pub fn segments(
     rune_kit::SegmentedControl::new(names, (active < names.len()).then_some(active))
         .key(key)
         .width(Some(width))
+        // Rune also uses the theme's active_ink on hover. Only the selected pill needs dark ink.
+        .segment_active_ink(active, Color::srgba(0x1a1a1aff))
         .flat()
 }
 
@@ -28,7 +30,7 @@ pub fn segment_theme() -> rune_kit::Kit {
             Color::BLACK.alpha(0.26)
         },
         indicator_fill: Color::WHITE.alpha(0.91),
-        active_ink: Color::srgba(0x1a1a1aff),
+        active_ink: Color::WHITE,
         inactive_ink: Color::WHITE.alpha(0.80),
         hover_fill: Color::WHITE.alpha(0.10),
         ..rune_kit::SegmentedLook::kit(&theme)
