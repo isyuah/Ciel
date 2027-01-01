@@ -100,6 +100,7 @@ impl State {
                 self.sessions[dest].input.draft = draft;
                 self.sessions[dest].input.prompt_height = height;
                 self.sessions[dest].input.options = options;
+                crate::sidebar::move_task_draft(self, from, dest);
                 self.save_draft(from);
                 self.save_draft(dest);
             } else {

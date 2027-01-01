@@ -55,6 +55,8 @@ pub struct Preferences {
     pub detached_threads: HashSet<String>,
     pub pinned: HashSet<String>,
     pub sidebar_width: f32,
+    #[serde(skip)]
+    pub tasks: crate::sidebar::TaskPreferences,
     pub detailed_sessions: bool,
     pub recent_by_visit: bool,
     pub project_view: bool,
@@ -106,6 +108,7 @@ impl Default for Preferences {
             detached_threads: HashSet::new(),
             pinned: HashSet::new(),
             sidebar_width: 268.,
+            tasks: Default::default(),
             detailed_sessions: false,
             recent_by_visit: false,
             project_view: false,
@@ -132,6 +135,13 @@ impl Default for Preferences {
         }
     }
 }
+pub(crate) fn write_json(path: PathBuf, value: &impl Serialize) -> io::Result<()> {
+    fs::create_dir_all(path.parent().unwrap())?;
+    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    fs::write(&temp, serde_json::to_vec_pretty(value)?)?;
+    fs::rename(temp, path)
+}
+
 impl Preferences {
     fn file() -> io::Result<PathBuf> {
         Ok(Appearance::file()?.with_file_name("interface.json"))
@@ -147,11 +157,7 @@ impl Preferences {
         if cfg!(test) || rune::is_headless() {
             return Ok(());
         }
-        let path = Self::file()?;
-        fs::create_dir_all(path.parent().unwrap())?;
-        let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-        fs::write(&temp, serde_json::to_vec_pretty(self)?)?;
-        fs::rename(temp, path)
+        write_json(Self::file()?, self)
     }
     pub fn name(&self) -> &str {
         if self.nickname.is_empty() {

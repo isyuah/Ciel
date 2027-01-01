@@ -179,6 +179,7 @@ impl State {
         crate::timeline::reindexed(self, id);
         self.advance(id);
         self.park_history(id);
+        self.nav.activity_changed();
     }
     fn session_ready(&mut self, id: ChatId, r: &Value, req: Request) -> io::Result<()> {
         let thread = string(&r["thread"]["id"]).ok_or_else(|| io::Error::other("缺少会话 ID"))?;

@@ -61,7 +61,7 @@ fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
     haystack.to_lowercase().contains(needle_lower)
 }
 
-fn matches(c: &Chat, query: &str, group: &str) -> bool {
+pub(super) fn matches(c: &Chat, query: &str, group: &str) -> bool {
     query.is_empty()
         || crate::palette::matches_query(&c.title(), group, &c.meta.preview, query)
         || contains_ignore_case(&c.meta.nickname, query)
@@ -541,21 +541,18 @@ fn append_footer(s: &State, rows: &mut Vec<Entry>, filtered: bool, browser: Opti
     }
 }
 pub(super) fn neighbor(s: &State, id: ChatId) -> Option<ChatId> {
-    let mut previous = None;
-    let mut found = false;
-    for entry in entries(s).iter() {
-        if let Entry::Chat(other, ..) = *entry {
-            if found {
-                return Some(other);
-            }
-            if other == id {
-                found = true;
-            } else {
-                previous = Some(other);
-            }
-        }
-    }
-    previous.or_else(|| {
+    let nearby = if s.prefs.tasks.enabled && !s.nav.archived {
+        adjacent(super::tasks::layout(s).visible_chats(), id)
+    } else {
+        adjacent(
+            entries(s).iter().filter_map(|entry| match entry {
+                Entry::Chat(other, ..) => Some(*other),
+                _ => None,
+            }),
+            id,
+        )
+    };
+    nearby.or_else(|| {
         s.sessions
             .indexed()
             .filter(|(i, c)| {
@@ -564,4 +561,15 @@ pub(super) fn neighbor(s: &State, id: ChatId) -> Option<ChatId> {
             .max_by_key(|(_, c)| c.meta.updated)
             .map(|(i, _)| i)
     })
+}
+
+fn adjacent(mut ids: impl Iterator<Item = ChatId>, id: ChatId) -> Option<ChatId> {
+    let mut previous = None;
+    while let Some(other) = ids.next() {
+        if id == other {
+            return ids.next().or(previous);
+        }
+        previous = Some(other);
+    }
+    previous
 }

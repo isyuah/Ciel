@@ -7,6 +7,7 @@ mod menu;
 mod rename;
 mod rows;
 mod sync;
+mod tasks;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -25,6 +26,10 @@ pub use menu::{clear_menu_filter, context, menu, menu_filter_composing, pick_wor
 pub use sync::{
     Request, disconnect, failed, mark_read, notify, ready, receipt, receipts, response, selected,
 };
+pub(crate) use tasks::{
+    TaskPreferences, bind as bind_task, load as load_tasks, move_draft as move_task_draft,
+    poll as poll_tasks, resume as resume_task, save as save_tasks, set_task_mode,
+};
 
 use crate::{ChatId, State};
 use rune::{TextEdit, Tx};
@@ -42,6 +47,7 @@ pub struct Navigation {
     rows: std::cell::OnceCell<listing::Listing>,
     rows_version: u64,
     inbox: activity::Inbox,
+    tasks: tasks::Board,
     browser: Option<browser::Browser>,
     directory_scroll: f32,
     recent_scroll: f32,
@@ -166,7 +172,8 @@ pub(super) fn group_fold_state(s: &State) -> (bool, bool) {
 }
 
 pub fn has_collapsible_groups(s: &State) -> bool {
-    s.prefs.project_view
+    !s.prefs.tasks.enabled
+        && s.prefs.project_view
         && !s.prefs.project_flyout
         && !s.nav.archived
         && s.nav.browser.is_none()
@@ -277,7 +284,7 @@ struct Fold {
 }
 impl Navigation {
     pub fn invalidate(&mut self) {
-        self.inbox.invalidate();
+        self.activity_changed();
         if let Some(browser) = &mut self.browser {
             browser.rows.take();
         }
@@ -286,6 +293,7 @@ impl Navigation {
     }
     pub fn activity_changed(&mut self) {
         self.inbox.invalidate();
+        self.tasks.invalidate();
     }
     fn set_closed(&mut self, group: Group, closed: bool, start: f64) -> bool {
         let changed = if closed {
@@ -327,6 +335,7 @@ impl Navigation {
 }
 
 pub fn draft_edited(s: &mut State) {
+    tasks::draft_edited(s);
     if s.current().meta.thread.is_none()
         && let Some(list) = s
             .nav

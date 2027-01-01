@@ -35,7 +35,7 @@ impl Chat {
         self.input.draft = Draft::default();
         self.outbox.queue.clear();
     }
-    fn scope(&self) -> String {
+    pub(crate) fn scope(&self) -> String {
         if let Some(thread) = &self.meta.thread {
             format!("thread:{thread}")
         } else if self.workspace.loose {
@@ -195,6 +195,10 @@ impl State {
         let active = id == self.sessions.active;
         let c = &mut self.sessions[id];
         c.clear_pending();
+        if c.meta.thread.is_none() && self.prefs.tasks.forget(&c.scope()) {
+            crate::sidebar::save_tasks(self);
+        }
+        let c = &self.sessions[id];
         if let Some(store) = &mut self.drafts {
             if active {
                 store.due = None;
@@ -208,6 +212,9 @@ impl State {
     }
     pub fn clear_drafts(&mut self) {
         self.nav.invalidate();
+        if self.prefs.tasks.forget_drafts() {
+            crate::sidebar::save_tasks(self);
+        }
         for c in self.sessions.iter_mut() {
             c.clear_pending();
         }
@@ -223,6 +230,7 @@ impl State {
         self.nav.invalidate();
         let previous = self.sessions[id].scope();
         self.sessions[id].meta.thread = Some(thread);
+        crate::sidebar::bind_task(self, id, &previous);
         if self.workbench.has_workspace(id) && self.sessions[id].scope() != previous {
             self.save_workspace(id, Some(previous.clone()));
         }

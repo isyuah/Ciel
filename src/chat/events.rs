@@ -32,6 +32,7 @@ impl State {
             if method == "item/completed" && matches!(item.detail, crate::items::Detail::Compaction)
             {
                 c.turn_state.compacting = false;
+                self.nav.activity_changed();
             }
             if item.kind == crate::items::Kind::User {
                 c.outbox.delivery.observe_echo();

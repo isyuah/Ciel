@@ -88,9 +88,9 @@ fn clear_filter(s: &mut State, tx: &mut Tx) {
     tx.focus("search-threads", false);
 }
 
-fn filter(nav: &Navigation) -> El {
+pub(super) fn filter(nav: &Navigation, placeholder: &str) -> El {
     let mut filter = row().w_full().center_y().mt(5.).child(
-        search(&nav.query, "search-threads", "搜索会话或项目")
+        search(&nav.query, "search-threads", placeholder)
             .pr(if nav.query.text.is_empty() { 60. } else { 84. })
             .help("输入关键词筛选，按 Enter 全文搜索")
             .on_submit(|s: &mut State, _: &mut Tx| {
@@ -310,18 +310,23 @@ pub fn view(s: &State) -> El {
     }
     let nav = &s.nav;
     let mut content = col().w(width(s)).h_full().padding(9.).gap(4.);
-    if let Some(project) = nav.docked() {
+    let task_mode = s.prefs.tasks.enabled && !nav.archived;
+    if task_mode {
+        content = super::tasks::content(s, content);
+    } else if let Some(project) = nav.docked() {
         content = content.child(browser::header(s, project));
     } else {
         content = content
             .child(header(s))
-            .child(filter(nav).key("sidebar-filter"))
+            .child(filter(nav, "搜索会话或项目").key("sidebar-filter"))
             .child(tabs(s));
         if s.prefs.project_view && !nav.archived {
             content = content.child(project_actions(s));
         }
     }
-    content = content.child(rows::view(s));
+    if !task_mode {
+        content = content.child(rows::view(s));
+    }
     if let Some((id, _)) = nav.undo {
         content = content.child(
             row()

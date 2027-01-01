@@ -36,6 +36,7 @@ impl Panel {
     pub(super) fn targets_chat(&self, id: ChatId) -> bool {
         matches!(self.page,
             Page::Chat(chat) | Page::Projects(chat) | Page::Sections(chat)
+            | Page::Tasks(tasks::Page::Move(chat) | tasks::Page::Name(tasks::Owner::Chat(chat)))
             | Page::Edit(Edit::Create(Some(chat))) | Page::Confirm(Removal::Chat(chat))
             if chat == id
         )
@@ -52,6 +53,7 @@ enum Page {
     Sections(ChatId),
     Workspace,
     ProjectForm,
+    Tasks(tasks::Page),
     Edit(Edit),
     Confirm(Removal),
 }
@@ -88,12 +90,16 @@ pub fn menu_filter_composing(s: &State) -> bool {
     match s.nav.menu.page {
         Page::Projects(_) | Page::Sections(_) | Page::Workspace => s.nav.menu.filter.is_composing(),
         Page::ProjectForm => s.nav.menu.project.name.is_composing(),
-        Page::Edit(_) => s.nav.menu.name.is_composing(),
+        Page::Edit(_) | Page::Tasks(_) => s.nav.menu.name.is_composing(),
         _ => false,
     }
 }
 
 pub fn clear_menu_filter(s: &mut State, tx: &mut Tx) -> bool {
+    if s.menu.is_none() && !s.settings && s.nav.tasks.choosing {
+        super::tasks::finish_selection(s);
+        return true;
+    }
     if s.menu.is_none() && s.nav.docked().is_some() && tx.focused() == Some("project-search") {
         super::browser::back(s, tx);
         tx.focus("prompt", false);
@@ -180,6 +186,7 @@ mod confirmation;
 mod conversation;
 mod groups;
 mod project_form;
+pub(super) mod tasks;
 mod workspace;
 
 use assignment::*;
@@ -225,6 +232,7 @@ pub fn menu(s: &State, m: Menu) -> El {
         Page::Sections(id) => sections(s, *id),
         Page::Workspace => workspaces(s),
         Page::ProjectForm => project_form(s),
+        Page::Tasks(page) => tasks::view(s, page),
         Page::Edit(edit) => editor(s, edit),
         Page::Confirm(target) => confirm(s, target),
     };
