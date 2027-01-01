@@ -1,15 +1,17 @@
 use super::*;
 
 impl Command {
+    pub(crate) fn decode(body: &str, live: bool) -> AnsiLog {
+        let mut log = AnsiLog::new().overwrite_cr(true);
+        log.push(body);
+        if !live {
+            log.finish();
+        }
+        log
+    }
     pub(crate) fn log(&self, item: &Item) -> &AnsiLog {
-        self.log.get_or_init(|| {
-            let mut log = AnsiLog::new().overwrite_cr(true);
-            log.push(&item.body);
-            if !item.live() {
-                log.finish();
-            }
-            Box::new(log)
-        })
+        self.log
+            .get_or_init(|| Box::new(Self::decode(&item.body, item.live())))
     }
 }
 

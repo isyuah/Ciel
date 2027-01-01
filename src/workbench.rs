@@ -20,7 +20,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use workspace::{StoredTab, mark_changed};
 
-pub use activity::show as show_commands;
+pub use activity::{show as show_commands, show_output};
 pub use layout::{Layout, Preferences};
 pub use process::{Request, failed, notify, resize, response, shutdown_terminals, write};
 use tabs::Group;
@@ -297,13 +297,7 @@ pub fn quote(s: &mut State, content: String, tx: &mut Tx) {
 }
 
 pub(crate) fn finish_reference(s: &mut State, tx: &mut Tx) {
-    if let Some(panel) = s.workbench.panels.get_mut(&s.sessions.active)
-        && (panel.files.maximized || panel.term.maximized)
-    {
-        panel.files.maximized = false;
-        panel.term.maximized = false;
-        mark_changed(s, tx);
-    }
+    reveal_conversation(s, tx);
     s.input_changed(tx);
     s.save_draft(s.sessions.active);
     crate::composer::focus_prompt(s, tx);

@@ -49,7 +49,7 @@ pub(crate) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     let Some(target) = active(s) else {
-        return false;
+        return activity::records::key(s, event, tx);
     };
     match event.key {
         Key::Command('f') => target.open(s, tx),
@@ -96,6 +96,11 @@ impl Target {
     pub(super) fn open(self, s: &mut State, tx: &mut Tx) {
         self.query(s);
         tx.focus(FIELD, true);
+    }
+    pub(super) fn open_with(self, s: &mut State, term: String, tx: &mut Tx) {
+        self.query(s).input = TextEdit::new(term);
+        tx.focus(FIELD, false);
+        self.refresh(s, tx);
     }
     fn close(self, s: &mut State, tx: &mut Tx) {
         match self {

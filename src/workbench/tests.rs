@@ -65,18 +65,178 @@ fn output_find_routes_by_focus_and_scrolls_to_decoded_command_hits() {
             .unwrap()
             .query;
         assert_eq!((query.pos, query.count), (step, 2));
-        let view = rt.presented("agent-output").unwrap().0;
-        let hit = rt
-            .elements()
-            .into_iter()
-            .find(|e| !e.exiting && e.key.as_deref() == Some("command-hit"))
-            .expect("mounted command hit")
-            .rect;
-        assert!(
-            hit[1] >= view[1] + 70. && hit[1] + hit[3] <= view[1] + view[3],
-            "step {step} {hit:?} {view:?}"
-        );
+        assert_command_hit_visible(&rt);
     }
+}
+
+fn assert_command_hit_visible(rt: &rune::Runtime<State>) {
+    let view = rt.presented("agent-output").unwrap().0;
+    let hit = rt
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("command-hit"))
+        .expect("mounted command hit")
+        .rect;
+    assert!(
+        hit[1] >= view[1] + 70. && hit[1] + hit[3] <= view[1] + view[3],
+        "{hit:?} {view:?}"
+    );
+}
+
+#[test]
+fn command_records_find_decoded_output_and_follow_live_status() {
+    fn wait_for(rt: &mut rune::Runtime<State>, key: &str) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        loop {
+            rt.update_if(poll);
+            rt.frame(0.02);
+            if rt.find(key).is_some() {
+                rt.settle_all();
+                return;
+            }
+            assert!(std::time::Instant::now() < until, "missing {key}");
+            std::thread::yield_now();
+        }
+    }
+    let mut rt = crate::app().headless_runtime((1120., 780.), Env::new(true, 1.));
+    let _requests = test_support::connect(&mut rt.state);
+    let chat = rt.state.sessions.active;
+    let history = &mut rt.state.sessions[chat].history;
+    let body = format!(
+        "{}E\x1b[31mrror\x1b[0m: 缺少参数\n{}",
+        "ok\n".repeat(90),
+        "tail\n".repeat(70)
+    );
+    history.event(
+        "item/completed",
+        &json!({"turnId":"t", "item":{
+            "type":"commandExecution", "id":"failed", "command":"cargo check",
+            "aggregatedOutput":body, "exitCode":1, "status":"completed"
+        }}),
+        false,
+    );
+    // The matching output predates the first batch of command records.
+    for i in 0..256 {
+        history.event("item/completed", &json!({"turnId":"t", "item":{
+            "type":"commandExecution", "id":format!("other-{i}"), "command":"pwd", "status":"completed"
+        }}), false);
+    }
+    history.event(
+        "item/completed",
+        &json!({"turnId":"t", "item":{
+            "type":"commandExecution", "id":"ok", "command":"rg Error", "status":"completed"
+        }}),
+        false,
+    );
+    history.event(
+        "item/started",
+        &json!({"turnId":"t", "item":{
+            "type":"commandExecution", "id":"live", "command":"cargo test", "status":"inProgress"
+        }}),
+        false,
+    );
+    rt.frame(0.);
+    rt.update(show_commands);
+    rt.frame(0.02);
+    rt.settle_all();
+    rt.key(Key::Command('f').into());
+    rt.frame(0.02);
+    assert_eq!(rt.presented_focus_key(), Some("command-search"));
+    rt.paste("error");
+    wait_for(&mut rt, "output-excerpt");
+    assert!(rt.find("show-command-t/ok").is_some());
+    assert!(rt.find("show-command-t/live").is_none());
+    rt.click("commands-failed");
+    rt.frame(0.02);
+    rt.settle_all();
+    assert!(rt.find("show-command-t/ok").is_none());
+    rt.click("show-command-t/failed");
+    rt.frame(0.02);
+    rt.settle_all();
+    assert_eq!(rt.presented_focus_key(), Some("output-find"));
+    assert_command_hit_visible(&rt);
+    rt.click("back-to-commands");
+    rt.frame(0.02);
+    rt.settle_all();
+    assert!(rt.find("output-excerpt").is_some());
+    assert!(rt.find("show-command-t/ok").is_none());
+    rt.click("commands-running");
+    rt.frame(0.02);
+    rt.settle_all();
+    assert!(rt.find("show-command-t/live").is_none());
+    rt.update(|s, _| {
+        s.sessions[chat].history.event(
+            "item/commandExecution/outputDelta",
+            &json!({"turnId":"t","itemId":"live","delta":"new ERROR"}),
+            false,
+        );
+    });
+    wait_for(&mut rt, "show-command-t/live");
+    rt.update(|s, _| {
+        s.sessions[chat].history.event(
+            "item/completed",
+            &json!({"turnId":"t", "item":{
+                "type":"commandExecution", "id":"live", "command":"cargo test", "status":"completed"
+            }}),
+            false,
+        );
+    });
+    rt.frame(0.02);
+    rt.settle_all();
+    assert!(rt.find("show-command-t/live").is_none());
+    rt.click("commands-success");
+    wait_for(&mut rt, "show-command-t/live");
+    assert!(rt.find("show-command-t/ok").is_some());
+    assert!(rt.find("show-command-t/failed").is_none());
+    rt.key(Key::Command('f').into());
+    rt.frame(0.02);
+    rt.key(Key::Escape.into());
+    rt.frame(0.02);
+    rt.settle_all();
+    assert!(rt.find("show-command-t/other-255").is_some());
+}
+
+#[test]
+fn command_card_opens_workspace_and_quotes_only_selected_lines() {
+    let mut rt = crate::app().headless_runtime((1120., 780.), Env::new(true, 1.));
+    let _requests = test_support::connect(&mut rt.state);
+    let chat = rt.state.sessions.active;
+    let history = &mut rt.state.sessions[chat].history;
+    history.event(
+        "item/completed",
+        &json!({"turnId":"t", "item":{
+            "type":"commandExecution", "id":"cmd", "command":"cargo check", "status":"completed",
+            "aggregatedOutput":"skip \x1b[32mfirst\x1b[0m\nsecond skip\nlast"
+        }}),
+        false,
+    );
+    history.expand(0);
+    rt.frame(0.);
+    rt.settle_all();
+    rt.click("open-command-t/cmd");
+    rt.frame(0.02);
+    rt.settle_all();
+    assert!(rt.find("agent-output").is_some());
+    let output_line = |line: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.path.contains("command-log") && e.text.as_deref() == Some(line))
+            .expect("visible output line")
+            .path
+    };
+    let first = output_line("skip first");
+    let second = output_line("second skip");
+    rt.update(|_, tx| tx.select_text_span(first, 5, second, 6));
+    rt.frame(0.02);
+    rt.settle_all();
+    rt.update(|_, tx| assert_eq!(tx.text_selection().unwrap().text(), "first\nsecond"));
+    rt.click("quote-command");
+    rt.frame(0.02);
+    assert_eq!(
+        crate::references::input(&rt.state.current().input.draft.text, &[]).0,
+        "first\nsecond"
+    );
+    assert_eq!(rt.presented_focus_key(), Some("prompt"));
 }
 
 #[test]

@@ -8,6 +8,8 @@ use rune_theme_opencode::{icons as ic, kit};
 use serde_json::json;
 use std::time::{Duration, Instant};
 
+pub(super) mod records;
+
 #[derive(Default)]
 pub(super) struct Jobs {
     running: Vec<Job>,
@@ -16,6 +18,8 @@ pub(super) struct Jobs {
     error: Option<String>,
     due: Option<Instant>,
     selected: Option<String>,
+    records: records::Filter,
+    selection: Option<String>,
     pub(super) find: Option<LogFind>,
 }
 
@@ -43,6 +47,19 @@ struct Job {
 }
 
 pub fn show(s: &mut State, tx: &mut Tx) {
+    reveal(s, tx);
+    choose(s, None);
+    tx.focus("terminal-commands", false);
+    refresh(s);
+}
+
+pub fn show_output(s: &mut State, key: &str, tx: &mut Tx) {
+    reveal(s, tx);
+    choose(s, Some(key.to_owned()));
+    tx.focus("agent-output", false);
+}
+
+fn reveal(s: &mut State, tx: &mut Tx) {
     if s.settings {
         s.toggle_settings();
     }
@@ -51,11 +68,7 @@ pub fn show(s: &mut State, tx: &mut Tx) {
     panel.files.maximized = false;
     panel.term.open = true;
     panel.activity = true;
-    panel.jobs.selected = None;
-    panel.jobs.find = None;
     mark_changed(s, tx);
-    tx.focus("terminal-commands", false);
-    refresh(s);
 }
 
 fn refresh(s: &mut State) {
@@ -116,23 +129,20 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let Some(panel) = s.workbench.panel(chat) else {
         return false;
     };
-    let jobs = &panel.jobs;
-    if !panel.activity
-        || !s.rpc.ready
-        || s.settings
-        || !tx.window_visible()
-        || jobs.busy
-        || jobs.error.is_some()
-        || s.current().meta.thread.is_none()
-    {
+    if !panel.activity || s.settings || !tx.window_visible() {
         return false;
+    }
+    let changed = panel.jobs.command(s, chat).is_none() && records::poll(s);
+    let jobs = &s.workbench.panels[&chat].jobs;
+    if !s.rpc.ready || jobs.busy || jobs.error.is_some() || s.current().meta.thread.is_none() {
+        return changed;
     }
     if let Some(delay) = jobs
         .due
         .and_then(|due| due.checked_duration_since(Instant::now()))
     {
         tx.wake_after(delay);
-        return false;
+        return changed;
     }
     refresh(s);
     true
@@ -159,11 +169,29 @@ fn stop(s: &mut State, process: Option<&str>) {
 }
 
 pub(super) fn view(s: &State, jobs: &Jobs) -> El {
-    let history = &s.current().history;
     if let Some(item) = jobs.command(s, s.sessions.active) {
-        return output(s, item, jobs.find.as_ref());
+        return output(s, item, jobs);
     }
+    let mut list = col()
+        .key("agent-command-list")
+        .w_full()
+        .grow(1.)
+        .shrink()
+        .min_h(0.)
+        .gap(3.)
+        .scroll(rune::ScrollSpec {
+            stick_bottom: false,
+        });
+    if !jobs.records.active() {
+        list = background(s, jobs, list);
+    }
+    records::view(s, &jobs.records, list)
+}
+
+fn background(s: &State, jobs: &Jobs, mut list: El) -> El {
+    let history = &s.current().history;
     let mut header = row()
+        .key("jobs-header")
         .w_full()
         .center_y()
         .gap(5.)
@@ -188,16 +216,7 @@ pub(super) fn view(s: &State, jobs: &Jobs) -> El {
             .key("jobs-refresh")
             .on_press(refresh),
     );
-    let mut list = col()
-        .key("agent-command-list")
-        .w_full()
-        .grow(1.)
-        .shrink()
-        .min_h(0.)
-        .gap(3.)
-        .scroll(rune::ScrollSpec {
-            stick_bottom: false,
-        });
+    list = list.child(header);
     if let Some(error) = &jobs.error {
         list = list.child(
             label(error, 12., 480.)
@@ -239,7 +258,7 @@ pub(super) fn view(s: &State, jobs: &Jobs) -> El {
                 ghost("输出")
                     .key(format!("job-output-{pid}"))
                     .h(26.)
-                    .on_press(move |s: &mut State| choose(s, Some(key.clone()))),
+                    .on_press(move |s: &mut State, tx: &mut Tx| show_output(s, &key, tx)),
             );
         }
         if !jobs.busy {
@@ -252,105 +271,13 @@ pub(super) fn view(s: &State, jobs: &Jobs) -> El {
         }
         list = list.child(entry);
     }
-    let commands: std::rc::Rc<[usize]> = history
-        .items
-        .iter()
-        .enumerate()
-        .rev()
-        .filter_map(|(index, item)| matches!(item.detail, Detail::Command(_)).then_some(index))
-        .collect();
-    if !commands.is_empty() {
-        let chat = s.sessions.active;
-        let keys = commands.clone();
-        list = list
-            .child(label("命令记录", 12., 560.).key("command-history").pt(6.))
-            .child(
-                col()
-                    .key("command-history-rows")
-                    .w_full()
-                    .virtual_rows(
-                        commands.len(),
-                        32.,
-                        move |s: &State, index| {
-                            s.sessions[chat].history.items[keys[index]]
-                                .key
-                                .as_str()
-                                .into()
-                        },
-                        move |s: &State, index| {
-                            command_row(s, &s.sessions[chat].history.items[commands[index]])
-                        },
-                    )
-                    .virtual_rows_version((chat, history.layout_version())),
-            );
-    } else if jobs.running.is_empty() {
-        list = list.child(
-            label("当前会话暂无命令记录", 12.5, 480.)
-                .key("no-commands")
-                .color(muted())
-                .py(10.),
-        );
-    }
-    col()
-        .key("agent-activity")
-        .w_full()
-        .grow(1.)
-        .min_h(0.)
-        .px(4.)
-        .child(header)
-        .child(list)
-}
-fn command_row(s: &State, item: &Item) -> El {
-    let key = &item.key;
-    let command = item.title.trim_start_matches("运行  ");
-    let row_key = key.to_owned();
-    let mut entry = row()
-        .key(format!("command-{key}"))
-        .w_full()
-        .center_y()
-        .gap(4.)
-        .h(32.)
-        .child(
-            row()
-                .key(format!("show-command-{key}"))
-                .grow(1.)
-                .min_w(0.)
-                .shrink()
-                .center_y()
-                .px(6.)
-                .h(30.)
-                .radius(7.)
-                .hover_fill(rune::Color::WHITE.alpha(0.08))
-                .focusable(true)
-                .role("button")
-                .label(command.to_owned())
-                .help(command.to_owned())
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    choose(s, Some(row_key.clone()));
-                    tx.focus("agent-output", false);
-                })
-                .child(
-                    label(command, 12., 450.)
-                        .font(TextStyle::new(12., 450.).mono())
-                        .shrink()
-                        .truncate(),
-                ),
-        )
-        .child(label(crate::output::status(item), 12., 500.).color(muted()));
-    if item.live() && s.current().turn_state.id.as_deref() == Some(item.turn()) {
-        entry = entry.child(
-            ghost("中断回合")
-                .key("interrupt-turn")
-                .h(26.)
-                .on_press(State::stop),
-        );
-    }
-    entry
+    list
 }
 fn choose(s: &mut State, key: Option<String>) {
     let jobs = &mut s.workbench.panels.get_mut(&s.sessions.active).unwrap().jobs;
     jobs.selected = key;
     jobs.find = None;
+    jobs.selection = None;
 }
 fn log<'a>(s: &'a State, chat: ChatId, key: &str) -> &'a rune_kit::AnsiLog {
     let history = &s.sessions[chat].history;
@@ -400,7 +327,8 @@ pub(super) fn reveal_find(s: &State, chat: ChatId, tx: &mut Tx) {
     }
 }
 
-fn output(s: &State, item: &Item, find: Option<&LogFind>) -> El {
+fn output(s: &State, item: &Item, jobs: &Jobs) -> El {
+    let find = jobs.find.as_ref();
     let chat = s.sessions.active;
     let key = item.key.clone();
     let log_key = key.clone();
@@ -414,8 +342,12 @@ fn output(s: &State, item: &Item, find: Option<&LogFind>) -> El {
         .h(31.)
         .child(
             icon_button(&ic::ARROW_LEFT, "返回命令列表")
+                .key("back-to-commands")
                 .size(26., 26.)
-                .on_press(|s: &mut State| choose(s, None)),
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    choose(s, None);
+                    tx.focus(records::FIELD, false);
+                }),
         )
         .child(
             label(title, 12., 520.)
@@ -437,12 +369,29 @@ fn output(s: &State, item: &Item, find: Option<&LogFind>) -> El {
                         tx.copy(log(s, chat, &copy_key).plain_text())
                     }),
             )
-            .child(ghost("引用输出").key("quote-command").h(26.).on_press(
-                move |s: &mut State, tx: &mut Tx| {
-                    let text = log(s, chat, &key).plain_text();
+            .child(
+                ghost(if jobs.selection.is_some() {
+                    "引用选区"
+                } else {
+                    "引用输出"
+                })
+                .key("quote-command")
+                .h(26.)
+                .keeps_text_selection()
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    let selected = s
+                        .workbench
+                        .panels
+                        .get_mut(&chat)
+                        .unwrap()
+                        .jobs
+                        .selection
+                        .take();
+                    let text = selected.unwrap_or_else(|| log(s, chat, &key).plain_text());
+                    tx.clear_text_selection();
                     quote(s, text, tx);
-                },
-            ));
+                }),
+            );
     }
     let mut body = rune_kit::LogView::new(move |s: &State| log(s, chat, &log_key))
         .style(TextStyle::new(size, 450.).mono().lh(size + 6.))
@@ -480,7 +429,24 @@ fn output(s: &State, item: &Item, find: Option<&LogFind>) -> El {
                     .collect()
             });
     }
-    let body = body.build(s, kit(true)).key("command-log");
+    let selected_key = item.key.clone();
+    let body = body
+        .build(s, kit(true))
+        .key(format!("command-log-{}", item.key))
+        .on_selection_change(move |s: &mut State, change, tx| {
+            let Some(panel) = s.workbench.panels.get(&chat) else {
+                return;
+            };
+            if change.dragging() || panel.jobs.selected.as_ref() != Some(&selected_key) {
+                tx.live_only();
+                return;
+            }
+            let selection = change
+                .virtual_document_selection()
+                .and_then(|range| log(s, chat, &selected_key).copy_virtual_range(range))
+                .or_else(|| change.selection().map(|sel| sel.text().to_owned()));
+            s.workbench.panels.get_mut(&chat).unwrap().jobs.selection = selection;
+        });
     col()
         .key("agent-output")
         .focusable(true)

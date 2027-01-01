@@ -65,6 +65,17 @@ pub(super) fn result(s: &State, chat: ChatId, index: usize, copies: &Copies) -> 
                 .truncate(),
         )
         .child(badge(item));
+    if matches!(item.detail, Detail::Command(_)) {
+        let key = item.key.clone();
+        head = head.child(
+            ui::icon_button(&rune_theme_opencode::icons::CONSOLE, "在工作区查看完整输出")
+                .key(format!("open-command-{key}"))
+                .size(27., 27.)
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                    crate::workbench::show_output(s, &key, tx);
+                }),
+        );
+    }
     if !item.body.is_empty() {
         head = head.children(crate::workbench::browser::command_shortcut(s, item));
         head = head.child(
