@@ -23,6 +23,9 @@ pub(super) fn begin_rename(s: &mut State, id: ChatId, tx: &mut Tx) {
         browser.query = TextEdit::default();
     }
     s.nav.query = TextEdit::default();
+    if s.prefs.tasks.enabled && !s.nav.archived {
+        return super::tasks::reveal(s, id, tx);
+    }
     let mut current = id;
     loop {
         let chat = &s.sessions[current];
@@ -61,6 +64,7 @@ fn finish_rename(s: &mut State, id: ChatId) {
         return;
     }
     s.nav.rename = None;
+    s.nav.tasks.invalidate();
     let name = s.nav.name.text.trim();
     if !name.is_empty() && name != s.sessions[id].title() {
         sync::rename(s, id, name.to_owned());
@@ -79,6 +83,7 @@ pub(super) fn rename(s: &State, id: ChatId) -> El {
         .on_input_key(|s: &mut State, key, _| {
             if key.key == Key::Escape && !s.nav.name.is_composing() {
                 s.nav.rename = None;
+                s.nav.tasks.invalidate();
                 return true;
             }
             false

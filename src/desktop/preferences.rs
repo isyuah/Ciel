@@ -11,6 +11,7 @@ pub struct Preferences {
     pub taskbar_progress: bool,
     pub sound: bool,
     pub notify_complete: bool,
+    pub notify_reminder: bool,
     pub notify_approval: bool,
     pub notify_error: bool,
     pub sidebar: bool,
@@ -25,6 +26,7 @@ impl Default for Preferences {
             taskbar_progress: true,
             sound: false,
             notify_complete: true,
+            notify_reminder: true,
             notify_approval: true,
             notify_error: true,
             sidebar: true,
@@ -91,6 +93,9 @@ pub fn settings(s: &State) -> El {
                     .build(&ui::segment_theme()),
                 ),
         )
+        .child(toggle(p, "desktop-reminder", "事项到期提醒", |p| {
+            &mut p.notify_reminder
+        }))
         .child(toggle(p, "desktop-complete", "任务完成", |p| {
             &mut p.notify_complete
         }))

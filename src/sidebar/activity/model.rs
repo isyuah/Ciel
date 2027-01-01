@@ -5,7 +5,7 @@ use std::{cell::RefCell, cmp::Reverse, collections::HashMap, rc::Rc};
 // A thread can be unread while waiting or running. Keep the receipt separate
 // from the highest-priority status shown for the whole conversation.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(super) enum Status {
+pub(in crate::sidebar) enum Status {
     Idle,
     Read,
     Completed,
@@ -18,7 +18,7 @@ pub(super) enum Status {
 }
 
 impl Status {
-    fn of(chat: &Chat) -> Self {
+    pub(in crate::sidebar) fn of(chat: &Chat) -> Self {
         if chat.waiting() {
             let question = chat
                 .turn_state
@@ -101,7 +101,11 @@ fn visible(s: &State, id: ChatId) -> bool {
 
 // Follow parent links once per path, including idle intermediate agents. A
 // temporary self-link also stops cycles in metadata received from the server.
-fn root(s: &State, id: ChatId, roots: &mut HashMap<ChatId, ChatId>) -> ChatId {
+pub(in crate::sidebar) fn root(
+    s: &State,
+    id: ChatId,
+    roots: &mut HashMap<ChatId, ChatId>,
+) -> ChatId {
     let mut path = Vec::new();
     let mut node = id;
     let root = loop {

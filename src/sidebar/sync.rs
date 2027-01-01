@@ -89,6 +89,9 @@ pub fn ready(s: &mut State) {
     catalog::projects(s);
     catalog::sections(s);
     pages::restore_visits(s);
+    if s.prefs.tasks.enabled || s.prefs.tasks.has_reminders() {
+        pages::restore_tasks(s);
+    }
     if s.nav.browser.is_some() {
         pages::load(s);
     }
@@ -184,6 +187,7 @@ fn apply_receipt(s: &mut State, thread: &str, state: &Value) {
     }
 }
 pub fn selected(s: &mut State, id: ChatId) {
+    super::tasks::selected(s, id);
     let c = &s.sessions[id];
     if c.meta.archived && !s.nav.archived {
         s.nav.archived = true;
@@ -195,7 +199,10 @@ pub fn selected(s: &mut State, id: ChatId) {
     let unread = {
         let c = &s.sessions[id];
         let mut reopened = false;
-        let inline = s.prefs.project_view && !s.prefs.project_flyout && s.nav.browser.is_none();
+        let inline = !s.prefs.tasks.enabled
+            && s.prefs.project_view
+            && !s.prefs.project_flyout
+            && s.nav.browser.is_none();
         if inline
             && let Some(project) = &c.workspace.project_id
             && s.nav.closed.remove(&Group::Project(project.clone()))
@@ -333,6 +340,7 @@ fn assigned(s: &mut State, id: ChatId, project: &Value) {
 }
 
 pub(super) fn toggle_archives(s: &mut State, tx: &mut Tx) {
+    super::tasks::finish_selection(s);
     s.nav.browser = None;
     s.nav.query = Default::default();
     s.nav.invalidate();
@@ -400,6 +408,7 @@ fn archived(s: &mut State, id: ChatId, archived: bool) {
     }
     s.sessions[id].meta.archived = archived;
     if archived {
+        super::tasks::archived(s, id);
         s.sessions[id].session.subscription = crate::chat::Subscription::Inactive;
         s.sessions[id].outbox.state.pause();
     } else if s.nav.undo.is_some_and(|(target, _)| target == id) {
@@ -451,12 +460,16 @@ fn deleted(s: &mut State, id: ChatId) {
     c.outbox.delivery = Default::default();
     c.outbox.state.pause();
     let thread = c.meta.thread.as_ref().unwrap();
+    let task = s.prefs.tasks.forget(&c.scope());
     let visited = s.prefs.visits.remove(thread).is_some();
     let pinned = s.prefs.pinned.remove(thread);
     let plan = s.prefs.plan_threads.remove(thread);
     let browser = s.prefs.browser.remove_thread(thread);
     if s.prefs.detached_threads.remove(thread) || pinned || plan || visited || browser {
         s.save_prefs();
+    }
+    if task {
+        super::tasks::save(s);
     }
     s.sessions.recent.retain(|&i| i != id);
     s.nav.exports.remove(&id);
@@ -529,7 +542,10 @@ pub fn notify(s: &mut State, method: &str, p: &Value) {
     ) {
         s.nav.invalidate();
     }
-    if matches!(method, "thread/status/changed" | "serverRequest/resolved") {
+    if matches!(
+        method,
+        "thread/status/changed" | "thread/compacted" | "serverRequest/resolved"
+    ) {
         s.nav.activity_changed();
     }
     if method == "project/changed" {
@@ -562,6 +578,7 @@ pub fn notify(s: &mut State, method: &str, p: &Value) {
         return;
     }
     match method {
+        "turn/started" => super::tasks::started(s, id),
         "thread/project/updated" => assigned(s, id, &p["projectId"]),
         "thread/section/changed" => {
             catalog::set_section(s, id, p["sectionId"].as_str());

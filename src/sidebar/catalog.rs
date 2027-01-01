@@ -18,6 +18,9 @@ pub fn server_pins(s: &State) -> bool {
 }
 
 pub fn pinned(s: &State, id: ChatId) -> bool {
+    if s.prefs.tasks.enabled {
+        return s.prefs.tasks.item(&super::tasks::key_for(s, id)).pinned;
+    }
     pinned_with_source(s, id, server_pins(s))
 }
 
@@ -34,6 +37,9 @@ pub(super) fn pinned_with_source(s: &State, id: ChatId, server_pins: bool) -> bo
 }
 
 pub fn toggle_pin(s: &mut State, id: ChatId) {
+    if s.prefs.tasks.enabled {
+        return super::tasks::toggle_pin(s, super::tasks::key_for(s, id));
+    }
     s.nav.invalidate();
     if server_pins(s) {
         let section = (!pinned(s, id)).then(|| PINNED.to_owned());
@@ -253,6 +259,14 @@ fn projects_loaded(s: &mut State, epoch: u64, r: &Value) -> Result<(), String> {
     catalog.projects = std::mem::take(&mut catalog.projects_pending);
     catalog.disambiguate();
     catalog.loaded = true;
+    if s.nav
+        .tasks
+        .project
+        .as_deref()
+        .is_some_and(|id| catalog.project(id).is_none())
+    {
+        s.nav.tasks.project = None;
+    }
     for c in s.sessions.iter_mut() {
         catalog.resolve(c, &s.prefs.detached_threads);
     }
@@ -298,6 +312,13 @@ fn migrate(s: &mut State) {
     }
 }
 pub fn reveal_project(s: &mut State, dir: &Path) {
+    if s.prefs.tasks.enabled {
+        if s.nav.tasks.project.is_some() {
+            s.nav.tasks.project = project_id(s, dir);
+        }
+        s.nav.tasks.invalidate();
+        return;
+    }
     s.nav.invalidate();
     if let Some(project) = project_id(s, dir) {
         let group = Group::Project(project);

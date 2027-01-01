@@ -1,0 +1,271 @@
+use super::{
+    Disposition, Lane, layout,
+    list::{Layout, Row},
+    rows,
+};
+use crate::sidebar::{
+    catalog,
+    menu::tasks as actions,
+    view::{filter_input, palette_button, scroll},
+};
+use crate::{State, ui::*};
+use rune::{Color, El, ScrollSpec, Tx, col, el, icon, row};
+use rune_theme_opencode::icons as ic;
+
+pub(in crate::sidebar) fn content(s: &State, pane: El) -> El {
+    let rows = layout(s);
+    let mut pane = pane
+        .child(if s.nav.tasks.choosing {
+            selection(s)
+        } else {
+            header(s)
+        })
+        .child(toolbar(s))
+        .child(viewport(s, 0, rows.split, "history").grow(1.));
+    if let Some(completion) = &s.nav.tasks.completion {
+        pane = pane.child(
+            row()
+                .key("task-completed")
+                .center_y()
+                .px(9.)
+                .gap(6.)
+                .child(icon(&ic::CIRCLE_CHECK, 15.).color(Tone::Success.ink()))
+                .child(label(format!("已完成 {} 项", completion.items.len()), 13., 500.).grow(1.))
+                .child(
+                    ghost("撤销")
+                        .key("undo-completion")
+                        .on_press(super::undo_completion),
+                ),
+        );
+    }
+    if rows.split < rows.rows.len() {
+        pane = pane.child(divider().key("task-split")).child(
+            viewport(s, rows.split, rows.rows.len(), "task-shelves").h(rows.shelf_height.min(260.)),
+        );
+    }
+    pane
+}
+
+fn viewport(s: &State, start: usize, end: usize, name: &'static str) -> El {
+    let rows = layout(s);
+    let keys = rows.clone();
+    let heights = rows.clone();
+    let now = super::super::now();
+    let list = col()
+        .key(format!("{name}-tasks"))
+        .w_full()
+        .virtual_rows(
+            end - start,
+            80.,
+            move |_: &State, i| keys.rows[start + i].key().into(),
+            move |s: &State, i| entry(s, &rows, start + i, now),
+        )
+        .virtual_rows_version(s.nav.tasks.version)
+        .virtual_row_heights(move |_: &State, i| heights.rows[start + i].height())
+        .virtual_row_heights_version(s.nav.tasks.version);
+    scroll(
+        col()
+            .key(name)
+            .shrink()
+            .min_h(0.)
+            .scroll(ScrollSpec::default())
+            .clip_fade(0., 6., 0., 6.)
+            .child(list),
+    )
+}
+
+fn header(s: &State) -> El {
+    let project = s
+        .nav
+        .tasks
+        .project
+        .as_deref()
+        .and_then(|id| s.nav.catalog.project(id));
+    let title = match project {
+        Some(project) => action(&ic::FOLDER, &project.name, true)
+            .key("task-filtered-project")
+            .help("切换项目筛选")
+            .px(6.)
+            .gap(5.)
+            .on_press(actions::projects),
+        None => row()
+            .key("task-brand")
+            .center_y()
+            .gap(6.)
+            .pl(8.)
+            .child(brand(s, 21.))
+            .child(label("Ciel", 16., 620.)),
+    };
+    row()
+        .key("task-header")
+        .h(34.)
+        .center_y()
+        .gap(2.)
+        .child(title.grow(1.).shrink().min_w(0.))
+        .child(palette_button())
+        .child(
+            icon_button(&ic::BULLET_LIST, "批量处理")
+                .key("task-batch")
+                .on_press(|s: &mut State| s.nav.tasks.choosing = true),
+        )
+}
+
+fn toolbar(s: &State) -> El {
+    let field = search(&s.nav.query, "search-threads", "搜索")
+        .pl(32.)
+        .fill(Color::TRANSPARENT)
+        .border(0., Color::TRANSPARENT)
+        .hover_fill(Color::WHITE.alpha(0.06));
+    row()
+        .key("task-toolbar")
+        .center_y()
+        .gap(2.)
+        .child(
+            filter_input(&s.nav, field, 8.)
+                .key("sidebar-filter")
+                .grow(1.)
+                .min_w(0.)
+                .shrink()
+                .child(
+                    icon(&ic::MAGNIFYING_GLASS, 17.)
+                        .key("task-search-icon")
+                        .absolute(9., 9.)
+                        .color(muted()),
+                ),
+        )
+        .child(
+            icon_button(&ic::SLIDERS, "筛选或打开项目")
+                .key("task-projects")
+                .on_press(actions::projects),
+        )
+        .child(
+            icon_button(&ic::NEW_SESSION, "新建会话")
+                .key("new-chat")
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    if let Some(root) = s
+                        .nav
+                        .tasks
+                        .project
+                        .as_deref()
+                        .and_then(|id| s.nav.catalog.project(id))
+                        .and_then(|p| p.roots.first())
+                    {
+                        catalog::new_chat(s, root.path.clone(), tx);
+                    } else {
+                        s.new_chat(tx);
+                    }
+                }),
+        )
+}
+
+fn selection(s: &State) -> El {
+    let count = s.nav.tasks.selection.len();
+    row()
+        .key("task-selection")
+        .h(34.)
+        .center_y()
+        .gap(2.)
+        .pl(6.)
+        .child(
+            label(format!("已选 {count}"), 13., 560.)
+                .grow(1.)
+                .shrink()
+                .truncate(),
+        )
+        .child(
+            icon_button(&ic::GRID_PLUS, "合并为事项")
+                .size(28., 28.)
+                .key("task-combine")
+                .disabled(count < 2)
+                .on_press(actions::combine),
+        )
+        .child(
+            icon_button(&super::CLOCK, "批量稍后提醒")
+                .key("task-batch-later")
+                .disabled(count == 0)
+                .on_press(|s: &mut State| {
+                    let keys = s.nav.tasks.selection.iter().cloned().collect();
+                    actions::later(s, "task-batch-later".into(), keys);
+                }),
+        )
+        .child(
+            icon_button(&ic::CIRCLE_CHECK, "批量完成")
+                .key("task-batch-settle")
+                .disabled(count == 0)
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    let keys: Vec<_> = s.nav.tasks.selection.iter().cloned().collect();
+                    super::apply(s, &keys, Disposition::Settled(super::super::now()), tx);
+                }),
+        )
+        .child(
+            icon_button(&ic::CLOSE_SMALL, "退出批量处理")
+                .key("task-batch-cancel")
+                .on_press(super::finish_selection),
+        )
+}
+
+fn heading(s: &State, lane: Lane, count: usize) -> El {
+    let mut line = row()
+        .w_full()
+        .h(34.)
+        .px(10.)
+        .center_y()
+        .gap(8.)
+        .radius(9.)
+        .child(label(lane.label(), 13.5, 550.).color(muted()))
+        .child(el().grow(1.))
+        .child(label(count.to_string(), 12.5, 490.).color(Color::WHITE.alpha(0.62)));
+    if lane.can_collapse(!s.nav.query.text.trim().is_empty()) {
+        let expanded = s.prefs.tasks.expanded.contains(&lane);
+        line = line
+            .role("button")
+            .label(lane.label())
+            .focusable(true)
+            .hover_fill(Color::WHITE.alpha(0.09))
+            .child(
+                icon(
+                    if expanded {
+                        &ic::CHEVRON_DOWN
+                    } else {
+                        &ic::CHEVRON_RIGHT
+                    },
+                    13.,
+                )
+                .color(muted()),
+            )
+            .on_press(move |s: &mut State| {
+                if !s.prefs.tasks.expanded.remove(&lane) {
+                    s.prefs.tasks.expanded.insert(lane);
+                }
+                super::changed(s);
+            });
+    }
+    line
+}
+
+fn entry(s: &State, layout: &Layout, index: usize, now: i64) -> El {
+    match &layout.rows[index] {
+        Row::Heading(lane, count) => heading(s, *lane, *count),
+        Row::Group(key) => rows::group(s, key, &layout.tasks[key], index),
+        Row::Chat(chat) => rows::chat(s, layout, chat, index, now),
+        Row::More => ghost(if s.sessions.loading {
+            "加载中…"
+        } else {
+            "加载更多会话"
+        })
+        .disabled(s.sessions.loading || !s.rpc.ready)
+        .on_press(State::threads),
+        Row::Empty => col().h(54.).w_full().center().child(
+            label(
+                if layout.filtered {
+                    "没有匹配的事项"
+                } else {
+                    "暂无待处理事项"
+                },
+                13.,
+                490.,
+            )
+            .color(muted()),
+        ),
+    }
+}

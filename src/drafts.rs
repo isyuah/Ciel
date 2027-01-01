@@ -25,6 +25,14 @@ mod tests;
 use snapshot::{SaveScope, Update};
 pub use store::Store;
 impl Chat {
+    fn can_move_draft(&self) -> bool {
+        self.meta.thread.is_none()
+            && !self.busy()
+            && !self.has_optimistic_message()
+            && self.outbox.editing.is_none()
+            && self.outbox.queue.is_empty()
+    }
+
     fn clear_pending(&mut self) {
         if let Some(edit) = self.outbox.editing.take() {
             self.input.options = edit.options;
@@ -35,7 +43,7 @@ impl Chat {
         self.input.draft = Draft::default();
         self.outbox.queue.clear();
     }
-    fn scope(&self) -> String {
+    pub(crate) fn scope(&self) -> String {
         if let Some(thread) = &self.meta.thread {
             format!("thread:{thread}")
         } else if self.workspace.loose {
@@ -195,6 +203,10 @@ impl State {
         let active = id == self.sessions.active;
         let c = &mut self.sessions[id];
         c.clear_pending();
+        if c.meta.thread.is_none() && self.prefs.tasks.forget(&c.scope()) {
+            crate::sidebar::save_tasks(self);
+        }
+        let c = &self.sessions[id];
         if let Some(store) = &mut self.drafts {
             if active {
                 store.due = None;
@@ -208,6 +220,9 @@ impl State {
     }
     pub fn clear_drafts(&mut self) {
         self.nav.invalidate();
+        if self.prefs.tasks.forget_drafts() {
+            crate::sidebar::save_tasks(self);
+        }
         for c in self.sessions.iter_mut() {
             c.clear_pending();
         }
@@ -219,10 +234,40 @@ impl State {
             }
         }
     }
+    pub(crate) fn move_workspace_draft(&mut self, from: ChatId, dest: ChatId) {
+        let source = &self.sessions[from];
+        if !source.can_move_draft() {
+            return;
+        }
+        // A new conversation belongs to its task even before the first keystroke.
+        let previous = source.scope();
+        let group = self.prefs.tasks.group(&previous);
+        if source.input.draft.empty() && group.is_none() {
+            return;
+        }
+        let target = &self.sessions[dest];
+        let target_group = self.prefs.tasks.group(&target.scope());
+        if !target.can_move_draft()
+            || !target.input.draft.empty()
+            || target_group.is_some() && target_group != group
+        {
+            self.toast("已切换项目，原草稿已保留");
+            return;
+        }
+
+        self.sessions[dest].input.draft = std::mem::take(&mut self.sessions[from].input.draft);
+        self.sessions[dest].input.prompt_height = self.sessions[from].input.prompt_height.take();
+        self.sessions[dest].input.options = self.sessions[from].input.options.clone();
+        self.nav.invalidate();
+        crate::sidebar::bind_task(self, dest, &previous);
+        self.write_draft(dest, SaveScope::Full, Some(previous));
+    }
+
     pub fn migrate_thread_draft(&mut self, id: ChatId, thread: String) {
         self.nav.invalidate();
         let previous = self.sessions[id].scope();
         self.sessions[id].meta.thread = Some(thread);
+        crate::sidebar::bind_task(self, id, &previous);
         if self.workbench.has_workspace(id) && self.sessions[id].scope() != previous {
             self.save_workspace(id, Some(previous.clone()));
         }

@@ -4,7 +4,8 @@ mod tests;
 
 use super::{project_name, rows::relative, sync, view::scroll};
 use crate::{ChatId, Menu, State, ui};
-use model::{Agents, Entry, Rows, Snapshot, Status};
+use model::{Agents, Entry, Rows, Snapshot};
+pub(super) use model::{Status, root};
 use rune::{Align, Color, El, Icon, ScrollSpec, Side, Tx, col, el, icon, row};
 use rune_theme_opencode::icons as ic;
 use std::{
@@ -40,7 +41,7 @@ impl Inbox {
 }
 
 impl Status {
-    fn style(self) -> (&'static str, &'static Icon, Tone) {
+    pub(super) fn style(self) -> (&'static str, &'static Icon, Tone) {
         match self {
             Self::Approval => ("等待审批", &ic::SHIELD, Tone::Warning),
             Self::Input => ("等待输入", &ic::HELP, Tone::Warning),

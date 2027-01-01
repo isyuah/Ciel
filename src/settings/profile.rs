@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) fn rows(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec<El>) {
-    if matches("桌面 通知 任务栏 提示音") {
+    if matches("桌面 通知 任务栏 提示音 事项到期提醒") {
         rows.push(crate::desktop::settings(s));
     }
     if matches("昵称") {

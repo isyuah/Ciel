@@ -49,7 +49,7 @@ fn scale(s: &State, title: &'static str, value: f32, limit: f32, key: &'static s
 }
 pub fn preference_rows(s: &State, query: &str) -> Option<El> {
     if !query.is_empty()
-        && !"外观颜色强调色界面字号正文代码紧凑舒适消息密度侧栏会话列表单行双行最近排序按更新按访问"
+        && !"外观颜色强调色界面字号正文代码紧凑舒适消息密度侧边栏模式经典任务待办稍后提醒侧栏会话列表单行双行最近排序按更新按访问"
             .contains(query)
     {
         return None;
@@ -114,6 +114,25 @@ pub fn preference_rows(s: &State, query: &str) -> Option<El> {
             "code",
         ))
         .child(field("消息密度", density))
+        .child(field(
+            "侧边栏模式",
+            ui::segmented(
+                ui::segments(
+                    "sidebar-mode",
+                    &["经典", "任务 Beta"],
+                    usize::from(p.tasks.enabled),
+                    184.,
+                )
+                .segment_key(0, "sidebar-classic")
+                .segment_key(1, "sidebar-tasks")
+                .on_pick(crate::sidebar::set_task_mode),
+            )
+            .help("任务模式按待办和运行状态组织会话，支持合并事项、稍后提醒和标记完成。"),
+        ));
+    if p.tasks.enabled {
+        return Some(panel);
+    }
+    let panel = panel
         .child(field(
             "侧栏会话列表",
             ui::segmented(

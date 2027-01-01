@@ -22,6 +22,7 @@ impl State {
             return;
         }
         self.sessions[id].turn_state.compacting = true;
+        self.nav.activity_changed();
         if self.sessions[id].session.subscribed() {
             self.start_compact(id);
         } else {

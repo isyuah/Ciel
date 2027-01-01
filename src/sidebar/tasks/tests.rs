@@ -1,0 +1,438 @@
+use super::*;
+use serde_json::json;
+
+#[test]
+fn grouped_draft_follows_workspace_and_becomes_a_real_thread() {
+    let mut s = State::new();
+    let mut tx = Tx::default();
+    set_task_mode(&mut s, 1, &mut tx);
+    let root = session(&mut s, "root");
+    create(&mut s, root, "协作".into());
+    new_member(&mut s, 1, root, &mut tx);
+    let draft = s.sessions.active;
+    assert_eq!(key_for(&s, draft), key_for(&s, root));
+    s.sessions[draft].input.draft.text.insert("hello");
+    s.switch_workspace(
+        "D:/Other".into(),
+        crate::chat::WorkspaceKind::Project,
+        &mut tx,
+    );
+    let dest = s.sessions.active;
+    assert_ne!(dest, draft);
+    assert_eq!(key_for(&s, dest), key_for(&s, root));
+    s.bind_thread(dest, "new-member".into());
+    assert_eq!(layout(&s).tasks["group:1"].members.len(), 2);
+    assert_eq!(s.prefs.tasks.group("thread:new-member"), Some(1));
+    assert_eq!(s.prefs.tasks.group("loose"), None);
+    super::super::notify(&mut s, "thread/deleted", &json!({"threadId":"root"}));
+    assert_eq!(layout(&s).tasks["group:1"].members, vec![dest]);
+    super::super::notify(&mut s, "thread/deleted", &json!({"threadId":"new-member"}));
+    assert!(s.prefs.tasks.groups.is_empty());
+    assert!(s.prefs.tasks.items.is_empty());
+}
+
+#[test]
+fn choosing_a_project_before_typing_keeps_the_conversation_in_its_task() {
+    let mut s = State::new();
+    let mut tx = Tx::default();
+    set_task_mode(&mut s, 1, &mut tx);
+    let root = session(&mut s, "root");
+    create(&mut s, root, "协作".into());
+    new_member(&mut s, 1, root, &mut tx);
+    let original = s.sessions.active;
+
+    s.switch_workspace(
+        "D:/Other".into(),
+        crate::chat::WorkspaceKind::Project,
+        &mut tx,
+    );
+    let dest = s.sessions.active;
+    assert_ne!(dest, original);
+    s.sessions[dest].input.draft.text.insert("检查配置");
+    s.bind_thread(dest, "new-member".into());
+    let key = key_for(&s, root);
+    assert_eq!(layout(&s).tasks[&key].members, [root, dest]);
+    apply(&mut s, &[key], Disposition::Settled(10), &mut tx);
+    assert_eq!(layout(&s).visible_chats().count(), 0);
+}
+
+#[test]
+fn switching_to_an_empty_draft_in_another_task_keeps_both_drafts_separate() {
+    let mut s = State::new();
+    let mut tx = Tx::default();
+    set_task_mode(&mut s, 1, &mut tx);
+    let first = session(&mut s, "first");
+    s.register(&json!({"id":"second","cwd":"D:/Other","projectId":"other"}));
+    let second = s.sessions.threads["second"];
+    create(&mut s, first, "设计".into());
+    create(&mut s, second, "验收".into());
+    new_member(&mut s, 2, second, &mut tx);
+    let target = s.sessions.active;
+    new_member(&mut s, 1, first, &mut tx);
+    let source = s.sessions.active;
+    s.sessions[source].input.draft.text.insert("设计稿");
+
+    s.switch_workspace(
+        "D:/Other".into(),
+        crate::chat::WorkspaceKind::Project,
+        &mut tx,
+    );
+    assert_eq!(s.sessions.active, target);
+    assert!(s.current().input.draft.empty());
+    assert_eq!(s.sessions[source].input.draft.text.text, "设计稿");
+    assert_eq!(key_for(&s, source), key_for(&s, first));
+    assert_eq!(key_for(&s, target), key_for(&s, second));
+}
+
+#[test]
+fn snooze_survives_background_start_and_wakes_on_subagent_request() {
+    let mut s = State::new();
+    let mut tx = Tx::default();
+    set_task_mode(&mut s, 1, &mut tx);
+    let id = session(&mut s, "root");
+    let key = key_for(&s, id);
+    s.register(&json!({"id":"child","parentThreadId":"root","updatedAt":1}));
+    let child = s.sessions.threads["child"];
+    apply(
+        &mut s,
+        std::slice::from_ref(&key),
+        Disposition::Later(Some(3600)),
+        &mut tx,
+    );
+    super::super::notify(&mut s, "turn/started", &json!({"threadId":"child"}));
+    reminders::tick(&mut s, &mut tx, 1);
+    assert_eq!(layout(&s).tasks[&key].lane, Lane::Later);
+    crate::requests::receive(
+        &mut s,
+        child,
+        &json!(1),
+        "item/commandExecution/requestApproval",
+        &json!({}),
+    );
+    reminders::tick(&mut s, &mut tx, 2);
+    let entries = layout(&s);
+    assert_eq!(entries.tasks[&key].lane, Lane::Inbox);
+    assert_eq!(entries.tasks[&key].target, child);
+    assert_eq!(entries.tasks.len(), 1);
+    assert!(s.nav.tasks.deadline.is_none());
+}
+
+#[test]
+fn archived_singleton_cancels_reminder_and_custom_time_must_be_future() {
+    let mut s = State::new();
+    let mut tx = Tx::default();
+    let id = session(&mut s, "a");
+    let key = key_for(&s, id);
+    let time = custom_time("2038-05-04 10:30", 0).unwrap();
+    assert!(custom_time("2038-05-04 10:30", time).is_err());
+    assert!(custom_time("2038-02-31 13:15", 0).is_err());
+    apply(
+        &mut s,
+        std::slice::from_ref(&key),
+        Disposition::Later(Some(time)),
+        &mut tx,
+    );
+    reminders::tick(&mut s, &mut tx, 1);
+    assert_eq!(s.nav.tasks.deadline, Some(time));
+    super::super::notify(&mut s, "thread/archived", &json!({"threadId":"a"}));
+    reminders::tick(&mut s, &mut tx, time);
+    assert!(s.nav.tasks.deadline.is_none());
+    assert!(!s.prefs.tasks.item(&key).reminded);
+}
+
+#[test]
+fn overdue_group_wakes_once_after_restart_and_snoozed_work_keeps_running() {
+    let mut s = State::new();
+    let mut tx = Tx::default();
+    let a = session(&mut s, "remind");
+    let b = session(&mut s, "keep-running");
+    set_task_mode(&mut s, 1, &mut tx);
+    create(&mut s, a, "修复".into());
+    assign(&mut s, b, Some(1));
+    s.sessions[b].meta.status = "active".into();
+    let key = key_for(&s, a);
+    apply(
+        &mut s,
+        std::slice::from_ref(&key),
+        Disposition::Later(Some(30)),
+        &mut tx,
+    );
+    reminders::tick(&mut s, &mut tx, 15);
+    assert_eq!(layout(&s).tasks[&key].lane, Lane::Later);
+    let mut restored = State::new();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("task-sidebar.json");
+    crate::preferences::write_json(file.clone(), &s.prefs.tasks).unwrap();
+    assert!(
+        serde_json::to_value(&s.prefs)
+            .unwrap()
+            .get("tasks")
+            .is_none()
+    );
+    restored.prefs.tasks = store::read(&file).unwrap();
+    assert!(restored.prefs.tasks.enabled);
+    restored.nav.invalidate();
+    assert!(reminders::tick(&mut restored, &mut tx, 31));
+    let b = session(&mut restored, "keep-running");
+    restored.sessions[b].meta.status = "active".into();
+    session(&mut restored, "remind");
+    assert!(!reminders::tick(&mut restored, &mut tx, 32));
+    let tasks = layout(&restored);
+    assert_eq!(tasks.tasks[&key].members.len(), 2);
+    assert_eq!(tasks.tasks[&key].lane, Lane::Inbox);
+    assert!(tasks.tasks[&key].item.reminded);
+}
+
+#[test]
+fn menu_groups_threads_and_snoozes_them_together() {
+    let mut rt = crate::app().headless_runtime((1180., 820.), rune::Env::new(true, 1.));
+    let _requests = crate::test_support::connect(&mut rt.state);
+    rt.update(|s, tx| {
+        set_task_mode(s, 1, tx);
+        session(s, "a");
+        session(s, "b");
+    });
+    rt.frame(0.05);
+    let a = rt.state.sessions.threads["a"];
+    let b = rt.state.sessions.threads["b"];
+    for key in [
+        format!("chat-menu-{a}"),
+        "task-move".into(),
+        "task-new-group".into(),
+        "task-save".into(),
+        format!("chat-menu-{b}"),
+        "task-move".into(),
+        "task-join-1".into(),
+        "task-menu-1".into(),
+        "task-snooze".into(),
+        "task-indefinite".into(),
+    ] {
+        rt.settle_all();
+        rt.frame(0.05);
+        assert!(rt.find(&key).is_some(), "missing {key}");
+        rt.click(&key);
+        rt.frame(0.05);
+    }
+    let data = layout(&rt.state);
+    assert_eq!(data.tasks["group:1"].members.len(), 2);
+    assert_eq!(data.tasks["group:1"].lane, Lane::Later);
+}
+
+#[test]
+fn switch_and_combine_from_settings_and_batch_bar() {
+    let mut rt = crate::app().headless_runtime((1180., 820.), rune::Env::new(true, 1.));
+    let _requests = crate::test_support::connect(&mut rt.state);
+    rt.update(|s, _| {
+        s.prefs.project_view = true;
+        s.panel.tab = crate::config::Tab::Appearance;
+        s.settings = true;
+        s.panel.search = TextEdit::new("侧边栏模式");
+        session(s, "a");
+        session(s, "b");
+    });
+    rt.frame(0.05);
+    rt.click("sidebar-tasks");
+    rt.frame(0.05);
+    assert!(rt.state.prefs.tasks.enabled);
+    rt.update(|s, _| s.toggle_settings());
+    for key in [
+        "task-batch",
+        "choose-thread:a",
+        "choose-thread:b",
+        "task-combine",
+    ] {
+        rt.frame(0.05);
+        rt.settle_all();
+        rt.frame(0.05);
+        rt.click(key);
+    }
+    rt.frame(0.05);
+    rt.paste("周报");
+    rt.frame(0.05);
+    rt.click("task-save");
+    rt.frame(0.05);
+    assert_eq!(layout(&rt.state).tasks["group:1"].members.len(), 2);
+    assert_eq!(rt.state.prefs.tasks.groups[&1], "周报");
+    rt.click("group-toggle-1");
+    rt.frame(0.05);
+    assert_eq!(layout(&rt.state).visible_chats().count(), 0);
+    rt.click("group-toggle-1");
+    rt.frame(0.05);
+    assert_eq!(layout(&rt.state).visible_chats().count(), 2);
+    rt.update(|s, tx| set_task_mode(s, 0, tx));
+    rt.frame(0.05);
+    assert!(rt.state.prefs.project_view);
+    assert!(rt.find("nav-projects").is_some());
+    rt.update(|s, tx| set_task_mode(s, 1, tx));
+    rt.frame(0.05);
+    assert_eq!(layout(&rt.state).tasks["group:1"].members.len(), 2);
+}
+
+#[test]
+fn drag_and_quick_actions_work_across_shelves() {
+    let mut rt = crate::app().headless_runtime((1180., 820.), rune::Env::new(true, 1.));
+    let _requests = crate::test_support::connect(&mut rt.state);
+    rt.update(|s, tx| {
+        set_task_mode(s, 1, tx);
+        session(s, "a");
+        session(s, "b");
+    });
+    rt.frame(0.05);
+    let (x, y) = rt.find("drag-thread:b").unwrap();
+    let (_, destination) = rt.find("drag-thread:a").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_move(x, destination);
+    rt.pointer_up(x, destination);
+    rt.frame(0.05);
+    let tasks = layout(&rt.state);
+    assert!(tasks.tasks["thread:b"].rank > tasks.tasks["thread:a"].rank);
+    rt.settle_all();
+    rt.frame(0.05);
+    rt.click("finish-thread:b");
+    rt.frame(0.05);
+    assert_eq!(layout(&rt.state).tasks["thread:b"].lane, Lane::Settled);
+    rt.click("task-heading-Settled");
+    rt.frame(0.05);
+    rt.settle_all();
+    rt.frame(0.05);
+    rt.click("finish-thread:b");
+    rt.frame(0.05);
+    assert_eq!(layout(&rt.state).tasks["thread:b"].lane, Lane::Inbox);
+}
+
+#[test]
+fn completing_the_active_group_hides_it_until_undo() {
+    let mut rt = crate::app().headless_runtime((1180., 820.), rune::Env::new(true, 1.));
+    let _requests = crate::test_support::connect(&mut rt.state);
+    rt.update(|s, tx| {
+        set_task_mode(s, 1, tx);
+        let a = session(s, "a");
+        let b = session(s, "b");
+        s.sessions[a].workspace.branch = "main".into();
+        s.sessions[b].workspace.branch = "feature/checkout".into();
+        s.sessions.active = a;
+        create(s, a, "交付".into());
+        assign(s, b, Some(1));
+        toggle_pin(s, group_key(1));
+        s.prefs.tasks.expanded.insert(Lane::Settled);
+        s.nav.query = TextEdit::new("feature/checkout");
+    });
+    rt.frame(0.05);
+    let active = rt.state.sessions.active;
+    assert_eq!(layout(&rt.state).visible_chats().count(), 2);
+    rt.click("finish-group:1");
+    rt.frame(0.05);
+    assert_eq!(rt.state.sessions.active, active);
+    assert_eq!(layout(&rt.state).visible_chats().count(), 0);
+    rt.click("undo-completion");
+    rt.frame(0.05);
+    let restored = layout(&rt.state);
+    assert_eq!(restored.tasks["group:1"].lane, Lane::Pinned);
+    assert_eq!(restored.visible_chats().count(), 2);
+}
+
+#[test]
+fn undo_batch_restores_reminders_and_respects_new_activity() {
+    let mut s = State::new();
+    let mut tx = Tx::default();
+    set_task_mode(&mut s, 1, &mut tx);
+    let a = session(&mut s, "a");
+    let b = session(&mut s, "b");
+    let keys = [key_for(&s, a), key_for(&s, b)];
+    apply(&mut s, &keys, Disposition::Later(Some(100)), &mut tx);
+    apply(&mut s, &keys, Disposition::Settled(50), &mut tx);
+    resume(&mut s, a);
+    undo_completion(&mut s, &mut tx);
+    reminders::tick(&mut s, &mut tx, 60);
+    assert_eq!(layout(&s).tasks[&keys[0]].lane, Lane::Inbox);
+    assert_eq!(layout(&s).tasks[&keys[1]].lane, Lane::Later);
+    assert_eq!(s.nav.tasks.deadline, Some(100));
+}
+
+#[test]
+fn one_returning_task_moves_above_other_manually_sorted_tasks() {
+    let mut s = State::new();
+    let mut tx = Tx::default();
+    set_task_mode(&mut s, 1, &mut tx);
+    let a = session(&mut s, "a");
+    let b = session(&mut s, "b");
+    let c = session(&mut s, "c");
+    layout(&s).reorder(&mut s, "thread:b", "thread:a");
+    s.sessions[c].meta.status = "active".into();
+    s.nav.activity_changed();
+    reminders::tick(&mut s, &mut tx, 1);
+    assert_eq!(layout(&s).visible_chats().collect::<Vec<_>>(), [b, a]);
+    s.sessions[c].meta.status.clear();
+    s.nav.activity_changed();
+    reminders::tick(&mut s, &mut tx, 2);
+    assert_eq!(layout(&s).visible_chats().collect::<Vec<_>>(), [c, b, a]);
+}
+
+#[test]
+fn search_opens_hidden_members_and_keeps_current_when_collapsed() {
+    let mut s = State::new();
+    let mut tx = Tx::default();
+    set_task_mode(&mut s, 1, &mut tx);
+    let a = session(&mut s, "a");
+    let b = session(&mut s, "b");
+    s.sessions.active = a;
+    create(&mut s, a, "交付".into());
+    assign(&mut s, b, Some(1));
+    s.prefs.tasks.collapsed.insert(1);
+    apply(&mut s, &[group_key(1)], Disposition::Later(None), &mut tx);
+    assert_eq!(layout(&s).visible_chats().collect::<Vec<_>>(), [a]);
+    s.nav.query = TextEdit::new("交付");
+    s.nav.invalidate();
+    assert_eq!(layout(&s).visible_chats().collect::<Vec<_>>(), [a, b]);
+    assert!(s.prefs.tasks.collapsed.contains(&1));
+    assert_eq!(layout(&s).tasks["group:1"].lane, Lane::Later);
+}
+
+fn session(s: &mut State, name: &str) -> ChatId {
+    s.register(&json!({"id":name,"name":name,"cwd":"D:/Ciel","updatedAt":1}));
+    s.sessions.threads[name]
+}
+
+#[test]
+fn group_returns_to_inbox_on_approval_and_done_survives_reading() {
+    let mut s = State::new();
+    s.prefs.tasks.enabled = true;
+    let mut tx = Tx::default();
+    let a = session(&mut s, "a");
+    let b = session(&mut s, "b");
+    create(&mut s, a, "发行".into());
+    assign(&mut s, b, Some(1));
+    s.sessions[a].meta.status = "active".into();
+    s.nav.activity_changed();
+    reminders::tick(&mut s, &mut tx, 10);
+    let key = key_for(&s, b);
+    assert_eq!(layout(&s).tasks[&key].lane, Lane::Working);
+    apply(
+        &mut s,
+        std::slice::from_ref(&key),
+        Disposition::Later(None),
+        &mut tx,
+    );
+    s.sessions[b].meta.status = "waitingOnApproval".into();
+    s.nav.activity_changed();
+    reminders::tick(&mut s, &mut tx, 12);
+    assert_eq!(layout(&s).tasks[&key].lane, Lane::Inbox);
+    assert_eq!(layout(&s).tasks[&key].target, b);
+    s.sessions[a].meta.status.clear();
+    s.sessions[b].meta.status.clear();
+    s.sessions[a].meta.unread = true;
+    s.nav.activity_changed();
+    reminders::tick(&mut s, &mut tx, 13);
+    s.sessions[a].meta.unread = false;
+    s.nav.activity_changed();
+    assert_eq!(layout(&s).tasks[&key].lane, Lane::Inbox);
+    apply(
+        &mut s,
+        std::slice::from_ref(&key),
+        Disposition::Settled(14),
+        &mut tx,
+    );
+    assert_eq!(layout(&s).tasks[&key].lane, Lane::Settled);
+    resume(&mut s, b);
+    assert_eq!(layout(&s).tasks[&key].lane, Lane::Inbox);
+}

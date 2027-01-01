@@ -4,6 +4,9 @@ use crate::ChatId;
 pub(super) fn conversation(s: &State, id: ChatId) -> El {
     let c = &s.sessions[id];
     let mut list = col().key("chat-actions");
+    if s.prefs.tasks.enabled && !c.meta.archived && !c.meta.subagent {
+        list = tasks::conversation(s, id, list);
+    }
     if id != s.sessions.active {
         list = list.child(command(&ic::SPEECH_BUBBLE, "打开对话", move |s, tx| {
             s.select(id, tx)
@@ -27,7 +30,7 @@ pub(super) fn conversation(s: &State, id: ChatId) -> El {
             sync::stop(s, id)
         }));
     }
-    if !archived {
+    if !archived && !s.prefs.tasks.enabled {
         list = list.child(command(
             &ic::STATUS,
             if pinned {
@@ -62,14 +65,13 @@ pub(super) fn conversation(s: &State, id: ChatId) -> El {
             })
             .key("move-to-project"),
         )
-        .child(command(
-            &ic::BULLET_LIST,
-            "移动到分组…",
-            move |s, tx| {
+        .children((!s.prefs.tasks.enabled).then(|| {
+            command(&ic::BULLET_LIST, "移动到分组…", move |s, tx| {
                 show(s, Page::Sections(id));
                 tx.focus(FILTER_KEY, false);
-            },
-        ))
+            })
+            .key("move-to-section")
+        }))
         .child(command(&ic::COPY, "复制会话 ID", move |s, tx| {
             tx.copy(s.sessions[id].meta.thread.clone().unwrap());
             s.toast("已复制会话 ID");

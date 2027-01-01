@@ -38,6 +38,7 @@ impl State {
         changed |= self.poll_viewer(tx);
         changed |= self.link_menu.as_mut().is_some_and(links::LinkMenu::poll);
         changed |= self.poll_server(tx);
+        changed |= sidebar::poll_tasks(self, tx);
         changed |= crate::workbench::poll(self, tx);
         changed |= magpie::poll(self, now, tx);
         changed |= timeline::poll(self, tx);

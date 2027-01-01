@@ -233,10 +233,17 @@ fn finish(s: &mut State, kind: Kind, result: Result<Outcome>, tx: &mut Tx) {
                 unreachable!()
             };
             let current = &repo.location.current;
+            let mut branch_changed = false;
             for chat in s.sessions.iter_mut() {
-                if chat.workspace.project == project || chat.workspace.project == current.path {
+                if (chat.workspace.project == project || chat.workspace.project == current.path)
+                    && chat.workspace.branch != current.name()
+                {
                     chat.workspace.branch = current.name().into();
+                    branch_changed = true;
                 }
+            }
+            if branch_changed {
+                s.nav.invalidate();
             }
             s.git.linked.extend(repo.linked.iter().cloned());
             if repo.location.linked() {
@@ -288,8 +295,8 @@ fn finish(s: &mut State, kind: Kind, result: Result<Outcome>, tx: &mut Tx) {
                     chat.workspace.branch = branch;
                     if project_id.is_some() {
                         chat.workspace.project_id = project_id;
-                        s.nav.invalidate();
                     }
+                    s.nav.invalidate();
                 }
             }
             s.toast(format!("已新建 Worktree · {}", path.display()));

@@ -58,6 +58,21 @@ pub(in crate::sidebar) fn load(s: &mut State) {
     send(s, Request::ProjectThreads(ticket), p);
 }
 
+pub(in crate::sidebar) fn restore_tasks(s: &mut State) {
+    let ids: Vec<_> = s
+        .prefs
+        .tasks
+        .restore_threads()
+        .filter(|id| !s.sessions.threads.contains_key(*id))
+        .map(str::to_owned)
+        .collect();
+    for chunk in ids.chunks(80) {
+        let mut p = params();
+        p["includedThreadIds"] = json!(chunk);
+        send(s, Request::Visited, p);
+    }
+}
+
 pub(in crate::sidebar) fn restore_visits(s: &mut State) {
     if s.prefs.visits.is_empty() {
         return;

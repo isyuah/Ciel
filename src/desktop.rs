@@ -244,6 +244,24 @@ pub fn close(s: &mut State) {
     s.desktop.feedback.clear();
 }
 
+pub(crate) fn task_reminder(s: &mut State, thread: &str, title: &str, tx: &Tx) {
+    if cfg!(test) || rune::is_headless() || !s.prefs.desktop.notify_reminder {
+        return;
+    }
+    let sound = s
+        .desktop
+        .feedback
+        .chime
+        .system_sound(s.prefs.desktop.sound, tx.clock());
+    let notice = rune_notify::Notification::new(format!("ciel-reminder-{thread}"), "事项提醒")
+        .info("threadId", thread)
+        .body(title.chars().take(80).collect::<String>())
+        .sound(sound);
+    if !rune_notify::post(&notice) {
+        tracing::warn!(stage = "task_reminder", "系统未能显示事项提醒");
+    }
+}
+
 pub fn notify(s: &mut State, method: &str, p: &Value) {
     if !matches!(
         method,

@@ -69,42 +69,21 @@ impl State {
     pub fn switch_workspace(&mut self, project: PathBuf, kind: WorkspaceKind, tx: &mut Tx) {
         let loose = kind == WorkspaceKind::Loose;
         let from = self.sessions.active;
-        let can_carry = {
-            let c = &self.sessions[from];
-            if c.meta.thread.is_none()
-                && c.workspace.loose == loose
-                && (loose || crate::sidebar::same_path(&c.workspace.project, &project))
-            {
-                tx.focus("prompt", false);
-                return;
-            }
-            c.meta.thread.is_none()
-                && !c.busy()
-                && c.outbox.editing.is_none()
-                && c.outbox.queue.is_empty()
-                && !c.input.draft.empty()
-        };
+        let current = &self.sessions[from];
+        if current.meta.thread.is_none()
+            && current.workspace.loose == loose
+            && (loose || crate::sidebar::same_path(&current.workspace.project, &project))
+        {
+            tx.focus("prompt", false);
+            return;
+        }
         if !loose {
             crate::sidebar::reveal_project(self, &project);
         }
         self.new_in(project, kind, tx);
         let dest = self.sessions.active;
-        if can_carry && dest != from {
-            let target_empty = self.sessions[dest].input.draft.empty()
-                && self.sessions[dest].outbox.queue.is_empty()
-                && !self.sessions[dest].busy();
-            if target_empty {
-                let draft = std::mem::take(&mut self.sessions[from].input.draft);
-                let height = self.sessions[from].input.prompt_height.take();
-                let options = self.sessions[from].input.options.clone();
-                self.sessions[dest].input.draft = draft;
-                self.sessions[dest].input.prompt_height = height;
-                self.sessions[dest].input.options = options;
-                self.save_draft(from);
-                self.save_draft(dest);
-            } else {
-                self.toast("已切换项目，原草稿已保留");
-            }
+        if dest != from {
+            self.move_workspace_draft(from, dest);
         }
     }
 }

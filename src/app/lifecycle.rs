@@ -42,6 +42,7 @@ impl State {
                 }
                 Err(e) => self.notices.report(e.to_string()),
             }
+            sidebar::load_tasks(self);
             if !benchmarking() {
                 self.updater.setup(&self.prefs.updates);
                 if let Err(e) = self.open_drafts(self.waker.clone().unwrap()) {
