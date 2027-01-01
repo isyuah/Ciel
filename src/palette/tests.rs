@@ -2,6 +2,78 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn tab_cycles_between_task_chat_and_command_heads_and_opens_the_task() {
+    let mut rt = crate::app().headless_runtime((1180., 900.), rune::Env::new(true, 1.));
+    let _requests = crate::test_support::connect(&mut rt.state);
+    rt.state.prefs.tasks = crate::sidebar::TaskPreferences::decode(
+        &serde_json::to_vec(&json!({
+            "enabled": true, "groups": {"1":"改进搜索"}, "members": {"thread:a":1}, "sequence": 1,
+            "collapsed": [1]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    rt.state.register(&json!({"id":"a", "name":"调整快捷键"}));
+    rt.state.register(&json!({"id":"b", "name":"搜索文本"}));
+    rt.frame(0.05);
+    rt.key(Key::Command('k').into());
+    rt.frame(0.05);
+    rt.paste("搜索");
+    rt.frame(0.05);
+    let selected = |s: &State| {
+        let p = &s.palette;
+        p.entries[p.results[p.selected]].title.clone()
+    };
+    assert_eq!(selected(&rt.state), "改进搜索");
+    let back = KeyEvent {
+        key: Key::Tab,
+        mods: rune::Mods::SHIFT,
+    };
+    for (event, name) in [
+        (Key::Tab.into(), "搜索文本"),
+        (Key::Down.into(), "调整快捷键"),
+        (Key::Tab.into(), "全局搜索"),
+        (Key::Tab.into(), "改进搜索"),
+        (back.clone(), "全局搜索"),
+        (back.clone(), "搜索文本"),
+        (Key::Down.into(), "调整快捷键"),
+        (back, "改进搜索"),
+    ] {
+        rt.key(event);
+        rt.frame(0.05);
+        assert_eq!(rt.presented_focus_key(), Some("palette-query"));
+        assert_eq!(selected(&rt.state), name);
+    }
+    rt.key(Key::Enter.into());
+    rt.frame(0.05);
+    assert_eq!(rt.state.active_task(), Some(1));
+    assert!(rt.find("task-description").is_some());
+}
+
+#[test]
+fn tab_reveals_offscreen_groups_and_wraps_back_to_the_first_chat() {
+    let mut rt = crate::app().headless_runtime((920., 610.), rune::Env::new(true, 1.));
+    for i in 0..100 {
+        rt.state
+            .register(&json!({"id":format!("id-{i}"),"name":format!("搜索 {i}")}));
+    }
+    rt.frame(0.05);
+    rt.key(Key::Command('k').into());
+    rt.frame(0.05);
+    rt.paste("搜索");
+    rt.frame(0.05);
+    rt.key(Key::Tab.into());
+    rt.frame(0.05);
+    assert!(rt.scroll_offset_f64("palette-list").unwrap().1 > 3000.);
+    rt.key(Key::Tab.into());
+    rt.frame(0.05);
+    assert_eq!(rt.scroll_offset_f64("palette-list").unwrap().1, 0.);
+    rt.key(Key::Enter.into());
+    rt.frame(0.05);
+    assert_eq!(rt.state.current().title(), "搜索 0");
+}
+
+#[test]
 fn shortcuts_switch_between_search_and_commands_in_place() {
     let mut rt = crate::app().headless_runtime((1000., 740.), rune::Env::new(true, 1.));
     rt.state.register(&json!({"id":"a", "name":"对话内查找"}));

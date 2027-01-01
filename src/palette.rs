@@ -31,7 +31,26 @@ enum Action {
     Settings,
     Tab(Tab),
     Chat(ChatId),
+    Task(u64),
 }
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Category {
+    Task,
+    Chat,
+    Command,
+}
+
+impl Action {
+    fn category(self) -> Category {
+        match self {
+            Self::Task(_) => Category::Task,
+            Self::Chat(_) => Category::Chat,
+            _ => Category::Command,
+        }
+    }
+}
+
 struct Entry {
     action: Action,
     icon: &'static Icon,
@@ -47,6 +66,7 @@ pub struct Palette {
     entries: Vec<Entry>,
     recent_count: usize,
     results: Vec<usize>,
+    group_starts: Vec<usize>,
     selected: usize,
     filter_focus: Option<&'static str>,
 }
@@ -97,6 +117,8 @@ impl State {
             && let Some(field) = self.palette.filter_focus
         {
             tx.focus(field, false);
+        } else if self.active_task().is_some() {
+            tx.focus("task-back", false);
         } else if !self.stress {
             tx.focus("prompt", false);
         }
@@ -131,6 +153,7 @@ impl State {
             Action::CollapseGroups => crate::sidebar::collapse_all_groups(self, tx),
             Action::ExpandGroups => crate::sidebar::expand_all_groups(self, tx),
             Action::Chat(id) => self.select(id, tx),
+            Action::Task(group) => crate::sidebar::open_task(self, group, tx),
             Action::Settings | Action::Tab(_) => {
                 if !self.settings {
                     self.toggle_settings();
@@ -168,6 +191,25 @@ impl State {
             return false;
         }
         let count = p.results.len();
+        if event.key == Key::Tab
+            && !event.mods.ctrl
+            && !event.mods.cmd
+            && !event.mods.alt
+            && !event.mods.logo
+        {
+            if count > 0 {
+                let groups = &p.group_starts;
+                let current = groups.partition_point(|&start| start <= p.selected) - 1;
+                let step = if event.mods.shift {
+                    groups.len() - 1
+                } else {
+                    1
+                };
+                p.selected = groups[(current + step) % groups.len()];
+                tx.scroll_key_to(format!("palette-entry-{}", p.results[p.selected]), 0.);
+            }
+            return true;
+        }
         if event.key == Key::Enter
             && (event.mods.shift || count == 0)
             && !p.query.text.trim().is_empty()

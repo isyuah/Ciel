@@ -22,6 +22,7 @@ use completion::{Completion, undo_completion};
 pub(super) use completion::{apply, apply_checked};
 pub(super) use details::{CLOCK, PIN};
 pub(super) use groups::{assign, combine, create, dissolve, new_member};
+pub(crate) use list::visit_tasks;
 pub(super) use list::{Lane, layout, reveal};
 pub(crate) use page::{open_task, task_link, task_page};
 pub(super) use reminders::{custom_time, due_label, presets};

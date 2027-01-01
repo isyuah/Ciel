@@ -1,5 +1,5 @@
 use super::*;
-use std::cmp::Reverse;
+use std::{cmp::Reverse, collections::HashMap};
 
 impl Palette {
     pub(super) fn build(s: &State) -> Self {
@@ -22,10 +22,8 @@ impl Palette {
         hint: &str,
         keywords: &str,
     ) {
-        let search = match action {
-            Action::Chat(_) => query::SearchText::chat(title, hint, keywords),
-            _ => query::SearchText::Command(format!("{title} {hint} {keywords}").to_lowercase()),
-        };
+        let search =
+            query::SearchText::Command(format!("{title} {hint} {keywords}").to_lowercase());
         self.entries.push(Entry {
             action,
             icon: symbol,
@@ -306,6 +304,25 @@ impl Palette {
         }
     }
     fn conversations(&mut self, s: &State) {
+        let mut tasks = Vec::new();
+        let mut membership = HashMap::new();
+        crate::sidebar::visit_tasks(s, |group, name, members| {
+            let mut projects = Vec::new();
+            for &id in members {
+                membership.insert(id, name);
+                projects.push(crate::sidebar::project_name(s, id));
+            }
+            projects.sort_unstable();
+            projects.dedup();
+            tasks.push(Entry {
+                action: Action::Task(group),
+                icon: &ic::CHECKLIST,
+                title: name.into(),
+                hint: format!("{} 个会话", members.len()),
+                search: query::SearchText::chat(name, &projects.join("\n"), "", "", ""),
+                excerpt: None,
+            });
+        });
         let mut recent = s
             .sessions
             .indexed()
@@ -332,14 +349,24 @@ impl Palette {
             } else {
                 chat.title()
             };
-            self.add(
-                Action::Chat(id),
-                &ic::SPEECH_BUBBLE,
+            let task = membership.get(&id).copied().unwrap_or_default();
+            let search = query::SearchText::chat(
                 &title,
                 &project,
                 &chat.meta.preview,
+                task,
+                &chat.workspace.branch,
             );
+            self.entries.push(Entry {
+                action: Action::Chat(id),
+                icon: &ic::SPEECH_BUBBLE,
+                title,
+                hint: project,
+                search,
+                excerpt: None,
+            });
         }
+        self.entries.extend(tasks);
     }
     fn settings(&mut self) {
         for tab in TABS {
@@ -365,18 +392,14 @@ impl Palette {
     }
     pub(super) fn filter(&mut self, active: ChatId) {
         let query = self.query.text.trim().to_lowercase();
+        self.results.clear();
+        self.selected = 0;
         if query.is_empty() {
-            for entry in &mut self.entries {
+            for (i, entry) in self.entries.iter_mut().enumerate() {
                 entry.excerpt = None;
-            }
-            self.results = (0..self.recent_count).collect();
-            if self.results.is_empty() {
-                self.results.extend(
-                    self.entries
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(i, e)| (!matches!(e.action, Action::Chat(_))).then_some(i)),
-                );
+                if i < self.recent_count || !matches!(entry.action, Action::Chat(_)) {
+                    self.results.push(i);
+                }
             }
             self.selected = self
                 .entries
@@ -384,21 +407,28 @@ impl Palette {
                 .take(self.recent_count)
                 .position(|e| matches!(e.action, Action::Chat(id) if id != active))
                 .unwrap_or(0);
-            return;
+        } else {
+            let mut matches = self
+                .entries
+                .iter_mut()
+                .enumerate()
+                .filter_map(|(index, entry)| {
+                    let (score, excerpt) = entry.search.score(&query)?;
+                    entry.excerpt = excerpt;
+                    Some((entry.action.category(), score, index))
+                })
+                .collect::<Vec<_>>();
+            matches.sort_unstable();
+            self.results.extend(matches.into_iter().map(|(_, _, i)| i));
         }
-        let mut matches = self
-            .entries
-            .iter_mut()
-            .enumerate()
-            .filter_map(|(index, entry)| {
-                let (score, excerpt) = entry.search.score(&query)?;
-                entry.excerpt = excerpt;
-                let command = !matches!(entry.action, Action::Chat(_));
-                Some((command, score, index))
-            })
-            .collect::<Vec<_>>();
-        matches.sort_unstable();
-        self.results = matches.into_iter().map(|(_, _, i)| i).collect();
-        self.selected = 0;
+        self.group_starts.clear();
+        let mut previous = None;
+        for (i, &id) in self.results.iter().enumerate() {
+            let category = self.entries[id].action.category();
+            if previous != Some(category) {
+                self.group_starts.push(i);
+                previous = Some(category);
+            }
+        }
     }
 }

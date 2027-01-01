@@ -1,7 +1,7 @@
 pub(crate) fn matches_query(title: &str, project: &str, preview: &str, query: &str) -> bool {
     let query = query.trim();
     query.is_empty()
-        || SearchText::chat(title, project, preview)
+        || SearchText::chat(title, project, preview, "", "")
             .score(&query.to_lowercase())
             .is_some()
 }
@@ -10,6 +10,8 @@ pub(super) enum SearchText {
     Chat {
         title: String,
         project: String,
+        task: String,
+        branch: String,
         preview: String,
     },
     Command(String),
@@ -31,10 +33,18 @@ impl Score {
 }
 
 impl SearchText {
-    pub(super) fn chat(title: &str, project: &str, preview: &str) -> Self {
+    pub(super) fn chat(
+        title: &str,
+        project: &str,
+        preview: &str,
+        task: &str,
+        branch: &str,
+    ) -> Self {
         Self::Chat {
             title: title.to_lowercase(),
             project: project.to_lowercase(),
+            task: task.to_lowercase(),
+            branch: branch.to_lowercase(),
             preview: preview.to_lowercase(),
         }
     }
@@ -56,6 +66,8 @@ impl SearchText {
             Self::Chat {
                 title,
                 project,
+                task,
+                branch,
                 preview,
             } => {
                 let mut excerpt = None;
@@ -67,6 +79,8 @@ impl SearchText {
                     let header = rank(title, term)
                         .into_iter()
                         .chain(rank(project, term))
+                        .chain(rank(task, term))
+                        .chain(rank(branch, term))
                         .min();
                     if let Some(hit) = header.filter(|hit| hit.fuzzy == 0) {
                         score.include(hit);

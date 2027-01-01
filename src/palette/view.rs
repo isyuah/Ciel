@@ -1,8 +1,19 @@
 use super::*;
 
-impl Entry {
-    fn height(&self) -> f32 {
-        if self.excerpt.is_some() { 58. } else { 40. }
+const HEADING: f32 = 28.;
+
+impl Palette {
+    fn row_height(&self, index: usize) -> f32 {
+        let line = if self.entries[self.results[index]].excerpt.is_some() {
+            58.
+        } else {
+            40.
+        };
+        if self.group_starts.contains(&index) {
+            line + HEADING
+        } else {
+            line
+        }
     }
 }
 
@@ -15,7 +26,9 @@ fn entry(s: &State, index: usize) -> El {
         .center_y()
         .gap(8.)
         .child(label(&item.title, 14., 520.).grow(1.).shrink().truncate());
-    if matches!(action, Action::Chat(id) if id == s.sessions.active) {
+    if matches!(action, Action::Chat(id) if id == s.sessions.active && s.active_task().is_none())
+        || matches!(action, Action::Task(group) if Some(group) == s.active_task())
+    {
         header = header.child(badge("当前", Tone::Neutral).key("palette-current"));
     }
     let hint = match action {
@@ -37,10 +50,12 @@ fn entry(s: &State, index: usize) -> El {
             crate::search::excerpt(&s.sessions[id].meta.preview, term).key("palette-excerpt"),
         );
     }
-    let height = item.height();
+    let height = p.row_height(index);
     let mut line = row()
+        .key("result")
         .w_full()
-        .h(height - 2.)
+        .grow(1.)
+        .mb(2.)
         .center_y()
         .gap(12.)
         .px(13.)
@@ -65,7 +80,25 @@ fn entry(s: &State, index: usize) -> El {
             .border(0.8, Color::WHITE.alpha(0.18))
             .child(icon(&ic::ENTER, 14.).color(muted()));
     }
-    col().w_full().h(height).center_y().child(line)
+    let mut result = col().w_full().h(height);
+    if p.group_starts.contains(&index) {
+        let name = match action.category() {
+            Category::Task => "事项",
+            Category::Chat if p.query.text.trim().is_empty() => "最近会话",
+            Category::Chat => "会话",
+            Category::Command => "命令",
+        };
+        result = result.child(
+            row()
+                .key("category")
+                .w_full()
+                .h(HEADING)
+                .center_y()
+                .px(12.)
+                .child(label(name, 12.5, 600.).color(muted())),
+        );
+    }
+    result.child(line)
 }
 
 fn shortcuts(s: &State) -> El {
@@ -129,16 +162,21 @@ pub(super) fn panel() -> El {
 
 fn commands(s: &State, window_height: f32) -> El {
     let p = &s.palette;
+    let scope = if s.prefs.tasks.enabled {
+        "搜索事项、会话或命令"
+    } else {
+        "搜索会话或命令"
+    };
     let input = crate::ui::editor(&p.query, TextStyle::new(16., 500.).lh(24.))
         .key("palette-query")
-        .label("搜索对话或命令")
+        .label(scope)
         .single_line()
         .h(46.)
         .py(11.)
         .grow(1.)
         .shrink()
         .color(Color::WHITE)
-        .placeholder("搜索对话，空格组合关键词，@项目 筛选，> 查找命令", muted())
+        .placeholder(format!("{scope}，@项目 筛选，> 查找命令"), muted())
         .on_edit(|s: &mut State| &mut s.palette.query)
         .on_input_change(State::filter_palette)
         .on_input_key(State::palette_key);
@@ -149,7 +187,21 @@ fn commands(s: &State, window_height: f32) -> El {
         .gap(12.)
         .child(icon(&ic::MAGNIFYING_GLASS, 19.).color(muted()))
         .child(input)
-        .child(keycap("Esc").focusable(true).on_press(State::close_palette));
+        .children((p.group_starts.len() > 1).then(|| {
+            row()
+                .key("jump-group")
+                .center_y()
+                .gap(5.)
+                .help("Tab 下一组，Shift+Tab 上一组")
+                .child(keycap("Tab"))
+                .child(label("切组", 12., 500.).color(muted()))
+        }))
+        .child(
+            keycap("Esc")
+                .key("close")
+                .focusable(true)
+                .on_press(State::close_palette),
+        );
     let mut panel = panel()
         .child(header)
         .child(el().h(1.).w_full().fill(Color::WHITE.alpha(0.10)));
@@ -160,7 +212,7 @@ fn commands(s: &State, window_height: f32) -> El {
                 .h(76.)
                 .w_full()
                 .center()
-                .child(label("没有匹配的命令或对话", 14., 470.).color(muted())),
+                .child(label("没有匹配结果", 14., 470.).color(muted())),
         );
     } else {
         let list = col()
@@ -171,17 +223,15 @@ fn commands(s: &State, window_height: f32) -> El {
                 |s: &State, i| format!("palette-entry-{}", s.palette.results[i]).into(),
                 entry,
             )
-            .virtual_row_heights(|s: &State, i| s.palette.entries[s.palette.results[i]].height());
+            .virtual_row_heights(|s: &State, i| s.palette.row_height(i));
         panel = panel.child(
             col()
                 .key("palette-list")
                 .shrink()
                 .min_h(0.)
                 .w_full()
-                .h(p.results
-                    .iter()
-                    .take(9)
-                    .map(|&id| p.entries[id].height())
+                .h((0..count.min(9))
+                    .map(|i| p.row_height(i))
                     .sum::<f32>()
                     .min(360.))
                 .scroll(ScrollSpec::default())

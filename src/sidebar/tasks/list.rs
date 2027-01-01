@@ -228,6 +228,23 @@ pub(in crate::sidebar) fn layout(s: &State) -> Rc<Layout> {
         .clone()
 }
 
+// Search includes folded groups and is independent of the sidebar's project filter.
+pub(crate) fn visit_tasks<'a>(s: &'a State, mut visit: impl FnMut(u64, &'a str, &[ChatId])) {
+    if !s.prefs.tasks.enabled {
+        return;
+    }
+    let entries = layout(s);
+    let mut groups: Vec<_> = entries
+        .tasks
+        .values()
+        .filter_map(|task| task.group.map(|group| (group, task)))
+        .collect();
+    groups.sort_unstable_by_key(|(id, task)| (std::cmp::Reverse(task.updated), *id));
+    for (group, task) in groups {
+        visit(group, &s.prefs.tasks.groups[&group], &task.members);
+    }
+}
+
 fn aggregate_status(status: Status) -> u8 {
     // A result ready for review takes precedence over a sibling still working.
     match status {
