@@ -49,6 +49,14 @@ pub(in crate::sidebar) struct Task {
 }
 
 impl Task {
+    fn idle_thread(&self) -> bool {
+        self.group.is_none()
+            && !self.has_local
+            && !self.busy
+            && self.status < Status::Error
+            && self.pending.empty()
+    }
+
     pub fn allows(&self, next: Disposition) -> bool {
         match next {
             Disposition::Open => true,
@@ -60,6 +68,7 @@ impl Task {
     fn summarize(
         &mut self,
         s: &State,
+        key: &str,
         agents: &HashMap<ChatId, Vec<ChatId>>,
         pending: &HashMap<ChatId, Pending>,
         query: &str,
@@ -104,6 +113,12 @@ impl Task {
                 }
             }
         }
+        // A child agent's activity and pending messages belong to the same task.
+        self.item = if self.idle_thread() {
+            s.prefs.tasks.item_at(key, self.updated)
+        } else {
+            s.prefs.tasks.item(key)
+        };
         self.lane = self.classify();
         self.rank = if self.has_local && self.item.disposition == Disposition::Open {
             i64::MAX
@@ -225,7 +240,7 @@ impl Layout {
         layout.filtered = !query.is_empty() || s.nav.tasks.project.is_some();
         let mut lanes: HashMap<Lane, Vec<String>> = HashMap::new();
         for (key, task) in &mut layout.tasks {
-            if task.summarize(s, &layout.agents, &layout.pending, &query) {
+            if task.summarize(s, key, &layout.agents, &layout.pending, &query) {
                 lanes.entry(task.lane).or_default().push(key.clone());
             }
         }
@@ -268,6 +283,19 @@ impl Layout {
         })
     }
 
+    pub(super) fn idle_threads(&self) -> impl Iterator<Item = &String> {
+        // Rows already reflect the current project and search query.
+        self.rows.iter().filter_map(|row| {
+            let Row::Chat(chat) = row else { return None };
+            let task = &self.tasks[&chat.key];
+            (chat.depth == 0
+                && task.lane == Lane::Inbox
+                && !task.item.reminded
+                && task.idle_thread())
+            .then_some(&chat.key)
+        })
+    }
+
     fn collect_members(&mut self, s: &State) {
         let mut roots = HashMap::new();
         for (id, chat) in s.sessions.indexed() {
@@ -299,10 +327,9 @@ impl Layout {
                 continue;
             }
             let key = prefs.key(scope);
-            let item = prefs.item(&key);
             let task = self.tasks.entry(key).or_insert_with(|| Task {
                 group,
-                item,
+                item: Item::default(),
                 members: Vec::new(),
                 status: Status::Idle,
                 target: id,
@@ -338,7 +365,6 @@ impl Layout {
                 _ => task.rank.saturating_neg(),
             }
         };
-        keys.sort_unstable_by(|a, b| (order(a), a).cmp(&(order(b), b)));
         if lane.foldable() {
             let mut pending = Pending::default();
             for key in &keys {
@@ -350,6 +376,7 @@ impl Layout {
         if closed && lane == Lane::Settled {
             return;
         }
+        keys.sort_unstable_by(|a, b| (order(a), a).cmp(&(order(b), b)));
         for key in keys {
             let task = &self.tasks[&key];
             if closed && !task.current {

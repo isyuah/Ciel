@@ -153,6 +153,7 @@ pub(super) fn tick(s: &mut State, tx: &mut Tx, now: i64) -> bool {
             Disposition::Settled(at) => {
                 task.status >= Status::Input
                     || task.busy
+                    || returned && !s.prefs.tasks.items.contains_key(key)
                     || task.updated > at && task.status >= Status::Unread
             }
             Disposition::Open => {

@@ -78,7 +78,10 @@ fn open_writer(
             ))?;
         }
     }
-    let tasks = storage::initialize(&migration, path)?;
+    let mut tasks = storage::initialize(&migration, path)?;
+    if tasks.initialize_history() {
+        storage::write_tasks(&migration, &tasks)?;
+    }
     let locals = storage::restore(&migration, &tasks)?;
     migration.commit()?;
     Ok((writer, tasks, locals))

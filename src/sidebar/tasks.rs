@@ -32,6 +32,7 @@ pub(super) use view::content;
 #[serde(default)]
 pub(crate) struct TaskPreferences {
     pub enabled: bool,
+    first_enabled_at: Option<i64>,
     pub(super) groups: BTreeMap<u64, String>,
     members: HashMap<String, u64>,
     items: HashMap<String, Item>,
@@ -86,6 +87,15 @@ pub(super) fn group_key(id: u64) -> String {
 }
 
 impl TaskPreferences {
+    // One cutoff also covers older pages that haven't been loaded yet.
+    pub(crate) fn initialize_history(&mut self) -> bool {
+        if !self.enabled || self.first_enabled_at.is_some() {
+            return false;
+        }
+        self.first_enabled_at = Some(super::now());
+        true
+    }
+
     fn new_group(&mut self, name: String) -> u64 {
         self.sequence += 1;
         self.groups.insert(self.sequence, name);
@@ -102,6 +112,20 @@ impl TaskPreferences {
 
     pub(super) fn item(&self, key: &str) -> Item {
         self.items.get(key).copied().unwrap_or_default()
+    }
+
+    fn item_at(&self, key: &str, updated: i64) -> Item {
+        if let Some(&item) = self.items.get(key) {
+            return item;
+        }
+        let mut item = Item::default();
+        if let Some(at) = self.first_enabled_at
+            && updated <= at
+            && key.starts_with("thread:")
+        {
+            item.disposition = Disposition::Settled(at);
+        }
+        item
     }
 
     fn prune(&mut self, id: u64) {
@@ -224,6 +248,7 @@ pub(crate) fn set_task_mode(s: &mut State, index: usize, tx: &mut Tx) {
     std::mem::swap(&mut nav.query, &mut nav.tasks.other_query);
     nav.invalidate();
     s.prefs.tasks.enabled = enabled;
+    s.prefs.tasks.initialize_history();
     s.tip = None;
     s.menu = None;
     s.save_tasks();
@@ -304,12 +329,15 @@ pub(super) fn archived(s: &mut State, id: ChatId) {
 
 pub(super) fn started(s: &mut State, id: ChatId) {
     // A background turn can start after snoozing. Only an explicit send cancels the reminder.
-    if s.prefs.tasks.items.is_empty() {
+    if s.prefs.tasks.first_enabled_at.is_none() && s.prefs.tasks.items.is_empty() {
         return;
     }
     let key = key_for(s, id);
     if matches!(
-        s.prefs.tasks.item(&key).disposition,
+        s.prefs
+            .tasks
+            .item_at(&key, s.sessions[id].meta.updated)
+            .disposition,
         Disposition::Settled(_)
     ) {
         s.prefs.tasks.promote(key, false);
@@ -319,11 +347,11 @@ pub(super) fn started(s: &mut State, id: ChatId) {
 
 // The caller persists the promotion together with the message that reopened it.
 pub(crate) fn resume(s: &mut State, id: ChatId) -> bool {
-    if s.prefs.tasks.items.is_empty() {
+    if s.prefs.tasks.first_enabled_at.is_none() && s.prefs.tasks.items.is_empty() {
         return false;
     }
     let key = key_for(s, id);
-    let item = s.prefs.tasks.item(&key);
+    let item = s.prefs.tasks.item_at(&key, s.sessions[id].meta.updated);
     if item.disposition == Disposition::Open && !item.reminded {
         return false;
     }

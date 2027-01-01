@@ -2,6 +2,116 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn first_enable_settles_idle_history_across_pages_and_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("drafts.sqlite3");
+    let open = || {
+        let mut s = State::new();
+        s.open_store(&file, std::sync::Arc::new(|| {})).unwrap();
+        s
+    };
+    let mut s = open();
+    let mut tx = Tx::default();
+    let old = session(&mut s, "old");
+    s.sessions.active = old;
+    set_task_mode(&mut s, 1, &mut tx);
+    let cutoff = s.prefs.tasks.first_enabled_at.unwrap();
+    selected(&mut s, old);
+    assert_eq!(layout(&s).tasks["thread:old"].lane, Lane::Settled);
+    assert_eq!(layout(&s).visible_chats().count(), 0);
+    s.close_drafts();
+
+    let mut s = open();
+    set_task_mode(&mut s, 0, &mut tx);
+    set_task_mode(&mut s, 1, &mut tx);
+    assert_eq!(s.prefs.tasks.first_enabled_at, Some(cutoff));
+    s.register(&json!({"id":"older-page", "updatedAt":cutoff}));
+    s.register(&json!({"id":"new", "updatedAt":cutoff + 1}));
+    let old = session(&mut s, "old");
+    let entries = layout(&s);
+    assert_eq!(entries.tasks["thread:older-page"].lane, Lane::Settled);
+    assert_eq!(entries.tasks["thread:new"].lane, Lane::Inbox);
+    assert!(s.prefs.tasks.items.is_empty());
+
+    apply(
+        &mut s,
+        &["thread:older-page".into()],
+        Disposition::Open,
+        &mut tx,
+    );
+    s.sessions.active = old;
+    s.sessions[old].turn_state.id = Some("busy".into());
+    s.sessions[old].input.draft.text.insert("继续");
+    s.submit(crate::chat::SendMode::Queue, &mut tx);
+    s.close_drafts();
+
+    let mut s = open();
+    session(&mut s, "older-page");
+    let old = session(&mut s, "old");
+    s.load_draft(old).unwrap();
+    assert_eq!(s.sessions[old].outbox.queue.len(), 1);
+    s.remove_drafts(old);
+    assert_eq!(layout(&s).tasks["thread:older-page"].lane, Lane::Inbox);
+    assert_eq!(layout(&s).tasks["thread:old"].lane, Lane::Inbox);
+    s.close_drafts();
+}
+
+#[test]
+fn upgrade_records_the_cutoff_once_for_an_already_enabled_sidebar() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("drafts.sqlite3");
+    let db = rusqlite::Connection::open(&file).unwrap();
+    db.execute_batch("CREATE TABLE task_sidebar(id INTEGER PRIMARY KEY, body BLOB NOT NULL);")
+        .unwrap();
+    let prefs = json!({"enabled":true,"items":{"thread:pinned":{"pinned":true}}});
+    db.execute(
+        "INSERT INTO task_sidebar VALUES(1, ?1)",
+        [serde_json::to_vec(&prefs).unwrap()],
+    )
+    .unwrap();
+    let mut s = State::new();
+    s.open_store(&file, std::sync::Arc::new(|| {})).unwrap();
+    session(&mut s, "pinned");
+    session(&mut s, "old");
+    assert_eq!(layout(&s).tasks["thread:pinned"].lane, Lane::Pinned);
+    assert_eq!(layout(&s).tasks["thread:old"].lane, Lane::Settled);
+    s.close_drafts();
+
+    let body: Vec<u8> = db
+        .query_row("SELECT body FROM task_sidebar WHERE id=1", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let stored = TaskPreferences::decode(&body).unwrap();
+    assert!(stored.first_enabled_at.is_some());
+    assert_eq!(stored.first_enabled_at, s.prefs.tasks.first_enabled_at);
+}
+
+#[test]
+fn first_enable_preserves_work_and_pending_content_including_child_agents() {
+    let mut s = State::new();
+    let mut tx = Tx::default();
+    let running = session(&mut s, "running");
+    s.sessions[running].meta.status = "active".into();
+    let draft = session(&mut s, "draft");
+    s.sessions[draft].input.draft.text.insert("未发送");
+    session(&mut s, "parent");
+    s.register(&json!({"id":"child", "parentThreadId":"parent", "updatedAt":1}));
+    let child = s.sessions.threads["child"];
+    s.sessions[child].meta.status = "waitingOnApproval".into();
+    set_task_mode(&mut s, 1, &mut tx);
+    let entries = layout(&s);
+    assert_eq!(entries.tasks["thread:running"].lane, Lane::Working);
+    assert_eq!(entries.tasks["thread:draft"].lane, Lane::Inbox);
+    assert_eq!(entries.tasks["thread:parent"].lane, Lane::Inbox);
+    reminders::tick(&mut s, &mut tx, 1);
+    s.sessions[running].meta.status.clear();
+    s.nav.activity_changed();
+    reminders::tick(&mut s, &mut tx, 2);
+    assert_eq!(layout(&s).tasks["thread:running"].lane, Lane::Inbox);
+}
+
+#[test]
 fn local_reminder_returns_to_the_draft_and_expires_when_cleared() {
     let mut s = State::new();
     let mut tx = Tx::default();
@@ -156,13 +266,50 @@ fn completion_releases_only_empty_slots_and_undo_respects_reuse() {
 }
 
 #[test]
+fn batch_selects_idle_conversations_in_the_current_results_and_allows_exceptions() {
+    let mut rt = crate::app().headless_runtime((1180., 820.), rune::Env::new(true, 1.));
+    let _requests = crate::test_support::connect(&mut rt.state);
+    rt.update(|s, tx| {
+        set_task_mode(s, 1, tx);
+        new_session(s, "fix-a");
+        new_session(s, "fix-b");
+        new_session(s, "other");
+        new_session(s, "fix-pinned");
+        toggle_pin(s, "thread:fix-pinned".into());
+        let draft = new_session(s, "fix-draft");
+        s.sessions[draft].input.draft.text.insert("继续写");
+        let group = new_session(s, "fix-group");
+        create(s, group, "fix".into());
+        s.nav.query = TextEdit::new("fix");
+    });
+    for key in ["task-batch", "task-select-idle"] {
+        rt.frame(0.05);
+        rt.click(key);
+    }
+    assert_eq!(
+        rt.state.nav.tasks.selection,
+        HashSet::from(["thread:fix-a".into(), "thread:fix-b".into()])
+    );
+    for key in ["choose-thread:fix-b", "task-batch-settle"] {
+        rt.frame(0.05);
+        rt.click(key);
+    }
+    let entries = layout(&rt.state);
+    assert_eq!(entries.tasks["thread:fix-a"].lane, Lane::Settled);
+    assert_eq!(entries.tasks["thread:fix-b"].lane, Lane::Inbox);
+    rt.frame(0.05);
+    rt.click("undo-completion");
+    assert_eq!(layout(&rt.state).tasks["thread:fix-a"].lane, Lane::Inbox);
+}
+
+#[test]
 fn batch_settlement_confirms_queued_messages_and_rechecks_activity() {
     let mut rt = crate::app().headless_runtime((1180., 820.), rune::Env::new(true, 1.));
     let _requests = crate::test_support::connect(&mut rt.state);
     rt.update(|s, tx| {
         set_task_mode(s, 1, tx);
         let parent = session(s, "parent");
-        session(s, "other");
+        new_session(s, "other");
         s.register(&json!({"id":"agent","parentThreadId":"parent","updatedAt":1}));
         let agent = s.sessions.threads["agent"];
         s.sessions.active = agent;
@@ -413,8 +560,8 @@ fn menu_groups_threads_and_snoozes_them_together() {
     let _requests = crate::test_support::connect(&mut rt.state);
     rt.update(|s, tx| {
         set_task_mode(s, 1, tx);
-        session(s, "a");
-        session(s, "b");
+        new_session(s, "a");
+        new_session(s, "b");
     });
     rt.frame(0.05);
     let a = rt.state.sessions.threads["a"];
@@ -459,7 +606,11 @@ fn switch_and_combine_from_settings_and_batch_bar() {
     rt.frame(0.05);
     assert!(rt.state.prefs.tasks.enabled);
     rt.update(|s, _| s.toggle_settings());
+    assert_eq!(layout(&rt.state).visible_chats().count(), 0);
     for key in [
+        "task-heading-Settled",
+        "finish-thread:a",
+        "finish-thread:b",
         "task-batch",
         "choose-thread:a",
         "choose-thread:b",
@@ -498,8 +649,8 @@ fn drag_and_quick_actions_work_across_shelves() {
     let _requests = crate::test_support::connect(&mut rt.state);
     rt.update(|s, tx| {
         set_task_mode(s, 1, tx);
-        session(s, "a");
-        session(s, "b");
+        new_session(s, "a");
+        new_session(s, "b");
     });
     rt.frame(0.05);
     let (x, y) = rt.find("drag-thread:b").unwrap();
@@ -578,8 +729,8 @@ fn one_returning_task_moves_above_other_manually_sorted_tasks() {
     let mut s = State::new();
     let mut tx = Tx::default();
     set_task_mode(&mut s, 1, &mut tx);
-    let a = session(&mut s, "a");
-    let b = session(&mut s, "b");
+    let a = new_session(&mut s, "a");
+    let b = new_session(&mut s, "b");
     let c = session(&mut s, "c");
     layout(&s).reorder(&mut s, "thread:b", "thread:a");
     s.sessions[c].meta.status = "active".into();
@@ -613,7 +764,15 @@ fn search_opens_hidden_members_and_keeps_current_when_collapsed() {
 }
 
 fn session(s: &mut State, name: &str) -> ChatId {
-    s.register(&json!({"id":name,"name":name,"cwd":"D:/Ciel","updatedAt":1}));
+    session_at(s, name, 1)
+}
+
+fn new_session(s: &mut State, name: &str) -> ChatId {
+    session_at(s, name, s.prefs.tasks.first_enabled_at.unwrap() + 1)
+}
+
+fn session_at(s: &mut State, name: &str, updated: i64) -> ChatId {
+    s.register(&json!({"id":name,"name":name,"cwd":"D:/Ciel","updatedAt":updated}));
     s.sessions.threads[name]
 }
 

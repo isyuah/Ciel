@@ -160,48 +160,57 @@ fn toolbar(s: &State) -> El {
 
 fn selection(s: &State) -> El {
     let count = s.nav.tasks.selection.len();
-    row()
-        .key("task-selection")
-        .h(34.)
-        .center_y()
-        .gap(2.)
-        .pl(6.)
-        .child(
-            label(format!("已选 {count}"), 13., 560.)
-                .grow(1.)
-                .shrink()
-                .truncate(),
-        )
-        .child(
-            icon_button(&ic::GRID_PLUS, "合并为事项")
-                .size(28., 28.)
-                .key("task-combine")
-                .disabled(count < 2)
-                .on_press(actions::combine),
-        )
-        .child(
-            icon_button(&super::CLOCK, "批量稍后提醒")
-                .key("task-batch-later")
-                .disabled(count == 0)
-                .on_press(|s: &mut State| {
-                    let keys = s.nav.tasks.selection.iter().cloned().collect();
-                    actions::later(s, "task-batch-later".into(), keys);
-                }),
-        )
-        .child(
-            icon_button(&ic::CIRCLE_CHECK, "批量完成")
-                .key("task-batch-settle")
-                .disabled(count == 0)
-                .on_press(|s: &mut State, tx: &mut Tx| {
-                    let keys: Vec<_> = s.nav.tasks.selection.iter().cloned().collect();
-                    actions::settle(s, "task-batch-settle", &keys, tx);
-                }),
-        )
-        .child(
-            icon_button(&ic::CLOSE_SMALL, "退出批量处理")
-                .key("task-batch-cancel")
-                .on_press(super::finish_selection),
-        )
+    let bar = row().key("task-selection").h(34.).center_y().gap(2.).pl(6.);
+    let cancel = icon_button(&ic::CLOSE_SMALL, "退出批量处理")
+        .key("task-batch-cancel")
+        .on_press(super::finish_selection);
+    if count == 0 {
+        return bar
+            .child(
+                ghost("选中空闲会话")
+                    .key("task-select-idle")
+                    .help("选中当前列表里已加载的空闲待处理会话，可取消勾选后再批量完成。")
+                    .on_press(|s: &mut State| {
+                        s.nav.tasks.selection = layout(s).idle_threads().cloned().collect();
+                        if s.nav.tasks.selection.is_empty() {
+                            s.toast("当前列表里没有可选的空闲会话");
+                        }
+                    }),
+            )
+            .child(el().key("space").grow(1.))
+            .child(cancel);
+    }
+    bar.child(
+        label(format!("已选 {count}"), 13., 560.)
+            .key("task-selected-count")
+            .grow(1.)
+            .shrink()
+            .truncate(),
+    )
+    .child(
+        icon_button(&ic::GRID_PLUS, "合并为事项")
+            .size(28., 28.)
+            .key("task-combine")
+            .disabled(count < 2)
+            .on_press(actions::combine),
+    )
+    .child(
+        icon_button(&super::CLOCK, "批量稍后提醒")
+            .key("task-batch-later")
+            .on_press(|s: &mut State| {
+                let keys = s.nav.tasks.selection.iter().cloned().collect();
+                actions::later(s, "task-batch-later".into(), keys);
+            }),
+    )
+    .child(
+        icon_button(&ic::CIRCLE_CHECK, "批量完成")
+            .key("task-batch-settle")
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                let keys: Vec<_> = s.nav.tasks.selection.iter().cloned().collect();
+                actions::settle(s, "task-batch-settle", &keys, tx);
+            }),
+    )
+    .child(cancel)
 }
 
 fn heading(s: &State, lane: Lane, count: usize, pending: crate::drafts::Pending) -> El {
