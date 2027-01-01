@@ -106,18 +106,3 @@ pub(crate) fn bind(s: &mut State, id: ChatId, previous: &str) {
         changed(s);
     }
 }
-
-pub(crate) fn move_draft(s: &mut State, from: ChatId, to: ChatId) {
-    let prefs = &mut s.prefs.tasks;
-    if prefs.members.is_empty() {
-        return;
-    }
-    let source = s.sessions[from].scope();
-    let dest = s.sessions[to].scope();
-    if !prefs.members.contains_key(&dest)
-        && let Some(group) = prefs.members.remove(&source)
-    {
-        prefs.members.insert(dest, group);
-        changed(s);
-    }
-}

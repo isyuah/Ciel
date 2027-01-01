@@ -32,6 +32,59 @@ fn grouped_draft_follows_workspace_and_becomes_a_real_thread() {
 }
 
 #[test]
+fn choosing_a_project_before_typing_keeps_the_conversation_in_its_task() {
+    let mut s = State::new();
+    let mut tx = Tx::default();
+    set_task_mode(&mut s, 1, &mut tx);
+    let root = session(&mut s, "root");
+    create(&mut s, root, "协作".into());
+    new_member(&mut s, 1, root, &mut tx);
+    let original = s.sessions.active;
+
+    s.switch_workspace(
+        "D:/Other".into(),
+        crate::chat::WorkspaceKind::Project,
+        &mut tx,
+    );
+    let dest = s.sessions.active;
+    assert_ne!(dest, original);
+    s.sessions[dest].input.draft.text.insert("检查配置");
+    s.bind_thread(dest, "new-member".into());
+    let key = key_for(&s, root);
+    assert_eq!(layout(&s).tasks[&key].members, [root, dest]);
+    apply(&mut s, &[key], Disposition::Settled(10), &mut tx);
+    assert_eq!(layout(&s).visible_chats().count(), 0);
+}
+
+#[test]
+fn switching_to_an_empty_draft_in_another_task_keeps_both_drafts_separate() {
+    let mut s = State::new();
+    let mut tx = Tx::default();
+    set_task_mode(&mut s, 1, &mut tx);
+    let first = session(&mut s, "first");
+    s.register(&json!({"id":"second","cwd":"D:/Other","projectId":"other"}));
+    let second = s.sessions.threads["second"];
+    create(&mut s, first, "设计".into());
+    create(&mut s, second, "验收".into());
+    new_member(&mut s, 2, second, &mut tx);
+    let target = s.sessions.active;
+    new_member(&mut s, 1, first, &mut tx);
+    let source = s.sessions.active;
+    s.sessions[source].input.draft.text.insert("设计稿");
+
+    s.switch_workspace(
+        "D:/Other".into(),
+        crate::chat::WorkspaceKind::Project,
+        &mut tx,
+    );
+    assert_eq!(s.sessions.active, target);
+    assert!(s.current().input.draft.empty());
+    assert_eq!(s.sessions[source].input.draft.text.text, "设计稿");
+    assert_eq!(key_for(&s, source), key_for(&s, first));
+    assert_eq!(key_for(&s, target), key_for(&s, second));
+}
+
+#[test]
 fn snooze_survives_background_start_and_wakes_on_subagent_request() {
     let mut s = State::new();
     let mut tx = Tx::default();

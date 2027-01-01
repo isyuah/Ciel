@@ -17,8 +17,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::{cell::OnceCell, rc::Rc};
 
 pub(super) use details::{CLOCK, PIN};
+pub(crate) use groups::bind;
 pub(super) use groups::{assign, combine, create, dissolve, new_member};
-pub(crate) use groups::{bind, move_draft};
 pub(super) use list::{Lane, layout, reveal};
 pub(crate) use reminders::poll;
 pub(super) use reminders::{custom_time, due_label, presets};
@@ -111,7 +111,7 @@ impl TaskPreferences {
         self.sequence
     }
 
-    pub(super) fn group(&self, scope: &str) -> Option<u64> {
+    pub(crate) fn group(&self, scope: &str) -> Option<u64> {
         self.members.get(scope).copied()
     }
 
