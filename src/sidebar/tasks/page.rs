@@ -1,0 +1,183 @@
+#[cfg(test)]
+mod tests;
+mod view;
+
+use super::{group_key, layout, new_member};
+use crate::sidebar::now;
+use crate::{ChatId, State};
+use rune::{TextEdit, Tx};
+use serde::{Deserialize, Serialize};
+
+pub(crate) use view::{task_link, task_page};
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(super) struct Brief {
+    created: Option<i64>,
+    pub(super) updated: i64,
+    description: String,
+    notes: String,
+    todos: Vec<Todo>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Todo {
+    text: String,
+    done: bool,
+}
+
+impl Brief {
+    pub(super) fn new() -> Self {
+        let created = now();
+        Self {
+            created: Some(created),
+            updated: created,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn has_content(&self) -> bool {
+        !self.description.is_empty() || !self.notes.is_empty() || !self.todos.is_empty()
+    }
+
+    fn context(&self, name: &str) -> String {
+        let mut lines = vec![format!("事项：{name}")];
+        if !self.description.trim().is_empty() {
+            lines.push(self.description.trim().to_owned());
+        }
+        for todo in self.todos.iter().filter(|todo| !todo.done) {
+            lines.push(format!("- [ ] {}", todo.text));
+        }
+        format!("{}\n\n", lines.join("\n"))
+    }
+}
+
+pub(super) struct Page {
+    group: u64,
+    description: TextEdit,
+    notes: TextEdit,
+    todo: TextEdit,
+    editing: Option<usize>,
+}
+
+impl State {
+    pub(crate) fn active_task(&self) -> Option<u64> {
+        self.nav.tasks.page.as_ref().map(|page| page.group)
+    }
+
+    pub(crate) fn close_task(&mut self) {
+        self.nav.tasks.page = None;
+    }
+
+    pub(crate) fn task_composing(&self) -> bool {
+        self.nav.tasks.page.as_ref().is_some_and(|page| {
+            page.description.is_composing() || page.notes.is_composing() || page.todo.is_composing()
+        })
+    }
+
+    fn task_editor(&mut self) -> &mut Page {
+        self.nav.tasks.page.as_mut().unwrap()
+    }
+}
+
+pub(crate) fn open_task(s: &mut State, group: u64, tx: &mut Tx) {
+    if !layout(s).tasks.contains_key(&group_key(group)) {
+        s.toast("该事项已移出列表");
+        return;
+    }
+    if s.settings {
+        s.toggle_settings();
+    }
+    if s.search.local.finding {
+        crate::search::close(s, tx);
+    }
+    s.stress = false;
+    s.menu = None;
+    s.tip = None;
+    s.link_menu = None;
+    s.sessions.open = None;
+    s.sessions.open_restoring = false;
+    if s.workbench.sidebar_overlay == Some(true) {
+        s.toggle_sidebar();
+    }
+    if s.active_task() != Some(group) {
+        crate::workbench::reveal_conversation(s, tx);
+        let brief = s.prefs.tasks.briefs.entry(group).or_default();
+        s.nav.tasks.page = Some(Page {
+            group,
+            description: TextEdit::new(&brief.description),
+            notes: TextEdit::new(&brief.notes),
+            todo: TextEdit::default(),
+            editing: None,
+        });
+        tx.scroll_to_instant("task-body", 0., 0.);
+    }
+    tx.focus("task-back", false);
+}
+
+fn text_changed(s: &mut State, tx: &mut Tx) {
+    let page = s.nav.tasks.page.as_ref().unwrap();
+    let brief = s.prefs.tasks.briefs.get_mut(&page.group).unwrap();
+    brief.description.clone_from(&page.description.text);
+    brief.notes.clone_from(&page.notes.text);
+    brief.updated = now();
+    s.task_edited(tx);
+}
+
+fn update_todos(s: &mut State, update: impl FnOnce(&mut Vec<Todo>)) {
+    let group = s.task_editor().group;
+    let brief = s.prefs.tasks.briefs.get_mut(&group).unwrap();
+    update(&mut brief.todos);
+    brief.updated = now();
+    s.save_tasks();
+}
+
+fn save_todo(s: &mut State, tx: &mut Tx) {
+    let page = s.task_editor();
+    let text = page.todo.text.trim().to_owned();
+    if text.is_empty() || page.todo.is_composing() {
+        return;
+    }
+    let editing = page.editing.take();
+    page.todo = TextEdit::default();
+    update_todos(s, |todos| match editing {
+        Some(i) => todos[i].text = text,
+        None => todos.push(Todo { text, done: false }),
+    });
+    tx.focus("task-todo", false);
+    tx.scroll_into_view("task-todo");
+}
+
+fn edit_todo(s: &mut State, index: usize, tx: &mut Tx) {
+    let group = s.task_editor().group;
+    let text = &s.prefs.tasks.briefs[&group].todos[index].text;
+    let mut edit = TextEdit::new(text);
+    edit.set_selection(0, text.len());
+    let page = s.task_editor();
+    page.todo = edit;
+    page.editing = Some(index);
+    tx.focus("task-todo", false);
+    tx.scroll_into_view("task-todo");
+}
+
+fn remove_todo(s: &mut State, index: usize) {
+    let page = s.task_editor();
+    if let Some(i) = page.editing {
+        if index == i {
+            page.editing = None;
+            page.todo = TextEdit::default();
+        } else if index < i {
+            page.editing = Some(i - 1);
+        }
+    }
+    update_todos(s, |todos| {
+        todos.remove(index);
+    });
+}
+
+fn new_with_context(s: &mut State, group: u64, source: ChatId, tx: &mut Tx) {
+    let context = s.prefs.tasks.briefs[&group].context(&s.prefs.tasks.groups[&group]);
+    new_member(s, group, source, tx);
+    s.sessions.current_mut().input.draft.text.insert(&context);
+    s.input_changed(tx);
+    s.save_draft(s.sessions.active);
+}

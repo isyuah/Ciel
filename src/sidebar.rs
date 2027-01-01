@@ -27,8 +27,8 @@ pub use sync::{
     Request, disconnect, failed, mark_read, notify, ready, receipt, receipts, response, selected,
 };
 pub(crate) use tasks::{
-    TaskPreferences, draft_changed, open_draft_reminder, poll as poll_tasks, resume as resume_task,
-    set_task_mode,
+    TaskPreferences, draft_changed, open_draft_reminder, open_task, poll as poll_tasks,
+    resume as resume_task, set_task_mode, task_link, task_page,
 };
 
 use crate::{ChatId, State};

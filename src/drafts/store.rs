@@ -16,6 +16,7 @@ pub struct Store {
     pub(super) errors: Receiver<String>,
     worker: thread::JoinHandle<()>,
     pub(super) due: Option<f64>,
+    pub(super) tasks_due: Option<f64>,
 }
 type Opened = (Store, crate::sidebar::TaskPreferences, Vec<Chat>);
 fn open_writer(
@@ -157,6 +158,7 @@ impl Store {
                 errors,
                 worker,
                 due: None,
+                tasks_due: None,
             },
             tasks,
             locals,

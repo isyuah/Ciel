@@ -210,6 +210,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let shown = current(s).map(|p| p.token);
     if s.requests.shown != shown {
         if !s.settings
+            && s.active_task().is_none()
             && s.menu.is_none()
             && s.viewer.is_none()
             && (tx.focus_within("interaction")

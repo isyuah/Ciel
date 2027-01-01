@@ -9,7 +9,14 @@ pub(super) struct CompletedItem {
     before: Option<Item>,
     after: Item,
     detached: Vec<(ChatId, u64)>,
-    removed_group: Option<(u64, String, bool)>,
+    removed_group: Option<RemovedGroup>,
+}
+
+struct RemovedGroup {
+    id: u64,
+    name: String,
+    brief: Option<super::page::Brief>,
+    collapsed: bool,
 }
 
 pub(super) struct Completion {
@@ -21,7 +28,7 @@ impl Completion {
     pub(super) fn retain_unchanged(&mut self, prefs: &TaskPreferences) {
         // Undo must not override a new turn or later edits to any item in the batch.
         self.items.retain(|item| match &item.removed_group {
-            Some((id, _, _)) => !prefs.groups.contains_key(id),
+            Some(group) => !prefs.groups.contains_key(&group.id),
             None => prefs.items.get(&item.key) == Some(&item.after),
         });
     }
@@ -138,9 +145,23 @@ fn complete(
         if prefs.members.values().any(|&member| member == id) {
             return None;
         }
-        let name = prefs.groups.remove(&id).unwrap();
+        // A written brief needs a member even if all its chats are still blank.
+        if prefs
+            .briefs
+            .get(&id)
+            .is_some_and(|brief| brief.has_content())
+        {
+            let (member, _) = detached.pop().unwrap();
+            prefs.members.insert(s.sessions[member].scope(), id);
+            return None;
+        }
         prefs.items.remove(key);
-        Some((id, name, prefs.collapsed.remove(&id)))
+        Some(RemovedGroup {
+            id,
+            name: prefs.groups.remove(&id).unwrap(),
+            brief: prefs.briefs.remove(&id),
+            collapsed: prefs.collapsed.remove(&id),
+        })
     });
     CompletedItem {
         key: key.to_owned(),
@@ -172,13 +193,16 @@ pub(super) fn undo_completion(s: &mut State, tx: &mut Tx) {
             }
         }
         let prefs = &mut s.prefs.tasks;
-        if let Some((group, name, collapsed)) = item.removed_group {
+        if let Some(group) = item.removed_group {
             if !restored {
                 continue;
             }
-            prefs.groups.insert(group, name);
-            if collapsed {
-                prefs.collapsed.insert(group);
+            prefs.groups.insert(group.id, group.name);
+            if let Some(brief) = group.brief {
+                prefs.briefs.insert(group.id, brief);
+            }
+            if group.collapsed {
+                prefs.collapsed.insert(group.id);
             }
         }
         if let Some(before) = item.before {

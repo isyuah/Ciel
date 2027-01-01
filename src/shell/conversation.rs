@@ -1,6 +1,9 @@
 use super::*;
 
 pub(super) fn conversation(s: &State, width: f32, height: f32, scale: f32) -> El {
+    if let Some(page) = sidebar::task_page(s) {
+        return page;
+    }
     let c = s.current();
     let title = if s.stress {
         "渲染测试 · 10,000 条消息".into()
@@ -23,7 +26,7 @@ pub(super) fn conversation(s: &State, width: f32, height: f32, scale: f32) -> El
                 .truncate(),
         );
     } else {
-        header = header.child(
+        header = header.children(sidebar::task_link(s)).child(
             button(title)
                 .key("chat-title")
                 .gap(6.)

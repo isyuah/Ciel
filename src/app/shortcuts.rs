@@ -78,6 +78,8 @@ fn escape(s: &mut State, tx: &mut Tx) -> bool {
         tx.focus(
             if s.settings {
                 "settings-search"
+            } else if s.active_task().is_some() {
+                "task-back"
             } else {
                 "prompt"
             },
@@ -91,6 +93,11 @@ fn escape(s: &mut State, tx: &mut Tx) -> bool {
     }
     if s.settings {
         s.toggle_settings();
+        return true;
+    }
+    if s.active_task().is_some() {
+        s.close_task();
+        tx.focus("prompt", false);
         return true;
     }
     if s.search.local.finding {
@@ -137,6 +144,7 @@ pub fn handle(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     // Rune suppresses capture for the focused editor. Also guard direct
     // dispatch while an interaction is taking focus from the prompt.
     if s.current().input.draft.text.is_composing()
+        || s.task_composing()
         || crate::requests::composing(s)
         || (s.menu == Some(Menu::Rename) && s.rename.is_composing())
         || (s.menu == Some(Menu::Palette) && s.palette_composing())
@@ -179,7 +187,12 @@ pub fn handle(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
             switcher::start(s, key.mods);
             return true;
         }
-        if shift && s.menu.is_none() && !s.settings && tx.focused().is_none_or(|k| k == "prompt") {
+        if shift
+            && s.menu.is_none()
+            && !s.settings
+            && s.active_task().is_none()
+            && tx.focused().is_none_or(|k| k == "prompt")
+        {
             s.toggle_plan(tx);
             return true;
         }

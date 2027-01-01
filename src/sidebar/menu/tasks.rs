@@ -31,7 +31,12 @@ pub(in crate::sidebar) fn projects(s: &mut State) {
 }
 
 pub(in crate::sidebar) fn open(s: &mut State, key: String) {
-    s.nav.menu.anchor = format!("task-{key}");
+    let anchor = format!("task-{key}");
+    open_at(s, key, anchor);
+}
+
+pub(in crate::sidebar) fn open_at(s: &mut State, key: String, anchor: String) {
+    s.nav.menu.anchor = anchor;
     page(s, Page::Task(key));
 }
 
@@ -397,12 +402,7 @@ fn actions(s: &State, key: &str, mut list: El) -> El {
         .key("task-pin"),
     );
     if let Some(group) = task.group {
-        let source = task
-            .members
-            .iter()
-            .copied()
-            .find(|&id| id == s.sessions.active)
-            .unwrap_or(task.members[0]);
+        let source = task.source(s);
         list = list
             .child(divider())
             .child(

@@ -7,6 +7,7 @@ impl TaskPreferences {
         let groups: HashSet<_> = tasks.members.values().copied().collect();
         if tasks.sequence == u64::MAX
             || groups.len() != tasks.groups.len()
+            || tasks.briefs.keys().any(|id| !groups.contains(id))
             || groups
                 .iter()
                 .any(|id| *id > tasks.sequence || !tasks.groups.contains_key(id))

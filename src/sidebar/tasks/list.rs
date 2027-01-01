@@ -49,6 +49,14 @@ pub(in crate::sidebar) struct Task {
 }
 
 impl Task {
+    pub fn source(&self, s: &State) -> ChatId {
+        if self.members.contains(&s.sessions.active) {
+            s.sessions.active
+        } else {
+            self.members[0]
+        }
+    }
+
     fn idle_thread(&self) -> bool {
         self.group.is_none()
             && !self.has_local

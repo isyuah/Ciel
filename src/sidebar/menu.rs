@@ -245,6 +245,15 @@ pub fn menu(s: &State, m: Menu) -> El {
             Align::Center,
             if form_width { 360. } else { 304. },
         ),
+        "task-page-menu" | "task-page-later" | "task-page-finish" => (
+            if panel.anchor == "task-page-menu" {
+                Side::Bottom
+            } else {
+                Side::Top
+            },
+            Align::End,
+            254.,
+        ),
         "chat-title" | "chat-project" => (
             Side::Bottom,
             Align::Start,

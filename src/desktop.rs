@@ -331,8 +331,13 @@ fn open_clicked(s: &mut State) -> bool {
 }
 
 fn visible_chat(s: &State, focused: bool, minimized: bool) -> Option<ChatId> {
-    (focused && !minimized && !s.settings && s.viewer.is_none() && s.desktop.tray.visible())
-        .then_some(s.sessions.active)
+    (focused
+        && !minimized
+        && !s.settings
+        && s.active_task().is_none()
+        && s.viewer.is_none()
+        && s.desktop.tray.visible())
+    .then_some(s.sessions.active)
 }
 
 pub fn visible_active_chat(s: &State) -> Option<ChatId> {

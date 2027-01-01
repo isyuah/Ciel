@@ -36,7 +36,13 @@ pub fn visible(s: &State) -> bool {
 }
 
 pub fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.settings || s.menu.is_some() || s.viewer.is_some() || s.link_menu.is_some() || s.stress {
+    if s.settings
+        || s.active_task().is_some()
+        || s.menu.is_some()
+        || s.viewer.is_some()
+        || s.link_menu.is_some()
+        || s.stress
+    {
         return false;
     }
     let Some(entry) = current(s) else {

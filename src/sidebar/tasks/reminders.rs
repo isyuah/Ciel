@@ -142,6 +142,12 @@ pub(super) fn tick(s: &mut State, tx: &mut Tx, now: i64) -> bool {
     }
     let entries = layout(s);
     let mut changed = false;
+    if let Some(group) = s.active_task()
+        && !entries.tasks.contains_key(&super::group_key(group))
+    {
+        s.close_task();
+        changed = true;
+    }
     for (key, task) in &entries.tasks {
         let previous = s.nav.tasks.previous.get(key).copied();
         let alert = task.status >= Status::Error;

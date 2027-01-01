@@ -158,6 +158,7 @@ pub fn toggle(s: &mut State, tx: &mut Tx) {
 }
 
 pub(crate) fn reveal_conversation(s: &mut State, tx: &mut Tx) {
+    s.close_task();
     if let Some(panel) = s.workbench.panels.get_mut(&s.sessions.active)
         && (panel.term.maximized || panel.files.maximized)
     {

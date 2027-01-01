@@ -3,6 +3,7 @@ mod details;
 mod groups;
 mod list;
 mod order;
+mod page;
 mod reminders;
 mod rows;
 mod store;
@@ -22,6 +23,7 @@ pub(super) use completion::{apply, apply_checked};
 pub(super) use details::{CLOCK, PIN};
 pub(super) use groups::{assign, combine, create, dissolve, new_member};
 pub(super) use list::{Lane, layout, reveal};
+pub(crate) use page::{open_task, task_link, task_page};
 pub(super) use reminders::{custom_time, due_label, presets};
 pub(crate) use reminders::{open_draft_reminder, poll};
 pub(super) use view::content;
@@ -34,6 +36,7 @@ pub(crate) struct TaskPreferences {
     pub enabled: bool,
     first_enabled_at: Option<i64>,
     pub(super) groups: BTreeMap<u64, String>,
+    briefs: BTreeMap<u64, page::Brief>,
     members: HashMap<String, u64>,
     items: HashMap<String, Item>,
     collapsed: HashSet<u64>,
@@ -60,6 +63,7 @@ pub(super) struct Item {
 
 #[derive(Default)]
 pub(super) struct Board {
+    page: Option<page::Page>,
     completion: Option<Completion>,
     cached: OnceCell<Rc<list::Layout>>,
     version: u64,
@@ -99,6 +103,7 @@ impl TaskPreferences {
     fn new_group(&mut self, name: String) -> u64 {
         self.sequence += 1;
         self.groups.insert(self.sequence, name);
+        self.briefs.insert(self.sequence, page::Brief::new());
         self.sequence
     }
 
@@ -208,12 +213,14 @@ impl TaskPreferences {
 
     fn remove_group(&mut self, id: u64) {
         self.groups.remove(&id);
+        self.briefs.remove(&id);
         self.collapsed.remove(&id);
         self.items.remove(&group_key(id));
     }
 
     pub(super) fn rename(&mut self, id: u64, name: String) {
         *self.groups.get_mut(&id).unwrap() = name;
+        self.briefs.entry(id).or_default().updated = super::now();
     }
 
     fn promote(&mut self, key: String, reminded: bool) {
@@ -245,6 +252,7 @@ pub(crate) fn set_task_mode(s: &mut State, index: usize, tx: &mut Tx) {
     nav.tasks.choosing = false;
     nav.tasks.drag = None;
     nav.tasks.completion = None;
+    nav.tasks.page = None;
     std::mem::swap(&mut nav.query, &mut nav.tasks.other_query);
     nav.invalidate();
     s.prefs.tasks.enabled = enabled;
@@ -361,6 +369,7 @@ pub(crate) fn resume(s: &mut State, id: ChatId) -> bool {
 }
 
 pub(super) fn selected(s: &mut State, id: ChatId) {
+    s.nav.tasks.page = None;
     if s.prefs.tasks.enabled {
         s.nav.tasks.invalidate();
         let key = key_for(s, id);

@@ -173,11 +173,19 @@ impl State {
             self.notices.report(err);
             return true;
         }
+        let tasks_due = store.tasks_due;
         if let Some(due) = store.due {
             if due > now {
                 tx.wake_after(Duration::from_secs_f64(due - now));
             } else {
                 self.flush_draft();
+            }
+        }
+        if let Some(due) = tasks_due {
+            if due > now {
+                tx.wake_at(due);
+            } else {
+                self.save_tasks();
             }
         }
         false
@@ -256,10 +264,19 @@ impl State {
         }
     }
 
+    pub(crate) fn task_edited(&mut self, tx: &mut Tx) {
+        if let Some(store) = &mut self.drafts {
+            let due = tx.clock() + 0.26;
+            store.tasks_due = Some(due);
+            tx.wake_at(due);
+        }
+    }
+
     pub(crate) fn save_tasks(&mut self) {
         let Some(store) = &mut self.drafts else {
             return;
         };
+        store.tasks_due = None;
         let mut batch = Vec::new();
         // Empty named members must be recoverable before their first keystroke.
         for c in self.sessions.iter() {
@@ -439,6 +456,13 @@ impl State {
     }
     pub fn close_drafts(&mut self) {
         crate::workbench::flush(self);
+        if self
+            .drafts
+            .as_ref()
+            .is_some_and(|store| store.tasks_due.is_some())
+        {
+            self.save_tasks();
+        }
         self.flush_draft();
         if let Some(store) = self.drafts.take()
             && let Err(err) = store.finish()

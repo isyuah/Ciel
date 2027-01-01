@@ -84,7 +84,7 @@ pub(super) fn group(
         .h(18.)
         .help(format!("{} 个会话", task.members.len()));
     let mut open = row()
-        .key(format!("group-toggle-{id}"))
+        .key(format!("group-open-{id}"))
         .min_w(0.)
         .grow(1.)
         .shrink()
@@ -92,15 +92,26 @@ pub(super) fn group(
         .center_y()
         .gap(4.)
         .child(
-            icon(
+            icon_button(
                 if closed {
                     &ic::CHEVRON_RIGHT
                 } else {
                     &ic::CHEVRON_DOWN
                 },
-                14.,
+                if closed {
+                    "展开事项"
+                } else {
+                    "收起事项"
+                },
             )
-            .color(muted()),
+            .key(format!("group-toggle-{id}"))
+            .size(20., 26.)
+            .on_press(move |s: &mut State| {
+                if !s.prefs.tasks.collapsed.remove(&id) {
+                    s.prefs.tasks.collapsed.insert(id);
+                }
+                super::changed(s);
+            }),
         )
         .children(task.item.pinned.then(|| {
             icon(&details::PIN, 12.)
@@ -119,12 +130,7 @@ pub(super) fn group(
         .label(name)
         .focusable(true)
         .help(name.clone())
-        .on_press(move |s: &mut State| {
-            if !s.prefs.tasks.collapsed.remove(&id) {
-                s.prefs.tasks.collapsed.insert(id);
-            }
-            super::changed(s);
-        });
+        .on_press(move |s: &mut State, tx: &mut Tx| crate::sidebar::open_task(s, id, tx));
     if task.status != Status::Idle
         && (!task.item.reminded || task.status >= Status::Error)
         && task.lane != Lane::Later
@@ -217,6 +223,9 @@ fn surface(height: f32) -> El {
 fn base(s: &State, key: &str, task: &Task, index: usize, height: f32) -> El {
     let board = &s.nav.tasks;
     let mut line = surface(height);
+    if task.group.is_some() && task.group == s.active_task() {
+        line = line.fill(Color::WHITE.alpha(0.11));
+    }
     if board.choosing {
         let selected = board.selection.contains(key);
         let target = key.to_owned();
@@ -329,7 +338,7 @@ pub(super) fn chat(s: &State, list: &Layout, entry: &ChatRow, index: usize, now:
     } else {
         base(s, key, task, index, entry.height - 3.)
     };
-    let active = id == s.sessions.active && !s.stress;
+    let active = id == s.sessions.active && !s.stress && s.active_task().is_none();
     if active {
         line = line.fill(Color::WHITE.alpha(0.11));
     }
