@@ -5,11 +5,7 @@ impl Layout {
     fn sortable(&self, index: usize) -> Option<&str> {
         match &self.rows[index] {
             Row::Group(key) => Some(key),
-            Row::Chat(id, key)
-                if self.tasks[key].group.is_none() && self.tasks[key].members[0] == *id =>
-            {
-                Some(key)
-            }
+            Row::Chat(chat) if chat.depth == 0 => Some(&chat.key),
             _ => None,
         }
     }

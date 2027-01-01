@@ -21,14 +21,18 @@ impl Lane {
         match self {
             Self::Pinned => "置顶",
             Self::Inbox => "待处理",
-            Self::Working => "进行中",
-            Self::Later => "稍后提醒",
-            Self::Settled => "已办结",
+            Self::Working => "工作中",
+            Self::Later => "稍后处理",
+            Self::Settled => "已完成",
         }
     }
 
     pub fn foldable(self) -> bool {
         matches!(self, Self::Working | Self::Later | Self::Settled)
+    }
+
+    pub(super) fn can_collapse(self, searching: bool) -> bool {
+        self.foldable() && (!searching || self == Self::Settled)
     }
 }
 
@@ -121,20 +125,41 @@ impl Task {
     }
 }
 
+pub(super) struct ChatRow {
+    pub id: ChatId,
+    pub key: String,
+    pub depth: u8,
+    pub height: f32,
+}
+
 pub(super) enum Row {
     Heading(Lane, usize),
     Group(String),
-    Chat(ChatId, String),
+    Chat(ChatRow),
     More,
     Empty,
 }
 
 impl Row {
+    fn chat(s: &State, id: ChatId, key: &str, depth: u8) -> Self {
+        let height = if s.sessions[id].workspace.branch.is_empty() {
+            60.
+        } else {
+            80.
+        };
+        Self::Chat(ChatRow {
+            id,
+            key: key.to_owned(),
+            depth,
+            height,
+        })
+    }
+
     pub fn height(&self) -> f32 {
         match self {
             Self::Heading(..) | Self::More => 35.,
             Self::Group(_) => 40.,
-            Self::Chat(..) => 58.,
+            Self::Chat(row) => row.height,
             Self::Empty => 54.,
         }
     }
@@ -143,7 +168,7 @@ impl Row {
         match self {
             Self::Heading(lane, _) => format!("task-heading-{lane:?}"),
             Self::Group(key) => format!("task-{key}"),
-            Self::Chat(id, _) => format!("nav-{id}"),
+            Self::Chat(row) => format!("nav-{}", row.id),
             Self::More => "task-more".into(),
             Self::Empty => "task-empty".into(),
         }
@@ -203,13 +228,9 @@ impl Layout {
                 layout.end_inbox(s);
             }
             let keys = lanes.remove(&lane).unwrap_or_default();
-            if keys.is_empty() && (lane == Lane::Pinned || !query.is_empty()) {
-                continue;
+            if !keys.is_empty() || lane.foldable() && query.is_empty() {
+                layout.append_lane(s, lane, keys, !query.is_empty());
             }
-            layout.append_lane(s, lane, keys, !query.is_empty());
-        }
-        if layout.rows.is_empty() {
-            layout.rows.push(Row::Empty);
         }
         if !query.is_empty() {
             layout.end_inbox(s);
@@ -219,6 +240,9 @@ impl Layout {
     }
 
     fn end_inbox(&mut self, s: &State) {
+        if self.rows.is_empty() && !s.sessions.loading {
+            self.rows.push(Row::Empty);
+        }
         if s.sessions.cursor.is_some() || s.sessions.loading {
             self.rows.push(Row::More);
         }
@@ -227,7 +251,7 @@ impl Layout {
 
     pub(in crate::sidebar) fn visible_chats(&self) -> impl Iterator<Item = ChatId> + '_ {
         self.rows.iter().filter_map(|row| match row {
-            Row::Chat(id, _) => Some(*id),
+            Row::Chat(chat) => Some(chat.id),
             _ => None,
         })
     }
@@ -285,11 +309,13 @@ impl Layout {
             }
         };
         keys.sort_unstable_by(|a, b| (order(a), a).cmp(&(order(b), b)));
-        self.rows.push(Row::Heading(lane, keys.len()));
-        if lane == Lane::Inbox && keys.is_empty() {
-            self.rows.push(Row::Empty);
+        if lane.foldable() {
+            self.rows.push(Row::Heading(lane, keys.len()));
         }
-        let closed = lane.foldable() && !s.prefs.tasks.expanded.contains(&lane) && !searching;
+        let closed = lane.can_collapse(searching) && !s.prefs.tasks.expanded.contains(&lane);
+        if closed && lane == Lane::Settled {
+            return;
+        }
         for key in keys {
             let task = &self.tasks[&key];
             if closed && !task.current {
@@ -300,18 +326,19 @@ impl Layout {
                 self.rows.push(Row::Group(key.clone()));
                 collapsed |= s.prefs.tasks.collapsed.contains(&group) && !searching;
             }
+            let depth = u8::from(task.group.is_some());
             for &member in &task.members {
                 let children = self.agents.get(&member);
                 let active_child = children.is_some_and(|ids| ids.contains(&s.sessions.active));
                 if collapsed && s.sessions.active != member && !active_child {
                     continue;
                 }
-                self.rows.push(Row::Chat(member, key.clone()));
+                self.rows.push(Row::chat(s, member, &key, depth));
                 if let Some(ids) = children {
                     let expanded = s.nav.tasks.agents.contains(&member) || searching;
                     for &id in ids {
                         if expanded || id == s.sessions.active || s.nav.rename == Some(id) {
-                            self.rows.push(Row::Chat(id, key.clone()));
+                            self.rows.push(Row::chat(s, id, &key, depth + 1));
                         }
                     }
                 }
@@ -336,7 +363,7 @@ pub(in crate::sidebar) fn reveal(s: &mut State, id: ChatId, tx: &mut rune::Tx) {
     let Some(index) = entries
         .rows
         .iter()
-        .position(|row| matches!(row,Row::Chat(chat,_) if *chat==id))
+        .position(|row| matches!(row, Row::Chat(chat) if chat.id == id))
     else {
         s.nav.rename = None;
         s.toast("该会话已移出列表");

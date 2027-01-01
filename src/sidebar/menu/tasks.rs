@@ -214,7 +214,7 @@ fn snooze_menu(keys: &[String]) -> El {
     for (index, (title, time)) in tasks::presets(now).into_iter().enumerate() {
         let targets = keys.to_vec();
         list = list.child(
-            command(&ic::NOTIFICATIONS, title, move |s, tx| {
+            command(&tasks::CLOCK, title, move |s, tx| {
                 if time <= super::super::now() {
                     s.toast("提醒时间已过，请重新选择");
                     return;
@@ -275,7 +275,7 @@ fn actions(s: &State, key: &str, mut list: El) -> El {
         let target = key.to_owned();
         list = list.child(
             command(
-                &ic::NOTIFICATIONS,
+                &tasks::CLOCK,
                 if later {
                     "修改提醒…"
                 } else {
@@ -289,7 +289,7 @@ fn actions(s: &State, key: &str, mut list: El) -> El {
     if task.lane != Lane::Settled && task.allows(Disposition::Settled(0)) {
         let target = key.to_owned();
         list = list.child(
-            command(&ic::CIRCLE_CHECK, "办结事项", move |s, tx| {
+            command(&ic::CIRCLE_CHECK, "标记为完成", move |s, tx| {
                 tasks::apply(
                     s,
                     std::slice::from_ref(&target),
@@ -303,7 +303,7 @@ fn actions(s: &State, key: &str, mut list: El) -> El {
     let target = key.to_owned();
     list = list.child(
         command(
-            &ic::STATUS,
+            &tasks::PIN,
             if task.item.pinned {
                 "取消置顶"
             } else {

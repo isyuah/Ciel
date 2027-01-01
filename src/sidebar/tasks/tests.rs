@@ -220,9 +220,10 @@ fn drag_and_quick_actions_work_across_shelves() {
     });
     rt.frame(0.05);
     let (x, y) = rt.find("drag-thread:b").unwrap();
+    let (_, destination) = rt.find("drag-thread:a").unwrap();
     rt.pointer_down(x, y);
-    rt.pointer_move(x, y - 58.);
-    rt.pointer_up(x, y - 58.);
+    rt.pointer_move(x, destination);
+    rt.pointer_up(x, destination);
     rt.frame(0.05);
     let tasks = layout(&rt.state);
     assert!(tasks.tasks["thread:b"].rank > tasks.tasks["thread:a"].rank);
@@ -238,6 +239,55 @@ fn drag_and_quick_actions_work_across_shelves() {
     rt.click("finish-thread:b");
     rt.frame(0.05);
     assert_eq!(layout(&rt.state).tasks["thread:b"].lane, Lane::Inbox);
+}
+
+#[test]
+fn completing_the_active_group_hides_it_until_undo() {
+    let mut rt = crate::app().headless_runtime((1180., 820.), rune::Env::new(true, 1.));
+    let _requests = crate::test_support::connect(&mut rt.state);
+    rt.update(|s, tx| {
+        set_task_mode(s, 1, tx);
+        let a = session(s, "a");
+        let b = session(s, "b");
+        s.sessions[a].workspace.branch = "main".into();
+        s.sessions[b].workspace.branch = "feature/checkout".into();
+        s.sessions.active = a;
+        create(s, a, "交付".into());
+        assign(s, b, Some(1));
+        toggle_pin(s, group_key(1));
+        s.prefs.tasks.expanded.insert(Lane::Settled);
+        s.nav.query = TextEdit::new("feature/checkout");
+    });
+    rt.frame(0.05);
+    let active = rt.state.sessions.active;
+    assert_eq!(layout(&rt.state).visible_chats().count(), 2);
+    rt.click("finish-group:1");
+    rt.frame(0.05);
+    assert_eq!(rt.state.sessions.active, active);
+    assert_eq!(layout(&rt.state).visible_chats().count(), 0);
+    rt.click("undo-completion");
+    rt.frame(0.05);
+    let restored = layout(&rt.state);
+    assert_eq!(restored.tasks["group:1"].lane, Lane::Pinned);
+    assert_eq!(restored.visible_chats().count(), 2);
+}
+
+#[test]
+fn undo_batch_restores_reminders_and_respects_new_activity() {
+    let mut s = State::new();
+    let mut tx = Tx::default();
+    set_task_mode(&mut s, 1, &mut tx);
+    let a = session(&mut s, "a");
+    let b = session(&mut s, "b");
+    let keys = [key_for(&s, a), key_for(&s, b)];
+    apply(&mut s, &keys, Disposition::Later(Some(100)), &mut tx);
+    apply(&mut s, &keys, Disposition::Settled(50), &mut tx);
+    resume(&mut s, a);
+    undo_completion(&mut s, &mut tx);
+    reminders::tick(&mut s, &mut tx, 60);
+    assert_eq!(layout(&s).tasks[&keys[0]].lane, Lane::Inbox);
+    assert_eq!(layout(&s).tasks[&keys[1]].lane, Lane::Later);
+    assert_eq!(s.nav.tasks.deadline, Some(100));
 }
 
 #[test]

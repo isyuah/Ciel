@@ -127,7 +127,7 @@ pub fn preference_rows(s: &State, query: &str) -> Option<El> {
                 .segment_key(1, "sidebar-tasks")
                 .on_pick(crate::sidebar::set_task_mode),
             )
-            .help("任务模式按待办和运行状态组织会话，支持合并事项、稍后提醒和办结。"),
+            .help("任务模式按待办和运行状态组织会话，支持合并事项、稍后提醒和标记完成。"),
         ));
     if p.tasks.enabled {
         return Some(panel);

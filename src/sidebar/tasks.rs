@@ -1,3 +1,4 @@
+mod details;
 mod groups;
 mod list;
 mod order;
@@ -15,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::{cell::OnceCell, rc::Rc};
 
+pub(super) use details::{CLOCK, PIN};
 pub(super) use groups::{assign, combine, create, dissolve, new_member};
 pub(crate) use groups::{bind, move_draft};
 pub(super) use list::{Lane, layout, reveal};
@@ -45,7 +47,7 @@ pub(super) enum Disposition {
     Settled(i64),
 }
 
-#[derive(Default, Clone, Copy, Serialize, Deserialize)]
+#[derive(Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Item {
     pub disposition: Disposition,
@@ -54,8 +56,28 @@ pub(super) struct Item {
     reminded: bool,
 }
 
+struct CompletedItem {
+    key: String,
+    before: Option<Item>,
+    after: Item,
+}
+
+struct Completion {
+    items: Vec<CompletedItem>,
+    expires: f64,
+}
+
+impl Completion {
+    fn retain_unchanged(&mut self, prefs: &TaskPreferences) {
+        // Undo must not override a new turn or later edits to any item in the batch.
+        self.items
+            .retain(|item| prefs.items.get(&item.key) == Some(&item.after));
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Board {
+    completion: Option<Completion>,
     cached: OnceCell<Rc<list::Layout>>,
     version: u64,
     dirty: bool,
@@ -214,6 +236,7 @@ pub(crate) fn set_task_mode(s: &mut State, index: usize, tx: &mut Tx) {
     nav.tasks.selection.clear();
     nav.tasks.choosing = false;
     nav.tasks.drag = None;
+    nav.tasks.completion = None;
     std::mem::swap(&mut nav.query, &mut nav.tasks.other_query);
     nav.invalidate();
     s.prefs.tasks.enabled = enabled;
@@ -227,6 +250,12 @@ pub(crate) fn set_task_mode(s: &mut State, index: usize, tx: &mut Tx) {
 }
 
 pub(super) fn changed(s: &mut State) {
+    if let Some(completion) = &mut s.nav.tasks.completion {
+        completion.retain_unchanged(&s.prefs.tasks);
+        if completion.items.is_empty() {
+            s.nav.tasks.completion = None;
+        }
+    }
     s.nav.tasks.invalidate();
     save(s);
 }
@@ -275,13 +304,53 @@ pub(super) fn apply(s: &mut State, keys: &[String], disposition: Disposition, tx
         return;
     }
     let prefs = &mut s.prefs.tasks;
+    let order = chrono::Utc::now().timestamp_micros();
+    let mut completed = Vec::new();
     for key in keys {
-        let item = prefs.items.entry(key.clone()).or_default();
-        item.disposition = disposition;
-        item.reminded = false;
-        item.order = Some(chrono::Utc::now().timestamp_micros());
+        let before = prefs.items.get(key).copied();
+        let after = Item {
+            disposition,
+            order: Some(order),
+            pinned: before.is_some_and(|item| item.pinned),
+            reminded: false,
+        };
+        if matches!(disposition, Disposition::Settled(_)) {
+            if matches!(entries.tasks[key].lane, Lane::Settled) {
+                continue;
+            }
+            completed.push(CompletedItem {
+                key: key.clone(),
+                before,
+                after,
+            });
+        }
+        prefs.items.insert(key.clone(), after);
+    }
+    if !completed.is_empty() {
+        prefs.expanded.remove(&Lane::Settled);
+        s.nav.tasks.completion = Some(Completion {
+            items: completed,
+            expires: tx.clock() + 6.,
+        });
     }
     finish_selection(s);
+    changed(s);
+    tx.request_poll();
+}
+
+fn undo_completion(s: &mut State, tx: &mut Tx) {
+    let Some(mut completion) = s.nav.tasks.completion.take() else {
+        return;
+    };
+    let prefs = &mut s.prefs.tasks;
+    completion.retain_unchanged(prefs);
+    for item in completion.items {
+        if let Some(before) = item.before {
+            prefs.items.insert(item.key, before);
+        } else {
+            prefs.items.remove(&item.key);
+        }
+    }
     changed(s);
     tx.request_poll();
 }

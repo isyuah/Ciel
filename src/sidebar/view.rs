@@ -88,10 +88,10 @@ fn clear_filter(s: &mut State, tx: &mut Tx) {
     tx.focus("search-threads", false);
 }
 
-pub(super) fn filter(nav: &Navigation, placeholder: &str) -> El {
-    let mut filter = row().w_full().center_y().mt(5.).child(
-        search(&nav.query, "search-threads", placeholder)
-            .pr(if nav.query.text.is_empty() { 60. } else { 84. })
+pub(super) fn filter_input(nav: &Navigation, field: El, trailing: f32) -> El {
+    let mut filter = row().w_full().center_y().child(
+        field
+            .pr(trailing + if nav.query.text.is_empty() { 0. } else { 24. })
             .help("输入关键词筛选，按 Enter 全文搜索")
             .on_submit(|s: &mut State, _: &mut Tx| {
                 if !s.nav.query.is_composing() {
@@ -117,19 +117,30 @@ pub(super) fn filter(nav: &Navigation, placeholder: &str) -> El {
             icon_button(&ic::CLOSE_SMALL, "清空搜索")
                 .key("clear-threads")
                 .size(26., 26.)
-                .pin(None, Some(5.), Some(56.), None)
+                .pin(None, Some(5.), Some(trailing - 4.), None)
                 .on_press(clear_filter),
         );
     }
-    filter.child(
-        ghost("Ctrl K")
-            .key("search")
-            .h(26.)
-            .px(7.)
-            .help("切换会话与命令  Ctrl+K 或 Ctrl+Shift+P")
-            .pin(None, Some(5.), Some(5.), None)
-            .on_press(State::toggle_palette),
+    filter
+}
+
+pub(super) fn palette_button() -> El {
+    ghost("Ctrl K")
+        .key("search")
+        .h(26.)
+        .px(7.)
+        .help("切换会话与命令  Ctrl+K 或 Ctrl+Shift+P")
+        .on_press(State::toggle_palette)
+}
+
+fn filter(nav: &Navigation) -> El {
+    filter_input(
+        nav,
+        search(&nav.query, "search-threads", "搜索会话或项目"),
+        60.,
     )
+    .mt(5.)
+    .child(palette_button().pin(None, Some(5.), Some(5.), None))
 }
 
 fn header(s: &State) -> El {
@@ -252,7 +263,7 @@ fn project_actions(s: &State) -> El {
         )
 }
 
-fn user_menu(s: &State) -> El {
+fn user_menu(s: &State, compact: bool) -> El {
     let mut avatar = el()
         .size(27., 27.)
         .radius(14.)
@@ -281,11 +292,8 @@ fn user_menu(s: &State) -> El {
             SurfaceFit::Fill,
         );
     }
-    row()
+    let trigger = row()
         .key("user")
-        .grow(1.)
-        .shrink()
-        .min_w(0.)
         .h(39.)
         .center_y()
         .gap(9.)
@@ -294,6 +302,18 @@ fn user_menu(s: &State) -> El {
         .hover_fill(Color::WHITE.alpha(0.13))
         .motion(motion::SNAPPY)
         .child(avatar)
+        .on_press(|s: &mut State| s.menu = Some(Menu::User));
+    if compact {
+        return trigger
+            .role("button")
+            .focusable(true)
+            .label(s.prefs.name())
+            .help(s.prefs.name().to_owned());
+    }
+    trigger
+        .grow(1.)
+        .shrink()
+        .min_w(0.)
         .child(
             label(s.prefs.name(), 14., 570.)
                 .grow(1.)
@@ -301,7 +321,6 @@ fn user_menu(s: &State) -> El {
                 .truncate(),
         )
         .child(icon(&ic::OUTLINE_DOTS, 16.).color(muted()))
-        .on_press(|s: &mut State| s.menu = Some(Menu::User))
 }
 
 pub fn view(s: &State) -> El {
@@ -318,7 +337,7 @@ pub fn view(s: &State) -> El {
     } else {
         content = content
             .child(header(s))
-            .child(filter(nav, "搜索会话或项目").key("sidebar-filter"))
+            .child(filter(nav).key("sidebar-filter"))
             .child(tabs(s));
         if s.prefs.project_view && !nav.archived {
             content = content.child(project_actions(s));
@@ -349,7 +368,8 @@ pub fn view(s: &State) -> El {
                     .w_full()
                     .gap(3.)
                     .center_y()
-                    .child(user_menu(s))
+                    .child(user_menu(s, task_mode))
+                    .children(task_mode.then(|| el().key("footer-space").grow(1.)))
                     .child(
                         icon_button(&ic::EXTENSIONS, "插件")
                             .key("plugins")
@@ -359,7 +379,12 @@ pub fn view(s: &State) -> El {
                         icon_button(&ic::ARCHIVE, "已归档")
                             .key("archives")
                             .on_press(sync::toggle_archives),
-                    ),
+                    )
+                    .children(task_mode.then(|| {
+                        icon_button(&ic::SETTINGS_GEAR, "设置")
+                            .key("task-settings")
+                            .on_press(State::toggle_settings)
+                    })),
             ),
         )
         .child(resize_handle())

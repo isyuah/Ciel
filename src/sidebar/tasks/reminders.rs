@@ -93,7 +93,15 @@ fn remind(s: &mut State, key: &str, tx: &mut Tx) {
 // Called after RPC dispatch, including while settings or the classic sidebar is open.
 // Rebuild only on activity changes or deadlines, never on token-by-token redraws.
 pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
-    tick(s, tx, tx.unix_ms().div_euclid(1000))
+    let changed = tick(s, tx, tx.unix_ms().div_euclid(1000));
+    if let Some(completion) = &s.nav.tasks.completion {
+        if tx.clock() >= completion.expires {
+            s.nav.tasks.completion = None;
+            return true;
+        }
+        tx.wake_at(completion.expires);
+    }
+    changed
 }
 
 pub(super) fn tick(s: &mut State, tx: &mut Tx, now: i64) -> bool {
