@@ -36,7 +36,7 @@ pub struct Local {
     pub(crate) source_row: Option<String>,
     target: Option<String>,
     revision: u64,
-    generation: u64,
+    pub(crate) generation: u64,
 }
 
 impl Local {

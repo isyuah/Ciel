@@ -71,6 +71,7 @@ pub fn select(s: &mut State, id: ChatId, tx: &mut Tx) {
 pub fn jump(s: &mut State, i: usize, mark: String, tx: &mut Tx) {
     s.timeline.reveal_epoch += 1;
     let epoch = s.timeline.reveal_epoch;
+    let generation = s.search.local.generation;
     let h = &mut s.sessions.current_mut().history;
     let row = h.reveal(i);
     let key = row.key(h);
@@ -81,7 +82,7 @@ pub fn jump(s: &mut State, i: usize, mark: String, tx: &mut Tx) {
         [mark.clone()],
         move |s: &mut State, batch, tx| {
             if epoch != s.timeline.reveal_epoch
-                || !s.search.local.finding
+                || generation != s.search.local.generation
                 || batch.highlights[0].is_some()
             {
                 tx.live_only();

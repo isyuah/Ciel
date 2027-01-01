@@ -46,10 +46,17 @@ pub(super) fn next(s: &mut State, back: bool, tx: &mut Tx) {
     s.search.local.pos = (s.search.local.pos + if back { n - 1 } else { 1 }) % n;
     locate(s, tx);
 }
-pub fn open(s: &mut State, tx: &mut Tx) {
+pub(super) fn begin(s: &mut State, tx: &mut Tx) {
+    crate::workbench::reveal_conversation(s, tx);
+    s.search.local.target = None;
+    s.search.local.generation += 1;
     s.search.local.finding = true;
     refresh(s);
     tx.focus("find-text", false);
+}
+pub fn open(s: &mut State, tx: &mut Tx) {
+    begin(s, tx);
+    locate(s, tx);
 }
 pub fn close(s: &mut State, tx: &mut Tx) {
     s.search.local.finding = false;

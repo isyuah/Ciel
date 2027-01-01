@@ -157,6 +157,16 @@ pub fn toggle(s: &mut State, tx: &mut Tx) {
     }
 }
 
+pub(crate) fn reveal_conversation(s: &mut State, tx: &mut Tx) {
+    if let Some(panel) = s.workbench.panels.get_mut(&s.sessions.active)
+        && (panel.term.maximized || panel.files.maximized)
+    {
+        panel.term.maximized = false;
+        panel.files.maximized = false;
+        mark_changed(s, tx);
+    }
+}
+
 fn hide(s: &mut State, tx: &mut Tx) {
     let panel = s.workbench.panels.get_mut(&s.sessions.active).unwrap();
     panel.term.open = false;

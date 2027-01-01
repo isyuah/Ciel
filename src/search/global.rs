@@ -126,11 +126,8 @@ fn choose(s: &mut State, n: usize, tx: &mut Tx) {
         return;
     }
     s.search.local.query = TextEdit::new(&term);
-    s.search.local.target = None;
-    s.search.local.finding = true;
     s.search.local.case = false;
-    local::refresh(s);
-    s.search.local.generation += 1;
+    local::begin(s, tx);
     s.request(
         rpc::Request::Search(Request::Occurrences(id, s.search.local.generation)),
         json!({"threadId":s.current().meta.thread,"searchTerm":term,"limit":1}),

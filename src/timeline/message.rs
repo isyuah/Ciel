@@ -251,18 +251,19 @@ fn notice(s: &State, i: usize) -> El {
             .child(crate::output::badge(item)),
     );
     if !item.body.is_empty() {
-        let content = crate::search::highlight(s, i, &item.body).unwrap_or_else(|| {
-            if matches!(item.detail, Detail::Review) {
-                crate::links::wire(Markdown::borrowed(), s, i)
-                    .selectable(true)
-                    .render_str(&MarkdownStyle::from_kit(kit(true)), &item.body)
-            } else {
+        let content = if matches!(item.detail, Detail::Review) {
+            let md = crate::links::wire(Markdown::borrowed(), s, i);
+            crate::search::markdown(s, i, &item.body, md)
+                .selectable(true)
+                .render_str(&MarkdownStyle::from_kit(kit(true)), &item.body)
+        } else {
+            crate::search::highlight(s, i, &item.body).unwrap_or_else(|| {
                 ui::label(&item.body, 13., 450.)
                     .wrap_anywhere()
                     .selectable(true)
                     .color(ui::muted())
-            }
-        });
+            })
+        };
         panel = panel.child(content);
     }
     panel
