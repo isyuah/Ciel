@@ -3,15 +3,13 @@ import '@fontsource-variable/geist';
 import '../styles/site.css';
 import { ArrowUp, ArrowUpRight } from '@lucide/astro';
 import { releases, repository } from '../project';
+import SiteMetadata from '../components/SiteMetadata.astro';
 import Hero from '../components/Hero.astro';
 import Workspace from '../components/Workspace.astro';
 import Memory from '../components/Memory.astro';
 import Appearance from '../components/Appearance.astro';
 import Install from '../components/Install.astro';
 import Viewer from '../components/Viewer.astro';
-
-const title = 'Ciel — 轻量的 Codex 桌面工作台';
-const description = '用 Rust 和 Rune 构建的开源原生 Codex 桌面客户端。在一个窗口中管理项目、预览网页、运行终端命令、审阅 Git 变更。现提供 Windows x64 安装包。';
 ---
 
 <!doctype html>
@@ -19,14 +17,8 @@ const description = '用 Rust 和 Rune 构建的开源原生 Codex 桌面客户�
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="description" content={description} />
     <meta name="theme-color" content="#0c0c0c" />
-    <meta property="og:title" content={title} />
-    <meta property="og:description" content={description} />
-    <meta property="og:type" content="website" />
-    <meta property="og:image" content="/main.webp" />
-    <link rel="icon" href="/ciel.png" />
-    <title>{title}</title>
+    <SiteMetadata />
   </head>
   <body id="top">
     <main>
