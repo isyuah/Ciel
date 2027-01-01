@@ -1,10 +1,10 @@
 # Ciel
 
-Ciel 是一个用 Rust 和 Rune 开发的 Windows 原生 Codex 桌面客户端，支持多项目会话、草稿、Git 变更审阅、桌面通知和动态壁纸。
+Ciel 是一款用 Rust 和 Rune 构建的轻量原生 Codex 桌面客户端，支持多项目会话、网页预览、终端、Git 变更审阅和动态壁纸。项目采用 [MIT 许可证](LICENSE)。
 
 ## 安装与更新
 
-Windows x64 安装包发布在 [GitHub Releases](https://github.com/isyuah/Ciel/releases)，文件名为 `CielApp-win-Setup.exe`。运行 Ciel 需要已登录的 [Codex CLI](https://github.com/openai/codex)。程序安装在 `%LOCALAPPDATA%CielApp`，配置和草稿存放在 `%LOCALAPPDATA%Ciel`。
+目前提供 [Windows x64 安装包](https://github.com/isyuah/Ciel/releases/latest/download/CielApp-win-Setup.exe)。运行 Ciel 需要安装 [Codex CLI](https://github.com/openai/codex)。Ciel 会沿用本机的 Codex 配置，也可以在「设置 → 账户」中选择 ChatGPT 登录、设备码登录或填写 API Key。程序安装在 `%LOCALAPPDATA%\CielApp`，配置和草稿存放在 `%LOCALAPPDATA%\Ciel`。
 
 安装版启动时及每 6 小时检查一次稳定版。点击顶栏的“更新”可阅读更新日志和下载更新。任务结束后点击“重启并更新”完成安装。也可以从“帮助 → 检查更新”手动检查。
 
@@ -12,7 +12,7 @@ Windows x64 安装包发布在 [GitHub Releases](https://github.com/isyuah/Ciel/
 
 ## 从源码运行
 
-在 Windows x64 上安装 Visual Studio 的“使用 C++ 的桌面开发”工作负载、Windows SDK、Git 和 Rustup。安装并登录 [Codex CLI](https://github.com/openai/codex)，确保终端能运行 `codex`。Ciel 通过 `codex app-server --stdio` 连接本地服务。
+在 Windows x64 上安装 Visual Studio 的“使用 C++ 的桌面开发”工作负载、Windows SDK、Git 和 Rustup。安装 [Codex CLI](https://github.com/openai/codex)，确保终端能运行 `codex`。Ciel 通过 `codex app-server --stdio` 连接本地服务。
 
 ```powershell
 git clone https://github.com/isyuah/Ciel.git

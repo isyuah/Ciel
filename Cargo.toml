@@ -2,6 +2,7 @@
 name = "ciel"
 version = "0.4.0-beta.3"
 edition = "2024"
+license = "MIT"
 
 [features]
 memory-profile = ["dep:procwatch"]
