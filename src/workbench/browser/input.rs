@@ -197,7 +197,7 @@ pub(super) fn page(id: u64, p: &Tab, scale: f32) -> El {
             true
         });
     if let Some(frame) = &p.frame {
-        page = page.pixels_fit(frame.pixels(), rune::SurfaceFit::Fit);
+        page = page.pixels_fit(frame, rune::SurfaceFit::Fit);
     }
     if let Some(el) = &p.selection {
         let [x, y, w, h] = el.rect.map(|n| n * scale);

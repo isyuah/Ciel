@@ -6,6 +6,28 @@ use std::{
 };
 
 #[test]
+fn mounted_page_keeps_last_good_frame_and_updates_in_place() {
+    let mut page = Tab::default();
+    let (wake, ready) = std::sync::mpsc::channel();
+    page.decoding
+        .set_waker(Arc::new(move || wake.send(()).unwrap()));
+    let present = |page: &mut Tab, bytes| {
+        page.next_frame = Some(bytes);
+        page.decode();
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        page.decode();
+    };
+    let red = [255, 0, 0, 255];
+    let blue = [0, 0, 255, 255];
+    present(&mut page, rune::encode_png_rgba8(1, 1, &red).unwrap());
+    let mounted = page.frame.clone().unwrap();
+    present(&mut page, vec![0xff, 0xd8]);
+    assert_eq!(mounted.rgba(), red);
+    present(&mut page, rune::encode_png_rgba8(1, 1, &blue).unwrap());
+    assert_eq!(mounted.rgba(), blue);
+}
+
+#[test]
 fn routes_local_development_urls() {
     assert_eq!(
         address::detected("Local: http://localhost:5173/").as_deref(),
@@ -306,7 +328,7 @@ fn local_page_interaction_and_reference() {
     assert_eq!(selected.selector, "#accept");
     assert!(selected.png.starts_with(b"\x89PNG"));
     let frame = rt.state.workbench.browser.tabs[&id].frame.as_ref().unwrap();
-    assert_eq!(frame.size(), Some([w, h]));
+    assert_eq!(frame.size(), (w, h));
     rt.click("web-quote-element");
     settle(&mut rt);
     let draft = &rt.state.current().input.draft;

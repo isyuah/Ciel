@@ -15,7 +15,7 @@ pub(crate) use address::{detected, html, web};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use engine::{Action, Engine, Event};
 pub(crate) use input::{ime, key};
-use rune::{El, Image, TextEdit};
+use rune::{El, ImageLimits, Latest, Pixels, TextEdit};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 pub(crate) use settings::{Preferences, bind, menu, settings, trigger};
@@ -25,6 +25,8 @@ use std::{
     sync::Arc,
 };
 pub(super) use view::view;
+
+type DecodedFrame = Result<(u32, u32, Vec<u8>), rune::ImageError>;
 
 #[derive(Default)]
 pub(super) struct Browser {
@@ -55,8 +57,8 @@ pub(super) struct Tab {
     pub title: String,
     pub url: String,
     address: TextEdit,
-    frame: Option<Image>,
-    decoding: Option<Image>,
+    frame: Option<Pixels>,
+    decoding: Latest<DecodedFrame>,
     next_frame: Option<Vec<u8>>,
     size: [u32; 2],
     device: usize,
@@ -94,8 +96,11 @@ impl Tab {
         self.picking = false;
         self.show_issues = false;
         self.issues.clear();
+        self.clear_frames();
+    }
+    fn clear_frames(&mut self) {
         self.frame = None;
-        self.decoding = None;
+        self.decoding.cancel();
         self.next_frame = None;
     }
     fn viewport(&self) -> [u32; 2] {
@@ -106,24 +111,31 @@ impl Tab {
             _ => self.size,
         }
     }
-    fn decode(&mut self, cache: &rune::ImageCache) -> bool {
-        let ready = self
-            .decoding
-            .as_ref()
-            .is_some_and(crate::media::image_settled);
-        if ready
-            && let Some(image) = self.decoding.take()
-            && image.is_ready()
-        {
-            self.frame = Some(image);
+    fn decode(&mut self) -> bool {
+        if self.decoding.is_pending() {
+            return false;
         }
-        if self.decoding.is_none()
-            && let Some(data) = self.next_frame.take()
-        {
-            self.decoding =
-                Some(cache.load_with_limits(data, cache.default_limits().with_mips(false)));
+        let decoded = self.decoding.take();
+        if let Some(data) = self.next_frame.take() {
+            self.decoding.request(data, |bytes| {
+                let limits = ImageLimits::new();
+                rune::raster_rgba_contain(&bytes, limits.max_side(), limits.max_side(), limits)
+            });
         }
-        ready
+        match decoded {
+            Some(Ok((w, h, rgba))) => {
+                // A new Image can still be awaiting GPU upload after decode. Keep one
+                // streaming surface mounted and let Pixels wake it after the first frame.
+                let first = self.frame.is_none();
+                self.frame.get_or_insert_with(Pixels::new).set(w, h, rgba);
+                first
+            }
+            Some(Err(error)) => {
+                tracing::warn!(stage = "decode", %error, "内置浏览器画面解码失败");
+                false
+            }
+            None => false,
+        }
     }
 }
 impl Browser {
@@ -545,12 +557,11 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if browser.showing != visible {
         if let Some(id) = browser.showing {
             browser.send(id, Action::Show(false));
-            let tab = browser.tabs.get_mut(&id).unwrap();
-            tab.frame = None;
-            tab.decoding = None;
-            tab.next_frame = None;
+            browser.tabs.get_mut(&id).unwrap().clear_frames();
         }
         if let Some(id) = visible {
+            let page = browser.tabs.get_mut(&id).unwrap();
+            page.decoding.set_waker(s.waker.clone().unwrap());
             browser.send(id, Action::Show(true));
         }
         browser.showing = visible;
@@ -574,11 +585,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         }
     }
     if let Some(id) = visible {
-        changed |= browser
-            .tabs
-            .get_mut(&id)
-            .unwrap()
-            .decode(s.cache.as_ref().unwrap());
+        changed |= browser.tabs.get_mut(&id).unwrap().decode();
     }
     for (chat, id, event) in events {
         receive(s, chat, id, event, tx);
