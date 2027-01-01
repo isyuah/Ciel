@@ -236,26 +236,26 @@ impl Playback {
                 }
             }
         }
-        if let Some((key, p)) = &self.active {
-            if let Some(track) = self.tracks.get_mut().get_mut(key) {
-                track.duration = p.duration().or(track.duration);
-                let failed = matches!(p.state(), PlayerState::Failed(_));
-                if failed && !track.failed {
-                    track.missing = path(key).is_some_and(|p| !p.is_file());
-                }
-                changed |= track.failed != failed;
-                track.failed = failed;
-                let playing = p.is_playing() && !track.failed;
-                if playing || p.is_seeking() {
-                    tx.wake_after(Duration::from_millis(150));
-                }
-                let snapshot = (
-                    (p.time() * 8.) as u64,
-                    playing,
-                    matches!(p.state(), PlayerState::Loading),
-                );
-                changed |= self.last.replace(snapshot) != Some(snapshot);
+        if let Some((key, p)) = &self.active
+            && let Some(track) = self.tracks.get_mut().get_mut(key)
+        {
+            track.duration = p.duration().or(track.duration);
+            let failed = matches!(p.state(), PlayerState::Failed(_));
+            if failed && !track.failed {
+                track.missing = path(key).is_some_and(|p| !p.is_file());
             }
+            changed |= track.failed != failed;
+            track.failed = failed;
+            let playing = p.is_playing() && !track.failed;
+            if playing || p.is_seeking() {
+                tx.wake_after(Duration::from_millis(150));
+            }
+            let snapshot = (
+                (p.time() * 8.) as u64,
+                playing,
+                matches!(p.state(), PlayerState::Loading),
+            );
+            changed |= self.last.replace(snapshot) != Some(snapshot);
         }
         changed
     }
@@ -390,7 +390,10 @@ pub fn card(s: &State, id: &str, key: &str, draft: bool) -> El {
 }
 pub fn menu(s: &State, mut panel: El, id: &str) -> El {
     let tkey = track_key(id);
-    let playing = s.audio.player(tkey.as_ref()).is_some_and(Player::is_playing);
+    let playing = s
+        .audio
+        .player(tkey.as_ref())
+        .is_some_and(Player::is_playing);
     let play = id.to_owned();
     let copy = id.to_owned();
     panel = panel
