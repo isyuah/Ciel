@@ -105,6 +105,33 @@ fn title_opens_dismissible_update_and_preserves_download_state() {
 }
 
 #[test]
+fn long_notes_keep_the_update_action_reachable_at_maximum_zoom() {
+    let mut rt = app().headless_runtime((840., 590.), rune::Env::new(true, 1.));
+    let mut release: Release = serde_json::from_value(manifest()).unwrap();
+    release.notes = "- 支持在工作区中预览网页和文件。\n".repeat(100);
+    rt.state.prefs.ui_size = 160.;
+    rt.state.updater.installed = Some(Version::new(1, 2, 2));
+    rt.state.updater.phase = Phase::Update(Box::new(release), Install::Available);
+    rt.frame(0.);
+    rt.click("update-title");
+    assert!(rt.state.updater.open);
+    let action = rt.find("update-action").unwrap();
+    let (x, y) = rt.find("update-details").unwrap();
+    rt.wheel(x, y, -4000.);
+    rt.frame(0.05);
+    rt.settle_all();
+    rt.frame(0.05);
+    assert!(rt.scroll_offset_f64("update-details").unwrap().1 > 0.);
+    assert_eq!(rt.find("update-action"), Some(action));
+    rt.update(|s, _| {
+        event(s, Event::Prepared(Box::new(Prepared::dummy())));
+        s.sessions[ChatId(0)].turn_state.id = Some("running".into());
+    });
+    rt.click("update-action");
+    assert!(rt.state.updater.restart_when_idle);
+}
+
+#[test]
 fn deferred_restart_waits_for_busy_and_queued_turns_then_triggers_after_idle_delay() {
     let mut rt = app().headless_runtime((840., 590.), rune::Env::new(true, 1.));
     let mut expired = manifest();

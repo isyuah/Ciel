@@ -2,6 +2,8 @@ use super::*;
 
 pub(super) fn titlebar(s: &State, cx: &mut Cx<State>) -> El {
     let insets = cx.chrome_insets();
+    // Reserve room for the native caption buttons even at maximum UI zoom.
+    let compact = cx.window_size().0 - insets.leading - insets.trailing < 540.;
     cx.caption_color(Color::WHITE);
     let mut bar = row()
         .key("titlebar")
@@ -69,8 +71,12 @@ pub(super) fn titlebar(s: &State, cx: &mut Cx<State>) -> El {
             .motion(motion::SNAPPY)
             .no_window_drag()
             .on_press(|s: &mut State| s.menu = Some(Menu::Connection))
-            .child(label("Codex", 12.5, 560.))
-            .child(label(conn_text, 12., 520.).color(conn_ink)),
+            .children((!compact).then(|| label("Codex", 12.5, 560.).key("connection-name")))
+            .child(
+                label(conn_text, 12., 520.)
+                    .key("connection-state")
+                    .color(conn_ink),
+            ),
     );
     bar = bar.child(el().grow(1.));
     if !s.settings {
@@ -103,7 +109,7 @@ pub(super) fn titlebar(s: &State, cx: &mut Cx<State>) -> El {
             .on_press(crate::workbench::toggle),
         );
     }
-    if let Some(update) = crate::update::title(s) {
+    if let Some(update) = crate::update::title(s, compact) {
         bar = bar.child(update).child(el().w(8.));
     }
     bar

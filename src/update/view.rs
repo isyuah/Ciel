@@ -25,7 +25,7 @@ fn releases(s: &mut State, tx: &mut Tx) {
     }
 }
 
-pub fn title(s: &State) -> Option<El> {
+pub fn title(s: &State, compact: bool) -> Option<El> {
     let Phase::Update(_, install) = &s.updater.phase else {
         return None;
     };
@@ -54,7 +54,7 @@ pub fn title(s: &State) -> Option<El> {
             .key("update-title")
             .no_window_drag()
             .h(26.)
-            .px(10.)
+            .px(if compact { 7. } else { 10. })
             .gap(6.)
             .center_y()
             .radius(13.)
@@ -64,10 +64,11 @@ pub fn title(s: &State) -> Option<El> {
             .role("button")
             .focusable(true)
             .label(text.clone())
+            .help(text.clone())
             .press_scale(0.97)
             .motion(motion::SNAPPY)
             .child(leading)
-            .child(ui::label(text, 12., 560.).color(ink))
+            .children((!compact).then(|| ui::label(text, 12., 560.).color(ink)))
             .on_press(open),
     )
 }
