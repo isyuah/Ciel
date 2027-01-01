@@ -49,7 +49,8 @@ fn scale(s: &State, title: &'static str, value: f32, limit: f32, key: &'static s
 }
 pub fn preference_rows(s: &State, query: &str) -> Option<El> {
     if !query.is_empty()
-        && !"外观颜色强调色界面字号正文代码紧凑舒适消息密度侧栏会话列表单行双行".contains(query)
+        && !"外观颜色强调色界面字号正文代码紧凑舒适消息密度侧栏会话列表单行双行最近排序按更新按访问"
+            .contains(query)
     {
         return None;
     }
@@ -122,6 +123,23 @@ pub fn preference_rows(s: &State, query: &str) -> Option<El> {
                     s.save_prefs();
                 }),
             ),
+        ))
+        .child(field(
+            "侧栏「最近」排序",
+            ui::segmented(
+                ui::segments(
+                    "preference-recent-sort",
+                    &["按更新", "按访问"],
+                    usize::from(p.recent_by_visit),
+                    160.,
+                )
+                .segment_key(0, "recent-by-update")
+                .segment_key(1, "recent-by-visit")
+                .on_pick(|s: &mut State, index, _| {
+                    crate::sidebar::set_recent_by_visit(s, index == 1);
+                }),
+            )
+            .help("按更新时，发送消息或收到回复会让对话前移。按访问时，打开对话就会前移。"),
         ));
     Some(panel)
 }

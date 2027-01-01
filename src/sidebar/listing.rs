@@ -321,7 +321,6 @@ pub(super) fn build(s: &State, browser: Option<&Browser>) -> Listing {
         .to_lowercase();
     let filtered = !query.is_empty();
     let directory = scope.is_none() && s.prefs.project_view && !nav.archived;
-    let recent = !directory && scope.is_none() && !nav.archived;
     let mut groups = Groups::new(s);
     let visible = filtered.then(|| groups.visible(s, &query));
     let Groups {
@@ -449,7 +448,8 @@ pub(super) fn build(s: &State, browser: Option<&Browser>) -> Listing {
         loose.sort_by_key(|&id| section_position(s, id));
         append(&mut rows, s, &children, &loose, 0);
     } else {
-        timeline(s, &mut rows, &children, &mut loose, recent);
+        let by_visit = scope.is_none() && !nav.archived && s.prefs.recent_by_visit;
+        timeline(s, &mut rows, &children, &mut loose, by_visit);
     }
     append_footer(s, &mut rows, filtered, browser);
     Listing {
@@ -474,10 +474,10 @@ fn timeline(
     rows: &mut Vec<Entry>,
     children: &HashMap<ChatId, Vec<ChatId>>,
     ids: &mut [ChatId],
-    recent: bool,
+    by_visit: bool,
 ) {
     let visit = |id| {
-        if recent {
+        if by_visit {
             s.nav
                 .held_visits
                 .get(&id)
@@ -487,9 +487,12 @@ fn timeline(
             None
         }
     };
-    ids.sort_by_cached_key(|&id| Reverse((visit(id), s.sessions[id].meta.updated)));
-    // Keep explicit visits ahead of background updates in each date group.
-    // Older threads retain their original date groups after the first visit.
+    if by_visit {
+        // Explicit visits outrank background updates within each date group.
+        ids.sort_by_cached_key(|&id| Reverse((visit(id), s.sessions[id].meta.updated)));
+    } else {
+        ids.sort_by_key(|&id| Reverse(s.sessions[id].meta.updated));
+    }
     let today = crate::ui::today();
     let mut buckets = ["今天", "昨天", "过去七天", "更早"].map(|name| (name, Vec::new()));
     for &id in ids.iter() {

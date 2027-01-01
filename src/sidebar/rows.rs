@@ -254,6 +254,7 @@ fn chat(
     let detailed = super::detailed(s, child);
     let floating = s.nav.flyout_open();
     let recent = !s.prefs.project_view && !s.nav.archived;
+    let by_visit = recent && s.prefs.recent_by_visit;
     let preview = s
         .nav
         .browser
@@ -383,7 +384,7 @@ fn chat(
         .children(subtitle)
         .key(format!("chat-{id}"))
         .on_press(move |s: &mut State, tx: &mut Tx| {
-            if recent {
+            if by_visit {
                 let visit = s.visit_order(id);
                 s.nav.held_visits.entry(id).or_insert(visit);
             }
@@ -430,7 +431,7 @@ fn chat(
                 .color(muted().alpha(0.8)),
         );
     }
-    let time = if recent {
+    let time = if by_visit {
         s.visited_at(id).unwrap_or(c.meta.updated)
     } else {
         c.meta.updated

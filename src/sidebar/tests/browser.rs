@@ -176,8 +176,43 @@ fn project_pages_survive_docking_and_ignore_stale_replies_from_other_projects() 
 }
 
 #[test]
-fn recent_holds_positions_while_browsing_and_ignores_background_updates_after_a_visit() {
+fn recent_only_promotes_a_viewed_chat_when_a_turn_starts_by_default() {
     let mut rt = projects((1160., 800.), false);
+    rt.click("nav-recent");
+    rt.frame(0.15);
+    rt.click("chat-3");
+    rt.pointer_move(650., 400.);
+    rt.frame(0.2);
+    assert_eq!(rt.state.sessions.active, ChatId(3));
+    assert!(rt.state.visited_at(ChatId(3)).is_some());
+    assert!(rt.find("chat-3").unwrap().1 > rt.find("chat-7").unwrap().1);
+
+    rt.update(|s, _| {
+        s.receive(json!({"method":"turn/started","params":{
+            "threadId":"thread-3","turn":{"id":"new-turn"}
+        }}))
+        .unwrap();
+    });
+    rt.frame(0.25);
+    assert!(rt.find("chat-3").unwrap().1 < rt.find("chat-7").unwrap().1);
+}
+
+#[test]
+fn visit_sort_holds_positions_while_browsing_and_prioritizes_visits_over_updates() {
+    let mut rt = projects((1160., 800.), false);
+    rt.update(|s, _| {
+        s.toggle_settings();
+        s.panel.search = TextEdit::new("最近排序");
+    });
+    rt.frame(0.11);
+    rt.settle_all();
+    rt.frame(0.12);
+    rt.click("recent-by-visit");
+    let saved = serde_json::to_value(&rt.state.prefs).unwrap();
+    let prefs: crate::preferences::Preferences = serde_json::from_value(saved).unwrap();
+    assert!(prefs.recent_by_visit);
+    rt.update(|s, _| s.toggle_settings());
+    rt.frame(0.13);
     rt.click("nav-recent");
     rt.frame(0.15);
     let (x, y) = rt.find("chat-3").unwrap();
@@ -197,11 +232,11 @@ fn recent_holds_positions_while_browsing_and_ignores_background_updates_after_a_
 }
 
 #[test]
-fn reopening_an_old_visit_preserves_unvisited_history_and_the_global_cursor() {
+fn restored_visits_only_change_date_groups_in_visit_sort_and_keep_the_global_cursor() {
     let (mut s, requests) = crate::test_support::connected();
     let stamp = now();
     let old = stamp - 14 * 86400;
-    s.prefs.visits.insert("visited".into(), stamp * 1_000_000);
+    s.prefs = serde_json::from_value(json!({"visits":{"visited":stamp * 1_000_000}})).unwrap();
     s.sessions.cursor = Some("next-global".into());
     s.register(&json!({"id":"legacy","updatedAt":old}));
     s.register(&json!({"id":"updated","updatedAt":stamp}));
@@ -215,19 +250,27 @@ fn reopening_an_old_visit_preserves_unvisited_history_and_the_global_cursor() {
         "data":[{"id":"visited","updatedAt":old}], "nextCursor":"other"
     }}))
     .unwrap();
-    let mut groups = Vec::new();
-    let mut heading = "";
-    for entry in listing::entries(&s).iter() {
-        match entry {
-            listing::Entry::Heading(name) => heading = name,
-            listing::Entry::Chat(id, ..) => {
-                groups.push((heading, s.sessions[*id].meta.thread.as_deref().unwrap()))
+    fn groups(s: &State) -> Vec<(&str, &str)> {
+        let mut groups = Vec::new();
+        let mut heading = "";
+        for entry in listing::entries(s).iter() {
+            match entry {
+                listing::Entry::Heading(name) => heading = name,
+                listing::Entry::Chat(id, ..) => {
+                    groups.push((heading, s.sessions[*id].meta.thread.as_deref().unwrap()))
+                }
+                _ => (),
             }
-            _ => (),
         }
+        groups
     }
     assert_eq!(
-        groups,
+        groups(&s),
+        [("今天", "updated"), ("更早", "legacy"), ("更早", "visited")]
+    );
+    set_recent_by_visit(&mut s, true);
+    assert_eq!(
+        groups(&s),
         [("今天", "visited"), ("今天", "updated"), ("更早", "legacy")]
     );
     assert_eq!(s.sessions.cursor.as_deref(), Some("next-global"));

@@ -111,6 +111,13 @@ pub fn toggle_project_flyout(s: &mut State) {
     s.save_prefs();
 }
 
+pub fn set_recent_by_visit(s: &mut State, enabled: bool) {
+    s.prefs.recent_by_visit = enabled;
+    s.nav.held_visits.clear();
+    s.nav.invalidate();
+    s.save_prefs();
+}
+
 fn persist_closed(s: &mut State) {
     let next: HashSet<String> = s.nav.closed.iter().map(Group::storage_key).collect();
     if s.prefs.closed_groups != next {
