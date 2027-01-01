@@ -256,9 +256,9 @@ fn palette_switches_workspace_tabs_and_global_shortcuts_win_over_embedded_input(
     rt.state.workbench.terminal(first).unwrap().title = Some("构建窗口".into());
     let profile = crate::terminal::profiles().last().unwrap();
     for command in [
-        format!(">新建 {} 终端", profile.name),
-        ">构建窗口".into(),
-        ">查找终端输出".into(),
+        format!("新建 {} 终端", profile.name),
+        "构建窗口".into(),
+        "查找终端输出".into(),
     ] {
         rt.key(shortcut('p'));
         rt.frame(0.02);
@@ -267,7 +267,7 @@ fn palette_switches_workspace_tabs_and_global_shortcuts_win_over_embedded_input(
         rt.frame(0.02);
         rt.key(Key::Enter.into());
         rt.frame(0.02);
-        if command.starts_with(">新建") {
+        if command.starts_with("新建") {
             let active = rt.state.workbench.active(chat).unwrap();
             assert_ne!(active, first);
             assert_eq!(
