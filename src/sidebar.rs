@@ -4,6 +4,7 @@ mod catalog;
 mod export;
 mod listing;
 mod menu;
+mod paging;
 mod rename;
 mod rows;
 mod sync;
@@ -38,6 +39,7 @@ use std::{
     collections::{HashMap, HashSet},
     time::{SystemTime, UNIX_EPOCH},
 };
+pub(crate) use view::filter_changed;
 pub use view::{frame, view, width};
 
 #[derive(Default)]
@@ -50,6 +52,7 @@ pub struct Navigation {
     browser: Option<browser::Browser>,
     directory_scroll: f32,
     recent_scroll: f32,
+    paging: paging::Scroll,
     // Keep clicked rows in place until the pointer leaves the recent list.
     held_visits: HashMap<ChatId, Option<i64>>,
     project_scroll: HashMap<browser::Scope, f32>,

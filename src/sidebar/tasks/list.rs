@@ -27,10 +27,6 @@ impl Lane {
     pub fn foldable(self) -> bool {
         matches!(self, Self::Working | Self::Later | Self::Settled)
     }
-
-    pub(super) fn can_collapse(self, searching: bool) -> bool {
-        self.foldable() && (!searching || self == Self::Settled)
-    }
 }
 
 pub(in crate::sidebar) struct Task {
@@ -165,7 +161,6 @@ pub(super) enum Row {
     Heading(Lane, usize, Pending),
     Group(String, Pending),
     Chat(ChatRow),
-    More,
     Empty,
 }
 
@@ -186,7 +181,7 @@ impl Row {
 
     pub fn height(&self) -> f32 {
         match self {
-            Self::Heading(..) | Self::More => 35.,
+            Self::Heading(..) => 35.,
             Self::Group(_, pending) => {
                 if pending.empty() {
                     40.
@@ -204,7 +199,6 @@ impl Row {
             Self::Heading(lane, ..) => format!("task-heading-{lane:?}"),
             Self::Group(key, _) => format!("task-{key}"),
             Self::Chat(row) => format!("nav-{}", row.id),
-            Self::More => "task-more".into(),
             Self::Empty => "task-empty".into(),
         }
     }
@@ -216,6 +210,7 @@ pub(in crate::sidebar) struct Layout {
     pub pending: HashMap<ChatId, Pending>,
     pub agents: HashMap<ChatId, Vec<ChatId>>,
     pub(super) rows: Vec<Row>,
+    pub(super) group_starts: Vec<usize>,
     pub(super) split: usize,
     pub filtered: bool,
 }
@@ -286,15 +281,14 @@ impl Layout {
         if !query.is_empty() {
             layout.end_inbox(s);
         }
+        s.nav.tasks.cursor.relocate(&layout);
         layout
     }
 
     fn end_inbox(&mut self, s: &State) {
-        if self.rows.is_empty() && !s.sessions.loading {
+        // Keep the inbox height stable while paging through an expanded section.
+        if self.rows.is_empty() && (!s.sessions.loading || s.sessions.cursor.is_some()) {
             self.rows.push(Row::Empty);
-        }
-        if s.sessions.cursor.is_some() || s.sessions.loading {
-            self.rows.push(Row::More);
         }
         self.split = self.rows.len();
     }
@@ -388,14 +382,17 @@ impl Layout {
                 _ => task.rank.saturating_neg(),
             }
         };
-        if lane.foldable() {
+        if searching || lane.foldable() {
             let mut pending = Pending::default();
             for key in &keys {
                 pending += self.tasks[key].pending;
             }
             self.rows.push(Row::Heading(lane, keys.len(), pending));
         }
-        let closed = lane.can_collapse(searching) && !s.prefs.tasks.expanded.contains(&lane);
+        if searching {
+            self.group_starts.push(self.rows.len());
+        }
+        let closed = !searching && lane.foldable() && !s.prefs.tasks.expanded.contains(&lane);
         if closed && lane == Lane::Settled {
             return;
         }

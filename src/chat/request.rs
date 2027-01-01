@@ -105,7 +105,11 @@ impl State {
                 self.advance(id);
             }
             Request::Stop(id) => self.sessions[id].outbox.state.finish_stop(),
-            Request::Threads => self.sessions.loading = false,
+            Request::Threads => {
+                self.sessions.loading = false;
+                self.sessions.retry = true;
+                self.nav.invalidate();
+            }
             Request::Read(token) => {
                 let open = self
                     .sessions

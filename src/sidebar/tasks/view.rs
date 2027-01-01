@@ -6,6 +6,7 @@ use super::{
 use crate::sidebar::{
     catalog,
     menu::tasks as actions,
+    paging,
     view::{filter_input, palette_button, scroll},
 };
 use crate::{State, ui::*};
@@ -20,6 +21,7 @@ pub(in crate::sidebar) fn content(s: &State, pane: El) -> El {
         .shrink()
         .min_h(0.)
         .scroll(ScrollSpec::default())
+        .on_scroll_offset_state(paging::scrolled)
         .clip_fade(0., 6., 0., 6.)
         .child(list(s, 0, rows.split, "history-tasks"));
     if rows.split < rows.rows.len() {
@@ -28,6 +30,9 @@ pub(in crate::sidebar) fn content(s: &State, pane: El) -> El {
             .child(el().key("task-space").grow(1.))
             .child(divider().key("task-split"))
             .child(list(s, rows.split, rows.rows.len(), "task-sections"));
+    }
+    if s.sessions.more_threads() {
+        history = history.child(paging::more_threads(s).key("task-more").h(35.).w_full());
     }
     let mut pane = pane
         .child(if s.nav.tasks.choosing {
@@ -122,7 +127,7 @@ fn toolbar(s: &State) -> El {
         .center_y()
         .gap(2.)
         .child(
-            filter_input(&s.nav, field, 8.)
+            filter_input(s, field, 8.)
                 .key("sidebar-filter")
                 .grow(1.)
                 .min_w(0.)
@@ -229,7 +234,7 @@ fn heading(s: &State, lane: Lane, count: usize, pending: crate::drafts::Pending)
             super::super::width(s) < 250. || pending.queued > 99 || pending.drafts > 9,
         ))
         .child(label(count.to_string(), 12.5, 490.).color(Color::WHITE.alpha(0.62)));
-    if lane.can_collapse(!s.nav.query.text.trim().is_empty()) {
+    if lane.foldable() && s.nav.query.text.trim().is_empty() {
         let expanded = s.prefs.tasks.expanded.contains(&lane);
         line = line
             .role("button")
@@ -258,17 +263,10 @@ fn heading(s: &State, lane: Lane, count: usize, pending: crate::drafts::Pending)
 }
 
 fn entry(s: &State, layout: &Layout, index: usize, now: i64) -> El {
-    match &layout.rows[index] {
+    let line = match &layout.rows[index] {
         Row::Heading(lane, count, pending) => heading(s, *lane, *count, *pending),
         Row::Group(key, pending) => rows::group(s, key, &layout.tasks[key], index, *pending),
         Row::Chat(chat) => rows::chat(s, layout, chat, index, now),
-        Row::More => ghost(if s.sessions.loading {
-            "加载中…"
-        } else {
-            "加载更多会话"
-        })
-        .disabled(s.sessions.loading || !s.rpc.ready)
-        .on_press(State::threads),
         Row::Empty => col().h(54.).w_full().center().child(
             label(
                 if layout.filtered {
@@ -281,5 +279,11 @@ fn entry(s: &State, layout: &Layout, index: usize, now: i64) -> El {
             )
             .color(muted()),
         ),
+    };
+    if s.nav.tasks.cursor.index() == Some(index) {
+        line.fill(accent().alpha(0.16))
+            .border(1., accent().alpha(0.6))
+    } else {
+        line
     }
 }

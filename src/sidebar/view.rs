@@ -1,6 +1,6 @@
 use super::{
-    Navigation, activity, browser, collapse_all_groups, expand_all_groups, group_fold_state, menu,
-    rows, sync,
+    activity, browser, collapse_all_groups, expand_all_groups, group_fold_state, menu, rows, sync,
+    tasks,
 };
 use crate::{Menu, shell::open_folder};
 use crate::{State, ui::*};
@@ -80,36 +80,51 @@ fn global(s: &mut State) {
     s.global_search(s.nav.query.text.trim().to_owned());
 }
 
-fn clear_filter(s: &mut State, tx: &mut Tx) {
+pub(crate) fn filter_changed(s: &mut State, tx: &mut Tx) {
+    s.nav.tasks.cursor.clear();
     s.nav.invalidate();
     s.nav.filter_collapsed.clear();
-    s.nav.query = TextEdit::new("");
     tx.scroll_to_y("history", 0.);
+}
+
+fn clear_filter(s: &mut State, tx: &mut Tx) {
+    s.nav.query = TextEdit::new("");
+    filter_changed(s, tx);
     tx.focus("search-threads", false);
 }
 
-pub(super) fn filter_input(nav: &Navigation, field: El, trailing: f32) -> El {
+pub(super) fn filter_input(s: &State, field: El, trailing: f32) -> El {
+    let nav = &s.nav;
+    let task_mode = s.prefs.tasks.enabled && !nav.archived;
     let mut filter = row().w_full().center_y().child(
         field
             .pr(trailing + if nav.query.text.is_empty() { 0. } else { 24. })
-            .help("输入关键词筛选，按 Enter 全文搜索")
+            .help(if task_mode {
+                "Tab / Shift+Tab 切换状态组，↑↓ 选择，Enter 打开选中项，Shift+Enter 全文搜索"
+            } else {
+                "输入关键词筛选，按 Enter 全文搜索"
+            })
             .on_submit(|s: &mut State, _: &mut Tx| {
                 if !s.nav.query.is_composing() {
                     global(s)
                 }
             })
             .on_edit(|s: &mut State| &mut s.nav.query)
-            .on_input_change(|s: &mut State, tx| {
-                s.nav.invalidate();
-                s.nav.filter_collapsed.clear();
-                tx.scroll_to_y("history", 0.);
+            .on_input_change(filter_changed)
+            .on_focus_change(|s: &mut State, focused, _| {
+                if !focused {
+                    s.nav.tasks.cursor.clear();
+                }
             })
-            .on_input_key(|s: &mut State, key, tx| {
-                if key.key == rune::Key::Escape && !s.nav.query.is_composing() {
+            .on_input_key(move |s: &mut State, key, tx| {
+                if s.nav.query.is_composing() {
+                    return false;
+                }
+                if key.key == rune::Key::Escape {
                     clear_filter(s, tx);
                     return true;
                 }
-                false
+                task_mode && !s.nav.query.text.trim().is_empty() && tasks::navigate(s, key, tx)
             }),
     );
     if !nav.query.text.is_empty() {
@@ -133,10 +148,10 @@ pub(super) fn palette_button() -> El {
         .on_press(|s: &mut State, tx: &mut Tx| s.toggle_palette(false, tx))
 }
 
-fn filter(nav: &Navigation) -> El {
+fn filter(s: &State) -> El {
     filter_input(
-        nav,
-        search(&nav.query, "search-threads", "搜索会话或项目"),
+        s,
+        search(&s.nav.query, "search-threads", "搜索会话或项目"),
         60.,
     )
     .mt(5.)
@@ -334,7 +349,7 @@ pub fn view(s: &State) -> El {
     } else {
         content = content
             .child(header(s))
-            .child(filter(nav).key("sidebar-filter"))
+            .child(filter(s).key("sidebar-filter"))
             .child(tabs(s));
         if s.prefs.project_view && !nav.archived {
             content = content.child(project_actions(s));

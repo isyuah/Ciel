@@ -1,5 +1,13 @@
 use super::*;
 
+// Starts are sorted and include the first result. Jump relative to the current
+// group even when the selection is partway through it.
+pub fn adjacent_group(starts: &[usize], selected: usize, backwards: bool) -> usize {
+    let current = starts.partition_point(|&start| start <= selected) - 1;
+    let step = if backwards { starts.len() - 1 } else { 1 };
+    starts[(current + step) % starts.len()]
+}
+
 pub fn segments(
     key: &str,
     names: &[&str],

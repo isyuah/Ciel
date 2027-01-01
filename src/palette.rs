@@ -191,21 +191,9 @@ impl State {
             return false;
         }
         let count = p.results.len();
-        if event.key == Key::Tab
-            && !event.mods.ctrl
-            && !event.mods.cmd
-            && !event.mods.alt
-            && !event.mods.logo
-        {
+        if event.key == Key::Tab && matches!(event.mods, rune::Mods::NONE | rune::Mods::SHIFT) {
             if count > 0 {
-                let groups = &p.group_starts;
-                let current = groups.partition_point(|&start| start <= p.selected) - 1;
-                let step = if event.mods.shift {
-                    groups.len() - 1
-                } else {
-                    1
-                };
-                p.selected = groups[(current + step) % groups.len()];
+                p.selected = adjacent_group(&p.group_starts, p.selected, event.mods.shift);
                 tx.scroll_key_to(format!("palette-entry-{}", p.results[p.selected]), 0.);
             }
             return true;

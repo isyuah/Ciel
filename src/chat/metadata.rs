@@ -25,8 +25,12 @@ impl State {
         if self.sessions.loading {
             return;
         }
+        if self.sessions.retry {
+            self.notices.clear_error_from(Request::Threads.method());
+        }
         self.nav.invalidate();
         self.sessions.loading = true;
+        self.sessions.retry = false;
         self.chat_request(
             Request::Threads,
             json!({

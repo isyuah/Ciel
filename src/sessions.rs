@@ -39,6 +39,7 @@ pub struct Sessions {
     pub threads: HashMap<String, ChatId>,
     pub cursor: Option<String>,
     pub loading: bool,
+    pub retry: bool,
     pub select_branch: Option<(ChatId, ChatId)>,
     pub(crate) usage_probe: Option<UsageProbe>,
 }
@@ -59,12 +60,16 @@ impl Sessions {
             reading: HashMap::new(),
             cursor: None,
             loading: false,
+            retry: false,
             select_branch: None,
             usage_probe: None,
         }
     }
     pub fn len(&self) -> usize {
         self.slots.len()
+    }
+    pub fn more_threads(&self) -> bool {
+        self.cursor.is_some() || self.loading || self.retry
     }
     pub fn ids(&self) -> impl Iterator<Item = ChatId> + use<> {
         (0..self.len()).map(ChatId)

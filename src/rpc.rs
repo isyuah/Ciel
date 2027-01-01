@@ -105,3 +105,20 @@ pub(crate) fn string(v: &Value) -> Option<String> {
 pub(crate) fn list(v: &Value) -> impl DoubleEndedIterator<Item = &Value> {
     v.as_array().into_iter().flatten()
 }
+
+pub(crate) fn thread_page<'a>(
+    response: &'a Value,
+    cursor: Option<&str>,
+) -> Result<(&'a [Value], Option<String>), &'static str> {
+    let data = response["data"].as_array().ok_or("无法读取会话列表")?;
+    if data.iter().any(|thread| !thread["id"].is_string()) {
+        return Err("会话缺少 ID");
+    }
+    let next = match &response["nextCursor"] {
+        Value::Null => None,
+        Value::String(next) if Some(next.as_str()) == cursor => return Err("会话列表分页游标重复"),
+        Value::String(next) if !next.is_empty() => Some(next.clone()),
+        _ => return Err("会话列表分页游标无效"),
+    };
+    Ok((data, next))
+}

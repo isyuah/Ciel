@@ -138,6 +138,120 @@ fn flyout_switches_projects_by_click_and_opens_only_the_chosen_result() {
 }
 
 #[test]
+fn scrolling_history_loads_one_page_and_leaves_failed_pages_for_retry() {
+    for task_mode in [false, true] {
+        let mut rt = crate::app().headless_runtime((1120., 730.), Env::new(true, 1.));
+        let requests = crate::test_support::connect(&mut rt.state);
+        let next = || requests.try_iter().find(|r| r["method"] == "thread/list");
+        rt.update(|s, tx| {
+            s.prefs.project_view = false;
+            set_task_mode(s, usize::from(task_mode), tx);
+            s.threads();
+            let data: Vec<_> = (0..40)
+                .map(|i| json!({"id": format!("old-{i}"), "updatedAt":1}))
+                .collect();
+            s.receive(
+                json!({"id":next().unwrap()["id"],"result":{"data":data, "nextCursor":"older"}}),
+            )
+            .unwrap();
+        });
+        rt.frame(0.05);
+        if task_mode {
+            rt.click("task-heading-Settled");
+            rt.frame(0.05);
+        }
+        rt.settle_all();
+        rt.frame(0.05);
+        let (x, y) = rt.find("history").unwrap();
+        rt.wheel(x, y, -180.);
+        rt.frame(0.05);
+        assert!(next().is_none());
+        rt.wheel(x, y, -5000.);
+        rt.frame(0.05);
+        let page = next().unwrap();
+        assert_eq!(page["params"]["cursor"], "older");
+        rt.wheel(x, y, 400.);
+        rt.frame(0.05);
+        rt.wheel(x, y, -400.);
+        rt.frame(0.05);
+        assert!(next().is_none());
+        rt.update(|s, _| {
+            s.receive(json!({"id":page["id"],"error":{"code":-1,"message":"列表加载失败"}}))
+                .unwrap();
+        });
+        rt.frame(0.05);
+        rt.wheel(x, y, 400.);
+        rt.frame(0.05);
+        rt.wheel(x, y, -400.);
+        rt.frame(0.05);
+        assert!(next().is_none());
+        let more = if task_mode { "task-more" } else { "nav-more" };
+        rt.click(more);
+        let retry = next().unwrap();
+        assert_eq!(retry["params"]["cursor"], "older");
+        rt.update(|s, _| {
+            let data: Vec<_> = (0..20)
+                .map(|i| json!({"id": format!("older-{i}"), "updatedAt":1}))
+                .collect();
+            s.receive(json!({"id":retry["id"],"result":{"data":data,"nextCursor":"final"}}))
+                .unwrap();
+        });
+        rt.frame(0.05);
+        assert!(next().is_none());
+        rt.wheel(x, y, -5000.);
+        rt.frame(0.05);
+        let last = next().unwrap();
+        assert_eq!(last["params"]["cursor"], "final");
+        rt.update(|s, _| {
+            s.receive(json!({"id":last["id"],"result":{"data":[{"id":"last"}]}}))
+                .unwrap();
+        });
+        rt.frame(0.05);
+        assert!(rt.state.sessions.threads.contains_key("last"));
+        assert!(rt.find(more).is_none());
+        assert!(!rt.state.notices.has_error());
+    }
+}
+
+#[test]
+fn project_and_archive_scrolling_use_separate_cursors() {
+    let mut rt = projects((1120., 730.), true);
+    let requests = crate::test_support::connect(&mut rt.state);
+    let next = || requests.try_iter().find(|r| r["method"] == "thread/list");
+    rt.state.sessions.cursor = Some("global".into());
+    rt.click("folder-ciel");
+    rt.frame(0.05);
+    for (list, cursor) in [("browser-history", "project"), ("history", "archived")] {
+        let first = next().unwrap_or_else(|| panic!("{cursor}: missing initial request"));
+        rt.update(|s, _| {
+            let data: Vec<_> = (0..40)
+                .map(|i| json!({"id": format!("{cursor}-{i}"), "projectId":"ciel"}))
+                .collect();
+            s.receive(json!({"id":first["id"],"result":{"data":data,"nextCursor":cursor}}))
+                .unwrap();
+        });
+        rt.frame(0.05);
+        rt.settle_all();
+        rt.frame(0.05);
+        assert_eq!(rt.scroll_offset_f64(list).unwrap().1, 0.);
+        let (x, y) = rt.find(list).unwrap();
+        rt.wheel(x, y, -5000.);
+        rt.frame(0.05);
+        let page = next().unwrap_or_else(|| panic!("{cursor}: missing next page"));
+        assert_eq!(page["params"]["cursor"], cursor);
+        assert_eq!(page["params"]["projectId"], first["params"]["projectId"]);
+        assert_eq!(page["params"]["archived"], first["params"]["archived"]);
+        assert_eq!(rt.state.sessions.cursor.as_deref(), Some("global"));
+        if cursor == "project" {
+            rt.key(Key::Escape.into());
+            rt.frame(0.05);
+            rt.click("archives");
+            rt.frame(0.05);
+        }
+    }
+}
+
+#[test]
 fn project_pages_survive_docking_and_ignore_stale_replies_from_other_projects() {
     let mut rt = projects((1160., 800.), true);
     let rx = crate::test_support::connect(&mut rt.state);

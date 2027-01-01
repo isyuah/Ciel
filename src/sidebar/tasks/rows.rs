@@ -71,7 +71,8 @@ pub(super) fn group(
 ) -> El {
     let id = task.group.unwrap();
     let name = &s.prefs.tasks.groups[&id];
-    let closed = s.prefs.tasks.collapsed.contains(&id) && s.nav.query.text.trim().is_empty();
+    let searching = !s.nav.query.text.trim().is_empty();
+    let closed = s.prefs.tasks.collapsed.contains(&id);
     let target = key.to_owned();
     let more = key.to_owned();
     let menu = icon_button(&ic::OUTLINE_DOTS, "事项操作")
@@ -91,7 +92,7 @@ pub(super) fn group(
         .h_full()
         .center_y()
         .gap(4.)
-        .child(
+        .children((!searching).then(|| {
             icon_button(
                 if closed {
                     &ic::CHEVRON_RIGHT
@@ -111,8 +112,8 @@ pub(super) fn group(
                     s.prefs.tasks.collapsed.insert(id);
                 }
                 super::changed(s);
-            }),
-        )
+            })
+        }))
         .children(task.item.pinned.then(|| {
             icon(&details::PIN, 12.)
                 .key("pinned")
@@ -342,7 +343,9 @@ pub(super) fn chat(s: &State, list: &Layout, entry: &ChatRow, index: usize, now:
     if active {
         line = line.fill(Color::WHITE.alpha(0.11));
     }
-    if let Some(ids) = list.agents.get(&id) {
+    if s.nav.query.text.trim().is_empty()
+        && let Some(ids) = list.agents.get(&id)
+    {
         let expanded = s.nav.tasks.agents.contains(&id);
         line = line.child(
             icon_button(

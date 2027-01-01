@@ -57,6 +57,7 @@ pub(super) struct Browser {
     pub query: TextEdit,
     selected: Cell<Option<(usize, ChatId)>>,
     pub pages: pages::Pages,
+    pub paging: super::paging::Scroll,
     pub rows: OnceCell<Listing>,
 }
 
@@ -136,12 +137,13 @@ pub(super) fn open(s: &mut State, scope: Scope, tx: &mut Tx) {
         selected: Cell::default(),
         rows: OnceCell::new(),
         pages: Default::default(),
+        paging: Default::default(),
     });
     s.nav.filter_collapsed.clear();
     s.tip = None;
     s.nav.invalidate();
     s.menu = floating.then_some(Menu::ProjectBrowser);
-    if s.rpc.ready && (s.sessions.loading || s.sessions.cursor.is_some()) {
+    if s.rpc.ready && s.sessions.more_threads() {
         pages::load(s);
     }
     tx.scroll_to_instant(

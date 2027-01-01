@@ -44,10 +44,19 @@ impl State {
                 self.dispatch(id);
             }
             Request::Threads => {
+                let (data, next) = match crate::rpc::thread_page(r, self.sessions.cursor.as_deref())
+                {
+                    Ok(page) => page,
+                    Err(message) => {
+                        tracing::warn!(stage = "thread/list", message, "会话列表分页失败");
+                        self.chat_failed(req, &json!({"message":message}));
+                        return Ok(());
+                    }
+                };
                 self.nav.invalidate();
                 self.sessions.loading = false;
-                self.sessions.cursor = string(&r["nextCursor"]);
-                for t in list(&r["data"]) {
+                self.sessions.cursor = next;
+                for t in data {
                     self.register(t);
                 }
                 crate::sidebar::receipts(self, &r["readStates"]);

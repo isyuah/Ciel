@@ -296,10 +296,7 @@ fn changed(s: &mut State, key: &str, tx: &mut Tx) {
     match key {
         "prompt" => s.input_changed(tx),
         "find-text" => search::open(s, tx),
-        "search-threads" => {
-            s.nav.invalidate();
-            tx.scroll_to_y("history", 0.);
-        }
+        "search-threads" => crate::sidebar::filter_changed(s, tx),
         _ => tx.scroll_to_y("settings-body", 0.),
     }
 }

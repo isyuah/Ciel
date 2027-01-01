@@ -67,6 +67,7 @@ impl Request {
 }
 #[derive(Default)]
 pub(super) struct Sessions {
+    pub paging: super::paging::Scroll,
     pub cursor: Option<String>,
     pub loading: bool,
     pub retry: bool,
@@ -359,6 +360,10 @@ pub(super) fn archives(s: &mut State, refresh: bool) {
     } else if state.loading {
         return;
     }
+    if state.retry {
+        s.notices
+            .clear_error_from(Request::Archives(state.archive_epoch).method());
+    }
     state.loading = true;
     state.retry = false;
     let params = json!({"archived":true,"limit":80,"cursor":state.cursor,"sortKey":"recency_at","modelProviders":[],"sourceKinds":["cli","appServer","vscode","subAgentThreadSpawn"]});
@@ -369,14 +374,15 @@ fn archived_page(s: &mut State, epoch: u64, r: &Value) -> Result<(), String> {
     if s.nav.sessions.archive_epoch != epoch {
         return Ok(());
     }
-    for t in r["data"].as_array().ok_or("无法读取归档列表")? {
-        let thread = t["id"].as_str().ok_or("归档会话缺少 ID")?;
+    let (data, next) = crate::rpc::thread_page(r, s.nav.sessions.cursor.as_deref())?;
+    for t in data {
+        let thread = t["id"].as_str().unwrap();
         s.register(t);
         let id = s.sessions.threads[thread];
         s.sessions[id].meta.archived = true;
     }
     receipts(s, &r["readStates"]);
-    s.nav.sessions.cursor = r["nextCursor"].as_str().map(str::to_owned);
+    s.nav.sessions.cursor = next;
     s.nav.sessions.loading = false;
     Ok(())
 }

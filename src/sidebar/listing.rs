@@ -518,7 +518,7 @@ fn append_footer(s: &State, rows: &mut Vec<Entry>, filtered: bool, browser: Opti
     let more = if nav.archived {
         nav.sessions.loading || nav.sessions.retry || nav.sessions.cursor.is_some()
     } else {
-        s.sessions.cursor.is_some()
+        s.sessions.more_threads()
     };
     if browser.is_some_and(|b| b.pages.more()) {
         rows.push(Entry::ProjectPage);

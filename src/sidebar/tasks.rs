@@ -6,6 +6,7 @@ mod order;
 mod page;
 mod reminders;
 mod rows;
+mod search;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -27,6 +28,7 @@ pub(super) use list::{Lane, layout, reveal};
 pub(crate) use page::{open_task, task_link, task_page};
 pub(super) use reminders::{custom_time, due_label, presets};
 pub(crate) use reminders::{open_draft_reminder, poll};
+pub(super) use search::navigate;
 pub(super) use view::content;
 
 // Unnamed tasks use the same stable thread/draft scope as draft storage. Named
@@ -65,6 +67,7 @@ pub(super) struct Item {
 #[derive(Default)]
 pub(super) struct Board {
     page: Option<page::Page>,
+    pub cursor: search::Cursor,
     completion: Option<Completion>,
     cached: OnceCell<Rc<list::Layout>>,
     version: u64,
@@ -250,6 +253,7 @@ pub(crate) fn set_task_mode(s: &mut State, index: usize, tx: &mut Tx) {
     nav.held_visits.clear();
     nav.filter_collapsed.clear();
     nav.tasks.selection.clear();
+    nav.tasks.cursor.clear();
     nav.tasks.choosing = false;
     nav.tasks.drag = None;
     nav.tasks.completion = None;

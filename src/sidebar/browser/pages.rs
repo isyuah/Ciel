@@ -20,6 +20,10 @@ impl Pages {
         self.pending.is_some() || self.cursor.is_some() || self.retry
     }
 
+    pub(in crate::sidebar) fn can_prefetch(&self) -> bool {
+        self.cursor.is_some() && self.pending.is_none() && !self.retry
+    }
+
     pub(in crate::sidebar) fn label(&self) -> &'static str {
         if self.pending.is_some() {
             "正在加载…"
@@ -52,6 +56,10 @@ pub(in crate::sidebar) fn load(s: &mut State) {
     }
     let ticket = s.rpc.serial + 1;
     p["cursor"] = json!(browser.pages.cursor);
+    if browser.pages.retry {
+        s.notices
+            .clear_error_from(Request::ProjectThreads(ticket).method());
+    }
     browser.pages.pending = Some(ticket);
     browser.pages.retry = false;
     s.nav.invalidate();
@@ -109,17 +117,14 @@ pub(in crate::sidebar) fn response(
     {
         return Ok(());
     }
-    let data = r["data"].as_array().ok_or("无法读取会话列表")?;
+    let cursor = ticket.and_then(|_| s.nav.browser.as_ref().unwrap().pages.cursor.as_deref());
+    let (data, next) = crate::rpc::thread_page(r, cursor)?;
     for thread in data {
         s.register(thread);
     }
     receipts(s, &r["readStates"]);
     if ticket.is_some() {
         let pages = &mut s.nav.browser.as_mut().unwrap().pages;
-        let next = r["nextCursor"].as_str().map(str::to_owned);
-        if next.is_some() && next == pages.cursor {
-            return Err("会话列表分页游标重复".into());
-        }
         pages.pending = None;
         pages.cursor = next;
     }

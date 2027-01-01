@@ -3,7 +3,7 @@ use super::{
     browser::{self, Scope},
     catalog,
     listing::*,
-    menu, now,
+    menu, now, paging,
     rename::{begin_rename, rename},
     sync,
     view::{draft_tag, scroll},
@@ -496,9 +496,12 @@ fn entry(s: &State, item: &Entry, index: usize, now_secs: i64) -> El {
                 .child(icon(&ic::CHEVRON_RIGHT, 14.).color(muted()))
                 .on_press(move |s: &mut State, tx: &mut Tx| browser::open(s, target.clone(), tx))
         }
-        Entry::ProjectPage => {
-            ghost(s.nav.browser.as_ref().unwrap().pages.label()).on_press(browser::pages::load)
-        }
+        // A loading footer may be the only row before the first page arrives.
+        // Anchoring to it would scroll past the entire new page.
+        Entry::ProjectPage => ghost(s.nav.browser.as_ref().unwrap().pages.label())
+            .no_scroll_anchor()
+            .disabled(!s.rpc.ready)
+            .on_press(browser::pages::load),
         Entry::More if s.nav.archived => ghost(if s.nav.sessions.loading {
             "加载中…"
         } else if s.nav.sessions.retry {
@@ -506,13 +509,10 @@ fn entry(s: &State, item: &Entry, index: usize, now_secs: i64) -> El {
         } else {
             "加载更多归档"
         })
+        .no_scroll_anchor()
+        .disabled(s.nav.sessions.loading || !s.rpc.ready)
         .on_press(|s: &mut State| sync::archives(s, false)),
-        Entry::More => ghost(if s.sessions.loading {
-            "加载中…"
-        } else {
-            "加载更多对话"
-        })
-        .on_press(State::threads),
+        Entry::More => paging::more_threads(s),
     }
 }
 pub(super) fn view(s: &State) -> El {
@@ -555,7 +555,11 @@ pub(super) fn list(s: &State, rows: Rc<Vec<Entry>>, floating: bool) -> El {
                         s.nav.recent_scroll = pos.offset[1];
                     }
                 }
-                tx.live_only();
+                if floating == s.nav.flyout_open() {
+                    paging::scrolled(s, pos, tx);
+                } else {
+                    tx.live_only();
+                }
             })
             .clip_fade(0., 8., 0., 8.)
             .child(
