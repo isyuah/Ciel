@@ -1,0 +1,22 @@
+---
+import { Download } from '@lucide/astro';
+import { download } from '../project';
+---
+
+<a class="button" href={download}>
+  <span aria-hidden="true" class="windows"></span>下载 Windows 版<Download size={18} />
+</a>
+
+<style>
+  .windows {
+    width: 17px;
+    aspect-ratio: 1;
+    background:
+      linear-gradient(currentColor 0 0) top left,
+      linear-gradient(currentColor 0 0) top right,
+      linear-gradient(currentColor 0 0) bottom left,
+      linear-gradient(currentColor 0 0) bottom right;
+    background-size: 47% 47%;
+    background-repeat: no-repeat;
+  }
+</style>

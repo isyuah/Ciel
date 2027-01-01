@@ -1,0 +1,87 @@
+---
+import { ChevronDown } from '@lucide/astro';
+
+const samples = [
+  { label: '普通对话', runs: [60.04, 59.84, 59.19] },
+  { label: '万行对话滚动后', runs: [62.10, 62.73, 63.28] },
+  { label: '对话时播放 4K60 壁纸', runs: [177.11, 181.97, 180.21] },
+];
+const metrics = samples.map(sample => ({
+  ...sample,
+  median: [...sample.runs].sort((a, b) => a - b)[1],
+}));
+const maximum = Math.max(...metrics.map(metric => metric.median));
+---
+
+<section class="section" id="memory" aria-labelledby="memory-title">
+  <div class="split">
+    <div>
+      <h2 id="memory-title">内存实测</h2>
+      <p>Ciel 用 Rust 和 Rune 绘制原生界面。对话变长时，Ciel 会释放部分已读消息占用的内存，往回翻时再加载。</p>
+    </div>
+    <dl>
+      {metrics.map(({label, median}) => (
+        <div class="metric">
+          <dt>{label}</dt>
+          <dd>
+            {median.toFixed(2)} <span>MiB</span>
+            <div aria-hidden="true" class="bar" style={{ width: median / maximum * 94 + '%' }}></div>
+          </dd>
+        </div>
+      ))}
+    </dl>
+  </div>
+  <div class="method">
+    <p>Windows 11 本机实测，取 Ciel 主进程私有工作集的中位数。示例会话未连接 Codex 服务。</p>
+    <details>
+      <summary>测试方法与数据<ChevronDown size={17} /></summary>
+      <div class="data">
+        <p>使用提交 687cdd0 的 Release 构建，在 Windows 11 x64（26300）上运行仓库的 tools/memory.ps1。每组运行 3 轮，每轮 16 秒，约每 450 毫秒采样一次。先取第 8 秒起采样值的中位数，再取三轮的中位数。</p>
+        <p>普通对话和万行对话使用默认纯色背景。万行场景启动流式回复后，从第 2 秒起向上滚动 3 秒。壁纸场景播放 3840 × 2160、60 fps 的 H.264 视频，关闭转码缓存，三轮均使用 GPU 硬件解码。</p>
+        <table>
+          <caption>每轮稳态私有工作集（MiB）</caption>
+          <thead><tr><th scope="col">场景</th><th scope="col">第 1 轮</th><th scope="col">第 2 轮</th><th scope="col">第 3 轮</th></tr></thead>
+          <tbody>
+            {metrics.map(({label, runs}) => (
+              <tr><th scope="row">{label}</th>{runs.map(run => <td>{run.toFixed(2)}</td>)}</tr>
+            ))}
+          </tbody>
+        </table>
+        <p>私有工作集是当前由 Ciel 进程独占的物理内存。共享内存、显存、Codex 服务和浏览器进程另计。实际占用随项目、附件、硬件和会话状态变化。</p>
+      </div>
+    </details>
+  </div>
+</section>
+
+<style>
+  #memory { padding-top: clamp(76px, 8vw, 122px); }
+  .split > div p { max-width: 22em; margin-top: 23px; }
+  dl, dd { margin: 0; }
+  dl { display: grid; gap: 38px; }
+  .metric { display: flex; align-items: baseline; justify-content: space-between; border-bottom: 1px solid var(--line); padding-bottom: 10px; position: relative; }
+  .bar { position: absolute; left: 0; bottom: -1px; height: 2px; background: linear-gradient(90deg, #415d97, #7fd0ff 55%, #fff7d8); }
+  .bar::after { content: ''; position: absolute; right: -9px; top: -8px; width: 18px; height: 18px; background: #fff9de; clip-path: polygon(50% 0, 65% 34%, 100% 50%, 65% 66%, 50% 100%, 35% 66%, 0 50%, 35% 34%); }
+  .bar::before { content: ''; position: absolute; right: -4px; top: -3px; width: 8px; height: 8px; border-radius: 50%; box-shadow: 0 0 14px 2px #fff2ba99; }
+  dd { font-size: clamp(30px, 2.6vw, 40px); line-height: 1.1; letter-spacing: -.045em; font-weight: 500; }
+  dd span { margin-left: 4px; font-size: 16px; letter-spacing: 0; font-weight: 400; color: #bdbdbd; }
+  .method { margin-top: 52px; position: relative; font-size: 14px; }
+  .method > p { padding-right: 156px; color: #aaa; }
+  summary { position: absolute; top: -9px; right: 0; color: var(--accent); display: flex; align-items: center; gap: 7px; padding-block: 9px; }
+  .data { margin-top: 20px; border-radius: 18px; border: 1px solid var(--line); padding: 26px 30px; background: #151515; }
+  .data p + p { margin-top: 10px; }
+  table { width: 100%; margin: 24px 0; border-collapse: collapse; text-align: right; font-variant-numeric: tabular-nums; }
+  caption { text-align: left; color: var(--accent); margin-bottom: 12px; }
+  th, td { padding: 9px 0; border-bottom: 1px solid var(--line); font-weight: 450; }
+  th:first-child { text-align: left; width: 36%; }
+  @media(max-width: 760px) {
+    dl { gap: 29px; }
+    .metric { font-size: 14px; }
+    dd { font-size: 26px; }
+    dd span { font-size: 12px; margin-left: 1px; }
+    .method { margin-top: 27px; }
+    .method > p { padding: 0; font-size: 13px; }
+    summary { position: static; padding-block: 12px; }
+    .data { padding: 16px; margin-top: 6px; font-size: 13px; }
+    table { font-size: 12px; }
+  }
+</style>

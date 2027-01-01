@@ -1,0 +1,101 @@
+---
+import { ArrowUpRight, Check, ChevronDown, Copy, PanelsTopLeft, SquareTerminal } from '@lucide/astro';
+import { codex, download } from '../project';
+import Download from './Download.astro';
+
+const questions = [
+  ['支持哪些系统？', '目前提供 Windows x64 安装包。Ciel 的目标是跨平台，macOS 和 Linux 版本的发布时间待定。'],
+  ['需要先在终端登录 Codex 吗？', '无需提前登录。Ciel 会读取本机已有的 Codex 配置。首次使用可以在「设置 → 账户」里选择 ChatGPT 登录、设备码登录，或填写 OpenAI API Key。'],
+  ['使用 Ciel 需要付费吗？', 'Ciel 是独立开发的开源客户端，采用 MIT 许可证，可免费下载使用。模型服务由你选择的账户或供应商提供，额度和费用按对应的订阅或 API 规则计算。'],
+  ['代码和对话会发送到哪里？', 'Ciel 通过本机的 codex app-server --stdio 与 Codex 通信。草稿和客户端配置保存在本机。发送消息时，Codex 会按照你的配置把请求和所需上下文交给所选模型服务。'],
+  ['网页预览需要额外安装什么？', '内置网页预览使用本机的 Microsoft Edge 或 Google Chrome，安装其中一个即可。'],
+  ['如何更新 Ciel？', '安装版默认在启动时及之后每 6 小时检查更新。也可以打开「帮助 → 检查更新」，查看版本说明并下载更新。'],
+];
+---
+
+<section class="section split" id="install" aria-labelledby="start-title">
+  <div class="install-cta">
+    <h2 id="start-title">开始使用 Ciel</h2>
+    <p>目前提供 Windows x64 安装包</p>
+    <Download />
+    <button type="button" class="button copy"><Copy size={18} /><Check size={18} /><span aria-live="polite">复制下载链接</span></button>
+    <input aria-label="Windows 安装包下载链接" readonly value={download} hidden />
+  </div>
+  <ol>
+    <li>
+      <SquareTerminal /><h3>准备 Codex CLI</h3>
+      <a href={codex} aria-label="打开 Codex CLI 安装指南">安装指南<ArrowUpRight size={15} /></a>
+      <p>安装后，在终端运行 <code>codex --version</code> 确认可以调用。已安装的用户可以直接打开 Ciel。</p>
+    </li>
+    <li>
+      <PanelsTopLeft /><h3>安装并打开 Ciel</h3>
+      <p>运行安装包，沿用已有的 Codex 配置。首次使用可以在「设置 → 账户」里登录。打开项目文件夹，就能开始对话。</p>
+    </li>
+  </ol>
+</section>
+
+<section class="section split" id="faq" aria-labelledby="faq-title">
+  <h2 id="faq-title">常见问题</h2>
+  <div>
+    {questions.map(([question, answer]) => (
+      <details name="faq">
+        <summary>{question}<ChevronDown size={20} /></summary>
+        <p>{answer}</p>
+      </details>
+    ))}
+  </div>
+</section>
+
+<script>
+  const copy = document.querySelector<HTMLButtonElement>('.copy')!;
+  const label = copy.querySelector('span')!;
+  const link = document.querySelector<HTMLInputElement>('.install-cta input')!;
+  let restore: number;
+  copy.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(link.value);
+      copy.classList.add('copied');
+      label.textContent = '已复制链接';
+      clearTimeout(restore);
+      restore = window.setTimeout(() => {
+        label.textContent = '复制下载链接';
+        copy.classList.remove('copied');
+      }, 2400);
+    } catch {
+      link.hidden = false;
+      link.select();
+      label.textContent = '长按链接复制';
+    }
+  });
+</script>
+
+<style>
+  .install-cta p { margin: 18px 0 30px; }
+  .install-cta .copy { display: none; }
+  .copy:not(.copied) :global(svg:nth-child(2)), .copied :global(svg:first-child) { display: none; }
+  input { display: block; margin: 15px auto 0; width: 100%; padding: 10px; border-radius: 8px; }
+  ol { margin: 0; padding: 0; list-style: none; }
+  li { display: grid; grid-template-columns: 28px 1fr auto; column-gap: 16px; align-items: center; }
+  li + li { border-top: 1px solid var(--line); margin-top: 32px; padding-top: 32px; }
+  li :global(svg), li a { color: var(--accent); }
+  li a { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; }
+  h3 { font-size: 22px; font-weight: 550; margin: 0; }
+  li p { grid-column: 2 / -1; margin-top: 12px; font-size: 16px; }
+  code { color: #efefef; font-size: .95em; }
+  summary { padding: 22px 0; display: flex; justify-content: space-between; gap: 14px; align-items: center; font-size: 18px; font-weight: 500; }
+  summary:hover { color: var(--accent); }
+  details:first-child summary { padding-top: 8px; }
+  details + details { border-top: 1px solid var(--line); }
+  details p { padding: 0 16px 24px 0; font-size: 16px; }
+  @media (max-width: 760px) {
+    .install-cta { text-align: center; }
+    .install-cta :global(a.button) { display: none; }
+    .install-cta .copy { display: inline-flex; }
+    .install-cta p { margin: 12px 0 18px; }
+    h3 { font-size: 18px; }
+    li { column-gap: 9px; }
+    li p, details p { font-size: 14px; }
+    summary { font-size: 16px; }
+    li a { font-size: 13px; }
+  }
+</style>

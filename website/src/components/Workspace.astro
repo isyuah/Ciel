@@ -1,0 +1,100 @@
+---
+import { FolderOpen, GitPullRequest, Maximize2, Minus, PanelsTopLeft, Plus, SquareTerminal } from '@lucide/astro';
+
+const scenes = [
+  {
+    name: 'projects', title: '按项目切换会话', icon: FolderOpen, file: 'main',
+    text: '把同一个项目里的讨论收在一起。切换任务时，没写完的消息会留在原来的对话里。',
+    regions: [[8, 42, 264, 512], [307, 93, 493, 209]],
+  },
+  {
+    name: 'browser', title: '把网页元素带进对话', icon: PanelsTopLeft, file: 'pick',
+    text: '在旁边打开本地页面，选中想调整的元素。引用时可以附上截图和样式，让 Codex 看到你指的地方。',
+    regions: [[836, 42, 456, 651], [309, 577, 489, 106]],
+  },
+  {
+    name: 'review', title: '给代码改动加批注', icon: GitPullRequest, file: 'review',
+    text: '在 Git 变更里选中几行代码，写下修改意见。批注会连同文件路径、行号和代码一起进入对话草稿。',
+    regions: [[582, 182, 700, 434]],
+  },
+  {
+    name: 'terminal', title: '引用终端输出', icon: SquareTerminal, file: 'terminal',
+    text: '在工作台直接运行命令。把测试结果或报错引用到当前对话，接着排查问题。',
+    regions: [[282, 405, 530, 260]],
+  },
+];
+---
+
+<section class="section" id="workspace" aria-labelledby="work-title">
+  <div class="features">
+    <h2 id="work-title">从对话到审阅</h2>
+    {scenes.map(({ name, title, icon: Icon, text }) => (
+      <div class="feature">
+        <button type="button" aria-expanded={name === 'review'} aria-controls={name + '-description ' + name + '-preview'}>
+          <Icon size={21} />{title}<Plus size={18} /><Minus size={18} />
+        </button>
+        <p id={name + '-description'} hidden={name !== 'review'}>{text}</p>
+      </div>
+    ))}
+  </div>
+  <div class="stage">
+    {scenes.map(({ name, title, file, regions }) => (
+      <button type="button" class="scene" data-preview={'/' + file + '.webp'} id={name + '-preview'}
+        aria-label={'放大查看工作台，' + title} aria-haspopup="dialog" hidden={name !== 'review'}>
+        {regions.map(([left, top, width, height], index) => (
+          <span class="crop" style={{aspectRatio: width + '/' + height}}>
+            <img loading="lazy" alt="" width="2600" height="1400" src={index === 1 && name === 'browser' ? '/quote.webp' : '/' + file + '.webp'}
+              style={{width: 130000 / width + '%', left: -100 * left / width + '%', top: -100 * top / height + '%'}} />
+          </span>
+        ))}
+        <span class="expand"><Maximize2 size={18} /></span>
+      </button>
+    ))}
+  </div>
+</section>
+
+<script>
+  const features = document.querySelectorAll<HTMLButtonElement>('.feature button');
+  const descriptions = document.querySelectorAll<HTMLElement>('.feature p');
+  const scenes = document.querySelectorAll<HTMLButtonElement>('.scene');
+  features.forEach((button, selected) => {
+    button.addEventListener('click', () => {
+      features.forEach((item, i) => {
+        item.setAttribute('aria-expanded', String(i === selected));
+        descriptions[i].hidden = i !== selected;
+        scenes[i].hidden = i !== selected;
+      });
+    });
+  });
+</script>
+
+<style>
+  #workspace { display: grid; grid-template-columns: 34% 58%; justify-content: space-between; align-items: center; }
+  h2 { margin-bottom: 30px; }
+  .feature + .feature { border-top: 1px solid var(--line); }
+  .feature button { display: flex; width: 100%; align-items: center; gap: 18px; font-size: clamp(17px, 1.43vw, 21px); padding: 21px 0; text-align: left; }
+  .feature :global(svg:not(:first-child)) { margin-left: auto; }
+  .feature button[aria-expanded=false] { color: #c6c6c6; }
+  .feature button[aria-expanded=true] { font-weight: 600; }
+  .feature button:hover { color: var(--accent); }
+  button[aria-expanded=true] :global(svg:nth-child(2)), button[aria-expanded=false] :global(svg:last-child) { display: none; }
+  .feature p { color: #bababa; font-size: 15px; padding: 0 0 20px 39px; }
+  .stage { position: relative; aspect-ratio: 1.36; overflow: hidden; border-radius: 25px; background: linear-gradient(#08122115, #09152729), url('/sky.webp') center bottom / cover; }
+  .scene { position: absolute; inset: 0; height: 100%; width: 100%; cursor: zoom-in; }
+  .crop { position: absolute; overflow: hidden; outline: 1px solid #ffffff32; border-radius: clamp(9px,1.1vw,16px); box-shadow: 0 15px 42px #03142185; background: #161616; animation: enter .38s ease-out; }
+  .crop img { position: absolute; height: auto; }
+  @keyframes enter { from { opacity: 0; transform: translateY(9px); } }
+  #review-preview .crop { width: 88%; top: 13%; left: 6%; }
+  #terminal-preview .crop { width: 86%; top: 21%; left: 7%; }
+  #projects-preview .crop:first-child { width: 30%; top: 10%; left: 11%; }
+  #projects-preview .crop:nth-child(2) { width: 59%; top: 35%; left: 34%; }
+  #browser-preview .crop:first-child { width: 42%; top: 8%; right: 10%; }
+  #browser-preview .crop:nth-child(2) { width: 63%; top: 62%; left: 6%; }
+  @media (max-width: 760px) {
+    #workspace { grid-template-columns: 100%; gap: 18px; }
+    .feature button { padding-block: 17px; }
+    .feature p { padding-left: 0; font-size: 14px; }
+    h2 { margin-bottom: 15px; }
+    .stage { border-radius: 16px; }
+  }
+</style>

@@ -1,0 +1,52 @@
+---
+import '@fontsource-variable/geist';
+import '../styles/site.css';
+import { ArrowUp, ArrowUpRight } from '@lucide/astro';
+import { releases, repository } from '../project';
+import Hero from '../components/Hero.astro';
+import Workspace from '../components/Workspace.astro';
+import Memory from '../components/Memory.astro';
+import Appearance from '../components/Appearance.astro';
+import Install from '../components/Install.astro';
+import Viewer from '../components/Viewer.astro';
+
+const title = 'Ciel — 轻量的 Codex 桌面工作台';
+const description = '用 Rust 和 Rune 构建的开源原生 Codex 桌面客户端。在一个窗口中管理项目、预览网页、运行终端命令、审阅 Git 变更。现提供 Windows x64 安装包。';
+---
+
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content={description} />
+    <meta name="theme-color" content="#0c0c0c" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:type" content="website" />
+    <meta property="og:image" content="/main.webp" />
+    <link rel="icon" href="/ciel.png" />
+    <title>{title}</title>
+  </head>
+  <body id="top">
+    <main>
+      <Hero />
+      <Memory />
+      <Workspace />
+      <Appearance />
+      <Install />
+    </main>
+    <footer>
+      <a href="#top" class="brand"><img src="/ciel.png" width="33" height="33" alt="" />Ciel</a>
+      <div class="links">
+        <a href={repository}>GitHub<ArrowUpRight size={15} /></a>
+        <a href={releases}>更新日志<ArrowUpRight size={15} /></a>
+        <a href={repository + '/issues'}>反馈问题<ArrowUpRight size={15} /></a>
+        <a href="/licenses.txt">MIT 与素材许可</a>
+      </div>
+      <a class="top" href="#top" aria-label="返回顶部"><ArrowUp size={19} /></a>
+      <small>Ciel 是独立开发的开源客户端，与 OpenAI 无隶属关系。</small>
+    </footer>
+    <Viewer />
+  </body>
+</html>

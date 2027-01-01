@@ -1,0 +1,59 @@
+---
+import { ChevronsLeftRight, Image as Photo, Moon } from '@lucide/astro';
+---
+
+<section class="section" id="appearance" aria-labelledby="theme-title">
+  <h2 id="theme-title">在深灰与暮色之间</h2>
+  <p>默认使用纯色深灰。换上图片或视频壁纸，还能分别调整侧栏和对话区的玻璃效果。</p>
+  <div class="compare" style="--split: 36%">
+    <img loading="lazy" src="/dusk.webp" width="1992" height="1134" alt="使用内置暮色壁纸的 Ciel 对话区" />
+    <img loading="lazy" class="solid" src="/plain.webp" width="1992" height="1134" alt="纯色深灰模式下的同一对话区" />
+    <span class="handle"><ChevronsLeftRight size={22} /></span>
+    <input type="range" aria-label="拖动对比纯色与壁纸，调节纯色占比" min="0" max="100" value="36" />
+    <button type="button" data-value="100"><Moon size={16} />纯色深灰</button>
+    <button type="button" data-value="0"><Photo size={16} />壁纸玻璃</button>
+  </div>
+</section>
+
+<script>
+  const comparison = document.querySelector<HTMLElement>('.compare')!;
+  const slider = comparison.querySelector('input')!;
+  function update() {
+    comparison.style.setProperty('--split', slider.value + '%');
+    slider.setAttribute('aria-valuetext', '纯色占比 ' + slider.value + '%');
+  }
+  slider.addEventListener('input', update);
+  comparison.querySelectorAll('button').forEach(button => {
+    button.addEventListener('click', () => {
+      slider.value = button.dataset.value!;
+      update();
+    });
+  });
+  update();
+</script>
+
+<style>
+  #appearance { text-align: center; }
+  p { margin: 16px auto 40px; text-wrap: balance; }
+  .compare { position: relative; border-radius: 25px; overflow: hidden; outline: 1px solid #ffffff38; }
+  .compare img { width: 100%; height: auto; }
+  .solid, input { position: absolute; inset: 0; }
+  .solid { clip-path: inset(0 calc(100% - var(--split)) 0 0); }
+  .handle { position: absolute; top: 0; left: var(--split); height: 100%; width: 2px; background: #fff9; display: grid; place-content: center; }
+  .handle :global(svg) { box-sizing: content-box; padding: 13px; border-radius: 50%; background: white; color: #141414; box-shadow: 0 3px 20px #0004; }
+  input { display: block; cursor: ew-resize; width: 100%; height: 100%; margin: 0; opacity: 0; touch-action: pan-y; }
+  .compare:has(input:focus-visible) { outline: 3px solid var(--accent); outline-offset: 4px; }
+  button { position: absolute; top: 24px; display: flex; align-items: center; gap: 9px; background: #151515ba; border: 1px solid #fff4; border-radius: 24px; font-size: 14px; padding: 10px 17px; }
+  button:hover { background: #161616; }
+  button:first-of-type { left: 24px; }
+  button:last-of-type { right: 24px; }
+  @media(max-width: 760px) {
+    .compare { border-radius: 16px; }
+    .compare img { height: min(70vw, 390px); object-fit: cover; }
+    button { top: 10px; font-size: 12px; padding: 7px 11px; gap: 5px; }
+    button:first-of-type { left: 10px; }
+    button:last-of-type { right: 10px; }
+    .handle :global(svg) { padding: 8px; transform: translateY(80%); }
+    p { margin-bottom: 25px; }
+  }
+</style>

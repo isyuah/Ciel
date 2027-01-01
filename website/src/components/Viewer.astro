@@ -1,0 +1,63 @@
+---
+import { X } from '@lucide/astro';
+---
+
+<dialog aria-label="Ciel 演示预览">
+  <button type="button" aria-label="关闭预览" autofocus><X size={22} /></button>
+  <div class="content">
+    <video controls playsinline preload="none" hidden aria-label="Ciel 展示短片，海边列车相册项目" aria-describedby="film-description">
+      <source src="/daytrip.mp4" type="video/mp4" />
+      <a href="/daytrip.mp4">打开短片</a>
+    </video>
+    <p id="film-description" hidden>列车与浪声中，镜头从海边相册拉远，显示 Ciel 工作台。用户选中网页照片，引用到对话，在代码行上写下批注，查看终端里的测试结果。画面从深灰过渡到星空壁纸，展示普通对话时主进程的内存实测值。键盘声渐停，浪声中出现 Ciel 字标。</p>
+    <img alt="" hidden />
+  </div>
+</dialog>
+
+<script>
+  const viewer = document.querySelector('dialog')!;
+  const video = viewer.querySelector('video')!;
+  const image = viewer.querySelector('img')!;
+  const content = viewer.querySelector<HTMLElement>('.content')!;
+
+  document.querySelectorAll<HTMLButtonElement>('[data-preview]').forEach(button => {
+    button.addEventListener('click', () => {
+      image.src = button.dataset.preview!;
+      image.alt = button.getAttribute('aria-label')!;
+      image.hidden = false;
+      viewer.showModal();
+    });
+  });
+  document.querySelector('[data-film]')!.addEventListener('click', event => {
+    event.preventDefault();
+    video.hidden = false;
+    viewer.showModal();
+    video.play().catch(() => { if (video.error) window.location.assign('/daytrip.mp4'); });
+  });
+  viewer.querySelector('button')!.addEventListener('click', () => viewer.close());
+  viewer.addEventListener('click', event => {
+    if (event.target === viewer) viewer.close();
+  });
+  image.addEventListener('click', event => {
+    const x = event.offsetX / image.width;
+    const y = event.offsetY / image.height;
+    image.classList.toggle('zoom');
+    content.scrollTo(x * image.width - content.clientWidth / 2, y * image.height - content.clientHeight / 2);
+  });
+  viewer.addEventListener('close', () => {
+    video.pause();
+    if (video.readyState) video.currentTime = 0;
+    image.classList.remove('zoom');
+    video.hidden = image.hidden = true;
+  });
+</script>
+
+<style>
+  dialog { border: 0; padding: 0; max-width: none; max-height: none; background: transparent; color: white; overflow: visible; }
+  dialog::backdrop { background: #050505ed; }
+  .content { max-height: 82dvh; max-width: 95vw; overflow: auto; border-radius: 12px; }
+  img { max-width: 95vw; max-height: 82dvh; cursor: zoom-in; }
+  img.zoom { width: max(1300px, 145vw); max-width: none; max-height: none; cursor: zoom-out; }
+  video { width: min(95vw, 145dvh, 1680px); aspect-ratio: 16/9; background: #000; }
+  button { position: fixed; z-index: 2; top: 12px; right: 16px; display: grid; place-items: center; width: 42px; height: 42px; border: 1px solid #ffffff3b; border-radius: 50%; background: #202020; }
+</style>
