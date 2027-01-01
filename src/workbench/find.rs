@@ -29,7 +29,7 @@ pub(super) enum Target {
     Command(ChatId),
 }
 
-fn active(s: &State) -> Option<Target> {
+pub(super) fn active(s: &State) -> Option<Target> {
     let chat = s.sessions.active;
     let panel = s.workbench.panel(chat)?;
     if panel.activity {

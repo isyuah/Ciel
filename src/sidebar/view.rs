@@ -126,7 +126,7 @@ fn filter(nav: &Navigation) -> El {
             .key("search")
             .h(26.)
             .px(7.)
-            .help("快速切换会话与命令  Ctrl+K")
+            .help("切换会话与命令  Ctrl+K 或 Ctrl+Shift+P")
             .pin(None, Some(5.), Some(5.), None)
             .on_press(State::toggle_palette),
     )

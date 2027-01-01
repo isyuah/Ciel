@@ -6,6 +6,9 @@ impl Palette {
         let mut catalog = Self::default();
         catalog.conversations(s);
         catalog.commands(s);
+        if !s.settings && !s.stress {
+            catalog.workspace(s);
+        }
         catalog.conversation_commands(s);
         catalog.settings();
         catalog.filter(s.sessions.active);
@@ -37,17 +40,15 @@ impl Palette {
             Action::New,
             &ic::NEW_SESSION,
             "新聊天",
-            "",
+            "Ctrl+Shift+N",
             "new chat 新对话",
         );
         if !s.current().workspace.loose {
-            let dir = &s.current().workspace.project;
-            let name = dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy();
             self.add(
                 Action::NewHere,
                 &ic::FOLDER,
                 "在当前项目中新建聊天",
-                &name,
+                "Ctrl+N",
                 "new project chat",
             );
         }
@@ -62,7 +63,7 @@ impl Palette {
             Action::Open,
             &ic::FOLDER_ADD_LEFT,
             "打开项目",
-            "",
+            "Ctrl+O",
             "open folder 文件夹",
         );
         if !s.settings && !s.stress {
@@ -70,30 +71,127 @@ impl Palette {
                 Action::Models,
                 &ic::MODELS,
                 "切换模型与推理强度",
-                "",
+                "Ctrl+M",
                 "model effort",
+            );
+            self.add(
+                Action::Run(|s, _| crate::controls::open(s)),
+                &ic::SHIELD,
+                "切换会话权限",
+                "",
+                "permissions sandbox 审批",
+            );
+            self.add(
+                Action::Run(State::attach),
+                &ic::PLUS,
+                "添加附件",
+                "",
+                "attach 图片 音频 文件",
             );
         }
         self.add(
             Action::Settings,
             &ic::SETTINGS_GEAR,
             "打开设置",
-            "",
+            "Ctrl+,",
             "settings 偏好设置",
+        );
+        self.add(
+            Action::Run(|s, _| crate::update::open(s)),
+            &ic::REFRESH,
+            "检查更新",
+            "",
+            "check update",
         );
         if !s.settings {
             self.add(
                 Action::Sidebar,
                 &ic::SIDEBAR,
-                if s.sidebar {
+                if s.sidebar_visible() {
                     "收起侧边栏"
                 } else {
                     "展开侧边栏"
                 },
-                "",
+                "Ctrl+B",
                 "sidebar 切换侧栏",
             );
         }
+    }
+    fn workspace(&mut self, s: &State) {
+        self.add(
+            Action::Run(workbench::toggle),
+            &ic::TERMINAL,
+            if s.workbench.open(s.sessions.active) {
+                "收起终端工作区"
+            } else {
+                "打开终端工作区"
+            },
+            "Ctrl+`",
+            "terminal workspace 切换 面板",
+        );
+        self.add(
+            Action::Run(workbench::new_terminal),
+            &ic::PLUS,
+            "新建终端",
+            "Ctrl+Shift+`",
+            "new terminal shell",
+        );
+        for profile in crate::terminal::profiles() {
+            self.add(
+                Action::Launch(profile),
+                &ic::TERMINAL,
+                &format!("新建 {} 终端", profile.name),
+                "终端类型",
+                "new terminal shell profile",
+            );
+        }
+        self.add(
+            Action::Run(workbench::show_commands),
+            &ic::CONSOLE,
+            "Agent 命令与后台进程",
+            "",
+            "agent command output jobs 输出 终端",
+        );
+        self.add(
+            Action::Run(crate::composer::quick_open),
+            &ic::OPEN_FILE,
+            "快速打开文件",
+            "Ctrl+P",
+            "quick open file",
+        );
+        self.add(
+            Action::Run(workbench::reader::toggle),
+            &ic::FILE_DOCUMENT,
+            "切换文件预览面板",
+            "",
+            "toggle preview reader 工作区",
+        );
+        self.add(
+            Action::Run(workbench::reader::reopen),
+            &ic::ARROW_UNDO_DOWN,
+            "恢复文件标签",
+            "Ctrl+Shift+T",
+            "reopen closed file 重新打开关闭的文件",
+        );
+        if s.prefs.browser.enabled {
+            self.add(
+                Action::Run(workbench::browser::toggle_panel),
+                &ic::GLOBE,
+                "切换内置浏览器",
+                "",
+                "toggle browser web 网页",
+            );
+            self.add(
+                Action::Run(workbench::browser::new_tab),
+                &ic::OUTLINE_GLOBE_PLUS,
+                "新建网页标签",
+                "",
+                "new web tab browser 浏览器",
+            );
+        }
+        workbench::tab_commands(s, |command, icon, title, hint, terms| {
+            self.add(Action::Workspace(command), icon, title, hint, terms);
+        });
     }
     fn conversation_commands(&mut self, s: &State) {
         if !s.settings {
@@ -119,13 +217,21 @@ impl Palette {
                 "find",
             );
             self.add(Action::Diff, &ic::BRANCH, "工作区变更", "", "git diff");
-            self.add(
-                Action::Plugins,
-                &ic::EXTENSIONS,
-                "插件与工具",
-                "",
-                "plugins mcp skills",
-            );
+            for (tab, title, terms) in [
+                (hub::Tab::Plugins, "插件与工具", "plugins 插件市场"),
+                (hub::Tab::Mcp, "MCP 服务", "servers 工具"),
+                (hub::Tab::Skills, "管理 Skills", "skill 技能"),
+                (hub::Tab::Hooks, "管理 Hooks", "hook 钩子"),
+                (hub::Tab::Memory, "管理记忆", "memory"),
+            ] {
+                self.add(
+                    Action::Hub(tab),
+                    &ic::EXTENSIONS,
+                    title,
+                    "扩展与记忆",
+                    terms,
+                );
+            }
             if crate::sidebar::has_collapsible_groups(s) {
                 self.add(
                     Action::CollapseGroups,
@@ -143,6 +249,50 @@ impl Palette {
                 );
             }
             if s.current().meta.thread.is_some() {
+                self.add(
+                    Action::Run(State::start_rename),
+                    &ic::PENCIL_LINE,
+                    "重命名会话",
+                    "",
+                    "rename chat 对话",
+                );
+                self.add(
+                    Action::Run(|s, _| crate::sidebar::toggle_pin(s, s.sessions.active)),
+                    &ic::STATUS,
+                    if crate::sidebar::pinned(s, s.sessions.active) {
+                        "取消置顶对话"
+                    } else {
+                        "置顶对话"
+                    },
+                    "",
+                    "pin chat 会话",
+                );
+                if !s.current().history.prompts.is_empty() {
+                    self.add(
+                        Action::Run(|s, _| {
+                            if let Some(&last) = s.current().history.prompts.last() {
+                                s.change_history(crate::history_actions::HistoryAction::ForkAt(
+                                    last,
+                                ));
+                            }
+                        }),
+                        &ic::BRANCH,
+                        "创建会话分支",
+                        "",
+                        "fork chat 对话",
+                    );
+                    self.add(
+                        Action::Run(|s, _| {
+                            if let Some(&last) = s.current().history.prompts.last() {
+                                s.confirm_revert(last);
+                            }
+                        }),
+                        &ic::RESET,
+                        "撤销上一轮…",
+                        "",
+                        "undo revert 回退",
+                    );
+                }
                 self.add(
                     Action::Export,
                     &ic::FILE_DOCUMENT,

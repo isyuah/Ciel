@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-enum Tab {
+pub(crate) enum Tab {
     #[default]
     Mcp,
     Plugins,
@@ -170,7 +170,7 @@ impl State {
         open(self, Tab::Plugins);
     }
 }
-fn open(s: &mut State, tab: Tab) {
+pub(crate) fn open(s: &mut State, tab: Tab) {
     s.menu = Some(Menu::Hub);
     s.link_menu = None;
     s.tip = None;

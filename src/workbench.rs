@@ -5,7 +5,7 @@ mod layout;
 mod process;
 pub(crate) mod reader;
 mod tabs;
-pub(crate) use tabs::{TabMenu, menu as tab_menu};
+pub(crate) use tabs::{TabCommand, TabMenu, menu as tab_menu, tab_commands};
 #[cfg(test)]
 mod tests;
 mod view;

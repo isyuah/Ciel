@@ -150,14 +150,20 @@ pub fn handle(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     // Keep workspace shortcuts reachable while a shell or embedded page owns focus.
-    let global =
-        !key.mods.alt && key.mods.shift && matches!(key.key, Key::Command('t' | 'p' | 'f'));
+    let global = !key.mods.alt
+        && match key.key {
+            Key::Command('t' | 'p' | 'f') => key.mods.shift,
+            Key::Tab => key.mods.ctrl || key.mods.cmd,
+            _ => false,
+        };
     if !global
-        && (crate::workbench::browser::key(s, key, tx)
-            || crate::workbench::reader::key(s, key, tx)
-            || crate::terminal::key(s, key, tx))
-        || crate::requests::key(s, key, tx)
+        && (crate::terminal::key(s, key, tx)
+            || crate::workbench::browser::key(s, key, tx)
+            || crate::workbench::reader::key(s, key, tx))
     {
+        return true;
+    }
+    if crate::requests::key(s, key, tx) {
         return true;
     }
     let shift = key.mods.shift;

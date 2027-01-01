@@ -1,5 +1,5 @@
 use crate::ChatId;
-use crate::{Menu, shell::open_folder};
+use crate::{Menu, hub, shell::open_folder, workbench};
 use crate::{State, config::Tab, settings::TABS, ui::*};
 use rune::{
     Color, El, Icon, Key, KeyEvent, ScrollSpec, Side, TextEdit, TextStyle, Tx, col, el, icon, row,
@@ -19,7 +19,10 @@ enum Action {
     Find,
     Review,
     Diff,
-    Plugins,
+    Run(fn(&mut State, &mut Tx)),
+    Hub(hub::Tab),
+    Launch(&'static crate::terminal::Profile),
+    Workspace(workbench::TabCommand),
     Open,
     Models,
     Sidebar,
@@ -103,7 +106,10 @@ impl State {
             Action::Find => crate::search::open(self, tx),
             Action::Diff => self.open_git(self.sessions.active),
             Action::Review => self.open_review(),
-            Action::Plugins => self.open_plugins(),
+            Action::Run(run) => run(self, tx),
+            Action::Hub(tab) => hub::open(self, tab),
+            Action::Launch(profile) => workbench::launch(self, profile, tx),
+            Action::Workspace(command) => command.run(self, tx),
             Action::NewHere => self.new_in(
                 self.current().workspace.project.clone(),
                 crate::chat::WorkspaceKind::Project,

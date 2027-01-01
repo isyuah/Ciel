@@ -23,6 +23,12 @@ pub(crate) fn menu(s: &State, menu: TabMenu) -> El {
     }
 }
 
+pub(super) fn begin_rename(s: &mut State, id: u64, tx: &mut Tx) {
+    s.workbench.rename = TextEdit::new(s.workbench.terminals[&id].caption(id));
+    s.menu = Some(Menu::Workbench(TabMenu::Rename(id)));
+    tx.focus("terminal-title", true);
+}
+
 fn rename(s: &State, id: u64) -> El {
     let save = move |s: &mut State, tx: &mut Tx| {
         let name = s.workbench.rename.text.trim();
@@ -84,11 +90,7 @@ fn context(s: &State, kind: Kind, id: u64) -> El {
         menu = menu.child(
             action(&ic::PENCIL_LINE, "重命名终端", false)
                 .key("terminal-rename")
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    s.workbench.rename = TextEdit::new(&s.workbench.terminals[&id].caption(id));
-                    s.menu = Some(Menu::Workbench(TabMenu::Rename(id)));
-                    tx.focus("terminal-title", true);
-                }),
+                .on_press(move |s: &mut State, tx: &mut Tx| begin_rename(s, id, tx)),
         );
     }
     menu = menu.child(

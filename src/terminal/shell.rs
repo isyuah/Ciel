@@ -5,7 +5,7 @@ use std::{path::PathBuf, sync::OnceLock};
 #[cfg(windows)]
 pub enum Shell {
     Pwsh,
-    WindowsPowerShell,
+    WindowsPs,
     Cmd,
     GitBash,
     Wsl,
@@ -69,7 +69,7 @@ fn discover() -> Vec<Profile> {
             add(Shell::Pwsh, "PowerShell", path, PS);
         }
         add(
-            Shell::WindowsPowerShell,
+            Shell::WindowsPs,
             "Windows PowerShell",
             system.join("WindowsPowerShell/v1.0/powershell.exe"),
             PS,

@@ -80,6 +80,65 @@ fn output_find_routes_by_focus_and_scrolls_to_decoded_command_hits() {
 }
 
 #[test]
+fn palette_switches_workspace_tabs_and_global_shortcuts_win_over_embedded_input() {
+    let mut rt = crate::app().headless_runtime((1320., 880.), Env::new(true, 1.));
+    let _requests = test_support::connect(&mut rt.state);
+    rt.state.prefs.browser.enabled = true;
+    let chat = rt.state.sessions.active;
+    let shortcut = |c| rune::KeyEvent {
+        key: Key::Command(c),
+        mods: rune::Mods::CTRL | rune::Mods::SHIFT,
+    };
+    rt.frame(0.);
+    rt.update(new_terminal);
+    rt.frame(0.02);
+    let first = rt.state.workbench.active(chat).unwrap();
+    rt.state.workbench.terminal(first).unwrap().title = Some("构建窗口".into());
+    let profile = crate::terminal::profiles().last().unwrap();
+    for command in [
+        format!(">新建 {} 终端", profile.name),
+        ">构建窗口".into(),
+        ">查找终端输出".into(),
+    ] {
+        rt.key(shortcut('p'));
+        rt.frame(0.02);
+        assert_eq!(rt.presented_focus_key(), Some("palette-query"));
+        rt.paste(&command);
+        rt.frame(0.02);
+        rt.key(Key::Enter.into());
+        rt.frame(0.02);
+        if command.starts_with(">新建") {
+            let active = rt.state.workbench.active(chat).unwrap();
+            assert_ne!(active, first);
+            assert_eq!(
+                rt.state.workbench.terminals[&active].profile.shell,
+                profile.shell
+            );
+        }
+    }
+    assert_eq!(rt.state.workbench.active(chat), Some(first));
+    assert_eq!(rt.presented_focus_key(), Some("output-find"));
+    rt.key(shortcut('f'));
+    rt.frame(0.02);
+    assert_eq!(rt.state.menu, Some(crate::Menu::GlobalSearch));
+    rt.key(Key::Escape.into());
+    rt.frame(0.02);
+
+    let path = std::env::current_dir().unwrap().join("Cargo.toml");
+    rt.update(|s, tx| reader::open(s, path.clone(), None, tx));
+    let file = reader::active(&rt.state).unwrap();
+    rt.update(|s, tx| reader::close(s, file, tx));
+    rt.update(browser::new_tab);
+    rt.frame(0.02);
+    assert_eq!(rt.presented_focus_key(), Some("web-address"));
+    rt.key(shortcut('t'));
+    rt.frame(0.02);
+    assert_eq!(rt.state.workbench.browser.tabs.len(), 1);
+    let reopened = reader::active(&rt.state).unwrap();
+    assert_eq!(rt.state.workbench.reader.path(reopened), path);
+}
+
+#[test]
 fn selected_shell_and_renamed_tab_survive_workspace_restore() {
     let mut rt = crate::app().headless_runtime((1080., 720.), Env::new(true, 1.));
     let _requests = test_support::connect(&mut rt.state);

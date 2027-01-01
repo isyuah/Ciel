@@ -3,7 +3,9 @@ use crate::ui::*;
 use rune::{Color, El, el, row};
 use rune_theme_opencode::icons as ic;
 
+mod commands;
 mod menu;
+pub(crate) use commands::{TabCommand, tab_commands};
 pub(crate) use menu::{TabMenu, menu};
 
 #[derive(Default)]
@@ -95,6 +97,26 @@ impl Kind {
             Self::File => reader::select(s, id, tx),
         }
     }
+    fn change_dock(self, s: &mut State, tx: &mut Tx) {
+        dock(s, tx);
+        if self == Self::Terminal
+            && let Some(id) = s.workbench.active(s.sessions.active)
+        {
+            focus(id, tx);
+        } else if let Some(id) = reader::active(s) {
+            reader::select(s, id, tx);
+        }
+    }
+    fn maximize(self, s: &mut State, tx: &mut Tx) {
+        let group = self.group(s);
+        group.maximized = !group.maximized;
+        mark_changed(s, tx);
+        if self == Self::Terminal
+            && let Some(id) = s.workbench.active(s.sessions.active)
+        {
+            focus(id, tx);
+        }
+    }
 }
 
 struct Drag {
@@ -112,9 +134,8 @@ fn dock(s: &mut State, tx: &mut Tx) {
     s.save_prefs();
 }
 
-fn tab(s: &State, kind: Kind, id: u64, selected: bool, pinned: bool) -> El {
-    let prefix = kind.prefix();
-    let (title, path, symbol, closing) = match kind {
+fn describe(s: &State, kind: Kind, id: u64) -> (String, String, &'static rune::Icon, bool) {
+    match kind {
         Kind::Terminal => {
             let term = &s.workbench.terminals[&id];
             let symbol = if matches!(term.status, Status::Finished(_)) {
@@ -152,7 +173,12 @@ fn tab(s: &State, kind: Kind, id: u64, selected: bool, pinned: bool) -> El {
                 false,
             )
         }
-    };
+    }
+}
+
+fn tab(s: &State, kind: Kind, id: u64, selected: bool, pinned: bool) -> El {
+    let prefix = kind.prefix();
+    let (title, path, symbol, closing) = describe(s, kind, id);
     let color = if selected { Color::WHITE } else { muted() };
     let pin = if pinned {
         "取消固定"
@@ -331,14 +357,7 @@ pub(super) fn surface(s: &State, kind: Kind) -> El {
             .key(format!("{key}-dock"))
             .size(27., 27.)
             .preserve_focus_on_press(true)
-            .on_press(move |s: &mut State, tx: &mut Tx| {
-                dock(s, tx);
-                if terminal && let Some(id) = s.workbench.active(s.sessions.active) {
-                    focus(id, tx);
-                } else if let Some(id) = reader::active(s) {
-                    reader::select(s, id, tx);
-                }
-            }),
+            .on_press(move |s: &mut State, tx: &mut Tx| kind.change_dock(s, tx)),
         )
         .child(
             icon_button(
@@ -356,14 +375,7 @@ pub(super) fn surface(s: &State, kind: Kind) -> El {
             .key(format!("{key}-maximize"))
             .size(27., 27.)
             .preserve_focus_on_press(true)
-            .on_press(move |s: &mut State, tx: &mut Tx| {
-                let group = kind.group(s);
-                group.maximized = !group.maximized;
-                mark_changed(s, tx);
-                if terminal && let Some(id) = s.workbench.active(s.sessions.active) {
-                    focus(id, tx);
-                }
-            }),
+            .on_press(move |s: &mut State, tx: &mut Tx| kind.maximize(s, tx)),
         )
         .child(
             icon_button(&ic::MINUS, "收起面板，保留标签")
