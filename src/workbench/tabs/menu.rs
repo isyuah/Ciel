@@ -5,6 +5,7 @@ use rune::{Align, Key, Side, TextEdit};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TabMenu {
     Profiles,
+    List(Kind),
     Tab(Kind, u64),
     Rename(u64),
 }
@@ -18,9 +19,38 @@ pub(crate) fn menu(s: &State, menu: TabMenu) -> El {
                     .on_press(move |s: &mut State, tx: &mut Tx| launch(s, profile, tx))
             }),
         ),
+        TabMenu::List(kind) => list(s, kind),
         TabMenu::Tab(kind, id) => context(s, kind, id),
         TabMenu::Rename(id) => rename(s, id),
     }
+}
+
+fn list(s: &State, kind: Kind) -> El {
+    let panel = &s.workbench.panels[&s.sessions.active];
+    let group = match kind {
+        Kind::Terminal => &panel.term,
+        Kind::File => &panel.files,
+    };
+    let prefix = kind.prefix();
+    popup(&format!("{prefix}-list"), Side::Bottom, Align::End, 286.)
+        .max_h(368.)
+        .children(group.tabs.iter().enumerate().map(|(index, &id)| {
+            let (title, path, icon, closing) = describe(s, kind, id);
+            let selected = group.selected == Some(id) && (kind == Kind::File || !panel.activity);
+            let icon = if index < group.pinned {
+                &ic::ARROW_UP
+            } else {
+                icon
+            };
+            action(icon, &title, selected)
+                .key(format!("{prefix}-pick-{id}"))
+                .help(path)
+                .disabled(closing)
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.menu = None;
+                    kind.select(s, id, tx);
+                })
+        }))
 }
 
 pub(super) fn begin_rename(s: &mut State, id: u64, tx: &mut Tx) {
@@ -84,14 +114,25 @@ fn context(s: &State, kind: Kind, id: u64) -> El {
         &format!("{}-tab-{id}", kind.prefix()),
         Side::Bottom,
         Align::Start,
-        212.,
+        236.,
     );
     if terminal {
-        menu = menu.child(
-            action(&ic::PENCIL_LINE, "重命名终端", false)
-                .key("terminal-rename")
-                .on_press(move |s: &mut State, tx: &mut Tx| begin_rename(s, id, tx)),
-        );
+        menu = menu
+            .child(
+                action(&ic::PENCIL_LINE, "重命名终端", false)
+                    .key("terminal-rename")
+                    .on_press(move |s: &mut State, tx: &mut Tx| begin_rename(s, id, tx)),
+            )
+            .child(
+                action(&ic::COPY, "复制终端当前目录", false)
+                    .key("copy-terminal-cwd")
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        s.menu = None;
+                        tx.copy(s.workbench.terminals[&id].cwd().display().to_string());
+                    }),
+            );
+    } else if !s.workbench.browser.tabs.contains_key(&id) {
+        menu = file_actions(menu, s, id);
     }
     menu = menu.child(
         action(
@@ -159,4 +200,51 @@ fn context(s: &State, kind: Kind, id: u64) -> El {
         }));
     }
     menu
+}
+
+fn file_actions(mut menu: El, s: &State, id: u64) -> El {
+    let path = s.workbench.reader.path(id);
+    menu = menu.child(
+        action(&ic::COPY, "复制文件路径", false)
+            .key("copy-tab-path")
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                s.menu = None;
+                tx.copy(s.workbench.reader.path(id).display().to_string());
+            }),
+    );
+    let root = &s.current().workspace.project;
+    if root.is_absolute()
+        && let Some(base) = path
+            .ancestors()
+            .find(|dir| crate::sidebar::same_path(root, dir))
+    {
+        let relative = path.strip_prefix(base).unwrap().display().to_string();
+        menu = menu.child(
+            action(&ic::COPY, "复制相对路径", false)
+                .key("copy-tab-relative")
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.menu = None;
+                    tx.copy(relative.clone());
+                }),
+        );
+    }
+    menu.child(
+        action(&ic::FOLDER, "在资源管理器中显示", false)
+            .key("reveal-tab-file")
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                s.menu = None;
+                if let Err(error) = tx.reveal_path(s.workbench.reader.path(id)) {
+                    s.notices.report(error.to_string());
+                }
+            }),
+    )
+    .child(
+        action(&ic::TERMINAL, "在文件所在目录新建终端", false)
+            .key("terminal-at-file")
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                s.menu = None;
+                let dir = s.workbench.reader.path(id).parent().unwrap().to_owned();
+                new_terminal_in(s, dir, tx);
+            }),
+    )
 }

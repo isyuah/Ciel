@@ -72,6 +72,19 @@ pub fn key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
+    if key.key == Key::Command('w')
+        && !key.mods.shift
+        && !key.mods.alt
+        && s.menu.is_none()
+        && !s.settings
+        && tx.focus_within("workbench")
+        && let Some(id) = s.workbench.active(s.sessions.active)
+    {
+        if !tx.key_repeat() && s.workbench.terminal(id).unwrap().preedit.is_empty() {
+            workbench::close(s, id, tx);
+        }
+        return true;
+    }
     let Some(id) = focused(s, tx) else {
         return false;
     };

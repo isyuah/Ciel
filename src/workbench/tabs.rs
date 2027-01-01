@@ -15,6 +15,7 @@ pub(super) struct Group {
     pub tabs: Vec<u64>,
     pub selected: Option<u64>,
     pub pinned: usize,
+    strip_width: f32,
 }
 
 impl Group {
@@ -176,7 +177,7 @@ fn describe(s: &State, kind: Kind, id: u64) -> (String, String, &'static rune::I
     }
 }
 
-fn tab(s: &State, kind: Kind, id: u64, selected: bool, pinned: bool) -> El {
+fn tab(s: &State, kind: Kind, id: u64, selected: bool, pinned: bool, width: f32) -> El {
     let prefix = kind.prefix();
     let (title, path, symbol, closing) = describe(s, kind, id);
     let color = if selected { Color::WHITE } else { muted() };
@@ -188,7 +189,7 @@ fn tab(s: &State, kind: Kind, id: u64, selected: bool, pinned: bool) -> El {
     let mut tab = row()
         .key(format!("{prefix}-tab-{id}"))
         .h(28.)
-        .w(if kind == Kind::File { 154. } else { 128. })
+        .w(width)
         .center_y()
         .radius(8.)
         .px(3.)
@@ -251,11 +252,11 @@ fn tab(s: &State, kind: Kind, id: u64, selected: bool, pinned: bool) -> El {
         icon_button(
             &ic::CLOSE,
             if s.workbench.browser.tabs.contains_key(&id) {
-                "关闭网页"
+                "关闭网页  Ctrl+W"
             } else if kind == Kind::File {
-                "关闭文件"
+                "关闭文件  Ctrl+W"
             } else {
-                "关闭终端并结束进程"
+                "关闭终端并结束进程  Ctrl+W"
             },
         )
         .key(format!("{prefix}-close-{id}"))
@@ -269,6 +270,8 @@ fn tab(s: &State, kind: Kind, id: u64, selected: bool, pinned: bool) -> El {
 }
 
 pub(super) fn surface(s: &State, kind: Kind) -> El {
+    const TAB_GAP: f32 = 3.;
+    const MIN_WIDTH: f32 = 108.;
     let panel = &s.workbench.panels[&s.sessions.active];
     let terminal = kind == Kind::Terminal;
     let (group, key) = if terminal {
@@ -276,6 +279,11 @@ pub(super) fn surface(s: &State, kind: Kind) -> El {
     } else {
         (&panel.files, "reader")
     };
+    let count = group.tabs.len().max(1) as f32;
+    let available = (group.strip_width + TAB_GAP) / count - TAB_GAP;
+    let show_list = (group.strip_width > 0. && available < MIN_WIDTH && group.tabs.len() > 1)
+        || s.menu == Some(crate::Menu::Workbench(TabMenu::List(kind)));
+    let width = available.clamp(MIN_WIDTH, if terminal { 128. } else { 154. });
     let mut tabs = row()
         .key(format!("{}-tabs", kind.prefix()))
         .grow(1.)
@@ -283,12 +291,41 @@ pub(super) fn surface(s: &State, kind: Kind) -> El {
         .min_w(0.)
         .h(32.)
         .center_y()
-        .gap(3.)
+        .gap(TAB_GAP)
         .scroll_x()
         .scroll_x_wheel(true);
     for (i, &id) in group.tabs.iter().enumerate() {
         let active = (!terminal || !panel.activity) && group.selected == Some(id);
-        tabs = tabs.child(tab(s, kind, id, active, i < group.pinned));
+        tabs = tabs.child(tab(s, kind, id, active, i < group.pinned, width));
+    }
+    // Measure the entire strip so the list button cannot change its own visibility.
+    let mut strip = row()
+        .key(format!("{key}-strip-{}", s.sessions.active))
+        .grow(1.)
+        .shrink()
+        .min_w(0.)
+        .center_y()
+        .on_layout_tx(move |s: &mut State, [_, _, width, _], tx| {
+            let group = kind.group(s);
+            if group.strip_width == width {
+                tx.live_only();
+            } else {
+                group.strip_width = width;
+                if let Some(id) = group.selected {
+                    tx.scroll_into_view(format!("{}-tab-{id}", kind.prefix()));
+                }
+            }
+        })
+        .child(tabs);
+    if show_list {
+        strip = strip.child(
+            icon_button(&ic::BULLET_LIST, "所有标签")
+                .key(format!("{}-list", kind.prefix()))
+                .size(26., 27.)
+                .on_press(move |s: &mut State| {
+                    s.menu = Some(crate::Menu::Workbench(TabMenu::List(kind)))
+                }),
+        );
     }
     let mut header = row()
         .key(format!("{key}-header"))
@@ -296,7 +333,7 @@ pub(super) fn surface(s: &State, kind: Kind) -> El {
         .h(38.)
         .center_y()
         .gap(2.)
-        .child(tabs);
+        .child(strip);
     if terminal {
         let mut commands = ghost("Agent 命令")
             .key("terminal-commands")
@@ -340,7 +377,12 @@ pub(super) fn surface(s: &State, kind: Kind) -> El {
     }
     let right = s.prefs.workbench.right == terminal;
     let header = header
-        .child(el().w(1.).h(15.).fill(Color::WHITE.alpha(0.13)))
+        .child(
+            el().key("tab-divider")
+                .w(1.)
+                .h(15.)
+                .fill(Color::WHITE.alpha(0.13)),
+        )
         .child(
             icon_button(
                 if right {

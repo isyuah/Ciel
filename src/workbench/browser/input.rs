@@ -56,7 +56,11 @@ pub(crate) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     match event.key {
-        Key::Command('w') => reader::close(s, id, tx),
+        Key::Command('w') if !event.mods.shift && !event.mods.alt => {
+            if !tx.key_repeat() && s.workbench.browser.tabs[&id].preedit.is_empty() {
+                reader::close(s, id, tx);
+            }
+        }
         Key::Command('t') => new_tab(s, tx),
         Key::Command('l') => tx.focus("web-address", true),
         Key::Command('r') | Key::Function(5) => view::reload(s, id, tx),

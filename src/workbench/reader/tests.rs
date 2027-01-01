@@ -27,6 +27,63 @@ fn wait_for_document(rt: &mut Runtime<State>) -> u64 {
 }
 
 #[test]
+fn tab_list_and_context_actions_use_the_selected_file_and_focused_terminal() {
+    let dir = tempfile::tempdir().unwrap();
+    let nested = dir.path().join("源码");
+    fs::create_dir(&nested).unwrap();
+    let mut rt = crate::app().headless_runtime((1240., 810.), Env::new(true, 1.));
+    let requests = crate::test_support::connect(&mut rt.state);
+    let chat = rt.state.sessions.active;
+    rt.state.sessions[chat].workspace.project = dir.path().to_owned();
+    let clip = rune::clipboard::memory();
+    rt.use_clipboard(&clip);
+    rt.frame(0.);
+    for i in 0..8 {
+        let path = nested.join(format!("demo{i}.rs"));
+        fs::write(&path, "let n = 1;").unwrap();
+        rt.update(|s, tx| open(s, path, None, tx));
+    }
+    settle(&mut rt);
+    rt.click("file-list");
+    settle(&mut rt);
+    rt.click("file-pick-1");
+    settle(&mut rt);
+    assert_eq!(active(&rt.state), Some(1));
+    let context = |rt: &mut Runtime<State>, key: &str, entry: &str| {
+        let (x, y) = rt.find(key).unwrap();
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        settle(rt);
+        rt.click(entry);
+        settle(rt);
+    };
+    context(&mut rt, "file-select-1", "copy-tab-relative");
+    assert_eq!(
+        clip.text().unwrap().as_str(),
+        PathBuf::from("源码").join("demo0.rs").to_str().unwrap()
+    );
+    context(&mut rt, "file-select-1", "terminal-at-file");
+    let spawn = requests
+        .try_iter()
+        .find(|r| r["method"] == "process/spawn")
+        .unwrap();
+    assert_eq!(spawn["params"]["cwd"], serde_json::json!(nested));
+    context(&mut rt, "terminal-select-9", "copy-terminal-cwd");
+    assert_eq!(clip.text().unwrap().as_str(), nested.to_str().unwrap());
+    rt.click("terminal-select-9");
+    settle(&mut rt);
+    rt.key(rune::Key::Command('w').into());
+    settle(&mut rt);
+    assert!(!rt.state.workbench.open(chat));
+    assert_eq!(active(&rt.state), Some(1));
+    assert!(
+        requests
+            .try_iter()
+            .all(|r| r["method"] != "process/writeStdin")
+    );
+}
+
+#[test]
 fn restored_workspace_preserves_the_reader_and_starts_only_the_visible_shell() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("demo.rs");

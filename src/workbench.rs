@@ -197,19 +197,31 @@ fn select(s: &mut State, id: u64, tx: &mut Tx) {
 }
 
 pub fn new_terminal(s: &mut State, tx: &mut Tx) {
+    new_terminal_in(s, s.current().workspace.project.clone(), tx);
+}
+
+fn new_terminal_in(s: &mut State, cwd: std::path::PathBuf, tx: &mut Tx) {
     if let Some(profile) = crate::terminal::profiles().first() {
-        launch(s, profile, tx);
+        launch_in(s, profile, cwd, tx);
     } else {
         s.toast("未找到可用的终端程序");
     }
 }
 
 pub fn launch(s: &mut State, profile: &'static crate::terminal::Profile, tx: &mut Tx) {
+    launch_in(s, profile, s.current().workspace.project.clone(), tx);
+}
+
+fn launch_in(
+    s: &mut State,
+    profile: &'static crate::terminal::Profile,
+    cwd: std::path::PathBuf,
+    tx: &mut Tx,
+) {
     if s.settings {
         s.toggle_settings();
     }
     s.menu = None;
-    let cwd = s.current().workspace.project.clone();
     if !cwd.is_absolute() {
         s.toast("请先选择项目目录");
         return;
@@ -232,7 +244,7 @@ fn insert_terminal(s: &mut State, term: Terminal, tx: &mut Tx) {
     select(s, id, tx);
 }
 
-fn close(s: &mut State, id: u64, tx: &mut Tx) {
+pub(crate) fn close(s: &mut State, id: u64, tx: &mut Tx) {
     let chat = s.sessions.active;
     let panel = s.workbench.panels.get_mut(&chat).unwrap();
     if !panel.term.remove(id) {

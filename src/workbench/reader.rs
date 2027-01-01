@@ -347,7 +347,11 @@ pub fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
     match event.key {
         Key::Command('f') if !event.mods.shift => start_find(s, id, tx),
-        Key::Command('w') if !event.mods.shift => close(s, id, tx),
+        Key::Command('w') if !event.mods.shift && !event.mods.alt => {
+            if !tx.key_repeat() {
+                close(s, id, tx);
+            }
+        }
         Key::Escape if tx.focused() == Some("file-note") => {
             tab(s, id).note = None;
             tx.focus(format!("file-select-{id}"), false);
