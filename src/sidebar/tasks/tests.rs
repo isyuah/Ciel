@@ -200,6 +200,12 @@ fn switch_and_combine_from_settings_and_batch_bar() {
     rt.frame(0.05);
     assert_eq!(layout(&rt.state).tasks["group:1"].members.len(), 2);
     assert_eq!(rt.state.prefs.tasks.groups[&1], "周报");
+    rt.click("group-toggle-1");
+    rt.frame(0.05);
+    assert_eq!(layout(&rt.state).visible_chats().count(), 0);
+    rt.click("group-toggle-1");
+    rt.frame(0.05);
+    assert_eq!(layout(&rt.state).visible_chats().count(), 2);
     rt.update(|s, tx| set_task_mode(s, 0, tx));
     rt.frame(0.05);
     assert!(rt.state.prefs.project_view);

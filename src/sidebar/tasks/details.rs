@@ -79,6 +79,9 @@ pub(super) fn project(s: &State, id: ChatId, pinned: bool) -> El {
     } else {
         monogram(&name)
     };
+    if name.is_empty() {
+        name = "无项目".into();
+    }
     row()
         .w_full()
         .h(23.)
@@ -87,21 +90,14 @@ pub(super) fn project(s: &State, id: ChatId, pinned: bool) -> El {
         .child(mark.key("mark"))
         .children(pinned.then(|| icon(&PIN, 12.).key("pinned").color(muted()).help("已置顶")))
         .child(
-            label(
-                if name.is_empty() {
-                    "无项目".into()
-                } else {
-                    name
-                },
-                12.5,
-                510.,
-            )
-            .key("project")
-            .color(muted())
-            .min_w(0.)
-            .grow(1.)
-            .shrink()
-            .truncate(),
+            label(&name, 12.5, 510.)
+                .key("project")
+                .color(muted())
+                .min_w(0.)
+                .grow(1.)
+                .shrink()
+                .truncate_middle()
+                .help_when_truncated(name),
         )
 }
 

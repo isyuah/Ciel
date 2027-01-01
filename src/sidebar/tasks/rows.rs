@@ -71,7 +71,12 @@ pub(super) fn group(s: &State, key: &str, task: &Task, index: usize) -> El {
     let menu = icon_button(&ic::OUTLINE_DOTS, "事项操作")
         .key(format!("task-menu-{id}"))
         .on_press(move |s: &mut State| actions::open(s, more.clone()));
-    let count = label(task.members.len().to_string(), 12., 500.).color(muted());
+    let compact = super::super::width(s) < 250. || s.nav.tasks.choosing;
+    let count = badge(task.members.len().to_string(), Tone::Neutral)
+        .key("count")
+        .px(5.)
+        .h(18.)
+        .help(format!("{} 个会话", task.members.len()));
     let mut open = row()
         .key(format!("group-toggle-{id}"))
         .min_w(0.)
@@ -79,7 +84,7 @@ pub(super) fn group(s: &State, key: &str, task: &Task, index: usize) -> El {
         .shrink()
         .h_full()
         .center_y()
-        .gap(5.)
+        .gap(4.)
         .child(
             icon(
                 if closed {
@@ -100,7 +105,6 @@ pub(super) fn group(s: &State, key: &str, task: &Task, index: usize) -> El {
         .child(
             label(name, 14., 610.)
                 .key("group-name")
-                .grow(1.)
                 .min_w(0.)
                 .shrink()
                 .truncate(),
@@ -120,13 +124,20 @@ pub(super) fn group(s: &State, key: &str, task: &Task, index: usize) -> El {
         && task.lane != Lane::Later
     {
         let (text, symbol, tone) = task.status.style();
-        let indicator = if super::super::width(s) < 250. || s.nav.tasks.choosing {
+        let indicator = if compact {
             icon(symbol, 15.).color(tone.ink()).help(text)
         } else {
             details::status(None, task.status, super::super::now(), task.updated)
         };
         let focus = task.target;
+        let trailing = if compact {
+            quick_actions(key, None, count, menu, format!("task-{key}"))
+        } else {
+            open = open.child(count);
+            menu.size(24., 23.).group_opacity(0., 1.)
+        };
         open = open
+            .child(el().key("space").grow(1.))
             .child(
                 indicator
                     .key("group-status")
@@ -135,19 +146,29 @@ pub(super) fn group(s: &State, key: &str, task: &Task, index: usize) -> El {
                     .label(text)
                     .on_press(move |s: &mut State, tx: &mut Tx| s.select(focus, tx)),
             )
-            .child(quick_actions(key, None, count, menu, format!("task-{key}")));
+            .child(trailing);
     } else {
-        let summary = if task.item.reminded || task.lane == Lane::Later {
-            row().center_y().gap(6.).child(count).child(details::status(
-                Some(task),
-                task.status,
-                super::super::now(),
-                task.updated,
-            ))
+        let summary = if !compact {
+            open = open.child(count);
+            details::status(Some(task), task.status, super::super::now(), task.updated)
         } else {
-            count
+            let reminder = match task.item.disposition {
+                Disposition::Later(due) => Some((Tone::Accent, super::due_label(due))),
+                _ if task.item.reminded => Some((Tone::Warning, "已到期".into())),
+                _ => None,
+            };
+            row()
+                .center_y()
+                .gap(4.)
+                .children(reminder.map(|(tone, time)| {
+                    icon(&details::CLOCK, 14.)
+                        .key("reminder")
+                        .color(tone.ink())
+                        .help(time)
+                }))
+                .child(count)
         };
-        open = open.child(quick_actions(
+        open = open.child(el().key("space").grow(1.)).child(quick_actions(
             key,
             (!s.nav.tasks.choosing).then_some(task),
             summary,
@@ -319,6 +340,14 @@ pub(super) fn chat(s: &State, list: &Layout, entry: &ChatRow, index: usize, now:
     let root = (!child).then_some(task);
     let info = if c.meta.thread.is_none() && !c.busy() {
         label("草稿", 12., 530.).color(Tone::Accent.ink())
+    } else if state >= Status::Input && super::super::width(s) < 250. {
+        let (name, _, tone) = state.style();
+        let short = if state == Status::Approval {
+            "待审批"
+        } else {
+            "待输入"
+        };
+        label(short, 11.5, 530.).color(tone.ink()).help(name)
     } else {
         details::status(root, state, now, c.meta.updated)
     };
@@ -327,7 +356,7 @@ pub(super) fn chat(s: &State, list: &Layout, entry: &ChatRow, index: usize, now:
         .on_press(move |s: &mut State| menu::chat(s, id));
     let detail = details::project(s, id, !child && task.item.pinned);
     let agent_link = !child && task.target != id && state >= Status::Unread;
-    let detail = if agent_link || (state >= Status::Input && super::super::width(s) >= 250.) {
+    let detail = if agent_link || state >= Status::Input {
         let info = if agent_link {
             let target = task.target;
             info.help("打开有新进展的子智能体")
