@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn terminal_size_follows_code_after_cancelling_or_resetting_an_override() {
+    let mut s = State::new();
+    s.panel.tab = Tab::Fonts;
+    let mut rt = rune::Runtime::new(s, |s, _| view(s), (800., 760.), rune::Env::new(true, 1.));
+    rt.frame(0.);
+    rt.settle_all();
+    let [x, y, width, height] = rt.presented("terminal-size").unwrap().0;
+    let (x, y) = (x + width * 0.75, y + height / 2.);
+    rt.pointer_down(x, y);
+    rt.frame(0.05);
+    rt.key(rune::Key::Escape.into());
+    rt.pointer_up(x, y);
+    rt.state.prefs.code_size = 16.;
+    rt.frame(0.);
+    assert_eq!(rt.state.prefs.terminal_font().size, 16.);
+
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.);
+    assert!(rt.state.prefs.terminal_font().size > 16.);
+    rt.click("terminal-size-follow");
+    assert_eq!(rt.state.prefs.terminal_font().size, 16.);
+}
+
+#[test]
 fn every_settings_tab_can_be_opened() {
     let mut rt = rune::Runtime::new(
         State::new(),

@@ -1,6 +1,6 @@
 use super::column;
 use super::field;
-use crate::{State, ui};
+use crate::{State, preferences::DEFAULT_CODE_SIZE, ui};
 use rune::El;
 use rune_kit::Slider;
 use rune_theme_opencode::kit;
@@ -32,7 +32,7 @@ fn scale(s: &State, title: &'static str, value: f32, limit: f32, key: &'static s
                     match key {
                         "ui" => s.prefs.ui_size = v,
                         "body" => s.prefs.font_size = 15. * v / 100.,
-                        "code" => s.prefs.code_size = 13. * v / 100.,
+                        "code" => s.prefs.code_size = DEFAULT_CODE_SIZE * v / 100.,
                         _ => unreachable!(),
                     }
                     s.save_prefs();
@@ -106,7 +106,13 @@ pub fn preference_rows(s: &State, query: &str) -> Option<El> {
         ))
         .child(scale(s, "全局界面缩放", p.ui_size, 160., "ui"))
         .child(scale(s, "正文字号", p.font_size * 100. / 15., 173., "body"))
-        .child(scale(s, "代码字号", p.code_size * 100. / 13., 200., "code"))
+        .child(scale(
+            s,
+            "代码字号",
+            p.code_size * 100. / DEFAULT_CODE_SIZE,
+            200.,
+            "code",
+        ))
         .child(field("消息密度", density))
         .child(field(
             "侧栏会话列表",

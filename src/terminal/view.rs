@@ -2,13 +2,10 @@ use super::*;
 use alacritty_terminal::{grid::Scroll, term::TermMode, vte::ansi::CursorShape};
 use rune::{Color, Cursor, El, Phase, TextStyle, el, grid, text};
 
-pub fn view(term: &Terminal, id: u64, size: f32, scale: f32) -> El {
+pub fn view(term: &Terminal, id: u64, font: TextStyle, scale: f32) -> El {
     let snap = |v: f32| (v * scale).round() / scale;
-    let h = snap(size + 6.);
-    let font = TextStyle::new(size, 400.)
-        .mono()
-        .lh(h)
-        .features("'liga' 0, 'calt' 0");
+    let h = snap(font.size + 6.);
+    let font = font.lh(h);
     let advance = rune::text::advance("0", font);
     let w = snap(advance).max(1.);
     let style = font.tracking(w - advance);

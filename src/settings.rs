@@ -42,6 +42,7 @@ pub struct Panel {
     log_level: usize,
     pub(crate) log_revision: u64,
     font_search: TextEdit,
+    terminal_size_preview: Option<f32>,
     setting_filter: TypeFilter,
     previews: Option<crate::font_preview::Previews>,
     catalog: Option<&'static [rune::text::InstalledFamily]>,

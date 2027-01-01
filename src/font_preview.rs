@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, mpsc};
 const WIDTH: usize = 256;
 const HEIGHT: usize = 56;
 const SAMPLE: &str = "Aa 0123 中文";
+pub const TERMINAL_ICONS: [char; 3] = ['\u{f07b}', '\u{e0a0}', '\u{f120}'];
 
 type Name = &'static str;
 type Queue = Arc<Mutex<Vec<Name>>>;
@@ -22,7 +23,7 @@ pub struct Previews {
 }
 
 impl Previews {
-    pub fn open(wake: Waker) -> std::io::Result<Self> {
+    pub fn open(wake: Waker, terminal: bool) -> std::io::Result<Self> {
         let (publish, catalog) = mpsc::sync_channel(1);
         let (notify, work) = mpsc::sync_channel(1);
         let (send, results) = mpsc::sync_channel(8);
@@ -39,12 +40,22 @@ impl Previews {
                 let Some(mut engine) = SystemTextEngine::new() else {
                     return;
                 };
+                let [folder, branch, prompt] = TERMINAL_ICONS;
+                let terminal_sample = format!("Aa 01 {folder} {branch} {prompt}");
                 while work.recv().is_ok() {
                     loop {
                         let Some(name) = pending.lock().unwrap().pop() else {
                             break;
                         };
-                        if let Some(pixels) = raster(&mut engine, name) {
+                        let sample = if terminal
+                            && rune::text::family_coverage(name, &TERMINAL_ICONS)
+                                == Some(TERMINAL_ICONS.len())
+                        {
+                            &terminal_sample
+                        } else {
+                            SAMPLE
+                        };
+                        if let Some(pixels) = raster(&mut engine, name, sample) {
                             if send.send((name, pixels)).is_err() {
                                 return;
                             }
@@ -111,9 +122,9 @@ impl Drop for Previews {
     }
 }
 
-fn raster(engine: &mut SystemTextEngine, name: Name) -> Option<Vec<u8>> {
+fn raster(engine: &mut SystemTextEngine, name: Name, sample: &str) -> Option<Vec<u8>> {
     let style = SystemFontStyle::new(32.).with_family(SystemFontFamily::Named(name));
-    let line = engine.shape_line(SAMPLE, style)?;
+    let line = engine.shape_line(sample, style)?;
     let mut pixels = vec![0; WIDTH * HEIGHT * 4];
     let left = (WIDTH as f32 - line.width).max(0.);
     let top = (HEIGHT as f32 - line.line_height) / 2.;
@@ -137,7 +148,7 @@ fn raster(engine: &mut SystemTextEngine, name: Name) -> Option<Vec<u8>> {
 #[cfg(all(test, windows))]
 #[test]
 fn preview_worker_rasterizes_only_the_requested_fonts() {
-    let mut previews = Previews::open(Arc::new(|| {})).unwrap();
+    let mut previews = Previews::open(Arc::new(|| {}), false).unwrap();
     previews.show(&["Microsoft YaHei UI"]);
     let (name, pixels) = previews
         .results

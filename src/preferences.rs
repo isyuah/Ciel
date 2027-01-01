@@ -1,11 +1,13 @@
 use crate::wallpaper::Appearance;
-use rune::Tx;
+use rune::{Family, TextStyle, Tx};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     fs, io,
     path::PathBuf,
 };
+
+pub const DEFAULT_CODE_SIZE: f32 = 13.;
 
 #[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize, Debug)]
 pub enum Shortcut {
@@ -45,6 +47,10 @@ pub struct Preferences {
     pub disable_plugin_suggestions: bool,
     pub avatar: String,
     pub fonts: [String; 4],
+    pub terminal_fonts: [String; 2],
+    pub terminal_size: Option<f32>,
+    #[serde(skip)]
+    pub(crate) terminal_family: std::cell::OnceCell<Family>,
     pub detached_threads: HashSet<String>,
     pub pinned: HashSet<String>,
     pub sidebar_width: f32,
@@ -92,6 +98,9 @@ impl Default for Preferences {
             disable_plugin_suggestions: true,
             avatar: String::new(),
             fonts: Default::default(),
+            terminal_fonts: Default::default(),
+            terminal_size: None,
+            terminal_family: Default::default(),
             detached_threads: HashSet::new(),
             pinned: HashSet::new(),
             sidebar_width: 268.,
@@ -104,7 +113,7 @@ impl Default for Preferences {
             plan_threads: HashSet::new(),
             reading_width: 0,
             font_size: 15.,
-            code_size: 13.,
+            code_size: DEFAULT_CODE_SIZE,
             ui_size: 100.,
             compact: false,
             link_preview_local: true,
@@ -149,26 +158,89 @@ impl Preferences {
             &self.nickname
         }
     }
-    pub fn apply(&self, tx: &mut Tx) {
-        let stack = |pair: &[String], default: &str| {
-            let mut names = pair
-                .iter()
-                .filter(|name| !name.is_empty())
-                .map(|name| format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\"")))
-                .collect::<Vec<_>>();
-            names.push(default.into());
-            names.join(", ")
-        };
+    pub fn apply(&mut self, tx: &mut Tx) {
+        self.terminal_family.take();
+        let [ui, ui_fallback, code, code_fallback] = &self.fonts;
         tx.set_font_families(
-            stack(&self.fonts[..2], "Inter, Microsoft YaHei UI, sans-serif"),
-            stack(&self.fonts[2..], "ui-monospace, Microsoft YaHei UI"),
+            font_stack(&[ui, ui_fallback], "Inter, Microsoft YaHei UI, sans-serif"),
+            font_stack(&[code, code_fallback], "ui-monospace, Microsoft YaHei UI"),
         );
     }
+    pub fn terminal_font(&self) -> TextStyle {
+        let family = self.terminal_family.get_or_init(|| {
+            let [primary, fallback] = &self.terminal_fonts;
+            if primary.is_empty() && fallback.is_empty() {
+                return Family::Mono;
+            }
+            let [.., code, code_fallback] = &self.fonts;
+            let primary = if primary.is_empty() { code } else { primary };
+            let fallback = if fallback.is_empty() {
+                code_fallback
+            } else {
+                fallback
+            };
+            // Keep ASCII on a fixed grid even if only the CJK fallback is set.
+            let stack = format!(
+                "{}, {}",
+                font_stack(&[primary], "ui-monospace"),
+                font_stack(&[fallback], "Microsoft YaHei UI"),
+            );
+            Family::try_intern(&stack).unwrap_or_else(|| {
+                tracing::warn!(
+                    stage = "terminal_font",
+                    "字体名称缓存已满，终端改用代码字体"
+                );
+                Family::Mono
+            })
+        });
+        TextStyle::new(self.terminal_size.unwrap_or(self.code_size), 400.)
+            .family(*family)
+            .features("'liga' 0, 'calt' 0")
+    }
+}
+
+fn font_stack(names: &[&str], default: &str) -> String {
+    let mut stack = String::new();
+    for name in names.iter().filter(|name| !name.is_empty()) {
+        stack.push('"');
+        stack.push_str(&name.replace('\\', "\\\\").replace('"', "\\\""));
+        stack.push_str("\", ");
+    }
+    stack.push_str(default);
+    stack
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_font_overrides_inherit_unset_fields_and_survive_reload() {
+        let mut prefs: Preferences =
+            serde_json::from_str(r#"{"fonts":["","","Consolas","SimSun"],"code_size":15.0}"#)
+                .unwrap();
+        assert_eq!(prefs.terminal_font().family, Family::Mono);
+        assert_eq!(prefs.terminal_font().size, 15.);
+
+        let mut tx = Tx::default();
+        prefs.terminal_fonts[0] = "Cascadia Mono".into();
+        prefs.apply(&mut tx);
+        let custom = prefs.terminal_font().family;
+        assert_ne!(custom, Family::Mono);
+        prefs.fonts[2] = "Fira Code".into();
+        prefs.apply(&mut tx);
+        assert_eq!(prefs.terminal_font().family, custom);
+        prefs.fonts[3] = "Microsoft YaHei UI".into();
+        prefs.apply(&mut tx);
+        assert_ne!(prefs.terminal_font().family, custom);
+
+        prefs.terminal_size = Some(19.5);
+        let saved = serde_json::to_vec(&prefs).unwrap();
+        let restored: Preferences = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(restored.terminal_font(), prefs.terminal_font());
+        assert_eq!(restored.terminal_font().size, 19.5);
+        assert_eq!(restored.code_size, 15.);
+    }
 
     #[test]
     fn old_theme_preference_does_not_discard_user_settings() {

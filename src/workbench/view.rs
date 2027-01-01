@@ -163,6 +163,6 @@ pub fn view(s: &State, scale: f32) -> El {
             .as_ref()
             .map(|find| find::Target::Terminal(id).bar(&find.query)),
     )
-    .child(terminal::view(term, id, s.prefs.code_size, scale))
+    .child(terminal::view(term, id, s.prefs.terminal_font(), scale))
     .child(footer)
 }
