@@ -33,6 +33,7 @@ pub enum Generative {
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    pub project_root: Option<PathBuf>,
     pub browser: crate::workbench::browser::Preferences,
     pub workbench: crate::workbench::Preferences,
     pub desktop: crate::desktop::Preferences,
@@ -78,6 +79,7 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            project_root: None,
             workbench: Default::default(),
             browser: Default::default(),
             desktop: Default::default(),

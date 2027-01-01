@@ -10,6 +10,7 @@ use rune_theme_opencode::icons as ic;
 #[derive(Clone, Copy)]
 enum Action {
     New,
+    NewProject,
     NewHere,
     Plan,
     Compact,
@@ -38,6 +39,7 @@ struct Entry {
 }
 #[derive(Default)]
 pub struct Palette {
+    project: Option<project::Picker>,
     query: TextEdit,
     entries: Vec<Entry>,
     recent_count: usize,
@@ -47,11 +49,13 @@ pub struct Palette {
 }
 
 mod catalog;
+mod project;
 mod query;
 #[cfg(test)]
 mod tests;
 mod view;
 
+pub(crate) use project::poll;
 pub(crate) use query::matches_query;
 pub use view::view;
 impl State {
@@ -86,8 +90,11 @@ impl State {
         self.palette = Palette::default();
     }
     fn run_action(&mut self, action: Action, tx: &mut Tx) {
-        self.close_palette(tx);
+        if !matches!(action, Action::NewProject) {
+            self.close_palette(tx);
+        }
         match action {
+            Action::NewProject => project::start(self, tx),
             Action::New => self.new_chat(tx),
             Action::Plan => self.toggle_plan(tx),
             Action::Export => crate::sidebar::export(self, self.sessions.active, tx),

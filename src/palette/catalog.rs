@@ -52,6 +52,13 @@ impl Palette {
             );
         }
         self.add(
+            Action::NewProject,
+            &ic::FOLDER_ADD_LEFT,
+            "新建项目",
+            "选择或创建目录",
+            "new project create folder 默认目录 路径 文件夹",
+        );
+        self.add(
             Action::Open,
             &ic::FOLDER_ADD_LEFT,
             "打开项目",

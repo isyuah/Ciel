@@ -34,6 +34,75 @@ fn enter_returns_to_the_previous_visit_even_after_clearing_a_filter() {
 }
 
 #[test]
+fn project_picker_completes_folders_and_opens_the_created_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().join("子目录");
+    std::fs::create_dir(&parent).unwrap();
+    std::fs::write(dir.path().join("普通文件"), "test").unwrap();
+    let mut rt = crate::app().headless_runtime((1040., 800.), rune::Env::new(true, 1.));
+    let requests = crate::test_support::connect(&mut rt.state);
+    rt.state.prefs.project_root = Some(dir.path().to_owned());
+    rt.frame(0.);
+    rt.key(Key::Command('k').into());
+    rt.frame(0.02);
+    rt.paste(">新建项目");
+    rt.frame(0.02);
+    rt.key(Key::Enter.into());
+    rt.frame(0.02);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    while rt.find("project-child-0").is_none() {
+        rt.update_if(poll);
+        rt.frame(0.02);
+        assert!(std::time::Instant::now() < until);
+        std::thread::yield_now();
+    }
+    assert!(rt.find("project-child-1").is_none());
+    assert_eq!(rt.presented_focus_key(), Some("new-project-path"));
+    rt.key(Key::Tab.into());
+    rt.frame(0.02);
+    assert_eq!(rt.presented_focus_key(), Some("new-project-path"));
+    rt.key(KeyEvent {
+        key: Key::Up,
+        mods: rune::Mods::ALT,
+    });
+    rt.frame(0.02);
+    while rt.find("project-child-0").is_none() {
+        rt.update_if(poll);
+        rt.frame(0.02);
+        assert!(std::time::Instant::now() < until);
+        std::thread::yield_now();
+    }
+    rt.click("project-child-0");
+    rt.frame(0.02);
+    rt.paste("新项目");
+    rt.frame(0.02);
+    assert_eq!(rt.presented_focus_key(), Some("new-project-path"));
+    rt.key(Key::Enter.into());
+    rt.frame(0.02);
+    while rt.state.menu.is_some() {
+        rt.update_if(poll);
+        assert!(std::time::Instant::now() < until);
+        std::thread::yield_now();
+    }
+    assert!(parent.join("新项目").is_dir());
+    let list = requests
+        .try_iter()
+        .find(|r| r["method"] == "project/list")
+        .unwrap();
+    rt.state
+        .receive(json!({"id":list["id"],"result":{"data":[]}}))
+        .unwrap();
+    let create = requests
+        .try_iter()
+        .find(|r| r["method"] == "project/create")
+        .unwrap();
+    assert_eq!(
+        create["params"]["roots"][0]["path"],
+        json!(parent.join("新项目"))
+    );
+}
+
+#[test]
 fn terms_can_span_fields_but_project_filters_only_match_the_project() {
     let matches = |query| matches_query("检查视频解码", "Ciel Desktop", "缩放与中文排版", query);
     assert!(matches(" 排版  @CIEL  视解码 "));

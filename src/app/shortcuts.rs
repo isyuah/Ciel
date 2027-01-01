@@ -60,7 +60,7 @@ fn escape(s: &mut State, tx: &mut Tx) -> bool {
         return true;
     }
     if s.menu == Some(Menu::Palette) {
-        s.close_palette(tx);
+        s.palette_escape(tx);
         return true;
     }
     if crate::sidebar::clear_menu_filter(s, tx)
@@ -139,6 +139,7 @@ pub fn handle(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     if s.current().input.draft.text.is_composing()
         || crate::requests::composing(s)
         || (s.menu == Some(Menu::Rename) && s.rename.is_composing())
+        || (s.menu == Some(Menu::Palette) && s.palette_composing())
         || crate::sidebar::menu_filter_composing(s)
         || crate::git::filter_composing(s)
         || crate::settings::filter_composing(s)
@@ -163,7 +164,7 @@ pub fn handle(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     if key.key == Key::Escape {
         return escape(s, tx);
     }
-    if key.mods.alt && matches!(key.key, Key::Down | Key::Up) {
+    if s.menu.is_none() && key.mods.alt && matches!(key.key, Key::Down | Key::Up) {
         s.recent_chat(key.key == Key::Up, tx);
         return true;
     }

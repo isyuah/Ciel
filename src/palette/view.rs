@@ -99,6 +99,36 @@ fn shortcuts(s: &State) -> El {
 
 pub fn view(s: &State, window_height: f32) -> El {
     let p = &s.palette;
+    let panel = if let Some(picker) = &p.project {
+        project::view(s, picker)
+    } else {
+        commands(s, window_height)
+    };
+    panel_layer(col())
+        .pin(
+            Some(12.),
+            Some((window_height * 0.12).clamp(44., 78.)),
+            Some(12.),
+            Some(12.),
+        )
+        .items_center()
+        .child(reveal(panel, Side::Bottom))
+}
+
+pub(super) fn panel() -> El {
+    floating_panel()
+        .w_full()
+        .max_w(560.)
+        .shrink()
+        .min_h(0.)
+        .radius(20.)
+        .padding(8.)
+        .gap(5.)
+        .hit()
+}
+
+fn commands(s: &State, window_height: f32) -> El {
+    let p = &s.palette;
     let input = crate::ui::editor(&p.query, TextStyle::new(16., 500.).lh(24.))
         .key("palette-query")
         .label("搜索对话或命令")
@@ -120,15 +150,7 @@ pub fn view(s: &State, window_height: f32) -> El {
         .child(icon(&ic::MAGNIFYING_GLASS, 19.).color(muted()))
         .child(input)
         .child(keycap("Esc").focusable(true).on_press(State::close_palette));
-    let mut panel = floating_panel()
-        .w_full()
-        .max_w(560.)
-        .shrink()
-        .min_h(0.)
-        .radius(20.)
-        .padding(8.)
-        .gap(5.)
-        .hit()
+    let mut panel = panel()
         .child(header)
         .child(el().h(1.).w_full().fill(Color::WHITE.alpha(0.10)));
     let count = p.results.len();
@@ -189,13 +211,5 @@ pub fn view(s: &State, window_height: f32) -> El {
                 .on_press(State::search_palette),
         );
     }
-    panel_layer(col())
-        .pin(
-            Some(12.),
-            Some((window_height * 0.12).clamp(44., 78.)),
-            Some(12.),
-            Some(12.),
-        )
-        .items_center()
-        .child(reveal(panel, Side::Bottom))
+    panel
 }
