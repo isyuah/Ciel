@@ -151,6 +151,24 @@ pub(super) fn rows(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec<El
                 .child(badge("由 Magpie 管理", Tone::Neutral)),
         ));
     }
+    if matches("暴露音频读取工具 试听 音频输入 listen_audio MCP") {
+        rows.push(
+            col()
+                .key("audio-tool")
+                .w_full()
+                .child(field(
+                    "暴露音频读取工具",
+                    toggle(s.prefs.expose_audio_tool, false)
+                        .key("expose-audio-tool")
+                        .label("暴露音频读取工具")
+                        .on_press(|s: &mut State| {
+                            s.prefs.expose_audio_tool = !s.prefs.expose_audio_tool;
+                            s.save_prefs();
+                        }),
+                ))
+                .child(note("让支持音频输入的模型试听工作区和临时目录中的音频片段，检查录音和剪辑效果。所有项目从下一轮生效。")),
+        );
+    }
     if matches("自动生成会话标题 自动生成标题 标题模型 允许发送图片 推理强度 不思考 auto_title")
     {
         rows.push(auto_title(s));

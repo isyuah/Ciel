@@ -68,6 +68,7 @@ impl State {
                     self.workbench.revoke_browser(id);
                 }
                 let c = &mut self.sessions[id];
+                c.session.pending_config = Value::Null;
                 if c.outbox.delivery.sending().is_some() {
                     let message = error["message"]
                         .as_str()

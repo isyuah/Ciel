@@ -22,6 +22,7 @@ impl State {
                 c.turn_state.plan.finish("interrupted");
             }
             c.session.subscription = Subscription::Inactive;
+            c.session.pending_config = Value::Null;
             c.runtime.usage_loaded = false;
             c.runtime.route_fetched = false;
             c.runtime.metrics.clear_live();

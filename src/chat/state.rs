@@ -30,6 +30,7 @@ pub struct SessionPolicy {
     pub browser: Option<crate::workbench::browser::agent::Mode>,
     pub subscription: Subscription,
     pub config: Value,
+    pub(super) pending_config: Value,
     pub access: Option<Box<crate::controls::AccessPolicy>>,
     pub generative: Option<crate::preferences::Generative>,
 }

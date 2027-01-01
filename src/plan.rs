@@ -22,6 +22,7 @@ pub struct Plan {
 struct Execution {
     markdown: String,
     options: Options,
+    config: Value,
     generative: Generative,
 }
 impl Plan {
@@ -84,6 +85,11 @@ impl State {
             options.plan = false;
             c.turn_state.plan.creating = Some(Execution {
                 markdown: c.history.items[i].body.clone(),
+                config: options.thread_config(
+                    c.runtime.resolved_model.as_deref(),
+                    &self.config,
+                    &self.prefs,
+                ),
                 options,
                 generative: self.prefs.generative,
             });
@@ -97,7 +103,7 @@ impl State {
     pub fn start_plan_thread(&mut self, id: ChatId, project: &Value) {
         let c = &self.sessions[id];
         let plan = c.turn_state.plan.creating.as_ref().unwrap();
-        let mut params = c.start_params(project, &plan.options, plan.generative);
+        let mut params = c.start_params(project, &plan.config, plan.generative);
         params["model"] = json!(plan.options.model);
         self.chat_request(Request::NewPlan(id), params);
     }
@@ -111,10 +117,12 @@ impl State {
         let dest = self.sessions.threads[thread];
         let plan = self.sessions[id].turn_state.plan.creating.as_ref().unwrap();
         let options = plan.options.clone();
+        let config = plan.config.clone();
         let generative = plan.generative;
         let params = json!({"threadId":thread,"markdown":plan.markdown});
         let c = &mut self.sessions[dest];
-        c.configure_session(r, options.controls.config());
+        c.configure_session(r);
+        c.session.config = config;
         c.session.generative = Some(generative);
         c.history.loading = true;
         c.input.options = options;

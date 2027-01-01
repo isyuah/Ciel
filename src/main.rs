@@ -6,6 +6,7 @@ mod agents;
 mod app;
 mod attachments;
 mod audio;
+mod audio_tool;
 mod auto_title;
 mod blocks;
 mod chat;
@@ -70,8 +71,14 @@ fn run<S: 'static>(app: App<S>) {
 }
 
 fn main() -> std::io::Result<()> {
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--ciel-browser")) {
-        return workbench::browser::agent::client();
+    match std::env::args_os()
+        .nth(1)
+        .as_deref()
+        .and_then(std::ffi::OsStr::to_str)
+    {
+        Some("--ciel-browser") => return workbench::browser::agent::client(),
+        Some(audio_tool::COMMAND) => return audio_tool::serve(),
+        _ => {}
     }
     #[cfg(windows)]
     velopack::VelopackApp::build()

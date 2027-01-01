@@ -6,7 +6,7 @@ impl Chat {
     pub fn start_params(
         &self,
         project: &Value,
-        options: &Options,
+        config: &Value,
         mode: crate::preferences::Generative,
     ) -> Value {
         let existing = project["config"]["developer_instructions"]
@@ -17,13 +17,12 @@ impl Chat {
             "projectId": self.workspace.project_id,
             "developerInstructions": crate::parts::instructions(existing, mode),
         });
-        let config = options.controls.config();
-        if config != json!({}) {
-            params["config"] = config;
+        if config != &json!({}) {
+            params["config"] = config.clone();
         }
         params
     }
-    pub fn configure_session(&mut self, r: &Value, config: Value) {
+    pub fn configure_session(&mut self, r: &Value) {
         self.resumed_from(r);
         if let Some(provider) = string(&r["thread"]["modelProvider"])
             .or_else(|| string(&r["modelProvider"]))
@@ -31,7 +30,6 @@ impl Chat {
         {
             self.runtime.provider = Some(provider);
         }
-        self.session.config = config;
         self.history.loaded = true;
         self.workspace.branch = string(&r["thread"]["gitInfo"]["branch"]).unwrap_or_default();
     }
@@ -99,17 +97,19 @@ impl State {
         Ok(())
     }
     fn project_configured(&mut self, id: ChatId, r: &Value) {
-        let c = &self.sessions[id];
+        let c = &mut self.sessions[id];
         if c.outbox.state.stopping() {
-            let c = &mut self.sessions[id];
             c.restore();
             c.turn_state.failed = false;
             self.save_draft(id);
             return;
         }
         let options = &c.outbox.delivery.sending().unwrap().options;
-        let params = c.start_params(r, options, self.prefs.generative);
-        self.sessions[id].session.generative = Some(self.prefs.generative);
+        let config =
+            options.thread_config(r["config"]["model"].as_str(), &self.config, &self.prefs);
+        let params = c.start_params(r, &config, self.prefs.generative);
+        c.session.pending_config = config;
+        c.session.generative = Some(self.prefs.generative);
         self.chat_request(Request::Start(id), params);
     }
     fn fork_ready(&mut self, id: ChatId, r: &Value) -> io::Result<()> {
@@ -191,15 +191,7 @@ impl State {
             }
         }
         let c = &mut self.sessions[id];
-        let config = c
-            .outbox
-            .delivery
-            .sending()
-            .unwrap()
-            .options
-            .controls
-            .config();
-        c.configure_session(r, config);
+        c.configure_session(r);
         if c.meta.preview.is_empty() {
             c.meta.preview = c.outbox.delivery.sending().unwrap().draft.summary();
         }

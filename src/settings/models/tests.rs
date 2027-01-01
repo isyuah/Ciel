@@ -2,6 +2,20 @@ use super::*;
 use rune::Key;
 
 #[test]
+fn audio_tool_defaults_on_for_existing_preferences_and_can_be_disabled() {
+    let mut rt = crate::app().headless_runtime((1080., 800.), rune::Env::new(true, 1.));
+    rt.state.prefs = serde_json::from_value(json!({})).unwrap();
+    rt.state.settings = true;
+    rt.state.panel.tab = Tab::Models;
+    rt.frame(0.);
+    assert!(rt.state.prefs.expose_audio_tool);
+    rt.click("expose-audio-tool");
+    let saved = serde_json::to_value(&rt.state.prefs).unwrap();
+    let prefs: crate::preferences::Preferences = serde_json::from_value(saved).unwrap();
+    assert!(!prefs.expose_audio_tool);
+}
+
+#[test]
 fn title_picker_uses_model_capabilities_and_keeps_session_and_defaults_separate() {
     let mut rt = crate::app().headless_runtime((1080., 800.), rune::Env::new(true, 1.));
     rt.state.settings = true;

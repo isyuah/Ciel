@@ -103,6 +103,17 @@ pub(super) fn output_parts(item: &mut Item, parts: &Value) {
                     text.push(id.into());
                 }
             }
+            Some("audio") => {
+                if let (Some(mime), Some(data)) = (part["mimeType"].as_str(), part["data"].as_str())
+                    && mime.starts_with("audio/")
+                    && !data.is_empty()
+                {
+                    item.user_parts
+                        .push(UserPart::Audio(format!("data:{mime};base64,{data}")));
+                } else {
+                    text.push("音频数据不可用".into());
+                }
+            }
             Some("image") if part["data"].is_string() => {
                 match STANDARD.decode(part["data"].as_str().unwrap()) {
                     Ok(bytes) => item.user_parts.push(UserPart::ImageData(bytes.into())),

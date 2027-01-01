@@ -1,5 +1,91 @@
 use super::*;
 
+fn release_for_reload(state: &mut State, requests: &Receiver<Value>) -> Value {
+    let release = requests.try_recv().unwrap();
+    assert_eq!(release["method"], "thread/unsubscribe");
+    state
+        .receive(json!({"id":release["id"],"result":{"status":"unsubscribed"}}))
+        .unwrap();
+    let resume = requests.try_recv().unwrap();
+    assert_eq!(resume["method"], "thread/resume");
+    resume
+}
+
+fn reload_audio_tool(state: &mut State, requests: &Receiver<Value>, enabled: bool) {
+    let resume = release_for_reload(state, requests);
+    let config = &resume["params"]["config"];
+    assert!(config.is_object());
+    assert_eq!(config["mcp_servers.ciel_audio"].is_object(), enabled);
+    state
+        .receive(json!({"id":resume["id"],"result":{"thread":{"id":"thread"}}}))
+        .unwrap();
+}
+
+#[test]
+fn audio_tool_follows_declared_input_on_start_and_switches_at_turn_boundaries() {
+    let (mut state, requests) = crate::test_support::connected();
+    state.config.models = vec![json!({"model":"relay/custom", "inputModalities":["audio","text"]})];
+    send(&mut state, "listen", SendMode::Queue);
+    let read = requests.try_recv().unwrap();
+    state
+        .receive(json!({"id":read["id"],"result":{"config":{"model":"relay/custom"}}}))
+        .unwrap();
+    let start = requests.try_recv().unwrap();
+    let server = &start["params"]["config"]["mcp_servers.ciel_audio"];
+    assert_eq!(server["args"][0], "--ciel-audio-mcp");
+    state
+        .receive(
+            json!({"id":start["id"],"result":{"model":"relay/custom","thread":{"id":"thread"}}}),
+        )
+        .unwrap();
+    accept(&mut state, &requests.try_recv().unwrap(), "first");
+    state.prefs.expose_audio_tool = false;
+    send(&mut state, "next", SendMode::Queue);
+    assert!(requests.try_recv().is_err());
+    complete(&mut state, "first");
+    let resume = release_for_reload(&mut state, &requests);
+    assert_eq!(resume["params"]["config"], json!({}));
+    state
+        .receive(json!({"id":resume["id"],"error":{"message":"thread is closing"}}))
+        .unwrap();
+    assert!(requests.try_recv().is_err());
+    state
+        .receive(json!({"method":"thread/closed","params":{"threadId":"thread"}}))
+        .unwrap();
+    let retry = requests.try_recv().unwrap();
+    assert_eq!(retry["method"], "thread/resume");
+    assert_eq!(retry["params"], resume["params"]);
+    state
+        .receive(
+            json!({"id":retry["id"],"result":{"model":"relay/custom","thread":{"id":"thread"}}}),
+        )
+        .unwrap();
+    let next = requests.try_recv().unwrap();
+    assert_eq!(next["method"], "turn/start");
+    assert_eq!(next["params"]["input"][0]["text"], "next");
+    assert!(requests.try_recv().is_err());
+    assert!(state.current().outbox.queue.is_empty());
+}
+
+#[test]
+fn failed_audio_tool_reload_keeps_the_queued_message_for_retry() {
+    let (mut state, requests) = connected();
+    state.sessions.current_mut().input.options.model = Some("voice".into());
+    send(&mut state, "listen", SendMode::Queue);
+    let release = requests.try_recv().unwrap();
+    state
+        .receive(json!({"id":release["id"],"error":{"message":"unsubscribe failed"}}))
+        .unwrap();
+    assert!(requests.try_recv().is_err());
+    assert!(state.current().outbox.state.paused());
+    state.sessions.current_mut().outbox.state.resume();
+    state.advance(ChatId(0));
+    reload_audio_tool(&mut state, &requests, true);
+    let next = requests.try_recv().unwrap();
+    assert_eq!(next["params"]["input"][0]["text"], "listen");
+    assert!(requests.try_recv().is_err());
+}
+
 #[test]
 fn echo_before_or_after_response_leaves_one_user_message() {
     for echo_first in [true, false] {
@@ -144,6 +230,7 @@ fn queue_edit_holds_its_slot_and_restores_the_unsent_draft() {
     complete(&mut state, "one");
     assert!(requests.try_recv().is_err());
     send(&mut state, " updated", SendMode::Queue);
+    reload_audio_tool(&mut state, &requests, true);
     let second = requests.try_recv().unwrap();
     assert_eq!(second["params"]["input"][0]["text"], "second updated");
     assert_eq!(second["params"]["input"][1]["type"], "localAudio");
@@ -182,6 +269,7 @@ fn steer_uses_running_model_and_queue_keeps_its_own_options() {
     options.speed = Some("ultrafast".into());
     options.effort = Some("persistent".into());
     send(&mut state, "first", SendMode::Queue);
+    reload_audio_tool(&mut state, &requests, true);
     let first = requests.try_recv().unwrap();
     assert_eq!(first["params"]["effort"], "persistent");
     assert_eq!(first["params"]["serviceTierForTurn"], "ultrafast");
@@ -208,6 +296,7 @@ fn steer_uses_running_model_and_queue_keeps_its_own_options() {
     complete(&mut state, "one");
     assert!(requests.try_recv().is_err());
     accept(&mut state, &steer, "one");
+    reload_audio_tool(&mut state, &requests, false);
     let next = requests.try_recv().unwrap();
     assert_eq!(next["method"], "turn/start");
     assert_eq!(next["params"]["model"], "simple");
@@ -381,6 +470,7 @@ fn automatic_retries_hold_queue_and_continue_sends_only_new_text() {
     );
     complete(&mut state, "two");
     assert!(state.current().turn_state.issue.is_none());
+    reload_audio_tool(&mut state, &requests, true);
     assert_eq!(
         requests.try_recv().unwrap()["params"]["input"][0]["text"],
         "queued"

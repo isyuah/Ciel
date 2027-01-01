@@ -87,7 +87,7 @@ impl State {
         self.advance(id);
     }
     pub fn advance(&mut self, id: ChatId) {
-        let c = &mut self.sessions[id];
+        let c = &self.sessions[id];
         if c.outbox.state != QueueState::Running
             || c.session.subscription.changing()
             || c.outbox.delivery.sending().is_some()
@@ -104,6 +104,17 @@ impl State {
         {
             return;
         }
+        let config = self.next_thread_config(id);
+        // Codex ignores MCP overrides on a subscribed thread. Release it between
+        // turns and let the normal restore path pick up the queued model.
+        if c.turn_state.id.is_none()
+            && self.can_release_subscription(id)
+            && config[crate::audio_tool::SERVER] != c.session.config[crate::audio_tool::SERVER]
+        {
+            self.release_subscription(id);
+            return;
+        }
+        let c = &mut self.sessions[id];
         let mut msg = c.outbox.queue.pop_front().unwrap();
         if c.turn_state.id.is_none() {
             msg.mode = SendMode::Queue;
@@ -113,7 +124,6 @@ impl State {
             c.turn_state.retry = None;
         }
         self.nav.activity_changed();
-        let config = msg.options.controls.config();
         c.outbox.delivery.begin(msg);
         c.turn_state.failed = false;
 
@@ -121,10 +131,7 @@ impl State {
             && config != c.session.config
             && (c.session.config.is_object() || config != json!({}));
         if (!c.session.subscribed() || reconfigure) && c.meta.thread.is_some() {
-            let mut params = json!({"threadId":c.meta.thread,"excludeTurns":true});
-            if reconfigure || config != json!({}) {
-                params["config"] = config;
-            }
+            let params = c.resume_params(config);
             self.chat_request(Request::Resume(id), params);
         } else if !c.session.subscribed() {
             self.chat_request(

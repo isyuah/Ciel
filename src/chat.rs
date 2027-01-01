@@ -69,6 +69,7 @@ impl Chat {
         if self.session.subscription == Subscription::Inactive || self.session.access.is_none() {
             self.session.access = Some(Box::new(crate::controls::AccessPolicy::read(response)));
         }
+        self.session.config = self.session.pending_config.take();
         self.session.subscription = Subscription::Subscribed;
         self.runtime.resolved_model = response["model"].as_str().map(str::to_owned);
     }

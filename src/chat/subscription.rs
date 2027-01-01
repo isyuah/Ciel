@@ -1,4 +1,5 @@
-use super::{Request, SessionPolicy};
+use super::{Chat, Request, SessionPolicy};
+use crate::audio_tool::SERVER;
 use crate::{ChatId, State};
 use serde_json::{Value, json};
 use std::time::Instant;
@@ -34,7 +35,42 @@ impl SessionPolicy {
     }
 }
 
+impl Chat {
+    pub(super) fn resume_params(&mut self, config: Value) -> Value {
+        let mut params = json!({"threadId":self.meta.thread, "excludeTurns":true});
+        // An explicit empty object clears cached overrides. Keep the applied
+        // config until Codex confirms the resume, including across close retries.
+        let clearing = self
+            .session
+            .config
+            .as_object()
+            .is_some_and(|previous| !previous.is_empty());
+        if config.is_object() && (config != json!({}) || clearing) {
+            params["config"] = config.clone();
+        }
+        self.session.pending_config = config;
+        params
+    }
+}
+
 impl State {
+    pub(super) fn next_thread_config(&self, id: ChatId) -> Value {
+        let chat = &self.sessions[id];
+        let model = chat.runtime.resolved_model.as_deref();
+        if let Some(next) = chat.outbox.queue.front() {
+            return next.options.thread_config(model, &self.config, &self.prefs);
+        }
+        let mut config = chat.session.config.clone();
+        crate::audio_tool::configure(
+            &mut config,
+            &chat.input.options,
+            model,
+            &self.config,
+            &self.prefs,
+        );
+        config
+    }
+
     pub(crate) fn can_release_subscription(&self, id: ChatId) -> bool {
         let chat = &self.sessions[id];
         self.rpc.ready && chat.session.subscribed() && !chat.meta.subagent && !chat.meta.archived
@@ -51,22 +87,32 @@ impl State {
     }
 
     pub(super) fn unsubscribe_finished(&mut self, id: ChatId, status: Option<&str>) {
-        let chat = &mut self.sessions[id];
+        let chat = &self.sessions[id];
         if chat.session.subscription != Subscription::Releasing {
             return;
         }
         match status {
             Some(status @ ("unsubscribed" | "notLoaded" | "notSubscribed")) => {
                 if status == "notLoaded" {
-                    chat.session.access = None;
+                    self.sessions[id].session.access = None;
                 }
                 tracing::debug!(chat = id.0, status, "后台会话订阅已释放");
+            }
+            _ if !chat.outbox.queue.is_empty()
+                && self.next_thread_config(id)[SERVER] != chat.session.config[SERVER] =>
+            {
+                tracing::warn!(chat = id.0, "无法释放会话以更新音频工具");
+                let chat = &mut self.sessions[id];
+                chat.session.subscription = Subscription::Subscribed;
+                chat.outbox.state.pause();
+                self.notices.report("更新音频读取工具失败，请重试发送");
+                return;
             }
             _ => tracing::warn!(chat = id.0, "取消订阅结果未知，下次使用时重新恢复"),
         }
         // A re-selection can fetch history immediately, but must not race the
         // unsubscribe with another resume or a turn/start on the same connection.
-        chat.session.subscription = Subscription::Released;
+        self.sessions[id].session.subscription = Subscription::Released;
         self.restore_subscription(id);
     }
 
@@ -97,15 +143,8 @@ impl State {
             return;
         }
         chat.session.subscription = Subscription::Restoring { closed: false };
-        let mut params = json!({"threadId":chat.meta.thread, "excludeTurns":true});
-        if chat
-            .session
-            .config
-            .as_object()
-            .is_some_and(|config| !config.is_empty())
-        {
-            params["config"] = chat.session.config.clone();
-        }
+        let config = self.next_thread_config(id);
+        let params = self.sessions[id].resume_params(config);
         self.chat_request(Request::Resubscribe(id, retry), params);
     }
 
@@ -150,6 +189,7 @@ impl State {
     pub(crate) fn restore_failed(&mut self, id: ChatId) {
         tracing::warn!(chat = id.0, "恢复会话订阅失败");
         let chat = &mut self.sessions[id];
+        chat.session.pending_config = Value::Null;
         chat.session.subscription = Subscription::Released;
         if !chat.outbox.queue.is_empty() {
             chat.outbox.state.pause();

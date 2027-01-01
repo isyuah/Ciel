@@ -102,3 +102,16 @@ pub struct Options {
     pub effort: Option<String>,
     pub speed: Option<String>,
 }
+
+impl Options {
+    pub(crate) fn thread_config(
+        &self,
+        resolved_model: Option<&str>,
+        config: &Config,
+        prefs: &crate::preferences::Preferences,
+    ) -> Value {
+        let mut overrides = self.controls.config();
+        crate::audio_tool::configure(&mut overrides, self, resolved_model, config, prefs);
+        overrides
+    }
+}
