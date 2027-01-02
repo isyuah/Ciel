@@ -48,7 +48,7 @@ fn form(name: &str, v: &Value) -> Result<Form, String> {
         http,
         enabled: v["enabled"] != false,
         endpoint: field(&v[if http { "url" } else { "command" }]),
-        fields: fields::Fields::parse(v)?,
+        fields: fields::Fields::parse(v, http)?,
         cwd: field(&v["cwd"]),
         token_env: field(&v["bearer_token_env_var"]),
         timeout: TextEdit::new(
@@ -60,7 +60,14 @@ fn form(name: &str, v: &Value) -> Result<Form, String> {
     })
 }
 
-fn import(m: &Servers, text: &str) -> Result<Vec<Form>, String> {
+enum Import {
+    Single(Box<Form>),
+    Batch {
+        names: Vec<String>,
+        edits: Vec<Value>,
+    },
+}
+fn import(m: &Servers, text: &str) -> Result<Import, String> {
     let mut root: Value = serde_json::from_str(text).map_err(|_| "剪贴板中没有有效的 JSON")?;
     let servers = if root["mcpServers"].is_object() {
         root["mcpServers"].take()
@@ -80,22 +87,47 @@ fn import(m: &Servers, text: &str) -> Result<Vec<Form>, String> {
         .as_object()
         .filter(|o| !o.is_empty())
         .ok_or("未找到 MCP 服务")?;
-    let mut forms = Vec::new();
+    let mut edits = Vec::new();
+    let mut names = std::collections::BTreeSet::new();
     for (name, v) in entries {
+        let name = name.trim();
+        if !names.insert(name.to_owned()) {
+            return Err("导入的服务名重复".into());
+        }
         let mut config = v.clone();
         let obj = config.as_object_mut().ok_or("无效的服务配置")?;
         obj.remove("type");
-        if let Some(headers) = obj.remove("headers") {
-            obj.insert("http_headers".into(), headers);
+        if let Some(headers) = obj.remove("headers")
+            && obj.insert("http_headers".into(), headers).is_some()
+        {
+            return Err("请只使用 headers 或 http_headers 中的一种".into());
+        }
+        if obj
+            .get("enabled")
+            .is_some_and(|enabled| !enabled.is_boolean())
+        {
+            return Err("enabled 必须是布尔值".into());
+        }
+        if obj
+            .get("tool_timeout_sec")
+            .is_some_and(|timeout| !timeout.is_number())
+        {
+            return Err("工具超时必须是数字".into());
         }
         let mut form = form(name, &config)?;
         form.imported = Some(config);
-        if !name.is_empty() || entries.len() > 1 {
-            form.edits(m)?;
+        if entries.len() == 1 {
+            if !name.is_empty() {
+                form.edits(m)?;
+            }
+            return Ok(Import::Single(Box::new(form)));
         }
-        forms.push(form);
+        edits.extend(form.edits(m)?);
     }
-    Ok(forms)
+    Ok(Import::Batch {
+        names: names.into_iter().collect(),
+        edits,
+    })
 }
 pub(super) fn paste(s: &mut State, tx: &mut Tx) {
     let revision = s.hub.revision;
@@ -104,17 +136,9 @@ pub(super) fn paste(s: &mut State, tx: &mut Tx) {
             return;
         }
         match import(&s.hub.mcp, clipboard.text()) {
-            Ok(mut forms) if forms.len() == 1 => s.hub.mcp.editor = forms.pop(),
-            Ok(forms) => {
-                let names = forms
-                    .iter()
-                    .map(|f| f.name.text.as_str())
-                    .collect::<Vec<_>>()
-                    .join("、");
-                let edits: Vec<Value> = forms
-                    .iter()
-                    .flat_map(|f| f.edits(&s.hub.mcp).unwrap())
-                    .collect();
+            Ok(Import::Single(form)) => s.hub.mcp.editor = Some(*form),
+            Ok(Import::Batch { names, edits }) => {
+                let names = names.join("、");
                 confirm(
                     s,
                     format!("导入并重载以下 MCP 服务？{names}"),
@@ -167,6 +191,10 @@ impl Form {
                 return Err("请填写有效的 HTTP 或 HTTPS 地址".into());
             }
             value["url"] = json!(endpoint);
+            let token_env = self.token_env.text.trim();
+            if !token_env.is_empty() {
+                fields::validate_env_name(token_env)?;
+            }
             optional(&mut value, "bearer_token_env_var", &self.token_env);
         } else {
             if endpoint.is_empty() {
@@ -204,15 +232,31 @@ fn save(s: &mut State) {
 #[test]
 fn imports_transport_lists_preserving_empty_arguments_and_rejects_malformed_pairs() {
     let m = Servers::default();
-    let forms=import(&m,r#"{"mcpServers":{"local":{"command":"example","args":["a b",""],"env":{"LANG":"en"}},"remote":{"url":"https://example.org","headers":{"Accept":"text/plain"}}}}"#).unwrap();
-    let values = forms
-        .iter()
-        .map(|f| f.edits(&m).unwrap()[0]["value"].clone())
-        .collect::<Vec<_>>();
+    let Import::Batch { edits, .. } = import(
+        &m,
+        r#"{
+        "mcpServers": {
+            "local":{"command":"example","args":["a b",""],"env":{"LANG":"en"}},
+            "remote":{"url":"https://example.org","headers":{"Accept":"text/plain"}}
+        }
+    }"#,
+    )
+    .unwrap() else {
+        panic!("expected a batch")
+    };
+    let values: Vec<_> = edits.iter().map(|edit| &edit["value"]).collect();
     assert_eq!(values[0]["args"], json!(["a b", ""]));
     assert_eq!(values[0]["env"]["LANG"], "en");
     assert_eq!(values[1]["http_headers"]["Accept"], "text/plain");
-    assert!(import(&m, r#"{"name":"bad","command":"example","env":{"X":42}}"#).is_err());
+    for invalid in [
+        r#"{"name":"bad","command":"example","env":{"X":42}}"#,
+        r#"{"name":"bad","command":"example","enabled":"false"}"#,
+        r#"{"local":{"command":"a"}," local ":{"command":"b"}}"#,
+        r#"{"name":"bad","url":"https://example.org","headers":{"Accept":"a"},"env_http_headers":{"accept":"VAR"}}"#,
+        r#"{"name":"bad","url":"https://example.org","headers":{"invalid?":"a"}}"#,
+    ] {
+        assert!(import(&m, invalid).is_err());
+    }
 }
 #[test]
 fn rename_is_atomic_and_preserves_transport_options_and_concurrent_changes() {

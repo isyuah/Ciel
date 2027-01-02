@@ -1,7 +1,9 @@
 use super::*;
+use std::collections::HashSet;
+use ureq::http::{HeaderName, HeaderValue};
 
 #[derive(Clone, Copy)]
-pub(super) struct Field {
+struct Field {
     key: &'static str,
     label: &'static str,
     pair: bool,
@@ -50,6 +52,29 @@ impl Field {
         self.key == "disabled_tools"
             || http == matches!(self.key, "http_headers" | "env_http_headers")
     }
+    fn validate_pair(
+        self,
+        name: &str,
+        value: &str,
+        headers: &mut HashSet<HeaderName>,
+    ) -> Result<(), String> {
+        if self.key == "env" {
+            validate_env_name(name)?;
+            if value.contains('\0') {
+                return Err("环境变量值无效".into());
+            }
+            return Ok(());
+        }
+        let header = HeaderName::from_bytes(name.as_bytes()).map_err(|_| "HTTP 请求头名称无效")?;
+        if !headers.insert(header) {
+            return Err("HTTP 请求头名称重复".into());
+        }
+        if self.key == "env_http_headers" {
+            return validate_env_name(value);
+        }
+        HeaderValue::from_bytes(value.as_bytes()).map_err(|_| "HTTP 请求头值无效")?;
+        Ok(())
+    }
     fn row(self, name: &str, value: &str) -> Pair {
         let mut input = TextEdit::new(value);
         input.set_secure(self.secret);
@@ -65,29 +90,42 @@ struct Pair {
     value: TextEdit,
 }
 #[derive(Default)]
-pub(super) struct Fields(BTreeMap<&'static str, Vec<Pair>>);
+pub(super) struct Fields {
+    rows: BTreeMap<&'static str, BTreeMap<usize, Pair>>,
+    next_id: usize,
+}
 impl Fields {
-    pub fn parse(v: &Value) -> Result<Self, String> {
+    fn push(&mut self, field: Field, name: &str, value: &str) {
+        self.rows
+            .entry(field.key)
+            .or_default()
+            .insert(self.next_id, field.row(name, value));
+        self.next_id += 1;
+    }
+    pub fn parse(v: &Value, http: bool) -> Result<Self, String> {
         let mut result = Self::default();
         for f in FIELDS {
             let Some(data) = v.get(f.key) else { continue };
             let invalid = || format!("{}格式无效", f.label);
-            let rows = result.0.entry(f.key).or_default();
+            if !f.applies(http) {
+                return Err(format!("所选传输方式不支持{}", f.label));
+            }
             if f.pair {
                 for (name, value) in data.as_object().ok_or_else(invalid)? {
-                    rows.push(f.row(name, value.as_str().ok_or_else(invalid)?));
+                    result.push(f, name, value.as_str().ok_or_else(invalid)?);
                 }
             } else {
                 for value in data.as_array().ok_or_else(invalid)? {
-                    rows.push(f.row("", value.as_str().ok_or_else(invalid)?));
+                    result.push(f, "", value.as_str().ok_or_else(invalid)?);
                 }
             }
         }
         Ok(result)
     }
     pub fn apply(&self, v: &mut Value, http: bool) -> Result<(), String> {
+        let mut headers = HashSet::new();
         for f in FIELDS.into_iter().filter(|f| f.applies(http)) {
-            let Some(rows) = self.0.get(f.key) else {
+            let Some(rows) = self.rows.get(f.key) else {
                 continue;
             };
             if rows.is_empty() && f.key != "args" {
@@ -96,22 +134,25 @@ impl Fields {
             }
             if f.pair {
                 let mut pairs = BTreeMap::new();
-                for row in rows {
+                for row in rows.values() {
                     let key = row.name.text.trim();
-                    if key.is_empty()
-                        || key.contains(['=', '\0', '\n', '\r'])
-                        || (http
-                            && (key.contains([' ', ':']) || row.value.text.contains(['\r', '\n'])))
-                    {
-                        return Err(format!("请检查{}名称和值", f.label));
-                    }
-                    if pairs.insert(key, &row.value.text).is_some() {
+                    let value = &row.value.text;
+                    f.validate_pair(key, value, &mut headers)?;
+                    if pairs.insert(key, value).is_some() {
                         return Err(format!("{}名称重复", f.label));
                     }
                 }
                 v[f.key] = json!(pairs);
             } else {
-                let values = rows.iter().map(|r| &r.value.text).collect::<Vec<_>>();
+                let values = rows.values().map(|r| &r.value.text).collect::<Vec<_>>();
+                if f.key == "env_vars" {
+                    for name in &values {
+                        validate_env_name(name)?;
+                    }
+                }
+                if values.iter().any(|value| value.contains('\0')) {
+                    return Err(format!("{}包含无效字符", f.label));
+                }
                 if f.key != "args" && values.iter().any(|text| text.trim().is_empty()) {
                     return Err(format!("请填写{}名称", f.label));
                 }
@@ -126,48 +167,25 @@ impl Fields {
             let mut group = col().key(format!("mcp-{key}")).w_full().gap(5.).child(
                 bar().child(note(f.label)).child(el().grow(1.)).child(
                     ghost_action("添加", false, move |s| {
-                        let rows = s
-                            .hub
-                            .mcp
-                            .editor
-                            .as_mut()
-                            .unwrap()
-                            .fields
-                            .0
-                            .entry(key)
-                            .or_default();
-                        rows.push(f.row("", ""));
+                        s.hub.mcp.editor.as_mut().unwrap().fields.push(f, "", "");
                     })
                     .key(format!("add-{key}")),
                 ),
             );
-            for (i, pair) in self.0.get(key).into_iter().flatten().enumerate() {
-                let mut line = bar().key(format!("{key}-{i}"));
+            for (&id, pair) in self.rows.get(key).into_iter().flatten() {
+                let mut line = bar().key(format!("{key}-{id}"));
                 if f.pair {
                     line = line.child(
-                        ui::search(&pair.name, &format!("{key}-name-{i}"), "名称")
+                        ui::search(&pair.name, &format!("{key}-name-{id}"), "名称")
                             .w(145.)
-                            .on_edit_opt(move |s: &mut State| {
-                                Some(
-                                    &mut s
-                                        .hub
-                                        .mcp
-                                        .editor
-                                        .as_mut()?
-                                        .fields
-                                        .0
-                                        .get_mut(key)?
-                                        .get_mut(i)?
-                                        .name,
-                                )
-                            }),
+                            .on_edit_opt(move |s: &mut State| Some(&mut row_mut(s, key, id)?.name)),
                     );
                 }
                 line = line
                     .child(
                         ui::search(
                             &pair.value,
-                            &format!("{key}-value-{i}"),
+                            &format!("{key}-value-{id}"),
                             if key == "env_http_headers" {
                                 "环境变量名"
                             } else {
@@ -177,20 +195,7 @@ impl Fields {
                         .grow(1.)
                         .min_w(0.)
                         .shrink()
-                        .on_edit_opt(move |s: &mut State| {
-                            Some(
-                                &mut s
-                                    .hub
-                                    .mcp
-                                    .editor
-                                    .as_mut()?
-                                    .fields
-                                    .0
-                                    .get_mut(key)?
-                                    .get_mut(i)?
-                                    .value,
-                            )
-                        }),
+                        .on_edit_opt(move |s: &mut State| Some(&mut row_mut(s, key, id)?.value)),
                     )
                     .child(ghost_action("移除", false, move |s| {
                         s.hub
@@ -199,10 +204,10 @@ impl Fields {
                             .as_mut()
                             .unwrap()
                             .fields
-                            .0
+                            .rows
                             .get_mut(key)
                             .unwrap()
-                            .remove(i);
+                            .remove(&id);
                     }));
                 group = group.child(line);
             }
@@ -210,4 +215,22 @@ impl Fields {
         }
         panel
     }
+}
+
+fn row_mut<'a>(s: &'a mut State, key: &str, id: usize) -> Option<&'a mut Pair> {
+    s.hub
+        .mcp
+        .editor
+        .as_mut()?
+        .fields
+        .rows
+        .get_mut(key)?
+        .get_mut(&id)
+}
+
+pub(super) fn validate_env_name(name: &str) -> Result<(), String> {
+    if name.trim().is_empty() || name.contains(['=', '\0', '\n', '\r']) {
+        return Err("环境变量名称无效".into());
+    }
+    Ok(())
 }
