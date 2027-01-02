@@ -189,6 +189,8 @@ impl Media {
             },
             Self::Video(player) => match player.state() {
                 PlayerState::Failed(error) => Err(error),
+                // AVFoundation can publish dimensions before it presents a pausable frame.
+                _ if cfg!(target_os = "macos") => Ok(player.presented_time().is_some()),
                 _ => Ok(player.natural_size().is_some()),
             },
         }

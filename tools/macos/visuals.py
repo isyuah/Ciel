@@ -149,6 +149,7 @@ def record(window):
         window.wait("timeline")
         time.sleep(0.7)
         window.snap("conversation-light")
+        window.native_frame("light")
         appearance(window)
         window.click("bg-wallpaper")
         window.wait("appearance-wallpaper-source")
@@ -225,6 +226,15 @@ def workspace(window):
     window.snap("terminal")
 
 
+def wallpaper_pixels(path):
+    # Sample the sky between the sidebar and the welcome logo, away from controls.
+    pixels = sample_pixels(path)
+    sky = b"".join(pixels[(y * 128 + 38) * 3:(y * 128 + 64) * 3] for y in range(13, 26))
+    if sum(sky) < 12 * len(sky):
+        raise RuntimeError(f"Missing video wallpaper in {path.name}")
+    return sky
+
+
 def video_wallpaper(binary, output, project):
     artwork = Path(__file__).resolve().parents[2] / "assets/twilight.png"
     video = project.parent / "pan.mp4"
@@ -238,18 +248,23 @@ def video_wallpaper(binary, output, project):
         window.call("wait", text="继续播放", timeout=5)
         window.click("close-settings")
         window.call("wait", key="welcome-title", idle=True, timeout=10)
-        first = sample_pixels(window.snap("video-paused"))
+        first = wallpaper_pixels(window.snap("video-paused"))
+        # Sample across multiple video frames while paused, then after resuming.
+        time.sleep(0.5)
+        check = window.snap("video-still")
+        still = wallpaper_pixels(check)
+        if sum(abs(a - b) > 6 for a, b in zip(first, still)) > len(first) * 0.01:
+            raise RuntimeError("Video wallpaper moved while paused")
+        check.unlink()
         appearance(window)
         window.click("pause")
         window.call("wait", text="暂停视频", timeout=5)
         window.click("close-settings")
         window.wait("welcome-title")
         time.sleep(1)
-        second = sample_pixels(window.snap("video-playing"))
-        # Inspect the exposed wallpaper above the welcome card, outside the controls.
-        region = slice(12 * 128 * 3, 27 * 128 * 3)
-        changes = sum(abs(a - b) > 6 for a, b in zip(first[region], second[region]))
-        if changes < len(first[region]) * 0.03:
+        second = wallpaper_pixels(window.snap("video-playing"))
+        changes = sum(abs(a - b) > 6 for a, b in zip(first, second))
+        if changes < len(first) * 0.03:
             raise RuntimeError("Video wallpaper did not advance")
 
 
@@ -280,18 +295,19 @@ def review(binary, output, project):
     with launch(binary, project, output, "attachments") as window:
         window.call("wait", key="timeline", idle=True, timeout=10)
         window.snap("attachments")
-    video_wallpaper(binary, output, project)
     with launch(binary, project, output, "navigation") as window:
         window.wait("timeline")
         window.snap("navigation")
         workspace(window)
     with launch(binary, project, output, "conversation") as window:
         git_diff(window)
+    video_wallpaper(binary, output, project)
 
 
 def gallery(output):
     captions = {
-        "dark-appkit": "macOS 纯色原生窗口", "wallpaper-appkit": "macOS 壁纸原生窗口",
+        "dark-appkit": "macOS 深色原生窗口", "light-appkit": "macOS 浅色原生窗口",
+        "wallpaper-appkit": "macOS 壁纸原生窗口",
         "conversation-dark": "深色会话", "conversation-light": "浅色会话",
         "appearance-dark": "深色外观设置", "appearance-light": "浅色外观设置",
         "wallpaper-dark": "深色壁纸模式", "wallpaper-light": "浅色壁纸模式",
