@@ -1,4 +1,4 @@
-name: Windows and Linux
+name: Build and Release
 
 on:
   pull_request:
@@ -17,7 +17,8 @@ env:
   VPK_VERSION: 1.2.161
 
 jobs:
-  build:
+  windows:
+    name: Build Windows x64
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -73,6 +74,7 @@ jobs:
           compression-level: 0
 
   linux:
+    name: Build Linux amd64 (DEB)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -103,6 +105,7 @@ jobs:
           compression-level: 0
 
   debian:
+    name: Verify Debian 13
     needs: linux
     runs-on: ubuntu-24.04
     container: debian:13
@@ -120,8 +123,9 @@ jobs:
           test -s /tmp/ciel.png
 
   release:
+    name: Publish Release
     if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
-    needs: [build, debian]
+    needs: [windows, debian]
     runs-on: windows-2025
     concurrency: ciel-releases
     permissions:
@@ -138,7 +142,7 @@ jobs:
         with:
           name: Ciel-linux-amd64
           path: target/distribution
-      - name: Prepare Linux update manifest
+      - name: Prepare Linux DEB update manifest
         run: |
           $manifest = Get-Content -Raw target/distribution/latest.json | ConvertFrom-Json
           $deb = Get-Item target/distribution/ciel_amd64.deb
@@ -149,21 +153,21 @@ jobs:
             sha256 = (Get-FileHash $deb.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
           }
           $manifest | Select-Object app, platform, channel, version, expires, notes, full |
-            ConvertTo-Json -Depth 4 | Set-Content target/distribution/latest-linux-amd64.json -NoNewline -Encoding utf8NoBOM
+            ConvertTo-Json -Depth 4 | Set-Content target/distribution/latest-linux-amd64-deb.json -NoNewline -Encoding utf8NoBOM
       - name: Sign update manifests
         env:
           CIEL_UPDATE_PRIVATE_KEY: ${{ secrets.CIEL_UPDATE_PRIVATE_KEY }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           node tools/update-signature.mjs sign target/distribution/latest.json
-          node tools/update-signature.mjs sign target/distribution/latest-linux-amd64.json
+          node tools/update-signature.mjs sign target/distribution/latest-linux-amd64-deb.json
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           node tools/update-signature.mjs verify target/distribution/latest.json
-          node tools/update-signature.mjs verify target/distribution/latest-linux-amd64.json
+          node tools/update-signature.mjs verify target/distribution/latest-linux-amd64-deb.json
           $manifest = Get-Content -Raw target/distribution/latest.json | ConvertFrom-Json
           $tag = "v$($manifest.version)"
           if ($tag -cne $env:GITHUB_REF_NAME) { throw 'Tag and package version differ' }

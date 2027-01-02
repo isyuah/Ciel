@@ -37,7 +37,7 @@ Cargo 会从 [Ciel 使用的 Rune Fork](https://github.com/isyuah/rune) 获取�
 
 ## 构建与发布
 
-[构建工作流](.github/workflows/windows.yml) 在推送到 main、提交 PR 或手动触发时运行测试并生成两个平台的安装包。Linux 在 Ubuntu 24.04 上构建，再用同一个包在 Ubuntu 24.04 和 Debian 13 中安装并渲染示例会话。
+[构建与发布工作流](.github/workflows/build.yml) 在推送到 main、提交 PR 或手动触发时运行测试并生成两个平台的安装包。Linux 在 Ubuntu 24.04 上构建，再用同一个包在 Ubuntu 24.04 和 Debian 13 中安装并渲染示例会话。
 
 本地构建 Linux amd64 包时，运行 `bash tools/pack-linux.sh`，默认输出到 Cargo 目标目录的 `distribution/ciel_amd64.deb`。脚本使用 `dpkg-shlibdeps` 按构建机生成依赖版本，面向上述两个系统分发时请在 Ubuntu 24.04 上构建。
 
@@ -51,6 +51,6 @@ dotnet tool install vpk --tool-path target/vpk --version 1.2.161
 
 发布者将与 [更新公钥](assets/update-public.pem) 配对的完整 PKCS#8 PEM 放入 Actions Secret `CIEL_UPDATE_PRIVATE_KEY`。更新 Cargo.toml 版本和 Cargo.lock 后，推送与版本一致的标签（如 `v0.1.0`），工作流自动签署清单并创建 Release。附注标签的内容用作 Markdown 更新日志，轻量标签使用提交摘要。带预发布版本号的标签（如 `v0.2.0-beta.1`）发布到预发布通道。
 
-稳定版从 `releases/latest/download/` 获取清单及同名的 `.sig` 签名，Windows 使用 `latest.json`，Linux 使用 `latest-linux-amd64.json`。预发布通道另读 `releases/download/preview/` 下的同名附件。清单有效期为 365 天。Windows 用上一稳定版生成并复验增量包，增量不可用时下载完整包。Linux 下载完整 .deb 包。更新清单签名与 Windows Authenticode 代码签名相互独立。
+稳定版从 `releases/latest/download/` 获取清单及同名的 `.sig` 签名，Windows 使用 `latest.json`，Linux DEB 使用 `latest-linux-amd64-deb.json`。预发布通道另读 `releases/download/preview/` 下的同名附件。清单有效期为 365 天。Windows 用上一稳定版生成并复验增量包，增量不可用时下载完整包。Linux 下载完整 .deb 包。更新清单签名与 Windows Authenticode 代码签名相互独立。
 
 更换电脑时，已有 Secret 可继续用于发布。若私钥及其备份全部丢失且 Secret 也不可用，使用 [密钥生成脚本](tools/new-update-key.ps1) 在新目录生成密钥对，替换公钥和 Secret 后发布新版本。旧客户端需从官方发布页手动覆盖安装一次，以信任新公钥。
