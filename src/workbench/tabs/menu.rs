@@ -191,6 +191,10 @@ fn context(s: &State, kind: Kind, id: u64) -> El {
                 Close::Right => group.tabs[(index + 1).max(start)..].to_vec(),
                 Close::All => group.tabs[start..].to_vec(),
             };
+            if terminal && !matches!(op, Close::This) {
+                crate::desktop::tray::close_terminals(s, targets, tx);
+                return;
+            }
             for tab in targets.into_iter().rev() {
                 match kind {
                     Kind::Terminal => close(s, tab, tx),

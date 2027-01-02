@@ -64,6 +64,19 @@ impl Workbench {
     pub fn terminal(&mut self, id: u64) -> Option<&mut Terminal> {
         self.terminals.get_mut(&id)
     }
+    pub(crate) fn live_terminals(&self, targets: Option<&[u64]>) -> Vec<(u64, String)> {
+        let mut names: Vec<_> = self
+            .terminals
+            .iter()
+            .filter(|(id, term)| {
+                matches!(term.status, Status::Starting | Status::Running)
+                    && targets.is_none_or(|ids| ids.contains(id))
+            })
+            .map(|(&id, term)| (id, term.caption(id)))
+            .collect();
+        names.sort_unstable_by_key(|&(id, _)| id);
+        names
+    }
     pub fn running(&self) -> bool {
         self.terminals
             .values()

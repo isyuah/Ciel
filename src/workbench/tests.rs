@@ -814,3 +814,31 @@ fn live_terminal() {
     }
     rt.state.rpc.server.as_mut().unwrap().shutdown().unwrap();
 }
+
+#[test]
+fn closing_a_batch_confirms_only_the_selected_live_terminals() {
+    let (mut s, requests) = test_support::connected();
+    let mut tx = Tx::default();
+    for id in 1..=2 {
+        new_terminal(&mut s, &mut tx);
+        resize(&mut s, id, Size::default());
+        let spawn = requests.try_recv().unwrap();
+        s.receive(json!({"id":spawn["id"],"result":{}})).unwrap();
+    }
+    crate::desktop::tray::close_terminals(&mut s, vec![2], &mut tx);
+    assert!(requests.try_recv().is_err());
+    let mut rt = rune::Runtime::new(
+        s,
+        |s, _| crate::desktop::tray::dialog(s).unwrap_or_else(rune::el),
+        (840., 590.),
+        rune::Env::new(true, 1.),
+    );
+    rt.click("confirm-exit");
+    assert_eq!(requests.try_recv().unwrap()["method"], "process/kill");
+    assert_eq!(
+        rt.state.workbench.panels[&rt.state.sessions.active]
+            .term
+            .tabs,
+        [1]
+    );
+}

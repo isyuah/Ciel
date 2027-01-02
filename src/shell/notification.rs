@@ -145,7 +145,7 @@ fn actions(notices: &Notifications, offline: bool, inline_undo: bool) -> El {
                 .h(28.)
                 .px(10.)
                 .key("restart-codex")
-                .on_press(State::reconnect),
+                .on_press(crate::desktop::tray::restart),
         );
     }
     if notices.has_error() {

@@ -1,4 +1,3 @@
-#[cfg(test)]
 use crate::ChatId;
 use crate::{State, ui};
 use rune::{
@@ -28,9 +27,68 @@ impl Controller {
 enum Exit {
     #[default]
     Idle,
-    Confirm,
+    Confirm(Interrupt),
     Stopping(f64),
 }
+enum Interrupt {
+    Quit,
+    Restart,
+    Terminals(ChatId, Vec<u64>),
+}
+
+impl Interrupt {
+    fn targets(&self) -> Option<&[u64]> {
+        match self {
+            Self::Terminals(_, ids) => Some(ids),
+            _ => None,
+        }
+    }
+    fn affected(&self, s: &State) -> (Vec<String>, Vec<(u64, String)>) {
+        let chats = if self.targets().is_some() {
+            Vec::new()
+        } else {
+            s.sessions
+                .iter()
+                .filter(|c| c.busy())
+                .map(|c| c.title())
+                .collect()
+        };
+        (chats, s.workbench.live_terminals(self.targets()))
+    }
+    fn request(self, s: &mut State, tx: &mut Tx) {
+        s.menu = None;
+        let (chats, terms) = self.affected(s);
+        if chats.is_empty() && terms.is_empty() {
+            self.run(s, tx);
+            return;
+        }
+        s.desktop.tray.exit = Exit::Confirm(self);
+        tx.focus("cancel-exit", false);
+    }
+    fn run(self, s: &mut State, tx: &mut Tx) {
+        match self {
+            Self::Quit => stop_and_exit(s, tx),
+            Self::Restart => s.reconnect(),
+            Self::Terminals(chat, ids) => {
+                if chat != s.sessions.active {
+                    s.toast("会话已切换，请重新选择要关闭的终端");
+                    return;
+                }
+                for id in ids.into_iter().rev() {
+                    crate::workbench::close(s, id, tx);
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn restart(s: &mut State, tx: &mut Tx) {
+    Interrupt::Restart.request(s, tx);
+}
+pub(crate) fn close_terminals(s: &mut State, ids: Vec<u64>, tx: &mut Tx) {
+    Interrupt::Terminals(s.sessions.active, ids).request(s, tx);
+}
+
 fn create(app: AppHandle<State>) -> Result<Tray, rune::tray::TrayError> {
     let icon = TrayIcon::from_png_resized(ui::LOGO, 32)?;
     let spec = TraySpec::new(super::APP_ID, "Ciel", icon)
@@ -114,7 +172,7 @@ pub fn close(s: &mut State, tx: &mut Tx) {
     if hide_on_close(&s.prefs.desktop, shown)
         && let Some(app) = &tray.app
     {
-        if matches!(tray.exit, Exit::Confirm) {
+        if matches!(tray.exit, Exit::Confirm(_)) {
             tray.exit = Exit::Idle;
         }
         s.wallpaper.visibility(false);
@@ -127,17 +185,21 @@ fn request_exit(s: &mut State, tx: &mut Tx) {
     if matches!(s.desktop.tray.exit, Exit::Stopping(_)) {
         return;
     }
-    if counts(s).0 == 0 {
+    if counts(s).0 == 0 && s.workbench.live_terminals(None).is_empty() {
         tx.close_window();
         return;
     }
     if let Some(app) = &s.desktop.tray.app {
         app.open();
     }
-    s.desktop.tray.exit = Exit::Confirm;
-    tx.focus("cancel-exit", false);
+    Interrupt::Quit.request(s, tx);
 }
 fn confirm(s: &mut State, tx: &mut Tx) {
+    if let Exit::Confirm(action) = std::mem::take(&mut s.desktop.tray.exit) {
+        action.run(s, tx);
+    }
+}
+fn stop_and_exit(s: &mut State, tx: &mut Tx) {
     for id in s.sessions.ids() {
         if s.sessions[id].busy() {
             s.stop_chat(id);
@@ -151,25 +213,50 @@ pub fn captures(s: &mut State, key: &Key) -> bool {
     if matches!(s.desktop.tray.exit, Exit::Idle) {
         return false;
     }
-    if *key == Key::Escape && matches!(s.desktop.tray.exit, Exit::Confirm) {
+    if *key == Key::Escape && matches!(s.desktop.tray.exit, Exit::Confirm(_)) {
         s.desktop.tray.exit = Exit::Idle;
     }
     !matches!(key, Key::Tab | Key::Enter)
 }
 pub fn dialog(s: &State) -> Option<El> {
     let mut panel = ui::floating_panel().w(390.).padding(20.).gap(16.).hit();
-    match s.desktop.tray.exit {
+    match &s.desktop.tray.exit {
         Exit::Idle => return None,
-        Exit::Confirm => {
+        Exit::Confirm(action) => {
+            let (chats, terms) = action.affected(s);
+            let (title, button) = match action {
+                Interrupt::Restart => ("重启 Codex 服务？".to_owned(), "中断并重启"),
+                Interrupt::Quit => ("退出 Ciel？".to_owned(), "中断并退出"),
+                Interrupt::Terminals(_, ids) => {
+                    (format!("关闭 {} 个终端标签？", ids.len()), "结束进程并关闭")
+                }
+            };
+            let mut list = rune::col()
+                .key("affected")
+                .gap(6.)
+                .max_h(230.)
+                .scroll(rune::ScrollSpec::default());
+            for (i, name) in chats.iter().enumerate() {
+                list = list.child(ui::kv_text("任务", name).key(format!("busy-{i}")));
+            }
+            for (id, name) in &terms {
+                list = list.child(ui::kv_text("终端", name).key(format!("terminal-{id}")));
+            }
             panel = panel
+                .child(ui::label(title, 16., 600.))
                 .child(
                     ui::label(
-                        format!("当前有 {} 个任务正在运行，确认退出并中断？", counts(s).0),
-                        15.,
-                        550.,
+                        format!(
+                            "将中断 {} 个任务，结束 {} 个终端进程。",
+                            chats.len(),
+                            terms.len()
+                        ),
+                        13.,
+                        470.,
                     )
                     .wrap_anywhere(),
                 )
+                .child(list)
                 .child(
                     row()
                         .gap(10.)
@@ -180,7 +267,7 @@ pub fn dialog(s: &State) -> Option<El> {
                                 .on_press(|s: &mut State| s.desktop.tray.exit = Exit::Idle),
                         )
                         .child(
-                            ui::danger("中断并退出")
+                            ui::danger(button)
                                 .key("confirm-exit")
                                 .focusable(true)
                                 .on_press(confirm),
@@ -213,4 +300,16 @@ fn close_and_explicit_exit_protect_busy_threads() {
     assert!(!hide_on_close(&rt.state.prefs.desktop, true));
     request_exit(&mut rt.state, &mut Tx::default());
     assert!(dialog(&rt.state).is_some());
+}
+
+#[test]
+fn manual_restart_can_be_cancelled_before_disconnect() {
+    let mut s = State::new();
+    let mut tx = Tx::default();
+    s.sessions[ChatId(0)].turn_state.id = Some("running".into());
+    restart(&mut s, &mut tx);
+    assert!(dialog(&s).is_some());
+    assert!(captures(&mut s, &Key::Escape));
+    assert!(s.current().busy());
+    assert!(!s.desktop.tray.dialog_open());
 }

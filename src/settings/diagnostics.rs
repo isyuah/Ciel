@@ -56,7 +56,7 @@ pub fn diagnostics(s: &State, query: &str) -> Option<El> {
                 crate::ui::secondary("重启 Codex 服务")
                     .h(29.)
                     .px(11.)
-                    .on_press(State::reconnect),
+                    .on_press(crate::desktop::tray::restart),
             )
             .child(
                 crate::ui::primary("运行诊断")

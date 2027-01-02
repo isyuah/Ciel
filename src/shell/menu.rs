@@ -52,7 +52,10 @@ fn top_menu(s: &State, m: Menu) -> El {
     match m {
         Menu::Connection => {
             panel = panel
-                .child(action(&ic::RESET, "重启 Codex 服务", false).on_press(State::reconnect))
+                .child(
+                    action(&ic::RESET, "重启 Codex 服务", false)
+                        .on_press(crate::desktop::tray::restart),
+                )
                 .child(
                     action(&ic::REFRESH, "刷新会话列表", false)
                         .disabled(!s.rpc.ready || s.sessions.loading)
@@ -77,7 +80,10 @@ fn top_menu(s: &State, m: Menu) -> El {
                         .on_press(crate::workbench::reader::reopen),
                 )
                 .child(action(&ic::FOLDER, "打开项目…     Ctrl+O", false).on_press(open_folder))
-                .child(action(&ic::RESET, "重启 Codex 服务", false).on_press(State::reconnect))
+                .child(
+                    action(&ic::RESET, "重启 Codex 服务", false)
+                        .on_press(crate::desktop::tray::restart),
+                )
                 .child(
                     action(&ic::SETTINGS_GEAR, "设置     Ctrl+,", false).on_press(
                         |s: &mut State| {
