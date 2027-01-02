@@ -408,40 +408,56 @@ fn message(out: &mut impl Write, item: &Item) -> io::Result<()> {
 fn export_keeps_turns_and_limits_detail_to_the_selected_scope() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("thread.json");
-    let mut json_file = Export::create(
-        Some(path.clone()),
-        "test",
-        "project",
-        Options {
-            json: true,
-            tools: true,
-            reasoning: false,
-        },
-    )
-    .unwrap();
-    let mut copied = Export::create(
-        None,
-        "test",
-        "project",
-        Options {
-            reasoning: true,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    for value in [
-        json!({"type":"agentMessage","text":"hello","id":"m"}),
-        json!({"type":"reasoning","summary":["summary"]}),
-        json!({"type":"fileChange","changes":[{"path":"a","diff":"+test"}]}),
-    ] {
-        json_file.item("turn", &value).unwrap();
-        copied.item("turn", &value).unwrap();
-    }
+    let mut rt = crate::app().headless_runtime((1080., 800.), rune::Env::new(true, 1.));
+    let requests = crate::test_support::connect(&mut rt.state);
+    let clip = rune::clipboard::memory();
+    rt.use_clipboard(&clip);
+    rt.state.register(&json!({"id":"t","name":"test"}));
+    let id = rt.state.sessions.threads["t"];
+    let respond = |state: &mut State, cursor: Option<&str>, result: Value| {
+        let request = requests
+            .try_iter()
+            .find(|r| r["method"] == "thread/turns/list")
+            .unwrap();
+        assert_eq!(request["params"]["threadId"], "t");
+        assert_eq!(request["params"]["cursor"], json!(cursor));
+        state
+            .receive(json!({"id":request["id"],"result":result}))
+            .unwrap();
+    };
+    let first = json!({"data":[{"id":"a","items":[
+        {"type":"agentMessage","text":"hello","id":"m"},
+        {"type":"reasoning","summary":["summary"]}
+    ]}], "nextCursor":"next"});
+    let last = json!({"data":[{"id":"b","items":[
+        {"type":"fileChange","changes":[{"path":"a","diff":"+test"}]}
+    ]}], "nextCursor":null});
+
+    rt.update(|s, tx| export(s, id, tx));
+    rt.frame(0.);
+    rt.settle_all();
+    rt.click("segment1");
+    rt.click("export-tools");
+    rt.click("export-save");
+    rt.resolve_file_dialog(Some(path.clone())).unwrap();
+    rt.frame(0.);
+    respond(&mut rt.state, None, first.clone());
     assert!(!path.exists());
-    json_file.finish().unwrap();
+    respond(&mut rt.state, Some("next"), last.clone());
     let data: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert_eq!(data["items"].as_array().unwrap().len(), 2);
+    assert_eq!(data["items"][1]["turnId"], "b");
     assert_eq!(data["items"][1]["item"]["changes"][0]["diff"], "+test");
-    let md = copied.finish().unwrap().unwrap();
+
+    rt.update(|s, tx| export(s, id, tx));
+    rt.frame(0.);
+    rt.settle_all();
+    rt.click("export-reasoning");
+    rt.click("export-copy");
+    respond(&mut rt.state, None, first);
+    respond(&mut rt.state, Some("next"), last);
+    rt.frame(0.);
+    rt.frame(0.);
+    let md = clip.text().unwrap();
     assert!(md.contains("hello") && md.contains("summary") && !md.contains("+test"));
 }

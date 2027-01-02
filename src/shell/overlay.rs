@@ -10,7 +10,12 @@ pub(super) fn layers(s: &State, cx: &mut Cx<State>, mut root: El) -> El {
             .key(format!("menu-{menu:?}"));
         if matches!(
             menu,
-            Menu::QuickOpen | Menu::Palette | Menu::Revert(_) | Menu::Resend(..) | Menu::Hub
+            Menu::QuickOpen
+                | Menu::Palette
+                | Menu::Revert(_)
+                | Menu::Resend(..)
+                | Menu::Export(_)
+                | Menu::Hub
         ) {
             root = root.child(
                 el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
