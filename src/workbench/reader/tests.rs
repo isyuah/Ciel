@@ -544,21 +544,24 @@ fn tree_to_editor_shortcuts_and_conflict_preserve_local_changes() {
     rt.paste("改");
     settle(&mut rt);
     assert!(rt.state.workbench.reader.dirty(id));
-    rt.key(Key::Command('s').into());
-    let wait = |rt: &mut Runtime<State>| {
+    let save = |rt: &mut Runtime<State>| {
+        rt.key(Key::Command('s').into());
+        // Dispatch the queued shortcut before polling its asynchronous save.
+        rt.frame(0.);
         let until = Instant::now() + Duration::from_secs(4);
         while rt.state.workbench.reader.docs[&id].saving.is_some() {
             rt.update_if(poll);
             assert!(Instant::now() < until);
+            std::thread::yield_now();
         }
         settle(rt);
     };
-    wait(&mut rt);
+    save(&mut rt);
     assert_eq!(fs::read_to_string(&path).unwrap(), "one\r\n改two\r\n");
     rt.paste("本地");
+    rt.frame(0.);
     fs::write(&path, "外部").unwrap();
-    rt.key(Key::Command('s').into());
-    wait(&mut rt);
+    save(&mut rt);
     let tab = &rt.state.workbench.reader.docs[&id];
     assert!(tab.conflict.is_some() && tab.dirty);
     assert!(tab.document.as_ref().unwrap().edit.text.contains("本地"));
