@@ -114,6 +114,7 @@ impl State {
         }
     }
     pub(crate) fn toggle_settings(&mut self) {
+        self.panel.recording = None;
         self.menu = None;
         self.panel.search = TextEdit::new("");
         if !self.settings {

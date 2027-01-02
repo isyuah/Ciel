@@ -49,6 +49,7 @@ pub fn label(value: impl Into<String>, size: f32, weight: f32) -> El {
 
 pub(crate) fn begin_frame(s: &State, cx: &mut Cx<State>) {
     cx.zoom(s.prefs.ui_size.clamp(70., 160.) / 100.);
+    crate::app::shortcuts::bindings::begin_frame(s);
     ACCENT.set(s.prefs.accent);
     TODAY.set(Some(chrono::Local::now().date_naive()));
     let surface_pref = &s.wallpaper.appearance.sidebar;

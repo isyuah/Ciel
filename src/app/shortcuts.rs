@@ -1,3 +1,4 @@
+pub(crate) mod bindings;
 mod switcher;
 #[cfg(test)]
 mod tests;
@@ -147,6 +148,15 @@ pub fn handle(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     {
         return false;
     }
+    if bindings::record(s, key, tx) {
+        return true;
+    }
+    if let Some(handled) = bindings::dispatch(s, key, tx) {
+        return handled;
+    }
+    dispatch(s, key, tx)
+}
+fn dispatch(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     if crate::workbench::find::key(s, key, tx) {
         return true;
     }

@@ -23,6 +23,7 @@ pub fn all_tabs() -> impl DoubleEndedIterator<Item = Tab> {
 impl State {
     pub fn tab(&mut self, tab: Tab, tx: &mut Tx) {
         self.menu = None;
+        self.panel.recording = None;
         self.panel.tab = tab;
         self.panel.search = TextEdit::new("");
         tx.scroll_to_y("settings-body", 0.);

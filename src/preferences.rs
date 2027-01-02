@@ -90,6 +90,8 @@ pub struct Preferences {
     #[serde(skip_serializing_if = "HashSet::is_empty")]
     pub closed_groups: HashSet<String>,
     pub compact_meter: bool,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub bindings: HashMap<String, String>,
     pub enter: Shortcut,
     pub ctrl_enter: Shortcut,
 }
@@ -142,6 +144,7 @@ impl Default for Preferences {
             folders: vec![],
             closed_groups: HashSet::new(),
             compact_meter: false,
+            bindings: Default::default(),
             enter: Shortcut::Queue,
             ctrl_enter: Shortcut::Steer,
         }

@@ -228,7 +228,38 @@ pub(super) fn rows(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec<El
             if ei > 0 {
                 card = card.child(divider());
             }
-            card = card.child(kv_row(entry.label, keycap(entry.keys)));
+            let keys = entry.keys;
+            let control = if crate::app::shortcuts::bindings::editable(keys) {
+                let recording = s.panel.recording == Some(keys);
+                let display = shortcut_text(keys);
+                row()
+                    .center_y()
+                    .gap(6.)
+                    .child(
+                        secondary(if recording {
+                            "请按新组合键"
+                        } else {
+                            &display
+                        })
+                        .h(28.)
+                        .px(8.)
+                        .key(format!("record-{keys}"))
+                        .help("点击录制快捷键，Esc 取消")
+                        .on_press(move |s: &mut State| {
+                            s.panel.recording = (!recording).then_some(keys);
+                        }),
+                    )
+                    .children(s.prefs.bindings.contains_key(keys).then(|| {
+                        ghost("重置").h(28.).px(5.).on_press(move |s: &mut State| {
+                            s.panel.recording = None;
+                            s.prefs.bindings.remove(keys);
+                            s.save_prefs();
+                        })
+                    }))
+            } else {
+                keycap(keys)
+            };
+            card = card.child(kv_row(entry.label, control));
         }
         rows.push(card);
     }

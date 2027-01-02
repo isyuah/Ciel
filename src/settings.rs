@@ -38,6 +38,7 @@ const SETTING_FILTER_KEY: &str = "setting-choice-filter";
 #[derive(Default)]
 pub struct Panel {
     pub tab: Tab,
+    pub(crate) recording: Option<&'static str>,
     pub search: TextEdit,
     log_search: TextEdit,
     log_level: usize,
