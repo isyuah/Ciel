@@ -7,8 +7,8 @@ use crate::{
     ui::{self, label},
 };
 use rune::{Color, El, TextEdit, TextStyle, Tx, col, el, icon, row};
-use rune_kit::diff::{Annotation, DiffLook, DiffView, LineRange, Side};
-use rune_theme_opencode::{icons as ic, kit};
+use rune_kit::diff::{Annotation, DiffView, LineRange, Side};
+use rune_theme_opencode::icons as ic;
 use std::path::{Component, Path};
 
 pub(super) fn list(s: &State, page: Page) -> Option<&Changes> {
@@ -189,7 +189,7 @@ fn file_row(s: &State, index: usize) -> El {
         } else {
             Color::TRANSPARENT
         })
-        .hover_fill(Color::WHITE.alpha(0.10))
+        .hover_fill(crate::ui::hover())
         .child(badge)
         .child(path)
         .child(counts)
@@ -780,7 +780,12 @@ pub(super) fn detail(s: &State, paired: bool) -> El {
         |s: &mut State| &mut s.git.drawer.detail.as_mut().unwrap().diff,
     )
     .key(format!("git-patch-{}", detail.file.path))
-    .look(DiffLook::from_kit(kit(true)).code_font(TextStyle::new(13., 450.).mono().lh(22.)))
+    .look(
+        ui::DiffTheme {
+            light: !ui::is_dark(),
+        }
+        .look(TextStyle::new(13., 450.).mono().lh(22.)),
+    )
     .header_height(if first_header { 28. } else { 0. })
     .sticky_headers(false)
     .file_header(move |s, _, _| {
@@ -807,7 +812,7 @@ pub(super) fn detail(s: &State, paired: bool) -> El {
     .focusable(true)
     .on_comment(annotate)
     .annotation(comment)
-    .build(s, kit(true))
+    .build(s, crate::ui::kit())
     .w_full()
     .grow(1.)
     .shrink()

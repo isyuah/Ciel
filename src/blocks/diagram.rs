@@ -4,7 +4,7 @@ use crate::{
     attachments::{Mermaid, Viewer},
     ui,
 };
-use rune::{Color, El, TextStyle, Tx, row, text};
+use rune::{El, TextStyle, Tx, row, text};
 use rune_kit::{FenceContext, MarkdownStyle, ZoomPan, mermaid};
 use rune_theme_opencode::icons as ic;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
@@ -136,12 +136,12 @@ fn controls(
         .radius(10.);
     if ui::is_solid() {
         controls_bar
-            .fill(Color::srgba(0x212121ff))
-            .border(1., Color::WHITE.alpha(0.14))
+            .fill(ui::elevated())
+            .border(1., ui::tint(0.14))
     } else {
         controls_bar
-            .fill(Color::srgba(0x101010a6))
-            .border(0.8, Color::WHITE.alpha(0.14))
+            .fill(ui::pair(0x101010a6, 0xffffffdf))
+            .border(0.8, ui::tint(0.14))
             .backdrop_blur(ui::frost(12.))
     }
     .child(

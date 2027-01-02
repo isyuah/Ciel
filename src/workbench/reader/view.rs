@@ -1,9 +1,9 @@
 use super::*;
 use crate::ui::*;
 use crate::workbench::browser;
-use rune::{Color, El, ScrollSpec, TextHighlight, TextStyle, col, el, row};
+use rune::{El, ScrollSpec, TextHighlight, TextStyle, col, el, row};
 use rune_kit::{CodeEditor, ScrollBar, syntax::lang_for_path};
-use rune_theme_opencode::{icons as ic, kit};
+use rune_theme_opencode::icons as ic;
 
 fn toolbar(s: &State, id: u64, file: &Tab) -> El {
     let short = file
@@ -100,7 +100,7 @@ fn toolbar(s: &State, id: u64, file: &Tab) -> El {
                 crate::workbench::mark_changed(s, tx);
             });
         if file.wrap {
-            wrap = wrap.fill(Color::WHITE.alpha(0.14));
+            wrap = wrap.fill(tint(0.14));
         }
         bar = bar.child(wrap).child(
             icon_button(&ic::MAGNIFYING_GLASS, "文件内查找")
@@ -285,9 +285,9 @@ fn viewport(chat: ChatId, id: u64, file: &Tab, doc: &Document, code: El) -> El {
         );
     }
     if file.wrap {
-        kit(true).scroll_bar(pane)
+        kit().scroll_bar(pane)
     } else {
-        pane.scroll_bars_xy(kit(true))
+        pane.scroll_bars_xy(kit())
     }
 }
 
@@ -396,13 +396,13 @@ pub(in crate::workbench) fn view(s: &State, dpi: f32) -> El {
         return base.child(message);
     };
     if file.preview {
-        let style = rune_kit::MarkdownStyle::from_kit(kit(true));
+        let style = rune_kit::MarkdownStyle::from_kit(kit());
         let markdown = rune_kit::Markdown::new(doc.edit.text.clone())
             .selectable(true)
             .wrap_anywhere(true)
             .render(&style);
         return base.child(
-            kit(true).scroll_bar(
+            kit().scroll_bar(
                 col()
                     .key(format!("markdown-{id}"))
                     .w_full()
@@ -585,7 +585,7 @@ pub(in crate::workbench) fn view(s: &State, dpi: f32) -> El {
             detached += 1;
         }
     }
-    let code = editor.build(kit(true));
+    let code = editor.build(kit());
     let loc = doc.location();
     let position = if loc.start == loc.end {
         format!("行 {}", loc.start)

@@ -17,13 +17,13 @@ use rune_theme_opencode::icons as ic;
 use std::path::Path;
 
 fn subdued() -> Color {
-    Color::WHITE.alpha(0.60)
+    crate::ui::faint()
 }
 fn added() -> Color {
-    Color::srgba(0x7beba1ff)
+    ui::Tone::Success.ink()
 }
 fn removed() -> Color {
-    Color::srgba(0xff9991ff)
+    ui::Tone::Danger.ink()
 }
 fn delta(plus: usize, minus: usize) -> El {
     row()
@@ -39,8 +39,8 @@ fn icon_button(symbol: &'static Icon, title: &'static str) -> El {
     ui::icon_button(symbol, title)
         .size(28., 28.)
         .radius(8.)
-        .fill(Color::WHITE.alpha(0.065))
-        .border(1., Color::WHITE.alpha(0.08))
+        .fill(crate::ui::tint(0.065))
+        .border(1., crate::ui::tint(0.08))
 }
 fn heading(title: &str) -> El {
     label(title, 13., 640.)
@@ -338,7 +338,7 @@ fn navigation(s: &State, width: f32) -> El {
             (Page::Remote, "远端"),
         ] {
             let selected = tab == current;
-            let ink = if selected { Color::WHITE } else { subdued() };
+            let ink = if selected { crate::ui::ink() } else { subdued() };
             let mut filter = ui::chip_button(selected)
                 .h(27.)
                 .px(9.)
@@ -429,7 +429,7 @@ fn branches(s: &State) -> El {
         for (pos, name) in matches.iter().enumerate() {
             let branch = name.clone();
             let selected = name == &repo.location.current.branch;
-            let ink = if selected { Color::WHITE } else { subdued() };
+            let ink = if selected { crate::ui::ink() } else { subdued() };
             let mut entry = ui::option_card(selected)
                 .key(format!("git-branch-{pos}"))
                 .role("button")
@@ -527,7 +527,7 @@ fn review(s: &State, width: f32) -> El {
                     .padding(9.)
                     .h(108.)
                     .w_full()
-                    .color(Color::WHITE)
+                    .color(crate::ui::ink())
                     .on_edit(|s: &mut State| &mut s.git.drawer.review.instructions),
             )
             .radius(9.),
@@ -830,7 +830,7 @@ fn titlebar(s: &State) -> El {
                 .shrink()
                 .min_w(0.)
                 .help(branch.to_owned())
-                .child(icon(&ic::BRANCH, 14.).color(Color::WHITE))
+                .child(icon(&ic::BRANCH, 14.).color(crate::ui::ink()))
                 .child(label(branch, 12.5, 560.).truncate().shrink().min_w(0.))
                 .on_press(|s: &mut State, tx: &mut Tx| {
                     page(s, Page::Branches);

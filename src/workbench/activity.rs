@@ -4,7 +4,7 @@ use crate::{
     ui::*,
 };
 use rune::{El, TextStyle, col, el, row};
-use rune_theme_opencode::{icons as ic, kit};
+use rune_theme_opencode::icons as ic;
 use serde_json::json;
 use std::time::{Duration, Instant};
 
@@ -572,7 +572,7 @@ fn output(s: &State, item: &Item, jobs: &Jobs) -> El {
                     .enumerate()
                     .map(|(n, m)| {
                         let active = first + n == find.query.pos;
-                        let mark = kit(true).find_highlight(m.range.clone(), active);
+                        let mark = kit().find_highlight(m.range.clone(), active);
                         if active {
                             mark.key("command-hit")
                         } else {
@@ -584,7 +584,7 @@ fn output(s: &State, item: &Item, jobs: &Jobs) -> El {
     }
     let selected_key = item.key.clone();
     let body = body
-        .build(s, kit(true))
+        .build(s, kit())
         .key(format!("command-log-{}", item.key))
         .on_selection_change(move |s: &mut State, change, tx| {
             let Some(panel) = s.workbench.panels.get(&chat) else {

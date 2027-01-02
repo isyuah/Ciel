@@ -1,8 +1,8 @@
 use super::{Content, Failure, Hover, Phase, Route, github, local, web::PageKind};
 use crate::{State, links, tooltip, ui};
-use rune::{Align, Color, El, ScrollSpec, Side, TextStyle, Tx, col, el, icon, row};
+use rune::{Align, El, ScrollSpec, Side, TextStyle, Tx, col, el, icon, row};
 use rune_kit::syntax::SyntaxTheme;
-use rune_theme_opencode::{icons as ic, kit};
+use rune_theme_opencode::icons as ic;
 
 fn detail(text: impl Into<String>) -> El {
     ui::label(text, 12., 470.)
@@ -23,7 +23,7 @@ fn meta_chips(items: &[String]) -> Option<El> {
 }
 
 fn snippet(lines: &[local::Line]) -> El {
-    let theme = SyntaxTheme::from_kit(kit(true));
+    let theme = SyntaxTheme::from_kit(ui::kit());
     let mut body = ui::inset(col().w_full().py(6.));
     for line in lines {
         let mut strip = row().w_full().h(18.).center_y().gap(9.).px(8.);
@@ -35,12 +35,16 @@ fn snippet(lines: &[local::Line]) -> El {
                 .child(
                     ui::label(format!("{:>5}", line.number), 11., 500.)
                         .font(TextStyle::new(11., 500.).mono())
-                        .color(Color::WHITE.alpha(if line.selected { 0.96 } else { 0.45 })),
+                        .color(if line.selected {
+                            ui::ink()
+                        } else {
+                            ui::faint()
+                        }),
                 )
                 .child(
                     rune::rich(line.text.clone(), theme.spans(&line.highlights, 0))
                         .font(TextStyle::new(12., 450.).mono())
-                        .color(Color::WHITE)
+                        .color(ui::ink())
                         .shrink()
                         .truncate(),
                 ),
@@ -77,7 +81,7 @@ fn github_header(link: &github::Link, status: Option<github::Status>) -> El {
         .w_full()
         .center_y()
         .gap(6.)
-        .child(icon(&ic::GITHUB, 15.).color(Color::WHITE.alpha(0.88)))
+        .child(icon(&ic::GITHUB, 15.).color(ui::ink().alpha(0.88)))
         .child(
             ui::label(&link.repo, 13., 560.)
                 .color(ui::muted())
@@ -238,7 +242,7 @@ fn web_body(mut panel: El, page: &super::web::Page, has_image: bool) -> El {
             }
             panel = panel.child(
                 ui::label(&page.url, 11.5, 450.)
-                    .color(Color::WHITE.alpha(0.45))
+                    .color(ui::faint())
                     .w_full()
                     .truncate(),
             );
@@ -278,11 +282,7 @@ fn file_body(mut panel: El, file: &local::FileInfo, has_image: bool) -> El {
             .color(ui::muted()),
     );
     if let Some(modified) = &file.modified {
-        panel = panel.child(
-            ui::label(modified, 11.5, 450.)
-                .color(Color::WHITE.alpha(0.48))
-                .w_full(),
-        );
+        panel = panel.child(ui::label(modified, 11.5, 450.).color(ui::faint()).w_full());
     }
     if let Some(lines) = &file.lines {
         panel = panel.child(snippet(lines));
@@ -290,7 +290,10 @@ fn file_body(mut panel: El, file: &local::FileInfo, has_image: bool) -> El {
     panel
 }
 
-fn failure_summary(route: &Route, failure: &Failure) -> (&'static rune::Icon, String, ui::Tone, String) {
+fn failure_summary(
+    route: &Route,
+    failure: &Failure,
+) -> (&'static rune::Icon, String, ui::Tone, String) {
     match failure {
         Failure::BlockedPrivate => (
             &ic::SHIELD,

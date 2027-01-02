@@ -40,7 +40,7 @@ impl Hit {
     fn label(&self) -> El {
         label(&self.text, 12., 450.)
             .font(TextStyle::new(12., 450.).mono())
-            .highlight_texts(|_| vec![kit(true).find_highlight(self.range.clone(), false)])
+            .highlight_texts(|_| vec![crate::ui::kit().find_highlight(self.range.clone(), false)])
             .truncate()
     }
 }
@@ -324,7 +324,7 @@ fn command_row(s: &State, chat: ChatId, index: usize) -> El {
         .justify_center()
         .px(6.)
         .radius(7.)
-        .hover_fill(rune::Color::WHITE.alpha(0.08))
+        .hover_fill(crate::ui::hover())
         .focusable(true)
         .role("button")
         .label(command.to_owned())

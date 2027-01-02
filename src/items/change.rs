@@ -7,7 +7,7 @@ pub struct Change {
     pub(crate) moved_to: Option<String>,
     pub(crate) status: FileStatus,
     pub source: String,
-    pub(crate) light: bool,
+    pub(crate) light_override: Option<bool>,
     counts: OnceCell<(usize, usize)>,
     // Keep collapsed history cheap. Build syntax and virtual rows on first expansion.
     pub(crate) view: OnceCell<Box<DiffState>>,
@@ -46,7 +46,7 @@ impl Change {
                     moved_to,
                     status,
                     source: change["diff"].as_str()?.to_owned(),
-                    light: false,
+                    light_override: None,
                     counts: OnceCell::new(),
                     view: OnceCell::new(),
                 })

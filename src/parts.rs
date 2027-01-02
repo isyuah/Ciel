@@ -1,5 +1,5 @@
 use crate::{preferences::Generative, ui};
-use rune::{Color, El};
+use rune::El;
 use rune_parts::{
     Issue, parse_chat_outline,
     view::{PartsTheme, Plain, outline},
@@ -74,20 +74,20 @@ pub fn render(source: &str, width: f32, fallback: El) -> El {
         report_issue(source, issue, false);
     }
     let theme = PartsTheme {
-        text: Color::WHITE,
+        text: ui::ink(),
         muted: ui::muted(),
-        faint: ui::muted().alpha(0.75),
-        ring: Color::WHITE.alpha(0.18),
+        faint: ui::faint(),
+        ring: ui::tint(0.18),
         bg: if ui::is_solid() {
-            Color::srgba(0x1b1b1bff)
+            ui::pair(0x1b1b1bff, 0xffffffff)
         } else {
-            Color::BLACK.alpha(0.33)
+            ui::glass_fill(0.33)
         },
-        bubble: Color::WHITE.alpha(0.12),
-        done: Color::srgba(0x81ead0ff),
-        risk: Color::srgba(0xff9ca8ff),
-        proposal: Color::srgba(0xffd996ff),
-        working: Color::srgba(0xb7b8ffff),
+        bubble: ui::tint(0.12),
+        done: ui::Tone::Success.ink(),
+        risk: ui::Tone::Danger.ink(),
+        proposal: ui::Tone::Warning.ink(),
+        working: ui::pair(0xb7b8ffff, 0x43398fff),
         accent: ui::accent(),
     };
     ui::code_surface().padding(12.).radius(15.).child(outline(

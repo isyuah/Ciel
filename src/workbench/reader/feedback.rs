@@ -145,7 +145,7 @@ pub(crate) fn note_input(text: &TextEdit, key: &str) -> El {
             .key(key.to_owned())
             .label("行内批注")
             .placeholder("说明这里需要怎样修改…", muted())
-            .color(rune::Color::WHITE)
+            .color(ink())
             .w_full()
             .h(58.)
             .px(9.)

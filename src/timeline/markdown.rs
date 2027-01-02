@@ -91,9 +91,9 @@ pub(super) fn style(s: &State) -> MarkdownStyle {
         .inline_code_font(code / font, 480.)
         .table_body(
             if solid {
-                Color::srgba(0x131313ff)
+                ui::pair(0x131313ff, 0xfafafaff)
             } else {
-                Color::BLACK.alpha(0.23)
+                ui::glass_fill(0.23)
             },
             9.,
             &[],
@@ -105,33 +105,33 @@ pub(super) fn style(s: &State) -> MarkdownStyle {
         .heading_font(2, TextStyle::new(font + 5., 620.0).lh(font + 15.))
         .heading_font(3, TextStyle::new(font + 2., 600.0).lh(font + 11.))
         .table_full_width(true)
-        .table_header_fill(Color::WHITE.alpha(0.10))
-        .table_header_text(Color::WHITE)
-        .table_rules(Color::WHITE.alpha(0.14))
-        .text(Color::WHITE)
+        .table_header_fill(ui::tint(if ui::is_dark() { 0.10 } else { 0.05 }))
+        .table_header_text(ui::ink())
+        .table_rules(ui::tint(0.14))
+        .text(ui::ink())
         .muted(ui::muted())
-        .inline_code_bg(Color::WHITE.alpha(0.12))
+        .inline_code_bg(ui::tint(if ui::is_dark() { 0.12 } else { 0.07 }))
         .code_block(Color::TRANSPARENT, Color::TRANSPARENT)
         .diagram_surface(
             if solid {
-                Color::srgba(0x141414ff)
+                ui::pair(0x141414ff, 0xf7f7f7ff)
             } else {
-                Color::srgba(0x48484869)
+                ui::pair(0x48484869, 0xffffff69)
             },
             if solid {
-                Color::WHITE.alpha(0.09)
+                ui::tint(0.09)
             } else {
                 Color::TRANSPARENT
             },
-            Color::WHITE.alpha(0.14),
+            ui::tint(0.14),
         )
         .diagram(
             if solid {
-                Color::srgba(0x282828ff)
+                ui::pair(0x282828ff, 0xffffffff)
             } else {
-                Color::srgba(0x404040e5)
+                ui::pair(0x404040e5, 0xfffffff2)
             },
-            Color::WHITE.alpha(0.45),
+            ui::tint(0.45),
             ui::accent(),
         )
         .diagram_hover(ui::accent(), true)

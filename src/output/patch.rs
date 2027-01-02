@@ -1,35 +1,5 @@
 use super::*;
-
-#[derive(Clone, Copy, Default)]
-struct Theme {
-    light: bool,
-}
-impl Theme {
-    fn added(self) -> Color {
-        Color::srgba(if self.light { 0xe6f5e9ff } else { 0x174132ff })
-    }
-    fn removed(self) -> Color {
-        Color::srgba(if self.light { 0xfce8e5ff } else { 0x512b34ff })
-    }
-    fn paper(self) -> Color {
-        Color::srgba(if self.light { 0xfbfbfcff } else { 0x151515ff })
-    }
-    fn look(self, size: f32) -> DiffLook {
-        DiffLook::from_kit(kit(!self.light))
-            .bg(self.paper())
-            .added(
-                self.added(),
-                self.added(),
-                Color::srgba(if self.light { 0xbfe8c8ff } else { 0x246948ff }),
-            )
-            .removed(
-                self.removed(),
-                self.removed(),
-                Color::srgba(if self.light { 0xffc9c2ff } else { 0x803545ff }),
-            )
-            .code_font(TextStyle::new(size, 450.).mono().lh(size + 9.))
-    }
-}
+use crate::ui::DiffTheme;
 
 impl Change {
     fn file(&self) -> Option<FileDiff> {
@@ -72,9 +42,15 @@ impl Change {
 
 // Unstructured Markdown patches may contain fragments with no file or hunk headers.
 pub fn fragment(source: &str) -> El {
-    fragment_with(source, Theme::default(), 13.)
+    fragment_with(
+        source,
+        DiffTheme {
+            light: !ui::is_dark(),
+        },
+        13.,
+    )
 }
-fn fragment_with(source: &str, theme: Theme, size: f32) -> El {
+fn fragment_with(source: &str, theme: DiffTheme, size: f32) -> El {
     let mut body = col()
         .w_full()
         .selection_group(true)
@@ -122,6 +98,9 @@ pub(super) fn patch(s: &State, chat: ChatId, item: usize, index: usize, copies: 
     let message = &s.sessions[chat].history.items[item];
     let change = &message.changes[index];
     let state = change.state();
+    let theme = DiffTheme {
+        light: change.light_override.unwrap_or(!ui::is_dark()),
+    };
     let path = match &change.moved_to {
         Some(target) => format!("{} → {target}", change.path),
         None => change.path.clone(),
@@ -150,11 +129,11 @@ pub(super) fn patch(s: &State, chat: ChatId, item: usize, index: usize, copies: 
         header = header
             .child(
                 ui::label(format!("+{}", file.additions()), 13., 600.)
-                    .color(Color::srgba(0x7beba1ff)),
+                    .color(ui::Tone::Success.ink()),
             )
             .child(
                 ui::label(format!("−{}", file.deletions()), 13., 600.)
-                    .color(Color::srgba(0xff9991ff)),
+                    .color(ui::Tone::Danger.ink()),
             );
         let split = state.mode() == DiffMode::Split;
         header = header.child(
@@ -170,10 +149,8 @@ pub(super) fn patch(s: &State, chat: ChatId, item: usize, index: usize, copies: 
                     });
                 }),
         );
-        let look = Theme {
-            light: change.light,
-        }
-        .look(s.prefs.code_size);
+        let size = s.prefs.code_size;
+        let look = theme.look(TextStyle::new(size, 450.).mono().lh(size + 9.));
         let mut height = 0.0_f32;
         for row in 0..state.row_count() {
             height += match state.row_meta(row).unwrap().kind {
@@ -218,26 +195,22 @@ pub(super) fn patch(s: &State, chat: ChatId, item: usize, index: usize, copies: 
             DiffLabel::BinaryFile => Some("二进制文件".into()),
             _ => None,
         })
-        .build(s, kit(!change.light))
+        .build(s, kit(!theme.light))
         .w_full()
         .h(height)
         .clip_rounded(10.)
     } else {
-        fragment_with(
-            &change.source,
-            Theme {
-                light: change.light,
-            },
-            s.prefs.code_size,
-        )
+        fragment_with(&change.source, theme, s.prefs.code_size)
     };
     header = header.child(
-        ui::ghost(if change.light { "深色" } else { "浅色" })
+        ui::ghost(if theme.light { "深色" } else { "浅色" })
             .h(26.)
             .px(8.)
             .on_press(move |s: &mut State| {
-                let light = &mut s.sessions[chat].history.items[item].changes[index].light;
-                *light = !*light;
+                let change = &mut s.sessions[chat].history.items[item].changes[index];
+                let follow = !ui::is_dark();
+                let next = !theme.light;
+                change.light_override = (next != follow).then_some(next);
             }),
     );
     let copy = copies.button(Part::Patch(index), "复制更改", move |s| {

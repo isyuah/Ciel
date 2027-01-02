@@ -40,11 +40,11 @@ impl RowMatches<'_> {
             .hits
             .get(self.index)
             .filter(|hit| hit.contains(&point))?;
-        Some(Color::srgba(if self.index == self.find.query.pos {
-            0xa34c11ff
+        Some(if self.index == self.find.query.pos {
+            crate::ui::pair(0xa34c11ff, 0xffb960ff)
         } else {
-            0x675122ff
-        }))
+            crate::ui::pair(0x675122ff, 0xffeb99ff)
+        })
     }
 }
 

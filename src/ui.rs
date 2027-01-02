@@ -1,6 +1,7 @@
 mod badge;
 mod button;
 mod card;
+mod diff;
 mod input;
 mod palette;
 mod popup;
@@ -62,6 +63,7 @@ pub fn brand(s: &State, size: f32) -> El {
 pub use badge::*;
 pub use button::*;
 pub use card::*;
+pub use diff::DiffTheme;
 pub use input::*;
 pub use palette::*;
 pub use popup::*;

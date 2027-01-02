@@ -7,7 +7,7 @@ use crate::{
 };
 use rune::{Color, El, TextStyle, col, row, text};
 use rune_kit::diff::{
-    self, DiffLabel, DiffLook, DiffRowKind, DiffState, DiffView, FileDiff, FileStatus, FoldRow,
+    self, DiffLabel, DiffRowKind, DiffState, DiffView, FileDiff, FileStatus, FoldRow,
 };
 use rune_kit::{AnsiLog, AnsiLogView, LogView, Markdown, MarkdownStyle, diff::DiffMode};
 use rune_theme_opencode::kit;

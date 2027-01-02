@@ -4,7 +4,7 @@ use alacritty_terminal::{
     term::TermMode,
     vte::ansi::CursorShape,
 };
-use rune::{Color, Cursor, El, Phase, TextStyle, el, grid, text};
+use rune::{Cursor, El, Phase, TextStyle, el, grid, text};
 
 pub fn view(term: &Terminal, id: u64, font: TextStyle, scale: f32) -> El {
     let snap = |v: f32| (v * scale).round() / scale;
@@ -132,15 +132,18 @@ pub fn view(term: &Terminal, id: u64, font: TextStyle, scale: f32) -> El {
     if row < screen.size.rows as usize && !matches!(term.status, Status::Finished(_)) {
         cells = cells.grid_caret(col, row as u16);
         if cursor.shape != CursorShape::Hidden {
-            cells =
-                cells.grid_caret_color(Color::WHITE.alpha(if term.focused { 0.56 } else { 0.22 }));
+            cells = cells.grid_caret_color(crate::ui::ink().alpha(if term.focused {
+                0.56
+            } else {
+                0.22
+            }));
         }
         if !term.preedit.is_empty() {
             cells = cells.child(
                 text(term.preedit.clone())
                     .font(style)
-                    .fill(Color::srgba(0x393939ff))
-                    .color(Color::WHITE)
+                    .fill(crate::ui::pair(0x393939ff, 0xe5e5e5ff))
+                    .color(crate::ui::ink())
                     .pin(Some(col as f32 * w), Some(row as f32 * h), None, None),
             );
         }

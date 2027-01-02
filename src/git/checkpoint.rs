@@ -9,7 +9,7 @@ use crate::{
     Menu, State,
     ui::{Tone, badge, danger, ghost, inset, label, muted, secondary},
 };
-use rune::{Color, El, ScrollSpec, TextStyle, col, row};
+use rune::{El, ScrollSpec, TextStyle, col, row};
 use rune_kit::diff::{self, FileDiff, FileStatus};
 use serde_json::{Value, json};
 use std::{
@@ -251,7 +251,7 @@ fn file_list_view(key_prefix: &str, files: &[AffectedFile], max_h: f32) -> El {
                 .child(
                     label(display_path, 12., 480.)
                         .font(TextStyle::new(12., 480.).mono())
-                        .color(Color::WHITE.alpha(0.9))
+                        .color(crate::ui::ink().alpha(0.9))
                         .grow(1.)
                         .shrink()
                         .wrap_anywhere()

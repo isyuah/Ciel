@@ -8,9 +8,14 @@ use alacritty_terminal::{
 use rune::{Color, GridRow, Span, TextStyle};
 use std::rc::Rc;
 
-const ANSI: [u32; 16] = [
+const DARK_ANSI: [u32; 16] = [
     0x161616, 0xee7373, 0x76ca88, 0xeac16a, 0x79a7f4, 0xcd93e4, 0x65c9cb, 0xd4d4d4, 0x858585,
     0xff9797, 0x9ee6a9, 0xffda8c, 0x9cc4ff, 0xe3b0fa, 0x8de8e5, 0xffffff,
+];
+
+const LIGHT_ANSI: [u32; 16] = [
+    0x202020, 0xab2330, 0x176335, 0x795600, 0x164ea5, 0x703893, 0x006271, 0x555555, 0x696969,
+    0xc42130, 0x087435, 0x865b00, 0x195ad0, 0x8c329a, 0x007179, 0x454545,
 ];
 
 pub(super) fn indexed(colors: &Colors, index: usize) -> Rgb {
@@ -19,8 +24,10 @@ pub(super) fn indexed(colors: &Colors, index: usize) -> Rgb {
     {
         return rgb;
     }
+    let dark = crate::ui::is_dark();
+    let ansi = if dark { &DARK_ANSI } else { &LIGHT_ANSI };
     let color = match index {
-        0..=15 => ANSI[index],
+        0..=15 => ansi[index],
         16..=231 => {
             let n = index - 16;
             let levels = [0, 95, 135, 175, 215, 255];
@@ -38,11 +45,35 @@ pub(super) fn indexed(colors: &Colors, index: usize) -> Rgb {
                 b: value,
             };
         }
-        257 => 0x111111,
-        259..=266 => ANSI[index - 259],
-        267 => 0xffffff,
-        268 => 0x999999,
-        _ => 0xdddddd,
+        257 => {
+            if dark {
+                0x111111
+            } else {
+                0xf5f5f5
+            }
+        }
+        259..=266 => ansi[index - 259],
+        267 => {
+            if dark {
+                0xffffff
+            } else {
+                0x101010
+            }
+        }
+        268 => {
+            if dark {
+                0x999999
+            } else {
+                0x686868
+            }
+        }
+        _ => {
+            if dark {
+                0xdddddd
+            } else {
+                0x202020
+            }
+        }
     };
     let [_, r, g, b] = color.to_be_bytes();
     Rgb { r, g, b }
@@ -60,6 +91,7 @@ fn color(colors: &Colors, value: Ansi) -> Color {
 pub(super) struct Rows {
     pub rows: Vec<Option<Rc<GridRow>>>,
     style: Option<TextStyle>,
+    dark: bool,
     pub width: f32,
     pub height: f32,
     selection: Option<SelectionRange>,
@@ -70,11 +102,14 @@ impl Screen {
     pub(super) fn rows(&self, style: TextStyle, width: f32) -> Vec<Rc<GridRow>> {
         let mut cache = self.cache.borrow_mut();
         let content = self.term.renderable_content();
-        if cache.style != Some(style)
+        let dark = crate::ui::is_dark();
+        if cache.dark != dark
+            || cache.style != Some(style)
             || cache.selection != content.selection
             || cache.offset != content.display_offset
         {
             cache.rows.clear();
+            cache.dark = dark;
             cache.style = Some(style);
             cache.width = width;
             cache.height = style.line_height;
@@ -128,9 +163,10 @@ impl Screen {
                 || colors[NamedColor::Background].is_some()
             {
                 let fill = if selected {
-                    Color::srgba(0x555555ff)
+                    ink = crate::ui::ink();
+                    crate::ui::pair(0x555555ff, 0xc6dcffff)
                 } else if let Some(bg) = hit {
-                    ink = Color::WHITE;
+                    ink = crate::ui::ink();
                     bg
                 } else {
                     color(colors, bg)
@@ -203,5 +239,26 @@ impl Screen {
             row = row.fill(start, end, bg);
         }
         row
+    }
+}
+
+#[test]
+fn theme_switch_recolors_cached_cells_and_preserves_truecolor() {
+    let mut rt = crate::app().headless_runtime((960., 720.), rune::Env::new(true, 1.));
+    let mut screen = Screen::new();
+    screen.feed("字\x1b[31m红\x1b[38;2;12;34;56m色".as_bytes());
+    let style = TextStyle::new(13., 450.).mono().lh(19.);
+    rt.frame(0.);
+    let dark = screen.rows(style, 8.);
+    rt.update(|s, _| s.prefs.theme = crate::preferences::ThemeMode::Light);
+    rt.frame(0.05);
+    let light = screen.rows(style, 8.);
+    for i in [0, 1] {
+        assert!(light[0].cells[i].color.contrast(Color::WHITE) >= 4.5);
+        assert!(dark[0].cells[i].color.contrast(Color::BLACK) >= 4.5);
+        assert_ne!(dark[0].cells[i].color, light[0].cells[i].color);
+    }
+    for rows in [dark, light] {
+        assert_eq!(rows[0].cells[2].color, Color::srgb_u8(12, 34, 56));
     }
 }
