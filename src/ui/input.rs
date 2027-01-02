@@ -23,7 +23,7 @@ pub fn segments(
 }
 
 pub fn segment_theme() -> rune_kit::Kit {
-    let mut theme = rune_theme_opencode::kit(true).clone();
+    let mut theme = kit().clone();
     theme.metrics.segmented = Some(rune_kit::SegmentedMetrics {
         height: 35.,
         padding_x: 6.,

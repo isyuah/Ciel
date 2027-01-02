@@ -1,0 +1,69 @@
+use super::*;
+
+pub fn ink() -> Color {
+    if is_dark() {
+        Color::WHITE
+    } else {
+        Color::srgba(0x202020ff)
+    }
+}
+
+pub fn muted() -> Color {
+    if is_solid() {
+        pair(0xdadadaff, 0x606060ff)
+    } else {
+        pair(0xdadadaff, 0x424242ff)
+    }
+}
+
+pub fn pair(dark: u32, light: u32) -> Color {
+    Color::srgba(if is_dark() { dark } else { light })
+}
+
+pub fn tint(opacity: f32) -> Color {
+    let color = if is_dark() {
+        Color::WHITE
+    } else {
+        Color::BLACK
+    };
+    color.alpha(opacity)
+}
+
+// Rune mixes in linear light, so the WCAG target can be solved directly in luminance.
+pub(super) fn accent_ink(raw: u32, dark: bool) -> Color {
+    if raw == 0xffffffff {
+        return if dark {
+            Color::WHITE
+        } else {
+            Color::srgba(0x202020ff)
+        };
+    }
+    let background = Color::srgba(if dark { 0x262626ff } else { 0xeeeeeeff });
+    let color = Color::srgba(raw);
+    let visible = background.mix(color, color.a).alpha(1.);
+    if visible.contrast(background) >= 4.5 {
+        return visible;
+    }
+    let base = background.luminance() + 0.05;
+    let (target, end) = if dark {
+        (base * 4.5 - 0.05, Color::WHITE)
+    } else {
+        (base / 4.5 - 0.05, Color::BLACK)
+    };
+    let start = visible.luminance();
+    visible.mix(end, (target - start) / (end.luminance() - start))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accent_ink_remains_readable_on_both_surfaces() {
+        for (dark, bg) in [(true, 0x262626ff), (false, 0xeeeeeeff)] {
+            for raw in [0xffffffff, 0x000000ff, 0xfbbf24ff, 0x4da3ff80, 0x8b7dffff] {
+                assert!(accent_ink(raw, dark).contrast(Color::srgba(bg)) >= 4.4999);
+            }
+        }
+    }
+}

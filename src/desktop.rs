@@ -124,12 +124,12 @@ pub fn app(mut app: App<State>) -> App<State> {
     if cfg!(test) || rune::is_headless() {
         return app;
     }
-    // Placement must be known before native window creation. State::setup
-    // reads these same preferences and reports any read errors in the UI.
-    if let Ok(prefs) = crate::preferences::Preferences::read()
-        && let Some(frame) = prefs.desktop.frame.and_then(placement::Frame::placement)
-    {
-        app = app.window_placement(frame);
+    // Apply both before native window creation. State::setup reports read errors in the UI.
+    if let Ok(prefs) = crate::preferences::Preferences::read() {
+        app = app.color_scheme(prefs.theme.native());
+        if let Some(frame) = prefs.desktop.frame.and_then(placement::Frame::placement) {
+            app = app.window_placement(frame);
+        }
     }
     let handle = app.handle();
     let identity = Identity::new(APP_ID, "Ciel");

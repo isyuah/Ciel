@@ -48,7 +48,7 @@ pub(crate) fn app() -> App<State> {
         .on_ime(crate::workbench::browser::ime)
         .on_modifiers(shortcuts::modifiers)
         .titlebar(rune::Titlebar::new(ui::TITLEBAR_HEIGHT).own_frame(true))
-        .color_scheme(rune::ColorScheme::Dark)
+        .color_scheme(crate::preferences::ThemeMode::default().native())
         .font_smoothing(rune::FontSmoothing::System)
         .srgb_blend(true)
         .pipeline_cache_app_id(desktop::APP_ID);

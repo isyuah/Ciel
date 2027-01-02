@@ -17,6 +17,24 @@ const MONO_FALLBACK: &str = "Noto Sans Mono CJK SC, Noto Sans CJK SC";
 #[cfg(not(target_os = "linux"))]
 const MONO_FALLBACK: &str = "Microsoft YaHei UI";
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThemeMode {
+    System,
+    Light,
+    #[default]
+    Dark,
+}
+
+impl ThemeMode {
+    pub fn native(self) -> rune::ColorScheme {
+        match self {
+            Self::System => rune::ColorScheme::System,
+            Self::Light => rune::ColorScheme::Light,
+            Self::Dark => rune::ColorScheme::Dark,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize, Debug)]
 pub enum Shortcut {
     #[default]
@@ -92,6 +110,7 @@ pub struct Preferences {
     pub follow_latest: bool,
     pub double_esc: bool,
     pub editor: String,
+    pub theme: ThemeMode,
     pub accent: u32,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<PathBuf>,
@@ -148,6 +167,7 @@ impl Default for Preferences {
             follow_latest: true,
             double_esc: true,
             editor: String::new(),
+            theme: ThemeMode::default(),
             accent: 0xffffffff,
             folders: vec![],
             closed_groups: HashSet::new(),
@@ -290,6 +310,7 @@ mod tests {
     fn old_theme_preference_does_not_discard_user_settings() {
         let prefs: Preferences =
             serde_json::from_str(r#"{"color_scheme":1,"font_size":19.0,"compact":true}"#).unwrap();
+        assert_eq!(prefs.theme, ThemeMode::Dark);
         assert_eq!(prefs.font_size, 19.);
         assert!(prefs.compact);
         assert!(
