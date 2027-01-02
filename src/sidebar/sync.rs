@@ -342,6 +342,7 @@ fn assigned(s: &mut State, id: ChatId, project: &Value) {
 
 pub(super) fn toggle_archives(s: &mut State, tx: &mut Tx) {
     super::tasks::finish_selection(s);
+    s.nav.classic = Default::default();
     s.nav.browser = None;
     s.nav.query = Default::default();
     s.nav.invalidate();
@@ -471,9 +472,10 @@ fn deleted(s: &mut State, id: ChatId) {
     let thread = c.meta.thread.as_ref().unwrap();
     let visited = s.prefs.visits.remove(thread).is_some();
     let pinned = s.prefs.pinned.remove(thread);
+    let ordered = s.prefs.thread_order.remove(thread).is_some();
     let plan = s.prefs.plan_threads.remove(thread);
     let browser = s.prefs.browser.remove_thread(thread);
-    if s.prefs.detached_threads.remove(thread) || pinned || plan || visited || browser {
+    if s.prefs.detached_threads.remove(thread) || pinned || plan || visited || browser || ordered {
         s.save_prefs();
     }
     s.sessions.recent.retain(|&i| i != id);

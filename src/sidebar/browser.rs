@@ -111,6 +111,7 @@ impl Navigation {
 }
 
 pub(super) fn open(s: &mut State, scope: Scope, tx: &mut Tx) {
+    s.nav.classic = Default::default();
     let floating = s.prefs.project_flyout;
     let filter = s.nav.query.text.trim();
     let query = if scope

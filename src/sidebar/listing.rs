@@ -144,6 +144,7 @@ fn add_bucket(
             bucket.chats.truncate(5);
         }
         bucket.chats.sort_by_key(key);
+        super::drag::sort(s, &mut bucket.chats);
     }
     let start = rows.len();
     append(rows, s, children, &bucket.chats, 1);
@@ -165,6 +166,7 @@ fn add_bucket(
 pub(super) struct Listing {
     pub(super) entries: Rc<Vec<Entry>>,
     pub drafts: HashSet<ChatId>,
+    pub(super) groups: std::cell::OnceCell<HashMap<ChatId, usize>>,
 }
 pub(super) fn listing(s: &State) -> &Listing {
     if let Some(browser) = s.nav.docked() {
@@ -415,6 +417,9 @@ pub(super) fn build(s: &State, browser: Option<&Browser>) -> Listing {
             rows.push(Entry::Browse(Scope::Pinned));
         } else {
             pinned.sort_by_key(|&id| section_position(s, id));
+            if !server_pins {
+                super::drag::sort(s, &mut pinned);
+            }
             rows.push(Entry::Heading("置顶"));
             append(&mut rows, s, &children, &pinned, 0);
         }
@@ -426,6 +431,7 @@ pub(super) fn build(s: &State, browser: Option<&Browser>) -> Listing {
                 rows.push(Entry::Browse(Scope::Loose));
             } else {
                 loose.sort_by_key(|&id| Reverse(s.sessions[id].meta.updated));
+                super::drag::sort(s, &mut loose);
                 rows.push(Entry::Heading("未归属对话"));
                 append(&mut rows, s, &children, &loose, 0);
             }
@@ -440,6 +446,7 @@ pub(super) fn build(s: &State, browser: Option<&Browser>) -> Listing {
     append_footer(s, &mut rows, filtered, browser);
     Listing {
         entries: Rc::new(rows),
+        groups: Default::default(),
         drafts,
     }
 }
@@ -505,7 +512,10 @@ fn timeline(
         rows.push(Entry::Heading("未发送"));
         append(rows, s, children, &drafts, 0);
     }
-    for (name, group) in buckets {
+    for (name, mut group) in buckets {
+        if !s.nav.archived {
+            super::drag::sort(s, &mut group);
+        }
         if !group.is_empty() {
             rows.push(Entry::Heading(name));
             append(rows, s, children, &group, 0);

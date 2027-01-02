@@ -248,6 +248,7 @@ pub(crate) fn set_task_mode(s: &mut State, index: usize, tx: &mut Tx) {
     nav.folds.clear();
     nav.held_visits.clear();
     nav.filter_collapsed.clear();
+    nav.classic = Default::default();
     nav.tasks.selection.clear();
     nav.tasks.cursor.clear();
     nav.tasks.choosing = false;

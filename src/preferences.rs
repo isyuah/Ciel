@@ -56,6 +56,8 @@ pub struct Preferences {
     pub(crate) terminal_family: std::cell::OnceCell<Family>,
     pub detached_threads: HashSet<String>,
     pub pinned: HashSet<String>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub thread_order: HashMap<String, usize>,
     pub sidebar_width: f32,
     #[serde(default)]
     pub sidebar_sort: crate::sidebar::Sort,
@@ -112,6 +114,7 @@ impl Default for Preferences {
             terminal_family: Default::default(),
             detached_threads: HashSet::new(),
             pinned: HashSet::new(),
+            thread_order: Default::default(),
             sidebar_width: 268.,
             sidebar_sort: crate::sidebar::Sort::default(),
             tasks: Default::default(),

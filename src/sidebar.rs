@@ -1,6 +1,7 @@
 mod activity;
 mod browser;
 mod catalog;
+mod classic;
 mod drag;
 mod export;
 mod listing;
@@ -51,6 +52,7 @@ pub struct Navigation {
     rows_version: u64,
     inbox: activity::Inbox,
     tasks: tasks::Board,
+    classic: classic::Classic,
     browser: Option<browser::Browser>,
     directory_scroll: f32,
     recent_scroll: f32,

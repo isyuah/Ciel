@@ -6,6 +6,7 @@ use rune::{El, el};
 pub(super) enum Item {
     Project(String),
     Thread(ChatId),
+    Local(ChatId),
 }
 
 pub(super) fn in_ordered_section(s: &State, id: ChatId) -> bool {
@@ -41,6 +42,16 @@ pub(super) fn indicator(after: bool) -> El {
 }
 
 impl Item {
+    pub(super) fn for_thread(s: &State, id: ChatId) -> Option<Self> {
+        if in_ordered_section(s, id) {
+            return Some(Self::Thread(id));
+        }
+        if catalog::pinned(s, id) && super::server_pins(s) {
+            return None;
+        }
+        Some(Self::Local(id))
+    }
+
     pub(super) fn source(&self, area: El, name: &str) -> El {
         area.drag_payload(self.clone())
             .drag_preview_label(name.to_owned())
@@ -53,6 +64,7 @@ impl Item {
             return false;
         }
         match (source, self) {
+            (Self::Local(from), Self::Local(to)) => same_group(s, *from, *to),
             (Self::Project(id), Self::Project(_)) => s.nav.catalog.project(id).is_some(),
             (Self::Thread(from), Self::Thread(to)) => {
                 in_ordered_section(s, *from)
@@ -97,6 +109,20 @@ impl Item {
     fn insert(&self, s: &mut State, source: &Self, after: bool) {
         let catalog = &s.nav.catalog;
         match (source, self) {
+            (Self::Local(from), Self::Local(to)) => {
+                let Some(mut ids) = siblings(s, *from, *to) else {
+                    return;
+                };
+                ids.retain(|id| id != from);
+                let index = ids.iter().position(|id| id == to).unwrap() + usize::from(after);
+                ids.insert(index, *from);
+                for (index, id) in ids.into_iter().enumerate() {
+                    let key = s.sessions[id].meta.thread.as_ref().unwrap();
+                    s.prefs.thread_order.insert(key.clone(), index);
+                }
+                s.nav.invalidate();
+                s.save_prefs();
+            }
             (Self::Project(from), Self::Project(to)) => {
                 let start = catalog.project_position(from).unwrap();
                 let end = catalog.project_position(to).unwrap() + usize::from(after);
@@ -122,4 +148,75 @@ impl Item {
             _ => unreachable!(),
         }
     }
+}
+
+fn same_group(s: &State, from: ChatId, to: ChatId) -> bool {
+    use super::listing::{Entry, listing};
+    let rows = listing(s);
+    let groups = rows.groups.get_or_init(|| {
+        let mut group = 0;
+        let mut groups = std::collections::HashMap::new();
+        for (index, row) in rows.entries.iter().enumerate() {
+            match row {
+                Entry::Chat(id, depth, base, ..) if depth == base => {
+                    groups.insert(*id, group);
+                }
+                Entry::Chat(..) => (),
+                _ => group = index + 1,
+            }
+        }
+        groups
+    });
+    groups
+        .get(&from)
+        .is_some_and(|g| Some(g) == groups.get(&to))
+}
+fn siblings(s: &State, from: ChatId, to: ChatId) -> Option<Vec<ChatId>> {
+    use super::listing::{Entry, entries};
+    let mut ids = vec![];
+    for row in entries(s).iter() {
+        match row {
+            Entry::Chat(id, depth, base, ..)
+                if depth == base && s.sessions[*id].meta.thread.is_some() =>
+            {
+                ids.push(*id)
+            }
+            Entry::Chat(..) => (),
+            _ => {
+                if ids.contains(&from) || ids.contains(&to) {
+                    break;
+                }
+                ids.clear();
+            }
+        }
+    }
+    (ids.contains(&from) && ids.contains(&to)).then_some(ids)
+}
+pub(super) fn sort(s: &State, ids: &mut [ChatId]) {
+    if !s.prefs.thread_order.is_empty() {
+        ids.sort_by_key(|&id| {
+            s.sessions[id]
+                .meta
+                .thread
+                .as_ref()
+                .and_then(|key| s.prefs.thread_order.get(key))
+                .copied()
+                .unwrap_or(usize::MAX)
+        });
+    }
+}
+
+#[test]
+fn local_reorder_updates_persisted_positions_and_visible_order() {
+    let mut s = State::new();
+    s.prefs.project_view = false;
+    for (thread, stamp) in [("earlier", 1), ("later", 2)] {
+        s.register(&serde_json::json!({"id":thread,"updatedAt":stamp}));
+    }
+    let first = s.sessions.threads["earlier"];
+    let second = s.sessions.threads["later"];
+    assert!(same_group(&s, first, second));
+    Item::Local(second).insert(&mut s, &Item::Local(first), false);
+    assert_eq!(siblings(&s, first, second).unwrap(), [first, second]);
+    assert_eq!(s.prefs.thread_order["earlier"], 0);
 }

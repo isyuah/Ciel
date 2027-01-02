@@ -76,6 +76,10 @@ fn global(s: &mut State) {
 
 pub(crate) fn filter_changed(s: &mut State, tx: &mut Tx) {
     s.nav.tasks.cursor.clear();
+    s.nav.classic.cursor = None;
+    if let Some(selection) = &mut s.nav.classic.selection {
+        selection.clear();
+    }
     s.nav.invalidate();
     s.nav.filter_collapsed.clear();
     tx.scroll_to_y("history", 0.);
@@ -96,7 +100,7 @@ pub(super) fn filter_input(s: &State, field: El, trailing: f32) -> El {
             .help(if task_mode {
                 "Tab / Shift+Tab 切换状态组，↑↓ 选择，Enter 打开选中项，Shift+Enter 全文搜索"
             } else {
-                "输入关键词筛选，按 Enter 全文搜索"
+                "↑↓ 选择会话，Enter 打开选中项，Shift+Enter 全文搜索"
             })
             .on_submit(|s: &mut State, _: &mut Tx| {
                 if !s.nav.query.is_composing() {
@@ -108,6 +112,7 @@ pub(super) fn filter_input(s: &State, field: El, trailing: f32) -> El {
             .on_focus_change(|s: &mut State, focused, _| {
                 if !focused {
                     s.nav.tasks.cursor.clear();
+                    s.nav.classic.cursor = None;
                 }
             })
             .on_input_key(move |s: &mut State, key, tx| {
@@ -118,7 +123,11 @@ pub(super) fn filter_input(s: &State, field: El, trailing: f32) -> El {
                     clear_filter(s, tx);
                     return true;
                 }
-                task_mode && !s.nav.query.text.trim().is_empty() && tasks::navigate(s, key, tx)
+                if task_mode {
+                    !s.nav.query.text.trim().is_empty() && tasks::navigate(s, key, tx)
+                } else {
+                    super::classic::navigate(s, key, tx)
+                }
             }),
     );
     if !nav.query.text.is_empty() {
@@ -219,6 +228,7 @@ fn switch(s: &mut State, index: usize, tx: &mut Tx) {
     if s.prefs.project_view == (index == 1) && !s.nav.archived {
         return;
     }
+    s.nav.classic = Default::default();
     s.prefs.project_view = index == 1;
     s.nav.held_visits.clear();
     s.nav.archived = false;
@@ -250,7 +260,7 @@ fn tabs(s: &State) -> El {
             "sidebar-views",
             &["最近", "项目"],
             usize::from(s.prefs.project_view),
-            width(s) - 89.,
+            width(s) - 122.,
         )
         .as_tabs()
         .segment_key(0, "nav-recent")
@@ -258,7 +268,20 @@ fn tabs(s: &State) -> El {
         .on_pick(switch);
         bar = bar.child(segmented(control));
     }
-    bar.child(activity::button(s))
+    bar.child(
+        icon_button(&ic::BULLET_LIST, "批量操作")
+            .key("classic-batch")
+            .size(26., 26.)
+            .on_press(|s: &mut State| {
+                let selection = &mut s.nav.classic.selection;
+                *selection = if selection.is_some() {
+                    None
+                } else {
+                    Some(Default::default())
+                };
+            }),
+    )
+    .child(activity::button(s))
 }
 
 fn project_actions(s: &State) -> El {
@@ -388,6 +411,9 @@ pub fn view(s: &State) -> El {
             .child(header(s))
             .child(filter(s).key("sidebar-filter"))
             .child(tabs(s));
+        if nav.classic.selection.is_some() {
+            content = content.child(super::classic::actions(s));
+        }
         if s.prefs.project_view && !nav.archived {
             content = content.child(project_actions(s));
         }

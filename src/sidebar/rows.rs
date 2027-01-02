@@ -270,7 +270,15 @@ fn chat(
     if s.nav.rename == Some(id) {
         return el().w_full().h(height).child(rename(s, id));
     }
-    let selected = preview || (id == s.sessions.active && !s.stress && !floating);
+    let selected = preview
+        || s.nav.classic.cursor == Some(id)
+        || s.nav
+            .classic
+            .selection
+            .as_ref()
+            .map_or(id == s.sessions.active && !s.stress && !floating, |ids| {
+                ids.contains(&id)
+            });
     let title = if c.meta.thread.is_none() {
         s.local_title(id)
     } else if c.meta.subagent && !c.meta.nickname.is_empty() {
@@ -323,6 +331,19 @@ fn chat(
         .motion(motion::SNAPPY)
         .press_scale(0.98)
         .on_secondary_press(move |s: &mut State, _, _| menu::chat(s, id));
+    if let Some(selection) = &s.nav.classic.selection {
+        line = line.child(
+            crate::ui::toggle(
+                selection.contains(&id),
+                child || c.meta.thread.is_none() || c.busy() || c.waiting(),
+            )
+            .key(format!("choose-{id}"))
+            .label("选择对话")
+            .on_press(move |s: &mut State| {
+                super::classic::toggle(s, id);
+            }),
+        );
+    }
     if has_children {
         line = line.child(
             icon_button(
@@ -387,13 +408,16 @@ fn chat(
         .children(subtitle)
         .key(format!("chat-{id}"))
         .on_press(move |s: &mut State, tx: &mut Tx| {
+            if super::classic::toggle(s, id) {
+                return;
+            }
             if by_visit {
                 let visit = s.visit_order(id);
                 s.nav.held_visits.entry(id).or_insert(visit);
             }
             s.select(id, tx);
         });
-    if !floating && c.meta.thread.is_some() {
+    if !floating && c.meta.thread.is_some() && s.nav.classic.selection.is_none() {
         title_area =
             title_area.on_double_press(move |s: &mut State, tx: &mut Tx| begin_rename(s, id, tx));
     }
@@ -401,9 +425,10 @@ fn chat(
         && !s.nav.archived
         && !s.nav.filtering()
         && s.rpc.ready
-        && drag::in_ordered_section(s, id)
+        && c.meta.thread.is_some()
+        && s.nav.classic.selection.is_none()
+        && let Some(item) = drag::Item::for_thread(s, id)
     {
-        let item = drag::Item::Thread(id);
         title_area = item.source(title_area, &c.title());
         line = item.target(s, line);
     }
