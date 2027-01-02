@@ -3,6 +3,11 @@ name: Build and Release
 on:
   pull_request:
   workflow_dispatch:
+    inputs:
+      macos_visuals:
+        description: 仅运行 macOS 适配验收，上传真实窗口截图和操作视频
+        type: boolean
+        default: false
   push:
     branches: [main]
     tags: ['v*']
@@ -18,6 +23,7 @@ env:
 
 jobs:
   windows:
+    if: ${{ !inputs.macos_visuals }}
     name: Build Windows x64
     runs-on: windows-2025
     steps:
@@ -74,6 +80,7 @@ jobs:
           compression-level: 0
 
   linux:
+    if: ${{ !inputs.macos_visuals }}
     name: Build Linux amd64 (DEB)
     runs-on: ubuntu-24.04
     steps:
@@ -122,10 +129,80 @@ jobs:
           CIEL_BENCH=conversation ciel --snap /tmp/ciel.png --scene conversation --settle
           test -s /tmp/ciel.png
 
+  macos:
+    name: Build macOS arm64 (DMG)
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install nightly --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: macos-arm64-release
+          cache-on-failure: 'true'
+      - name: Package and verify the installed app
+        id: package
+        run: |
+          bash tools/pack-macos.sh target/distribution
+          disk="$RUNNER_TEMP/Ciel-mount"
+          hdiutil attach target/distribution/Ciel-macos-arm64.dmg -readonly -nobrowse -mountpoint "$disk"
+          trap 'hdiutil detach "$disk"' EXIT
+          ditto "$disk/Ciel.app" "$RUNNER_TEMP/Ciel.app"
+          codesign --verify --strict --verbose "$RUNNER_TEMP/Ciel.app"
+          CIEL_BENCH=conversation "$RUNNER_TEMP/Ciel.app/Contents/MacOS/ciel" --scene conversation --tree "$RUNNER_TEMP/conversation.json" --settle
+          jq -e '[.elements[].key] | contains(["titlebar", "timeline", "prompt"])' "$RUNNER_TEMP/conversation.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Ciel-macos-arm64
+          path: target/distribution/Ciel-macos-arm64.dmg
+          if-no-files-found: error
+          compression-level: 0
+      - name: Capture macOS windows and interactions
+        if: inputs.macos_visuals
+        timeout-minutes: 15
+        run: |
+          if ! command -v ffmpeg >/dev/null; then brew install ffmpeg; fi
+          if [[ ! -x '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' ]]; then
+            brew install --cask google-chrome
+          fi
+          python3 tools/macos/visuals.py "$RUNNER_TEMP/Ciel.app/Contents/MacOS/ciel" "$RUNNER_TEMP/visuals"
+      - name: Upload macOS visual review
+        id: visuals
+        if: always() && inputs.macos_visuals && steps.package.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Ciel-macos-visuals
+          path: ${{ runner.temp }}/visuals/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Link to the visual review
+        if: always() && steps.visuals.outcome == 'success'
+        env:
+          ARTIFACT_URL: ${{ steps.visuals.outputs.artifact-url }}
+        run: |
+          echo "[下载 macOS 窗口截图和操作视频]($ARTIFACT_URL)，解压后打开 index.html。" >> "$GITHUB_STEP_SUMMARY"
+      - name: Test macOS
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: cargo test --release --locked -- --test-threads=1
+      - name: Verify CLI handshake and Chromium integration
+        if: ${{ !cancelled() && inputs.macos_visuals && steps.package.outcome == 'success' }}
+        timeout-minutes: 8
+        run: |
+          npm install --prefix "$RUNNER_TEMP/cli" @openai/codex@0.180.0
+          export PATH="$RUNNER_TEMP/cli/node_modules/.bin:$PATH"
+          cargo test --release --locked local_server_handshake -- --ignored --test-threads=1
+          cargo test --release --locked workbench::browser:: -- --ignored --test-threads=1
+
   release:
     name: Publish Release
     if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
-    needs: [windows, debian]
+    needs: [windows, debian, macos]
     runs-on: windows-2025
     concurrency: ciel-releases
     permissions:
@@ -142,18 +219,25 @@ jobs:
         with:
           name: Ciel-linux-amd64
           path: target/distribution
-      - name: Prepare Linux DEB update manifest
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Ciel-macos-arm64
+          path: target/distribution
+      - name: Prepare Linux and macOS update manifests
         run: |
           $manifest = Get-Content -Raw target/distribution/latest.json | ConvertFrom-Json
-          $deb = Get-Item target/distribution/ciel_amd64.deb
-          $manifest.platform = 'linux-amd64'
-          $manifest.full = @{
-            file = $deb.Name
-            size = $deb.Length
-            sha256 = (Get-FileHash $deb.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          foreach ($package in @('ciel_amd64.deb', 'Ciel-macos-arm64.dmg')) {
+            $file = Get-Item "target/distribution/$package"
+            $kind = $file.Extension.TrimStart('.')
+            $manifest.platform = if ($kind -eq 'deb') { 'linux-amd64' } else { 'macos-arm64' }
+            $manifest.full = @{
+              file = $file.Name
+              size = $file.Length
+              sha256 = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            }
+            $manifest | Select-Object app, platform, channel, version, expires, notes, full |
+              ConvertTo-Json -Depth 4 | Set-Content "target/distribution/latest-$($manifest.platform)-$kind.json" -NoNewline -Encoding utf8NoBOM
           }
-          $manifest | Select-Object app, platform, channel, version, expires, notes, full |
-            ConvertTo-Json -Depth 4 | Set-Content target/distribution/latest-linux-amd64-deb.json -NoNewline -Encoding utf8NoBOM
       - name: Sign update manifests
         env:
           CIEL_UPDATE_PRIVATE_KEY: ${{ secrets.CIEL_UPDATE_PRIVATE_KEY }}
@@ -161,6 +245,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           node tools/update-signature.mjs sign target/distribution/latest.json
           node tools/update-signature.mjs sign target/distribution/latest-linux-amd64-deb.json
+          node tools/update-signature.mjs sign target/distribution/latest-macos-arm64-dmg.json
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -168,6 +253,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           node tools/update-signature.mjs verify target/distribution/latest.json
           node tools/update-signature.mjs verify target/distribution/latest-linux-amd64-deb.json
+          node tools/update-signature.mjs verify target/distribution/latest-macos-arm64-dmg.json
           $manifest = Get-Content -Raw target/distribution/latest.json | ConvertFrom-Json
           $tag = "v$($manifest.version)"
           if ($tag -cne $env:GITHUB_REF_NAME) { throw 'Tag and package version differ' }

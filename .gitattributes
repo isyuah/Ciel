@@ -1,2 +1,4 @@
 tools/pack-linux.sh text eol=lf
+tools/pack-macos.sh text eol=lf
+tools/macos/** text eol=lf
 tools/linux/** text eol=lf

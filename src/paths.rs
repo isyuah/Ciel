@@ -15,7 +15,17 @@ fn xdg(key: &str, default: &str) -> io::Result<PathBuf> {
     }
 }
 
+pub fn benchmark_data() -> Option<PathBuf> {
+    if !crate::benchmarking() {
+        return None;
+    }
+    env::var_os("CIEL_BENCH_DIR").map(PathBuf::from)
+}
+
 pub fn data() -> io::Result<PathBuf> {
+    if let Some(dir) = benchmark_data() {
+        return Ok(dir);
+    }
     #[cfg(windows)]
     let root = match env::var_os("LOCALAPPDATA") {
         Some(dir) => PathBuf::from(dir),

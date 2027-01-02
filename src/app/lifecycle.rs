@@ -33,7 +33,7 @@ impl State {
         self.config.opening.set_waker(waker.clone());
         self.desktop.setup_sound(waker.clone());
         self.waker = Some(waker);
-        if !cfg!(test) && !rune::is_headless() {
+        if !cfg!(test) && (!rune::is_headless() || crate::paths::benchmark_data().is_some()) {
             match preferences::Preferences::read() {
                 Ok(prefs) => {
                     self.prefs = prefs;
