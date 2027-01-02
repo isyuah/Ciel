@@ -1,25 +1,26 @@
 ---
 import { ArrowUpRight, Check, ChevronDown, Copy, PanelsTopLeft, SquareTerminal } from '@lucide/astro';
-import { codex, download, linuxDownload } from '../project';
+import { codex, download, linuxDownload, macDownload } from '../project';
 import Download from './Download.astro';
 
 const questions = [
-  ['支持哪些系统？', 'Windows x64 和 Linux amd64。Linux 提供 .deb 安装包，适用于 Ubuntu 24.04、Debian 13，支持 Wayland 和 X11。'],
+  ['支持哪些系统？', 'Windows x64、搭载 Apple 芯片的 Mac（macOS 13 及以上）和 Linux amd64。Linux 提供 .deb 安装包，适用于 Ubuntu 24.04、Debian 13，支持 Wayland 和 X11。'],
+  ['Mac 首次打开时提示无法验证开发者怎么办？', 'macOS 版使用 Ad-hoc 本地签名，未经过 Apple 公证。请确认安装包来自 Ciel 官方发布页，再打开「系统设置 → 隐私与安全性」，找到 Ciel 并选择「仍要打开」。'],
   ['需要先在终端登录 Codex 吗？', '无需提前登录。Ciel 会读取本机已有的 Codex 配置。首次使用可以在「设置 → 账户」里选择 ChatGPT 登录、设备码登录，或填写 OpenAI API Key。'],
   ['使用 Ciel 需要付费吗？', 'Ciel 是独立开发的开源客户端，采用 MIT 许可证，可免费下载使用。模型服务由你选择的账户或供应商提供，额度和费用按对应的订阅或 API 规则计算。'],
   ['代码和对话会发送到哪里？', 'Ciel 通过本机的 codex app-server --stdio 与 Codex 通信。草稿和客户端配置保存在本机。发送消息时，Codex 会按照你的配置把请求和所需上下文交给所选模型服务。'],
-  ['网页预览需要额外安装什么？', 'Windows 使用 Microsoft Edge 或 Google Chrome，Linux 使用 Chromium 或 Google Chrome。'],
-  ['如何更新 Ciel？', '默认在启动时及之后每 6 小时检查更新。也可以打开「帮助 → 检查更新」下载更新。Windows 重启后应用更新，Linux 请用系统软件包管理器安装下载的 .deb 文件。'],
+  ['网页预览需要额外安装什么？', 'Windows 使用 Microsoft Edge 或 Google Chrome。macOS 支持安装在「应用程序」中的 Google Chrome、Chromium 或 Microsoft Edge。Linux 使用 Chromium 或 Google Chrome。'],
+  ['如何更新 Ciel？', '默认在启动时及之后每 6 小时检查更新。也可以打开「帮助 → 检查更新」下载更新。Windows 重启后应用更新。Mac 上用 ⌘Q 退出 Ciel，打开下载的 DMG 并替换「应用程序」中的旧版。Linux 请用系统软件包管理器安装下载的 .deb 文件。'],
 ];
 ---
 
 <section class="section split" id="install" aria-labelledby="start-title">
   <div class="install-cta">
     <h2 id="start-title">开始使用 Ciel</h2>
-    <p>Windows x64 和 Linux amd64</p>
+    <p>Windows x64、macOS 13+（Apple 芯片）和 Linux amd64</p>
     <div class="downloads">
       <Download />
-      {Object.entries({ Windows: download, Linux: linuxDownload }).map(([platform, url]) => (
+      {Object.entries({ Windows: download, macOS: macDownload, Linux: linuxDownload }).map(([platform, url]) => (
         <div class="mobile-link">
           <button type="button" class="button copy"><Copy size={18} /><Check size={18} /><span aria-live="polite">复制 {platform} 下载链接</span></button>
           <input aria-label={platform + ' 安装包下载链接'} readonly value={url} hidden />
@@ -35,7 +36,7 @@ const questions = [
     </li>
     <li>
       <PanelsTopLeft /><h3>安装并打开 Ciel</h3>
-      <p>Windows 直接运行安装包。Linux 在下载目录执行 <code>sudo apt install ./ciel_amd64.deb</code>。打开 Ciel 后会沿用已有的 Codex 配置，首次使用可以在「设置 → 账户」里登录。</p>
+      <p>Windows 直接运行安装包。Mac 打开 DMG，把 Ciel 拖到「应用程序」。Linux 在下载目录执行 <code>sudo apt install ./ciel_amd64.deb</code>。打开 Ciel 后会沿用已有的 Codex 配置，首次使用可以在「设置 → 账户」里登录。</p>
     </li>
   </ol>
 </section>

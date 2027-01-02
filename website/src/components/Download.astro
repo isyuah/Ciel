@@ -1,10 +1,13 @@
 ---
-import { Download, Package } from '@lucide/astro';
-import { download, linuxDownload } from '../project';
+import { Download, Laptop, Package } from '@lucide/astro';
+import { download, linuxDownload, macDownload } from '../project';
 ---
 
 <a class="button download" href={download}>
   <span aria-hidden="true" class="windows"></span>下载 Windows 版<Download size={18} />
+</a>
+<a class="button download" href={macDownload}>
+  <Laptop size={18} />macOS .dmg<Download size={18} />
 </a>
 <a class="button download" href={linuxDownload}>
   <Package size={18} />Linux .deb<Download size={18} />

@@ -129,7 +129,7 @@ const panels = [
   h1 { font-size: clamp(31px, 2.35vw, 40px); letter-spacing: -.025em; line-height: 1.4; }
   .intro { margin: 12px auto 21px; font-weight: 450; font-size: clamp(16px, 1.22vw, 19px); color: #f0f6ff; text-shadow: 0 1px 6px #063568; }
   .intro br { display: none; }
-  .actions { display: flex; gap: 34px; justify-content: center; align-items: center; }
+  .actions { display: flex; flex-wrap: wrap; gap: 16px clamp(12px, 2vw, 34px); justify-content: center; align-items: center; }
   .play { gap: 9px; min-height: 48px; font-size: 16px; font-weight: 550; text-shadow: 0 1px 6px #063568; }
   .play span { font-size: 14px; opacity: .85; font-variant-numeric: tabular-nums; }
   .desktop-preview { position: relative; display: block; width: min(89%, 1140px); margin: clamp(32px, 2.6vw, 47px) auto 0; cursor: zoom-in; }

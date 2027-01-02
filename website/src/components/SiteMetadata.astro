@@ -1,8 +1,8 @@
 ---
-import { download, linuxDownload, repository } from '../project';
+import { download, linuxDownload, macDownload, repository } from '../project';
 
 const title = 'Ciel — 轻量、开源的 Codex 桌面客户端';
-const description = 'Ciel 是用 Rust 和 Rune 构建的原生 Codex 桌面工作台。在一个窗口里管理多项目会话、预览网页、运行终端命令、批注 Git 变更。查看内存实测，下载 Windows x64 或 Linux amd64 版。';
+const description = 'Ciel 是用 Rust 和 Rune 构建的原生 Codex 桌面工作台。在一个窗口里管理多项目会话、预览网页、运行终端命令、批注 Git 变更。查看内存实测，下载 Windows x64、macOS Apple 芯片或 Linux amd64 版。';
 const canonical = new URL('/', Astro.site).href;
 const cover = new URL('/social-cover.jpg', Astro.site).href;
 const coverAlt = '星空下的 Ciel 工作台，项目列表、Codex 对话和海边列车相册预览并排显示';
@@ -13,10 +13,10 @@ const application = {
   description,
   url: canonical,
   applicationCategory: 'DeveloperApplication',
-  operatingSystem: ['Windows x64', 'Linux amd64'],
+  operatingSystem: ['Windows x64', 'macOS 13+ (Apple Silicon)', 'Linux amd64'],
   image: cover,
   screenshot: new URL('/main.webp', Astro.site).href,
-  downloadUrl: [download, linuxDownload],
+  downloadUrl: [download, macDownload, linuxDownload],
   license: new URL('/licenses.txt', Astro.site).href,
   sameAs: repository,
   offers: { '@type': 'Offer', price: 0, priceCurrency: 'USD' },
