@@ -238,7 +238,7 @@ fn browser_mode_is_bound_on_send_and_revoked_when_the_turn_finishes() {
     assert!(s.workbench.browser.bridges.is_empty());
     rt.update(|s, _| {
         s.settings = true;
-        s.panel.tab = crate::config::Tab::Input;
+        s.panel.tab = crate::config::Tab::Browser;
     });
     settle(&mut rt);
     rt.click("browser-enabled");
