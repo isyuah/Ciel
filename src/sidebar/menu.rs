@@ -344,21 +344,13 @@ pub fn menu(s: &State, m: Menu) -> El {
         }
         _ => {}
     }
-    let max_h = if matches!(
-        panel.page,
-        Page::Projects(_) | Page::Sections(_) | Page::Workspace | Page::NewChat
-    ) {
-        404.
-    } else {
-        444.
+    let body = body.w_full().shrink().min_h(0.);
+    let body = match panel.page {
+        Page::Chat(_) => body,
+        Page::Projects(_) | Page::Sections(_) | Page::Workspace | Page::NewChat => body.max_h(404.),
+        _ => body.max_h(444.),
     };
-    pop.child(scroll(
-        body.w_full()
-            .shrink()
-            .min_h(0.)
-            .max_h(max_h)
-            .scroll(ScrollSpec::default()),
-    ))
+    pop.child(scroll(body.scroll(ScrollSpec::default())))
 }
 
 fn sorting(s: &State) -> El {

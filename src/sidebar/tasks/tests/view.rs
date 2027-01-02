@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn conversation_menu_scrolls_only_when_the_window_is_too_short() {
+    for (height, needs_scroll) in [(820., false), (420., true)] {
+        let mut rt = crate::app().headless_runtime((1180., height), rune::Env::new(true, 1.));
+        let _requests = crate::test_support::connect(&mut rt.state);
+        rt.update(|s, tx| {
+            set_task_mode(s, 1, tx);
+            new_session(s, "a");
+        });
+        rt.frame(0.05);
+        let id = rt.state.sessions.threads["a"];
+        rt.settle_all();
+        rt.frame(0.05);
+        rt.click(&format!("chat-menu-{id}"));
+        rt.settle_all();
+        rt.frame(0.05);
+        let (_, max_y) = rt.scroll_max_f64("chat-actions").unwrap();
+        assert_eq!(max_y > 0., needs_scroll, "height={height}, max_y={max_y}");
+        if !needs_scroll {
+            rt.click_by_role("button", "删除对话");
+            assert!(rt.find("nav-confirm").is_some());
+        }
+    }
+}
+
+#[test]
 fn menu_groups_threads_and_snoozes_them_together() {
     let mut rt = crate::app().headless_runtime((1180., 820.), rune::Env::new(true, 1.));
     let _requests = crate::test_support::connect(&mut rt.state);
