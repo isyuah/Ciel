@@ -9,8 +9,9 @@ pub(super) fn field(name: &str, control: El) -> El {
         .child(label(name, 14., 520.).grow(1.).shrink().truncate())
         .child(control)
 }
-pub(super) fn option(value: impl Into<String>) -> El {
-    button(value).max_w(280.).fill(Color::WHITE.alpha(0.10))
+fn option(value: impl Into<String>) -> El {
+    let text = value.into();
+    secondary(&text).h(31.).px(11.).max_w(280.)
 }
 pub(super) fn editor(value: impl Into<String>, key: &str, menu: Menu) -> El {
     let value = value.into();
@@ -51,12 +52,30 @@ pub(super) fn shared(s: &State, i: usize) -> El {
     let value = display(s.config.value(key));
     let locked = s.config.locked(key);
     let mut inherited = None;
-    let segments_spec = match kind {
-        Control::Segments { options, default } => Some((options, default)),
-        Control::Toggle => Some(([("关闭", "关闭"), ("开启", "开启")].as_slice(), "关闭")),
-        _ => None,
-    };
-    let control = if let Some((options, default)) = segments_spec {
+    let editable = locked.is_none() && s.config.can_edit(s).is_ok();
+    let control = if matches!(kind, Control::Toggle) {
+        let local = s.config.explicit_value(key);
+        let checked = s.config.value(key).as_bool().unwrap_or(false);
+        if local.is_null() {
+            inherited = Some(if checked { "开启" } else { "关闭" }.to_owned());
+        }
+        let mut group = row().center_y().gap(8.);
+        if !local.is_null() {
+            group = group.child(
+                ghost("恢复默认")
+                    .h(28.)
+                    .px(9.)
+                    .key(format!("default-{key}"))
+                    .on_press(move |s: &mut State| s.write_setting(i, Value::Null)),
+            );
+        }
+        group.child(
+            toggle(checked, !editable)
+                .key(anchor)
+                .label(name)
+                .on_press(move |s: &mut State| s.write_setting(i, json!(!checked))),
+        )
+    } else if let Control::Segments { options, default } = kind {
         // The effective value can originate from a parent layer even when this file is empty.
         let local = display(s.config.explicit_value(key));
         let selected = options
@@ -85,8 +104,6 @@ pub(super) fn shared(s: &State, i: usize) -> El {
             .on_pick(move |s: &mut State, pick, _| {
                 let next = if pick == 0 {
                     Value::Null
-                } else if matches!(kind, Control::Toggle) {
-                    json!(pick == 2)
                 } else {
                     json!(options[pick - 1].0)
                 };
@@ -129,6 +146,7 @@ pub(super) fn shared(s: &State, i: usize) -> El {
                 .child(label(name, 14., 550.))
                 .children(inherited.map(|v| {
                     row()
+                        .key(format!("inherited-{key}"))
                         .center_y()
                         .gap(6.)
                         .child(badge("继承", Tone::Neutral).h(18.).px(6.))
@@ -141,6 +159,7 @@ pub(super) fn shared(s: &State, i: usize) -> El {
                 }))
                 .child(
                     row()
+                        .key(format!("source-{key}"))
                         .center_y()
                         .flex_wrap()
                         .gap(6.)

@@ -6,15 +6,19 @@ fn toggle(s: &State, key: &str, label: &str, field: fn(&mut Preferences) -> &mut
         .key(format!("{key}-row"))
         .w_full()
         .center_y()
+        .min_h(36.)
         .gap(10.)
         .child(ui::label(label, 13.5, 510.).grow(1.).shrink())
         .child(
-            ui::segments(key, &["关闭", "开启"], usize::from(active), 116.)
-                .on_pick(move |s: &mut State, choice, tx| {
+            ui::toggle(active, false)
+                .key(key.to_owned())
+                .label(label.to_owned())
+                .on_press(move |s: &mut State, tx: &mut Tx| {
                     let p = &mut s.prefs.updates;
                     let preview = p.preview;
                     let automatic = p.automatic;
-                    *field(p) = choice == 1;
+                    let slot = field(p);
+                    *slot = !*slot;
                     if p.preview != preview {
                         s.updater.events = None;
                         s.updater.phase = Phase::Idle;
@@ -24,8 +28,7 @@ fn toggle(s: &State, key: &str, label: &str, field: fn(&mut Preferences) -> &mut
                         tx.request_poll();
                     }
                     s.save_prefs();
-                })
-                .build(&ui::segment_theme()),
+                }),
         )
 }
 

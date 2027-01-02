@@ -46,14 +46,14 @@ pub(crate) fn received(s: &mut State, op: Op, r: &Value) -> Result<(), String> {
             let Some(id) = r["threadId"].as_str() else {
                 return Err("反馈响应缺少请求标识".into());
             };
-            s.config.diagnostics.feedback_status = Some(format!("反馈已提交 · {id}"));
+            s.config.diagnostics.feedback_status = Some(format!("反馈已提交（{id}）"));
             s.config.diagnostics.feedback = TextEdit::default();
         }
         Op::Save => {
             let Some(path) = r["savedPath"].as_str() else {
                 return Err("反馈档案路径缺失".into());
             };
-            s.config.diagnostics.feedback_status = Some(format!("反馈档案已保存 · {path}"));
+            s.config.diagnostics.feedback_status = Some(format!("反馈档案已保存至 {path}"));
         }
         _ => unreachable!(),
     }

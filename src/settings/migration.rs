@@ -2,6 +2,7 @@ use super::{bar, column, note, title};
 use crate::State;
 use crate::config::{Op, import_selected};
 use rune::{El, ScrollSpec};
+use rune_theme_opencode::icons as ic;
 pub fn import_view(s: &State, query: &str) -> Option<El> {
     let c = &s.config;
     let m = &c.migration;
@@ -70,13 +71,9 @@ pub fn import_view(s: &State, query: &str) -> Option<El> {
                     .label(format!("{item_type} {description}"))
                     .disabled(busy)
                     .child(
-                        crate::ui::label(if selected { "✓" } else { "○" }, 13., 600.).color(
-                            if selected {
-                                crate::ui::Tone::Success.ink()
-                            } else {
-                                rune::Color::WHITE.alpha(0.45)
-                            },
-                        ),
+                        rune::icon(&ic::CHECK, 16.)
+                            .color(crate::ui::Tone::Success.ink())
+                            .opacity(if selected { 1. } else { 0. }),
                     )
                     .child(
                         rune::col()

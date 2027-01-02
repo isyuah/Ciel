@@ -59,11 +59,8 @@ pub(super) fn start_controls(s: &State) -> El {
 }
 
 fn key_entry(input: &rune::TextEdit) -> El {
-    let entry = crate::ui::editor(input, TextStyle::new(14., 470.))
-        .single_line()
-        .key("account-key")
+    let entry = search(input, "account-key", "sk-… 输入 OpenAI API Key")
         .label("OpenAI API Key")
-        .placeholder("sk-… 输入 OpenAI API Key", muted())
         .on_edit_opt(|s: &mut State| match &mut s.account.login {
             Login::Key(edit) => Some(edit),
             _ => None,
@@ -82,14 +79,6 @@ fn key_entry(input: &rune::TextEdit) -> El {
                 false
             }
         })
-        .fill(if is_solid() {
-            Color::srgba(0x121212ff)
-        } else {
-            Color::BLACK.alpha(0.32)
-        })
-        .border(1., Color::WHITE.alpha(0.14))
-        .radius(9.)
-        .px(10.)
         .h(34.);
     row()
         .w_full()

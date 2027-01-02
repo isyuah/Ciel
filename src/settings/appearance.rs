@@ -34,7 +34,12 @@ fn recent_wallpapers(s: &State) -> El {
                         .key(format!("remove-wallpaper-{i}"))
                         .size(22., 22.)
                         .pin(None, Some(2.), Some(2.), None)
-                        .fill(Color::BLACK.alpha(0.7))
+                        .fill(if is_solid() {
+                            Color::srgba(0x1f1f1fff)
+                        } else {
+                            Color::BLACK.alpha(0.72)
+                        })
+                        .border(0.8, Color::WHITE.alpha(0.18))
                         .on_press(move |s: &mut State| {
                             s.wallpaper.forget(&remove);
                             s.save();
@@ -245,19 +250,21 @@ pub(super) fn rows(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec<El
         }
         if use_wallpaper && s.wallpaper.is_video() {
             rows.push(
-                action(
-                    &ic::OUTLINE_VIDEO,
-                    if s.wallpaper.paused {
+                field(
+                    "动态壁纸播放",
+                    secondary(if s.wallpaper.paused {
                         "继续播放"
                     } else {
                         "暂停视频"
-                    },
-                    false,
+                    })
+                    .h(30.)
+                    .px(11.)
+                    .key("pause")
+                    .on_press(|s: &mut State| {
+                        s.wallpaper.toggle();
+                    }),
                 )
-                .key("pause")
-                .on_press(|s: &mut State| {
-                    s.wallpaper.toggle();
-                }),
+                .key("appearance-video-playback"),
             );
         }
     }
@@ -308,14 +315,20 @@ pub(super) fn rows(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec<El
     }
     if matches("恢复默认外观") {
         rows.push(
-            action(&ic::RESET, "恢复默认外观", false)
-                .key("reset")
-                .on_press(|s: &mut State| {
-                    let recent = std::mem::take(&mut s.wallpaper.appearance.recent);
-                    s.wallpaper.appearance = Appearance::default();
-                    s.wallpaper.appearance.recent = recent;
-                    s.clear_wallpaper();
-                }),
+            field(
+                "外观重置",
+                ghost("恢复默认外观")
+                    .h(30.)
+                    .px(11.)
+                    .key("reset")
+                    .on_press(|s: &mut State| {
+                        let recent = std::mem::take(&mut s.wallpaper.appearance.recent);
+                        s.wallpaper.appearance = Appearance::default();
+                        s.wallpaper.appearance.recent = recent;
+                        s.clear_wallpaper();
+                    }),
+            )
+            .key("appearance-reset"),
         );
     }
     if matches("阅读宽度 对话") {

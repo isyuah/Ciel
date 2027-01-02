@@ -340,7 +340,7 @@ fn manage(s: &State) -> El {
             |s| &mut s.hub.plugins.sparse,
             |s| &s.hub.plugins.sparse,
         ))
-        .child(bar().child(action("添加市场", s.hub.busy(), add).key("hub-add-market")));
+        .child(bar().child(primary_action("添加市场", s.hub.busy(), add).key("hub-add-market")));
     let n = s.hub.plugins.markets.len();
     let body = scroll("hub-market-list").child(form).child(
         bar()
@@ -353,7 +353,7 @@ fn manage(s: &State) -> El {
     if n == 0 {
         body.child(note("暂无市场"))
     } else {
-        body.child(rows(s, "hub-market", n, market))
+        body.child(rows(s, "hub-market", n, 54., market))
     }
 }
 fn name(v: &Value) -> &str {
@@ -519,7 +519,7 @@ fn detail(s: &State) -> El {
                     .child(heading("包含的 Skills"))
                     .child(ui::badge(n.to_string(), ui::Tone::Neutral).h(20.).px(7.)),
             )
-            .child(rows(s, "hub-plugin-skill", n, plugin_skill));
+            .child(rows(s, "hub-plugin-skill", n, 56., plugin_skill));
     }
     body
 }

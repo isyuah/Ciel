@@ -39,13 +39,21 @@ pub(super) fn notify(s: &mut State, method: &str, p: &Value) {
             } else {
                 "弃用提醒"
             };
-            let parts = [
-                Some(kind),
+            let details = [
                 p["summary"].as_str(),
                 p["details"].as_str(),
                 p["path"].as_str(),
-            ];
-            parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
+            ]
+            .into_iter()
+            .flatten()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("；");
+            if details.is_empty() {
+                kind.into()
+            } else {
+                format!("{kind}：{details}")
+            }
         }
         "windows/worldWritableWarning" => {
             let paths = p["samplePaths"]
@@ -57,10 +65,10 @@ pub(super) fn notify(s: &mut State, method: &str, p: &Value) {
             let total = paths.len() as u64 + p["extraCount"].as_u64().unwrap_or(0);
             let mut text = format!("Windows 检测到 {total} 个所有用户均可写入的路径");
             if !paths.is_empty() {
-                text.push_str(&format!(" · {}", paths.join("、")));
+                text.push_str(&format!("：{}", paths.join("、")));
             }
             if p["failedScan"] == true {
-                text.push_str(" · 部分路径扫描失败");
+                text.push_str("（部分路径扫描失败）");
             }
             text
         }

@@ -272,22 +272,29 @@ pub fn bar(s: &State) -> El {
                     12.,
                     480.,
                 ))
-                .child(
-                    ghost("Aa")
+                .child({
+                    let toggle = ghost("Aa")
+                        .key("find-case")
                         .px(6.)
                         .help("区分大小写")
-                        .fill(Color::WHITE.alpha(if q.case { 0.2 } else { 0. }))
                         .on_press(|s: &mut State, tx: &mut Tx| {
                             s.search.local.case = !s.search.local.case;
                             open(s, tx);
-                        }),
-                )
+                        });
+                    if q.case {
+                        toggle
+                            .fill(accent().alpha(0.18))
+                            .border(1., accent().alpha(0.45))
+                    } else {
+                        toggle
+                    }
+                })
                 .child(
                     icon_button(&ic::ARROW_UP, "上一个")
                         .on_press(|s: &mut State, tx: &mut Tx| next(s, true, tx)),
                 )
                 .child(
-                    icon_button(&ic::ARROW_DOWN_TO_LINE, "下一个")
+                    icon_button(&ic::CHEVRON_DOWN, "下一个")
                         .on_press(|s: &mut State, tx: &mut Tx| next(s, false, tx)),
                 )
                 .child(icon_button(&ic::CLOSE, "关闭查找").on_press(close)),

@@ -98,7 +98,7 @@ pub(crate) fn trigger(s: &State) -> El {
     let current = mode(s, s.sessions.active);
     let mut button = icon_button(&ic::WINDOW_CURSOR, "AI 浏览器操作")
         .key("browser-mode")
-        .help(format!("AI 浏览器操作　{}", current.label()))
+        .help(format!("AI 浏览器操作：{}", current.label()))
         .on_press(|s: &mut State| {
             s.menu = (s.menu != Some(Menu::Browser)).then_some(Menu::Browser)
         });
@@ -139,7 +139,7 @@ pub(crate) fn menu(s: &State) -> El {
     );
     if s.prefs.browser.projects.contains_key(project) {
         panel = panel.child(
-            ghost("项目跟随全局设置")
+            action(&ic::RESET, "项目跟随全局设置", false)
                 .key("clear-browser-project")
                 .on_press(|s: &mut State| {
                     let path = s.current().workspace.project.clone();

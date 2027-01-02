@@ -77,7 +77,7 @@ impl Notice {
         };
         let title: String = chat.title().chars().take(64).collect();
         let mut notification =
-            Notification::new(self.category.id(thread), format!("{status} · {title}"))
+            Notification::new(self.category.id(thread), format!("{status}：{title}"))
                 .info("threadId", thread)
                 .sound(sound);
         if self.category != Category::Waiting && self.body != status {

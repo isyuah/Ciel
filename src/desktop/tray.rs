@@ -158,7 +158,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) {
     {
         tray.counts = Some(counts);
         icon.set_tooltip(format!(
-            "Ciel · {} 个运行中 · {} 个待处理",
+            "Ciel（{} 个运行中，{} 个待处理）",
             counts.0, counts.1
         ));
     }

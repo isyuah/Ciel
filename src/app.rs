@@ -36,7 +36,10 @@ pub(crate) fn app() -> App<State> {
                     PathBuf::from("Cargo.toml").into(),
                 ];
             }),
-            ("appearance", |s| s.settings = true),
+            ("appearance", |s| {
+                s.settings = true;
+                s.panel.tab = crate::config::Tab::Appearance;
+            }),
         ],
         ..AppSpec::new("Ciel", (1340.0, 840.0), State::new, shell::view)
     };

@@ -243,6 +243,7 @@ pub(super) fn view(s: &State, p: &Picker) -> El {
         panel = panel.child(
             label(error, 13., 480.)
                 .key("project-error")
+                .color(Tone::Danger.ink())
                 .px(12.)
                 .wrap_anywhere(),
         );

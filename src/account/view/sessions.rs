@@ -95,21 +95,10 @@ fn session_row(s: &State, active: bool, switching: bool, index: usize, session: 
             } else {
                 "切换"
             };
-            secondary(label_text).h(26.).px(10.)
+            badge(label_text, Tone::Accent)
         };
-        let mut item = row()
-            .w_full()
-            .center_y()
-            .gap(8.)
-            .px(10.)
-            .py(6.)
+        let mut item = inset(row().w_full().center_y().gap(8.).px(10.).py(7.))
             .radius(8.)
-            .fill(if is_solid() {
-                Color::srgba(0x151515ff)
-            } else {
-                Color::BLACK.alpha(0.22)
-            })
-            .border(0.8, Color::WHITE.alpha(0.08))
             .child(label(name, 12.5, 520.).grow(1.).shrink().wrap_anywhere())
             .child(trailing);
         if enabled {
@@ -124,7 +113,7 @@ fn session_row(s: &State, active: bool, switching: bool, index: usize, session: 
                 .key(format!("account-workspace-{index}-{wi}"))
                 .role("button")
                 .focusable(true)
-                .label(format!("{action_label} · {name}"))
+                .label(format!("{action_label}：{name}"))
                 .hover_fill(Color::WHITE.alpha(0.1))
                 .on_press(move |s: &mut State| login::switch(s, &session_id, &account_id));
         }

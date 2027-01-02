@@ -575,11 +575,7 @@ impl Wallpaper {
         self.thumbnails.get_mut().remove(path);
     }
     pub fn preview(&self, path: &Path, cache: &ImageCache, wake: &Waker) -> El {
-        let tile = el()
-            .size(98., 57.)
-            .radius(8.)
-            .clip_rounded(8.)
-            .fill(Color::BLACK.alpha(0.22));
+        let tile = crate::ui::media_surface(el().size(98., 57.).radius(8.).clip_rounded(8.));
         if path
             .extension()
             .and_then(|ext| ext.to_str())
@@ -701,6 +697,7 @@ fn recent_wallpaper_switch_and_removal_leave_selected_background_visible() {
     assert!(!rt.state.wallpaper.has_wallpaper());
     let file = PathBuf::from("assets/twilight.png");
     rt.state.settings = true;
+    rt.state.panel.tab = crate::config::Tab::Appearance;
     rt.state.wallpaper.appearance.remember(file.clone());
     rt.frame(0.);
     rt.settle_all();
@@ -737,6 +734,7 @@ fn hardware_cache_defaults_on_for_legacy_appearance_and_toggles_in_settings() {
     let mut rt = crate::app().headless_runtime((1080., 800.), rune::Env::new(true, 1.));
     let _rx = crate::test_support::connect(&mut rt.state);
     rt.state.settings = true;
+    rt.state.panel.tab = crate::config::Tab::Appearance;
     rt.frame(0.05);
     rt.click("bg-wallpaper");
     rt.frame(0.05);

@@ -267,7 +267,7 @@ pub(super) fn completed(s: &mut State, p: &Value) {
     } else {
         report(
             s,
-            format!("{} 授权失败 · {}", string(&p["name"]), string(&p["error"])),
+            format!("{} 授权失败：{}", string(&p["name"]), string(&p["error"])),
         );
     }
 }
@@ -277,7 +277,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     };
     if let Err(e) = tx.open_url(&url) {
         s.hub.mcp.login = None;
-        report(s, format!("无法打开授权页面 · {e}"));
+        report(s, format!("无法打开授权页面：{e}"));
     }
     true
 }
@@ -571,7 +571,7 @@ fn detail(s: &State, id: &Id) -> El {
             .child(ui::stat_card("资源", resource_count.to_string(), None))
             .child(ui::stat_card("模板", template_count.to_string(), None)),
     );
-    body.child(rows(s, "hub-resource", m.inventory.len(), resource))
+    body.child(rows(s, "hub-resource", m.inventory.len(), 72., resource))
 }
 pub(super) fn view(s: &State) -> El {
     let h = &s.hub;
@@ -586,7 +586,7 @@ pub(super) fn view(s: &State) -> El {
     let mut left = col().w(264.).h_full().gap(8.).child(
         bar()
             .child(
-                action("添加服务", h.busy() || h.version.is_none(), editor::new)
+                primary_action("添加服务", h.busy() || h.version.is_none(), editor::new)
                     .key("hub-add-server"),
             )
             .child(action("重载全部", h.busy(), |s| {

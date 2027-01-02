@@ -107,7 +107,7 @@ pub(super) fn usage(s: &State) -> El {
             let height = ((ratio * 64.) as f32).max(5.);
             let is_peak = day.tokens == peak;
             let fill = if is_peak {
-                Color::srgba(0x7aa8ffff)
+                accent()
             } else if idx + 1 == recent.len() {
                 Color::srgba(0x5ee0b4dd)
             } else {
@@ -118,13 +118,13 @@ pub(super) fn usage(s: &State) -> El {
                     .grow(1.)
                     .h_full()
                     .justify_end()
-                    .help(format!("{} · {} Token", day.start_date, number(day.tokens)))
+                    .help(format!("{}：{} Token", day.start_date, number(day.tokens)))
                     .child(
                         el().w_full()
                             .h(height)
                             .radius(4.)
                             .fill(fill)
-                            .hover_fill(Color::srgba(0x9bc4ffff)),
+                            .hover_fill(accent().alpha(0.88)),
                     ),
             );
         }

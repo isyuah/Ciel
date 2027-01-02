@@ -1,6 +1,6 @@
 use crate::ChatId;
 use crate::{Menu, hub, shell::open_folder, workbench};
-use crate::{State, config::Tab, settings::TABS, ui::*};
+use crate::{State, config::Tab, settings::all_tabs, ui::*};
 use rune::{
     Color, El, Icon, Key, KeyEvent, ScrollSpec, Side, TextEdit, TextStyle, Tx, col, el, icon, row,
     tok::motion,
@@ -56,6 +56,7 @@ struct Entry {
     icon: &'static Icon,
     title: String,
     hint: String,
+    shortcut: bool,
     search: query::SearchText,
     excerpt: Option<usize>,
 }
@@ -68,6 +69,7 @@ pub struct Palette {
     results: Vec<usize>,
     group_starts: Vec<usize>,
     selected: usize,
+    last_pointer: Option<(f32, f32)>,
     filter_focus: Option<&'static str>,
 }
 

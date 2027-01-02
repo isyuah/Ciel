@@ -50,6 +50,9 @@ fn styled_action(
 pub(super) fn action(title: &str, disabled: bool, run: impl Fn(&mut State) + 'static) -> El {
     styled_action(ui::secondary(title).h(30.).px(11.), disabled, run)
 }
+pub(super) fn ghost_action(title: &str, disabled: bool, run: impl Fn(&mut State) + 'static) -> El {
+    styled_action(ui::ghost(title).h(30.).px(11.), disabled, run)
+}
 pub(super) fn primary_action(title: &str, disabled: bool, run: impl Fn(&mut State) + 'static) -> El {
     styled_action(ui::primary(title).h(30.).px(12.), disabled, run)
 }
@@ -85,7 +88,7 @@ pub(super) fn note(text: impl Into<String>) -> El {
         .selectable(true)
 }
 pub(super) fn warning(text: impl Into<String>) -> El {
-    note(text).color(Color::srgba(0xffc7a4ff))
+    note(text).color(ui::Tone::Warning.ink())
 }
 pub(super) fn input(
     s: &State,
@@ -120,7 +123,6 @@ pub(super) fn item_with_badge(
     }
     let mut line = col()
         .w_full()
-        .h(62.)
         .justify_center()
         .gap(5.)
         .px(12.)
@@ -132,13 +134,15 @@ pub(super) fn item_with_badge(
         .focus_ring(1., -1., ui::muted())
         .hover_fill(Color::WHITE.alpha(0.09))
         .motion(rune::tok::motion::SNAPPY)
-        .child(header)
-        .child(
+        .child(header);
+    if !subtitle.is_empty() {
+        line = line.child(
             ui::label(subtitle, 12., 460.)
                 .color(Color::WHITE.alpha(0.6))
                 .w_full()
-                .truncate(),
+                .wrap_anywhere(),
         );
+    }
     if selected {
         line = line
             .fill(Color::WHITE.alpha(0.13))
@@ -150,6 +154,7 @@ pub(super) fn rows(
     s: &State,
     key: &'static str,
     count: usize,
+    estimated_height: f32,
     draw: fn(&State, usize) -> El,
 ) -> El {
     let revision = s.hub.revision;
@@ -158,7 +163,7 @@ pub(super) fn rows(
         .key(format!("{key}-rows"))
         .virtual_rows(
             count,
-            62.,
+            estimated_height,
             move |_: &State, i| format!("{key}-{i}").into(),
             move |s: &State, i| {
                 memo(format!("{key}-row-{i}"), (revision, s.hub.busy()), || {
@@ -181,7 +186,7 @@ pub(super) fn index(
         return empty(s, message);
     }
     scroll(key)
-        .child(rows(s, key, count, draw))
+        .child(rows(s, key, count, 56., draw))
         .on_key(move |s: &mut State, event, tx| {
             let i = match event.key {
                 Key::Down => selected.map_or(0, |i| (i + 1).min(count - 1)),
@@ -199,8 +204,13 @@ pub(super) fn index(
 }
 pub(super) fn problems(s: &mut State, errors: &Value, field: &str) {
     for e in list(errors) {
-        s.hub
-            .warn(format!("{} · {}", string(&e[field]), string(&e["message"])));
+        let target = string(&e[field]);
+        let msg = string(&e["message"]);
+        if target.is_empty() {
+            s.hub.warn(msg);
+        } else {
+            s.hub.warn(format!("{target}：{msg}"));
+        }
     }
 }
 fn confirmation(c: &Confirm) -> El {
@@ -291,20 +301,51 @@ pub(super) fn panel(s: &State) -> El {
         .child(header)
         .child(el().w_full().h(1.).fill(Color::WHITE.alpha(0.1)));
     if !p.messages.is_empty() {
+        let mut messages = col()
+            .grow(1.)
+            .shrink()
+            .min_w(0.)
+            .gap(5.)
+            .max_h(116.)
+            .scroll(ScrollSpec::default());
+        for (i, notice) in p.messages.iter().enumerate() {
+            let mut summary = bar()
+                .key(format!("hub-message-{i}"))
+                .child(warning(&notice.summary).grow(1.).shrink().min_w(0.));
+            if notice.detail.is_some() {
+                summary = summary.child(
+                    ui::ghost(if notice.expanded { "收起" } else { "详情" })
+                        .key(format!("hub-message-toggle-{i}"))
+                        .h(24.)
+                        .on_press(move |s: &mut State| {
+                            let notice = &mut s.hub.messages[i];
+                            notice.expanded = !notice.expanded;
+                        }),
+                );
+            }
+            messages = messages.child(summary);
+            if notice.expanded
+                && let Some(detail) = &notice.detail
+            {
+                messages =
+                    messages.child(note(detail).w_full().key(format!("hub-message-detail-{i}")));
+            }
+        }
+        let (warn_bg, warn_border, warn_ink) = ui::Tone::Warning.colors();
         panel = panel.child(
             bar()
                 .key("hub-messages")
-                .child(
-                    col()
-                        .grow(1.)
-                        .shrink()
-                        .min_w(0.)
-                        .max_h(76.)
-                        .scroll(ScrollSpec::default())
-                        .child(warning(p.messages.join("\n"))),
-                )
+                .px(10.)
+                .py(7.)
+                .gap(8.)
+                .radius(10.)
+                .fill(warn_bg)
+                .border(0.8, warn_border)
+                .child(rune::icon(&ic::WARNING, 14.).color(warn_ink))
+                .child(messages)
                 .child(
                     ui::icon_button(&ic::CLOSE, "收起提示")
+                        .size(26., 26.)
                         .on_press(|s: &mut State| s.hub.messages.clear()),
                 ),
         );

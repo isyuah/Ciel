@@ -231,45 +231,125 @@ pub(crate) fn sessions(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Ve
             ),
         ));
     }
-    if p.tasks.enabled {
-        return;
-    }
-    if matches("侧栏会话列表 单行 双行 detailed_sessions") {
-        rows.push(field(
-            "侧栏会话列表",
-            ui::segmented(
-                ui::segments(
-                    "preference-sessions",
-                    &["单行", "双行"],
-                    usize::from(p.detailed_sessions),
-                    160.,
+    if !p.tasks.enabled {
+        if matches("侧栏会话列表 单行 双行 detailed_sessions") {
+            rows.push(
+                field(
+                    "侧栏会话列表",
+                    ui::segmented(
+                        ui::segments(
+                            "preference-sessions",
+                            &["单行", "双行"],
+                            usize::from(p.detailed_sessions),
+                            160.,
+                        )
+                        .on_pick(|s: &mut State, index, _| {
+                            s.prefs.detailed_sessions = index == 1;
+                            s.nav.invalidate();
+                            s.save_prefs();
+                        }),
+                    ),
                 )
-                .on_pick(|s: &mut State, index, _| {
-                    s.prefs.detailed_sessions = index == 1;
-                    s.nav.invalidate();
-                    s.save_prefs();
-                }),
-            ),
-        ));
-    }
-    if matches("侧栏最近排序 按更新 按访问 recent_by_visit") {
-        rows.push(field(
-            "侧栏「最近」排序",
-            ui::segmented(
-                ui::segments(
-                    "preference-recent-sort",
-                    &["按更新", "按访问"],
-                    usize::from(p.recent_by_visit),
-                    160.,
+                .key("sessions-detailed"),
+            );
+        }
+        if matches("侧栏最近排序 按更新 按访问 recent_by_visit") {
+            rows.push(
+                field(
+                    "侧栏「最近」排序",
+                    ui::segmented(
+                        ui::segments(
+                            "preference-recent-sort",
+                            &["按更新", "按访问"],
+                            usize::from(p.recent_by_visit),
+                            160.,
+                        )
+                        .segment_key(0, "recent-by-update")
+                        .segment_key(1, "recent-by-visit")
+                        .on_pick(|s: &mut State, index, _| {
+                            crate::sidebar::set_recent_by_visit(s, index == 1);
+                        }),
+                    )
+                    .help("按更新时，发送消息或收到回复会让对话前移。按访问时，打开对话就会前移。"),
                 )
-                .segment_key(0, "recent-by-update")
-                .segment_key(1, "recent-by-visit")
-                .on_pick(|s: &mut State, index, _| {
-                    crate::sidebar::set_recent_by_visit(s, index == 1);
-                }),
+                .key("sessions-recent-sort"),
+            );
+        }
+    }
+    if matches("自动跟随展开最新活跃步骤 工作流 子代理 follow_latest") {
+        rows.push(
+            field(
+                "自动跟随展开最新活跃步骤",
+                ui::toggle(p.follow_latest, false)
+                    .key("follow-latest")
+                    .label("自动跟随展开最新活跃步骤")
+                    .on_press(|s: &mut State| {
+                        s.prefs.follow_latest = !s.prefs.follow_latest;
+                        for c in s.sessions.iter_mut() {
+                            c.history.set_follow(s.prefs.follow_latest);
+                        }
+                        s.save_prefs();
+                    }),
             )
-            .help("按更新时，发送消息或收到回复会让对话前移。按访问时，打开对话就会前移。"),
-        ));
+            .key("sessions-follow-latest"),
+        );
+    }
+    if matches("本地文件与代码行悬停预览 link_preview_local") {
+        rows.push(
+            field(
+                "本地文件与代码行悬停预览",
+                ui::toggle(p.link_preview_local, false)
+                    .key("link-preview-local")
+                    .label("本地文件与代码行悬停预览")
+                    .on_press(|s: &mut State| {
+                        s.prefs.link_preview_local = !s.prefs.link_preview_local;
+                        s.save_prefs();
+                    }),
+            )
+            .key("sessions-link-preview-local"),
+        );
+    }
+    if matches("外部网页与远程链接悬停预览 GitHub link_preview_web") {
+        let switch = ui::toggle(p.link_preview_web, false)
+            .key("link-preview-web")
+            .label("外部网页与远程链接悬停预览")
+            .on_press(|s: &mut State| {
+                s.prefs.link_preview_web = !s.prefs.link_preview_web;
+                s.save_prefs();
+            });
+        let hint = "开启后，悬停会请求目标网站和封面图片。GitHub 链接优先使用已登录的 gh。";
+        rows.push(
+            rune::col()
+                .key("sessions-link-preview-web")
+                .w_full()
+                .gap(4.)
+                .child(field("外部网页与远程链接悬停预览", switch))
+                .child(
+                    ui::label(hint, 12., 450.)
+                        .color(ui::muted())
+                        .wrap_anywhere(),
+                ),
+        );
+    }
+    if matches("上下文占用 压缩阈值 上下文用量基准 compact_meter") {
+        rows.push(
+            field(
+                "上下文用量基准",
+                ui::segmented(
+                    ui::segments(
+                        "compact-meter",
+                        &["模型窗口", "自动压缩阈值"],
+                        usize::from(p.compact_meter),
+                        220.,
+                    )
+                    .on_pick(|s: &mut State, index, _| {
+                        s.prefs.compact_meter = index == 1;
+                        s.save_prefs();
+                    }),
+                ),
+            )
+            .key("sessions-compact-meter"),
+        );
     }
 }
 

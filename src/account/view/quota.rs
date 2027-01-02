@@ -118,7 +118,7 @@ pub(super) fn quota(s: &State) -> El {
                 .border(0.8, Tone::Warning.colors().1)
                 .px(10.)
                 .py(7.)
-                .child(icon(&ic::REFRESH, 14.).color(Tone::Warning.ink()))
+                .child(icon(&ic::WARNING, 14.).color(Tone::Warning.ink()))
                 .child(
                     label("当前套餐用量暂不可用，请检查账户状态。", 12.5, 500.)
                         .color(Tone::Warning.colors().2),

@@ -70,7 +70,7 @@ pub(super) fn restore(s: &mut State) {
             set_roots(s, s.hub.skills.roots.clone());
         }
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
-            report(s, format!("无法读取 Skill 根目录 · {e}"))
+            report(s, format!("无法读取 Skill 根目录：{e}"))
         }
         _ => (),
     }
@@ -136,7 +136,7 @@ pub(super) fn decode(r: &Value) -> Result<String, String> {
     let raw = r["dataBase64"].as_str().ok_or("缺少文件内容")?;
     let bytes = STANDARD
         .decode(raw)
-        .map_err(|e| format!("Skill 内容解码失败 · {e}"))?;
+        .map_err(|e| format!("Skill 内容解码失败：{e}"))?;
     String::from_utf8(bytes).map_err(|_| "Skill 文件需要使用 UTF-8 编码".into())
 }
 pub(super) fn response(s: &mut State, op: Op, r: &Value) {
@@ -186,7 +186,7 @@ pub(super) fn response(s: &mut State, op: Op, r: &Value) {
             if skills.roots != roots {
                 skills.roots = roots;
                 if let Err(e) = persist(&skills.roots) {
-                    report(s, format!("已应用目录，本地保存失败 · {e}"));
+                    report(s, format!("已应用目录，本地保存失败：{e}"));
                 }
             }
             if visible(s, Tab::Skills) {
@@ -242,7 +242,7 @@ fn roots(s: &State) -> El {
     if n == 0 {
         body = body.child(note("暂未添加目录"));
     } else {
-        body = body.child(rows(s, "hub-root", n, root));
+        body = body.child(rows(s, "hub-root", n, 44., root));
     }
     if !s.hub.busy() {
         body = body.child(bar().child(button("添加目录…").key("hub-add-root").on_press(add)));

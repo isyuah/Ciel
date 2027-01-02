@@ -200,3 +200,34 @@ fn empty_filtered_page_requests_the_next_cursor() {
     s.receive(json!({"id":req["id"],"result":{"data":[{"thread":{"id":"first","cwd":"D:/Ciel"}}],"nextCursor":"next"}})).unwrap();
     assert_eq!(requests.try_recv().unwrap()["params"]["cursor"], "next");
 }
+
+#[test]
+fn global_search_header_closes_and_strips_extended_windows_prefix() {
+    let mut rt = crate::app().headless_runtime((1040., 720.), rune::Env::new(true, 1.));
+    let requests = crate::test_support::connect(&mut rt.state);
+    rt.update(|s, _| s.global_search("hello".into()));
+    let stream = requests
+        .try_iter()
+        .find(|r| r["method"] == "thread/search/stream")
+        .unwrap();
+    rt.state
+        .receive(json!({
+            "id": stream["id"],
+            "result": {
+                "data": [{
+                    "thread": {"id": "win", "name": "Windows Thread", "cwd": r"\\?\E:\Proj\Ciel"},
+                    "snippet": "hello world"
+                }]
+            }
+        }))
+        .unwrap();
+    rt.frame(0.05);
+    assert!(rt.find("global-search-header").is_some());
+    assert!(
+        rt.elements()
+            .iter()
+            .all(|e| e.text.as_deref().is_none_or(|t| !t.starts_with(r"\\?\")))
+    );
+    rt.click("global-search-close");
+    assert_eq!(rt.state.menu, None);
+}

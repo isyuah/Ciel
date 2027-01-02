@@ -34,6 +34,24 @@ fn next(requests: &Receiver<Value>, method: &str) -> Value {
 }
 
 #[test]
+fn server_failure_keeps_rpc_diagnostics_behind_details() {
+    let (mut s, _requests) = connected();
+    s.open_hub();
+    let req = pending(&s, Op::Servers);
+    failed(&mut s, req, &json!({"message":"connection refused"}));
+    let mut rt = runtime(s);
+    rt.frame(0.05);
+    rt.settle_all();
+    assert!(rt.find("hub-message-detail-0").is_none());
+    rt.click("hub-message-toggle-0");
+    rt.frame(0.05);
+    assert!(rt.find("hub-message-detail-0").is_some());
+    rt.click("hub-message-toggle-0");
+    rt.frame(0.05);
+    assert!(rt.find("hub-message-detail-0").is_none());
+}
+
+#[test]
 fn version_conflict_preserves_the_server_form_and_reloads_the_user_layer() {
     let (mut s, requests) = connected();
     s.open_hub();

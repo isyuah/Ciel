@@ -93,8 +93,10 @@ pub fn failed(s: &mut State, req: Request, error: &Value) {
         }
         _ => return,
     }
-    s.notices
-        .report(error["message"].as_str().unwrap_or("搜索失败"));
+    s.notices.report_from(
+        req.method(),
+        error["message"].as_str().unwrap_or("搜索失败"),
+    );
 }
 fn continue_filter(s: &mut State) {
     let q = &s.search.global;
@@ -146,8 +148,52 @@ fn choose(s: &mut State, n: usize, tx: &mut Tx) {
     local::begin(s, tx);
     earlier::schedule(s, tx, true);
 }
+fn clean_path(path: &std::path::Path) -> String {
+    let raw = path.to_string_lossy();
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else {
+        raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_owned()
+    }
+}
+
+fn project_label(s: &State, id: ChatId) -> (String, String) {
+    let path = clean_path(&s.sessions[id].workspace.project);
+    let named = crate::sidebar::project_name(s, id);
+    if !named.is_empty() {
+        return (named, path);
+    }
+    if path.is_empty() {
+        return ("无项目".into(), String::new());
+    }
+    let short = std::path::Path::new(&path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| path.clone());
+    (short, path)
+}
+
 pub fn global(s: &State) -> El {
     let q = &s.search.global;
+    let header = row()
+        .key("global-search-header")
+        .w_full()
+        .center_y()
+        .gap(8.)
+        .px(4.)
+        .child(label("全局搜索", 14.5, 610.).grow(1.))
+        .child(keycap("Esc"))
+        .child(
+            icon_button(&ic::CLOSE, "关闭全局搜索")
+                .key("global-search-close")
+                .size(28., 28.)
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    cancel(s);
+                    s.menu = None;
+                    tx.focus("prompt", false);
+                }),
+        );
     let query = search(&q.query, "global-text", "搜索全部会话正文…")
         .on_edit(|s: &mut State| &mut s.search.global.query)
         .on_input_change(|s: &mut State, tx| {
@@ -203,21 +249,21 @@ pub fn global(s: &State) -> El {
                 .on_edit(|s: &mut State| &mut s.search.global.path)
                 .on_input_change(filter_changed),
         )
-        .child(
-            if q.archived {
-                secondary("✓ 已归档")
-                    .h(34.)
-                    .px(10.)
-                    .fill(accent().alpha(0.18))
-                    .border(1., accent().alpha(0.42))
-            } else {
-                secondary("未归档").h(34.).px(10.)
-            }
-            .on_press(|s: &mut State| {
-                s.search.global.archived = !s.search.global.archived;
-                run(s, false);
+        .child(segmented(
+            segments(
+                "search-archived",
+                &["未归档", "已归档"],
+                usize::from(q.archived),
+                136.,
+            )
+            .on_pick(|s: &mut State, index, _| {
+                let archived = index == 1;
+                if s.search.global.archived != archived {
+                    s.search.global.archived = archived;
+                    run(s, false);
+                }
             }),
-        );
+        ));
     let ids = filtered(s);
     let mut body = col()
         .w_full()
@@ -250,6 +296,16 @@ pub fn global(s: &State) -> El {
             move |s: &State, n| {
                 let idx = ids[n];
                 let (id, snippet) = &s.search.global.results[idx];
+                let (proj, full_path) = project_label(s, *id);
+                let mut proj_el = label(proj, 12., 480.)
+                    .min_w(0.)
+                    .shrink()
+                    .truncate()
+                    .grow(1.)
+                    .color(muted());
+                if !full_path.is_empty() {
+                    proj_el = proj_el.help(full_path);
+                }
                 col()
                     .h(79.)
                     .w_full()
@@ -263,36 +319,20 @@ pub fn global(s: &State) -> El {
                     }))
                     .hover_fill(Color::WHITE.alpha(0.12))
                     .child(label(s.sessions[*id].title(), 14., 560.).truncate())
-                    .child(
-                        row()
-                            .center_y()
-                            .gap(8.)
-                            .child(
+                    .child(row().center_y().gap(8.).child(proj_el).children(
+                        chrono::DateTime::from_timestamp(s.sessions[*id].meta.updated, 0).map(
+                            |at| {
                                 label(
-                                    s.sessions[*id].workspace.project.to_string_lossy(),
+                                    at.with_timezone(&chrono::Local)
+                                        .format("%Y-%m-%d %H:%M")
+                                        .to_string(),
                                     12.,
                                     450.,
                                 )
-                                .min_w(0.)
-                                .shrink()
-                                .truncate()
-                                .grow(1.)
-                                .color(muted()),
-                            )
-                            .children(
-                                chrono::DateTime::from_timestamp(s.sessions[*id].meta.updated, 0)
-                                    .map(|at| {
-                                        label(
-                                            at.with_timezone(&chrono::Local)
-                                                .format("%Y-%m-%d %H:%M")
-                                                .to_string(),
-                                            12.,
-                                            450.,
-                                        )
-                                        .color(muted())
-                                    }),
-                            ),
-                    )
+                                .color(muted())
+                            },
+                        ),
+                    ))
                     .child(excerpt(snippet, s.search.global.query.text.trim()))
                     .on_press(move |s: &mut State, tx: &mut Tx| choose(s, idx, tx))
             },
@@ -319,6 +359,8 @@ pub fn global(s: &State) -> El {
                 .padding(12.)
                 .gap(7.)
                 .hit()
+                .child(header)
+                .child(divider())
                 .child(query)
                 .child(filters)
                 .child(body),

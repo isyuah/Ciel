@@ -324,3 +324,40 @@ fn palette_preview_can_open_full_search_with_the_same_query() {
                 && v["params"]["searchTerm"] == "测试 后续")
     );
 }
+
+#[test]
+fn empty_palette_caps_tasks_and_can_open_shortcuts_tab() {
+    let mut rt = crate::app().headless_runtime((1040., 800.), rune::Env::new(true, 1.));
+    let mut groups = serde_json::Map::new();
+    for i in 1..=12 {
+        groups.insert(i.to_string(), json!(format!("事项 {i}")));
+    }
+    rt.state.prefs.tasks = crate::sidebar::TaskPreferences::decode(
+        &serde_json::to_vec(&json!({
+            "enabled": true,
+            "groups": groups,
+            "members": {},
+            "sequence": 12
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    rt.frame(0.02);
+    rt.key(Key::Command('k').into());
+    rt.frame(0.02);
+    let task_count = rt
+        .state
+        .palette
+        .results
+        .iter()
+        .filter(|&&i| matches!(rt.state.palette.entries[i].action, Action::Task(_)))
+        .count();
+    assert_eq!(task_count, 8);
+
+    rt.paste(">查看快捷键");
+    rt.frame(0.02);
+    rt.key(Key::Enter.into());
+    rt.frame(0.02);
+    assert!(rt.state.settings);
+    assert_eq!(rt.state.panel.tab, Tab::Shortcuts);
+}

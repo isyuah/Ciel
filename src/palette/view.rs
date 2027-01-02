@@ -36,12 +36,16 @@ fn entry(s: &State, index: usize) -> El {
         _ => &item.hint,
     };
     if !hint.is_empty() {
-        header = header.child(
-            label(hint, 12., 470.)
-                .color(Color::WHITE.alpha(0.63))
-                .max_w(155.)
-                .truncate(),
-        );
+        if item.shortcut {
+            header = header.child(keycap(hint));
+        } else {
+            header = header.child(
+                label(hint, 12., 470.)
+                    .color(Color::WHITE.alpha(0.56))
+                    .max_w(155.)
+                    .truncate(),
+            );
+        }
     }
     let mut text = col().grow(1.).shrink().gap(3.).child(header);
     if let Some(token) = item.excerpt {
@@ -54,6 +58,7 @@ fn entry(s: &State, index: usize) -> El {
         text = text.child(preview.key("palette-excerpt"));
     }
     let height = p.row_height(index);
+    let selected = p.selected == index;
     let mut line = row()
         .key("result")
         .w_full()
@@ -66,22 +71,28 @@ fn entry(s: &State, index: usize) -> El {
         .role("button")
         .label(&item.title)
         .motion(motion::SNAPPY)
-        .hover_fill(Color::WHITE.alpha(0.1))
-        .child(icon(item.icon, 17.).color(muted()))
+        .hover_fill(Color::WHITE.alpha(if selected { 0.18 } else { 0.075 }))
+        .child(icon(item.icon, 17.).color(if selected { accent() } else { muted() }))
         .child(text)
-        .on_pointer_move_local(move |s: &mut State, _, tx| {
-            if s.palette.selected == index {
+        .on_pointer_move_local(move |s: &mut State, e, tx| {
+            let pos = (e.window_x, e.window_y);
+            let moved = s
+                .palette
+                .last_pointer
+                .is_some_and(|prev| (prev.0 - pos.0).abs() > 0.5 || (prev.1 - pos.1).abs() > 0.5);
+            s.palette.last_pointer = Some(pos);
+            if !moved || s.palette.selected == index {
                 tx.live_only();
             } else {
                 s.palette.selected = index;
             }
         })
         .on_press(move |s: &mut State, tx: &mut Tx| s.run_action(action, tx));
-    if p.selected == index {
+    if selected {
         line = line
-            .fill(Color::WHITE.alpha(0.14))
-            .border(0.8, Color::WHITE.alpha(0.18))
-            .child(icon(&ic::ENTER, 14.).color(muted()));
+            .fill(Color::WHITE.alpha(0.16))
+            .border(1., accent().alpha(0.38))
+            .child(icon(&ic::ENTER, 14.).color(accent()));
     }
     let mut result = col().w_full().h(height);
     if p.group_starts.contains(&index) {
@@ -102,6 +113,77 @@ fn entry(s: &State, index: usize) -> El {
         );
     }
     result.child(line)
+}
+
+fn preview_slot(s: &State, item: &Entry, height: f32) -> El {
+    match item.action {
+        Action::Chat(id) => {
+            let preview = section_card()
+                .key(format!("palette-preview-{id}"))
+                .h(height)
+                .scroll(ScrollSpec::default())
+                .padding(12.)
+                .gap(6.);
+            crate::tooltip::thread_panel(s, id, preview)
+        }
+        Action::Task(group) => {
+            let notes = s.prefs.tasks.task_text(group);
+            let mut card = section_card()
+                .key(format!("palette-preview-task-{group}"))
+                .h(height)
+                .scroll(ScrollSpec::default())
+                .padding(12.)
+                .gap(6.)
+                .child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .gap(8.)
+                        .child(icon(&ic::CHECKLIST, 15.).color(accent()))
+                        .child(label(&item.title, 13.5, 600.).grow(1.).shrink().truncate())
+                        .child(badge(&item.hint, Tone::Neutral)),
+                );
+            if notes.trim().is_empty() {
+                card = card.child(
+                    label("按 Enter 打开该事项详情与关联会话", 12.5, 450.)
+                        .color(Color::WHITE.alpha(0.58)),
+                );
+            } else {
+                card = card.child(
+                    label(notes.trim(), 12.5, 460.)
+                        .color(Color::WHITE.alpha(0.76))
+                        .wrap_anywhere(),
+                );
+            }
+            card
+        }
+        _ => {
+            let mut top = row()
+                .w_full()
+                .center_y()
+                .gap(8.)
+                .child(icon(item.icon, 15.).color(accent()))
+                .child(label(&item.title, 13.5, 600.).grow(1.).shrink().truncate());
+            if !item.hint.is_empty() {
+                if item.shortcut {
+                    top = top.child(keycap(&item.hint));
+                } else {
+                    top = top.child(badge(&item.hint, Tone::Neutral));
+                }
+            }
+            section_card()
+                .key("palette-preview-command")
+                .h(height)
+                .justify_center()
+                .padding(12.)
+                .gap(6.)
+                .child(top)
+                .child(
+                    label("按 Enter 执行当前选中的命令", 12.5, 450.)
+                        .color(Color::WHITE.alpha(0.58)),
+                )
+        }
+    }
 }
 
 fn shortcuts(s: &State) -> El {
@@ -205,9 +287,7 @@ fn commands(s: &State, window_height: f32) -> El {
                 .focusable(true)
                 .on_press(State::close_palette),
         );
-    let mut panel = panel()
-        .child(header)
-        .child(el().h(1.).w_full().fill(Color::WHITE.alpha(0.10)));
+    let mut panel = panel().child(header).child(divider());
     let count = p.results.len();
     if count == 0 {
         panel = panel.child(
@@ -240,18 +320,12 @@ fn commands(s: &State, window_height: f32) -> El {
                 .scroll(ScrollSpec::default())
                 .child(list),
         );
-        // Leave room for the search controls and at least four result rows.
-        let preview_height = (window_height - 404.).min(188.);
-        if preview_height >= 88.
-            && let Action::Chat(id) = p.entries[p.results[p.selected]].action
-        {
-            let preview = section_card()
-                .key(format!("palette-preview-{id}"))
-                .max_h(preview_height)
-                .scroll(ScrollSpec::default())
-                .padding(12.)
-                .gap(6.);
-            panel = panel.child(crate::tooltip::thread_panel(s, id, preview));
+        // Leave room for the search controls and at least four result rows,
+        // keeping a fixed preview height across chats, tasks, and commands.
+        let preview_height = (window_height - 404.).min(168.);
+        if preview_height >= 88. {
+            let selected_item = &p.entries[p.results[p.selected]];
+            panel = panel.child(preview_slot(s, selected_item, preview_height));
         }
     }
     if p.query.text.trim().is_empty() {

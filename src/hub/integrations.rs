@@ -253,7 +253,8 @@ fn brand_icon(s: &State, name: &str, src: Option<&str>) -> El {
         el().pixels_fit(img.pixels(), SurfaceFit::Fit)
     } else {
         el().center()
-            .fill(rune::Color::srgba(0x657ebacc))
+            .fill(crate::ui::accent().alpha(0.20))
+            .border(0.8, crate::ui::accent().alpha(0.36))
             .child(crate::ui::label(
                 name.chars()
                     .next()

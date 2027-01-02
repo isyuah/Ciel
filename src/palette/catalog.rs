@@ -1,6 +1,14 @@
 use super::*;
 use std::{cmp::Reverse, collections::HashMap};
 
+fn is_shortcut_hint(hint: &str) -> bool {
+    !hint.is_empty()
+        && (hint.starts_with("Ctrl+")
+            || hint.starts_with("Shift+")
+            || hint.starts_with("Alt+")
+            || hint == "Esc")
+}
+
 impl Palette {
     pub(super) fn build(s: &State) -> Self {
         let mut catalog = Self::default();
@@ -22,6 +30,7 @@ impl Palette {
         hint: &str,
         keywords: &str,
     ) {
+        let shortcut = is_shortcut_hint(hint);
         let search =
             query::SearchText::Command(format!("{title} {hint} {keywords}").to_lowercase());
         self.entries.push(Entry {
@@ -29,6 +38,7 @@ impl Palette {
             icon: symbol,
             title: title.into(),
             hint: hint.into(),
+            shortcut,
             search,
             excerpt: None,
         });
@@ -95,6 +105,26 @@ impl Palette {
             "打开设置",
             "Ctrl+,",
             "settings 偏好设置",
+        );
+        self.add(
+            Action::Run(|s, tx| {
+                crate::sidebar::set_task_mode(s, usize::from(!s.prefs.tasks.enabled), tx);
+            }),
+            &ic::CHECKLIST,
+            "切换任务 / 经典侧栏",
+            if s.prefs.tasks.enabled {
+                "当前：任务模式"
+            } else {
+                "当前：经典模式"
+            },
+            "sidebar task classic mode 任务 经典 侧栏 侧边栏 切换",
+        );
+        self.add(
+            Action::Run(|s, _| s.menu = Some(Menu::Activity)),
+            &ic::STATUS,
+            "打开全局活动",
+            "运行与等待",
+            "activity running waiting 全局 活动 任务 运行中",
         );
         self.add(
             Action::Run(|s, _| crate::update::open(s)),
@@ -321,6 +351,7 @@ impl Palette {
                 icon: &ic::CHECKLIST,
                 title: name.into(),
                 hint: format!("{} 个会话", members.len()),
+                shortcut: false,
                 search: query::SearchText::chat(
                     name,
                     &projects.join("\n"),
@@ -370,6 +401,7 @@ impl Palette {
                 icon: &ic::SPEECH_BUBBLE,
                 title,
                 hint: project,
+                shortcut: false,
                 search,
                 excerpt: None,
             });
@@ -377,28 +409,31 @@ impl Palette {
         self.entries.extend(tasks);
     }
     fn settings(&mut self) {
-        for tab in TABS {
+        for tab in all_tabs() {
             self.add(
                 Action::Tab(tab),
-                &ic::SLIDERS,
-                tab.title(),
+                tab.icon(),
+                if tab == Tab::Shortcuts { "查看快捷键" } else { tab.title() },
                 "设置",
                 match tab {
-                    Tab::General => "托盘 关闭窗口 任务栏 tray",
-                    Tab::Sessions => "侧边栏模式 最近排序 任务 待办 sidebar",
+                    Tab::General => {
+                        "托盘 关闭窗口 任务栏 外部编辑器 VS Code Cursor Zed 更新 代理 tray editor update proxy"
+                    }
+                    Tab::Sessions => {
+                        "侧边栏模式 最近排序 任务 待办 悬停预览 跟随 上下文用量 sidebar"
+                    }
                     Tab::Notifications => "提示音 事项到期提醒 notification sound",
                     Tab::Browser => "内置浏览器 网页链接 browser localhost",
-                    Tab::Tools => "外部编辑器 VS Code Cursor Zed editor",
-                    Tab::Appearance => "壁纸 背景 玻璃 wallpaper appearance",
-                    Tab::Fonts => "font",
-                    Tab::Input => "快捷键 输入框 composer",
-                    Tab::Models => "默认模型 model",
-                    Tab::Permissions => "审批 sandbox",
-                    Tab::Agent => "agent",
-                    Tab::Profile => "头像 昵称 profile",
-                    Tab::Account => "账户 配额 登录 account",
+                    Tab::Appearance => "壁纸 背景 玻璃 强调色 缩放 wallpaper appearance",
+                    Tab::Fonts => "font 字体 字号",
+                    Tab::Shortcuts => "快捷键 键盘 速查 shortcuts keybindings",
+                    Tab::Input => "Enter 双击 Esc 输入框 composer",
+                    Tab::Models => "默认模型 推理 model",
+                    Tab::Permissions => "审批 沙箱 sandbox",
+                    Tab::Agent => "智能体 agent",
+                    Tab::Account => "账户 个人资料 头像 昵称 配额 登录 account profile",
                     Tab::Experiments => "实验性功能 feature 开关",
-                    Tab::Diagnostics => "诊断 维护 日志 反馈 更新 代理 update proxy",
+                    Tab::Diagnostics => "诊断 维护 日志 反馈 diagnostics logs",
                 },
             );
         }
@@ -408,9 +443,22 @@ impl Palette {
         self.results.clear();
         self.selected = 0;
         if query.is_empty() {
+            let mut shown_tasks = 0usize;
             for (i, entry) in self.entries.iter_mut().enumerate() {
                 entry.excerpt = None;
-                if i < self.recent_count || !matches!(entry.action, Action::Chat(_)) {
+                let include = match entry.action {
+                    Action::Chat(_) => i < self.recent_count,
+                    Action::Task(_) => {
+                        if shown_tasks < 8 {
+                            shown_tasks += 1;
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    _ => true,
+                };
+                if include {
                     self.results.push(i);
                 }
             }

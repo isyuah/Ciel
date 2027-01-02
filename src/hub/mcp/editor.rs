@@ -96,7 +96,7 @@ impl Form {
                 vec![]
             } else {
                 serde_json::from_str::<Vec<String>>(args)
-                    .map_err(|e| format!("参数需为 JSON 字符串数组 · {e}"))?
+                    .map_err(|e| format!("参数需为 JSON 字符串数组：{e}"))?
             };
             value["args"] = json!(args);
             optional(&mut value, "cwd", &self.cwd);
@@ -224,7 +224,7 @@ pub(super) fn view(s: &State, form: &Form) -> El {
             .child(line(
                 form,
                 "hub-args",
-                "参数 · JSON 数组",
+                "参数（JSON 数组）",
                 r#"["--port", "3000"]"#,
                 |f| &f.args,
                 |f| &mut f.args,
@@ -249,26 +249,31 @@ pub(super) fn view(s: &State, form: &Form) -> El {
         ))
         .child(
             bar().child(note("服务状态").w(146.)).child(
-                choice(
-                    if form.enabled {
+                row()
+                    .center_y()
+                    .gap(8.)
+                    .child(
+                        ui::toggle(form.enabled, locked)
+                            .key("hub-server-enabled")
+                            .label("启用该 MCP 服务")
+                            .on_press(|s: &mut State| {
+                                let f = s.hub.mcp.editor.as_mut().unwrap();
+                                f.enabled = !f.enabled;
+                            }),
+                    )
+                    .child(note(if form.enabled {
                         "已启用"
                     } else {
                         "已停用"
-                    },
-                    form.enabled,
-                )
-                .on_press(|s: &mut State| {
-                    let f = s.hub.mcp.editor.as_mut().unwrap();
-                    f.enabled = !f.enabled;
-                }),
+                    })),
             ),
         );
     column().child(scroll("hub-editor").child(fields)).child(
         bar()
             .child(el().grow(1.))
-            .child(action("取消", locked, |s| s.hub.mcp.editor = None))
+            .child(ghost_action("取消", locked, |s| s.hub.mcp.editor = None))
             .child(
-                action("保存并重载", locked || s.hub.version.is_none(), save)
+                primary_action("保存并重载", locked || s.hub.version.is_none(), save)
                     .key("hub-save-server"),
             ),
     )

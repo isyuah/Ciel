@@ -12,6 +12,7 @@ mod navigation;
 mod permissions;
 mod preferences;
 mod profile;
+mod shortcuts;
 #[cfg(test)]
 mod tests;
 use crate::Menu;
@@ -51,10 +52,10 @@ pub struct Panel {
 }
 
 pub use editor::{clear_filter, filter_composing, menu};
-use fields::{editor, field, option};
+use fields::{editor, field};
 use fonts::font_picker;
 use navigation::tab_list;
-pub use navigation::{TABS, tabs};
+pub use navigation::{all_tabs, tabs};
 fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
     let searching = !query.is_empty();
     let query = if tab.title().contains(query) {
@@ -65,7 +66,13 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
     let matches = |name: &str| name.to_lowercase().contains(query);
     let mut rows = vec![];
     match tab {
-        Tab::General => crate::desktop::general(s, &matches, &mut rows),
+        Tab::General => {
+            crate::desktop::general(s, &matches, &mut rows);
+            appearance::tools(s, &matches, &mut rows);
+            if matches("更新 下载 代理 github 预发布 稳定版 update proxy") {
+                rows.push(crate::update::settings(s));
+            }
+        }
         Tab::Notifications => crate::desktop::notifications(s, &matches, &mut rows),
         Tab::Sessions => preferences::sessions(s, &matches, &mut rows),
         Tab::Browser => {
@@ -75,12 +82,12 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
                 rows.push(crate::workbench::browser::settings(s));
             }
         }
-        Tab::Tools => appearance::tools(s, &matches, &mut rows),
         Tab::Appearance => appearance::rows(s, &matches, &mut rows),
         Tab::Fonts => fonts::rows(s, &matches, &mut rows),
+        Tab::Shortcuts => shortcuts::rows(s, &matches, &mut rows),
         Tab::Input => input::rows(s, &matches, &mut rows),
-        Tab::Profile => profile::rows(s, &matches, &mut rows),
         Tab::Account => {
+            profile::rows(s, &matches, &mut rows);
             if matches("账户 登录 配额 消息 Token 工作区") {
                 rows.push(crate::account::view(s));
             }
@@ -110,9 +117,6 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
                         tx.scroll_to_bottom_instant("timeline");
                     }),
                 ));
-            }
-            if matches("更新 下载 代理 github 预发布 稳定版 update proxy") {
-                rows.push(crate::update::settings(s));
             }
             diagnostics::rows(s, &matches, &mut rows);
         }
@@ -175,7 +179,7 @@ pub fn view(s: &State) -> El {
         .scroll(ScrollSpec::default())
         .pb(25.);
     let mut count = 0;
-    for t in TABS {
+    for t in all_tabs() {
         if (!query.is_empty() || t == s.panel.tab)
             && let Some(card) = group(s, t, &query)
         {
@@ -192,7 +196,8 @@ pub fn view(s: &State) -> El {
         .h(HEADER_HEIGHT)
         .gap(8.)
         .child(
-            secondary(&format!("{title}  ▾"))
+            secondary(title)
+                .child(rune::icon(&ic::CHEVRON_DOWN, 13.).color(muted()))
                 .key("settings-title")
                 .on_press(|s: &mut State| s.menu = Some(Menu::Tab)),
         )

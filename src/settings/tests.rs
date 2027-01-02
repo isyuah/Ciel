@@ -33,7 +33,7 @@ fn every_settings_tab_can_be_opened() {
         (840., 590.),
         rune::Env::new(true, 1.),
     );
-    for tab in TABS.into_iter().rev() {
+    for tab in all_tabs().rev() {
         rt.update(|_, tx| tx.scroll_into_view(format!("tab-{tab:?}")));
         rt.frame(0.05);
         rt.settle_all();
@@ -95,20 +95,20 @@ fn settings_search_excludes_unrelated_scopes_and_previous_diagnostics() {
     for (query, expected) in [
         ("界面缩放", Tab::Appearance),
         ("提示音", Tab::Notifications),
-        ("外部编辑器", Tab::Tools),
+        ("外部编辑器", Tab::General),
+        ("预发布", Tab::General),
         ("侧边栏模式", Tab::Sessions),
+        ("悬停预览", Tab::Sessions),
         ("回答详细度", Tab::Models),
+        ("昵称", Tab::Account),
+        ("命令面板", Tab::Shortcuts),
     ] {
-        let found: Vec<_> = TABS
-            .into_iter()
+        let found: Vec<_> = all_tabs()
             .filter(|&tab| group(&s, tab, query).is_some())
             .collect();
-        assert_eq!(found, [expected]);
+        assert_eq!(found, [expected], "query={query}");
     }
-    assert!(
-        TABS.into_iter()
-            .all(|tab| group(&s, tab, "xyzxyz").is_none())
-    );
+    assert!(all_tabs().all(|tab| group(&s, tab, "xyzxyz").is_none()));
 }
 
 #[test]
@@ -200,4 +200,39 @@ fn magpie_badge_only_renders_for_magpie_providers() {
     rt.state.config.values["model_provider"] = json!("magpie");
     rt.frame(0.);
     assert!(rt.find("provider-magpie").is_some());
+}
+
+#[test]
+fn default_tab_is_general_and_shortcuts_tab_renders_searchable_groups() {
+    let mut s = State::new();
+    assert_eq!(s.panel.tab, Tab::General);
+    s.panel.tab = Tab::Shortcuts;
+    let mut rt = rune::Runtime::new(s, |s, _| view(s), (840., 760.), rune::Env::new(true, 1.));
+    rt.frame(0.);
+    rt.settle_all();
+    assert!(rt.find("shortcuts-group-0").is_some());
+    assert!(rt.find("shortcuts-group-1").is_some());
+    assert!(rt.find("shortcuts-input-summary").is_some());
+}
+
+#[test]
+fn account_tab_shows_profile_avatar_clear_and_sessions_tab_toggles_timeline_prefs() {
+    let mut s = State::new();
+    s.panel.tab = Tab::Account;
+    s.prefs.avatar = "C:\\temp\\avatar.png".into();
+    let mut rt = rune::Runtime::new(s, |s, _| view(s), (840., 760.), rune::Env::new(true, 1.));
+    rt.frame(0.);
+    rt.settle_all();
+    assert!(rt.find("profile-clear-avatar").is_some());
+    rt.click("profile-clear-avatar");
+    assert!(rt.state.prefs.avatar.is_empty());
+    rt.frame(0.);
+    assert!(rt.find("profile-clear-avatar").is_none());
+
+    rt.state.panel.tab = Tab::Sessions;
+    rt.frame(0.05);
+    rt.settle_all();
+    let before = rt.state.prefs.follow_latest;
+    rt.click("follow-latest");
+    assert_eq!(rt.state.prefs.follow_latest, !before);
 }

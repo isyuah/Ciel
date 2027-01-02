@@ -116,6 +116,12 @@ impl Op {
     }
 }
 
+struct Notice {
+    summary: String,
+    detail: Option<String>,
+    expanded: bool,
+}
+
 #[derive(Default)]
 pub struct Panel {
     tab: Tab,
@@ -124,7 +130,7 @@ pub struct Panel {
     serial: u64,
     revision: u64,
     pending: HashMap<Op, u64>,
-    messages: Vec<String>,
+    messages: Vec<Notice>,
     confirm: Option<Confirm>,
     version: Option<String>,
     mcp: mcp::Servers,
@@ -152,9 +158,19 @@ impl Panel {
         true
     }
     fn warn(&mut self, message: impl Into<String>) {
-        let message = message.into();
-        if !self.messages.contains(&message) {
-            self.messages.push(message);
+        self.notice(message.into(), None);
+    }
+    fn notice(&mut self, summary: String, detail: Option<String>) {
+        if !self
+            .messages
+            .iter()
+            .any(|m| m.summary == summary && m.detail == detail)
+        {
+            self.messages.push(Notice {
+                summary,
+                detail,
+                expanded: false,
+            });
         }
     }
     fn same_chat(&self, s: &State) -> bool {
@@ -340,16 +356,49 @@ pub fn response(s: &mut State, req: Request, r: &Value) {
     }
 }
 
+fn op_label(op: Op) -> &'static str {
+    match op {
+        Op::Config => "读取配置",
+        Op::Apps | Op::Connectors => "加载集成应用",
+        Op::Brands | Op::Servers => "加载 MCP 服务",
+        Op::Login => "MCP 授权登录",
+        Op::Reload => "重载 MCP 服务",
+        Op::WriteServer => "保存 MCP 配置",
+        Op::TogglePlugin => "切换插件状态",
+        Op::Catalog => "加载插件市场",
+        Op::Installed => "读取已安装插件",
+        Op::Search => "搜索插件",
+        Op::Plugin => "读取插件详情",
+        Op::PluginSkill | Op::PluginSkillFile | Op::File => "读取 Skill 内容",
+        Op::Install => "安装插件",
+        Op::Uninstall => "卸载插件",
+        Op::AddMarket => "添加插件市场",
+        Op::RemoveMarket => "移除插件市场",
+        Op::Upgrade => "更新插件市场",
+        Op::Skills => "加载 Skills",
+        Op::ToggleSkill => "切换 Skill 状态",
+        Op::Roots => "更新 Skill 根目录",
+        Op::Hooks => "加载 Hooks",
+        Op::Memory => "读取记忆状态",
+        Op::Summary => "读取会话记忆",
+        Op::Mode(_) => "切换记忆模式",
+        Op::Reset => "清空记忆",
+    }
+}
+
 pub fn failed(s: &mut State, req: Request, error: &Value) {
     if !s.hub.accept(req) {
         return;
     }
-    let message = error["message"].as_str().unwrap_or("请求失败");
-    if matches!(req.op, Op::Apps | Op::Connectors | Op::Brands) {
-        s.hub.warn(format!("{} · {message}", req.method()));
-        return;
+    let summary = format!("{}失败", op_label(req.op));
+    let background = matches!(req.op, Op::Apps | Op::Connectors | Op::Brands);
+    if background || s.menu == Some(Menu::Hub) {
+        let message = error["message"].as_str().unwrap_or("请求失败");
+        let detail = format!("{}\n{message}", req.method());
+        s.hub.notice(summary, Some(detail));
+    } else {
+        s.toast(summary);
     }
-    report(s, format!("{} · {message}", req.method()));
     match req.op {
         Op::Login => s.hub.mcp.login = None,
         Op::Roots => s.hub.skills.pending_roots = None,

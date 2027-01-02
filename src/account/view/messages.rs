@@ -25,44 +25,35 @@ pub(super) fn messages(s: &State) -> El {
     }
     for message in &messages.messages {
         let is_headline = message.message_type == "headline";
-        body = body.child(
+        let card = if is_headline {
             col()
                 .w_full()
                 .gap(6.)
                 .radius(10.)
-                .fill(if is_headline {
-                    Tone::Accent.colors().0
-                } else if is_solid() {
-                    Color::srgba(0x151515ff)
-                } else {
-                    Color::BLACK.alpha(0.22)
-                })
-                .border(
-                    0.8,
-                    if is_headline {
-                        Tone::Accent.colors().1
-                    } else {
-                        Color::WHITE.alpha(0.07)
-                    },
-                )
+                .fill(Tone::Accent.colors().0)
+                .border(0.8, Tone::Accent.colors().1)
                 .padding(10.)
-                .child(badge(
-                    if is_headline {
-                        "工作区提醒"
-                    } else {
-                        "工作区公告"
-                    },
-                    if is_headline {
-                        Tone::Accent
-                    } else {
-                        Tone::Neutral
-                    },
-                ))
-                .child(
-                    label(&message.message_body, 13., 470.)
-                        .wrap_anywhere()
-                        .selectable(true),
-                ),
+        } else {
+            inset(col().w_full().gap(6.).padding(10.))
+        };
+        body = body.child(
+            card.child(badge(
+                if is_headline {
+                    "工作区提醒"
+                } else {
+                    "工作区公告"
+                },
+                if is_headline {
+                    Tone::Accent
+                } else {
+                    Tone::Neutral
+                },
+            ))
+            .child(
+                label(&message.message_body, 13., 470.)
+                    .wrap_anywhere()
+                    .selectable(true),
+            ),
         );
     }
     body

@@ -35,25 +35,36 @@ impl Default for Preferences {
     }
 }
 
-fn toggle(
+fn toggle_control(
     mut prefs: Preferences,
     key: &str,
     title: &str,
     field: fn(&mut Preferences) -> &mut bool,
 ) -> El {
     let enabled = *field(&mut prefs);
-    let control = ui::segments(key, &["关闭", "开启"], usize::from(enabled), 116.)
-        .on_pick(move |s: &mut State, choice, _| {
-            *field(&mut s.prefs.desktop) = choice == 1;
+    ui::toggle(enabled, false)
+        .key(key.to_owned())
+        .label(title.to_owned())
+        .on_press(move |s: &mut State| {
+            let slot = field(&mut s.prefs.desktop);
+            *slot = !*slot;
             s.save_prefs();
         })
-        .build(&ui::segment_theme());
+}
+
+fn toggle(
+    prefs: Preferences,
+    key: &str,
+    title: &str,
+    field: fn(&mut Preferences) -> &mut bool,
+) -> El {
     row()
         .w_full()
         .center_y()
+        .min_h(43.)
         .gap(12.)
         .child(ui::label(title, 14., 510.).grow(1.).shrink())
-        .child(control)
+        .child(toggle_control(prefs, key, title, field))
 }
 
 impl super::Desktop {
@@ -73,9 +84,10 @@ pub(crate) fn general(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec
             row()
                 .w_full()
                 .center_y()
+                .min_h(43.)
                 .gap(12.)
                 .child(ui::label("关闭主窗口时", 14., 510.).grow(1.))
-                .child(
+                .child(ui::segmented(
                     ui::segments(
                         "desktop-close",
                         &["最小化到托盘", "直接退出应用"],
@@ -88,9 +100,8 @@ pub(crate) fn general(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec
                             s.prefs.desktop.tray = true;
                         }
                         s.save_prefs();
-                    })
-                    .build(&ui::segment_theme()),
-                ),
+                    }),
+                )),
         );
     }
     if matches("任务栏显示运行进度 taskbar_progress") {
@@ -254,14 +265,31 @@ pub(crate) fn notifications(s: &State, matches: &impl Fn(&str) -> bool, rows: &m
     }
     if matches("通知提示音 试听 sound") {
         rows.push(
-            toggle(p, "desktop-sound", "通知提示音", |p| &mut p.sound).child(
-                ui::secondary("试听").key("preview-notification").on_press(
-                    |s: &mut State, tx: &mut rune::Tx| {
-                        s.desktop.feedback.chime.play(tx.clock(), true);
-                        tx.request_poll();
-                    },
+            row()
+                .key("desktop-sound-row")
+                .w_full()
+                .center_y()
+                .min_h(43.)
+                .gap(12.)
+                .child(ui::label("通知提示音", 14., 510.).grow(1.).shrink())
+                .child(
+                    row()
+                        .center_y()
+                        .gap(10.)
+                        .child(
+                            ui::secondary("试听")
+                                .h(28.)
+                                .px(10.)
+                                .key("preview-notification")
+                                .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                                    s.desktop.feedback.chime.play(tx.clock(), true);
+                                    tx.request_poll();
+                                }),
+                        )
+                        .child(toggle_control(p, "desktop-sound", "通知提示音", |p| {
+                            &mut p.sound
+                        })),
                 ),
-            ),
         );
     }
 }
