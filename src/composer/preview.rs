@@ -42,6 +42,26 @@ pub(super) fn toggle(s: &mut State, id: &str, tx: &mut Tx) {
                 screenshot,
             }
         }
+        Inline::Text(text) => {
+            let lines = text.lines().count().max(usize::from(!text.is_empty()));
+            let edit = &s.current().input.draft.text;
+            let pill_label = edit
+                .pills()
+                .find_map(|(span, key)| (key == id).then(|| edit.text[span].trim()))
+                .filter(|label| !label.is_empty());
+            let title = match pill_label {
+                Some(label) if label.contains("行）") => label.to_owned(),
+                Some(label) => format!("{}（{} 行）", label.trim_start_matches('@'), lines),
+                None => format!("文本引用（{lines} 行）"),
+            };
+            Preview {
+                id: id.into(),
+                title,
+                text: text.into(),
+                url: None,
+                screenshot: None,
+            }
+        }
         Inline::Terminal(text) => Preview {
             id: id.into(),
             title: format!("终端输出（{} 行）", text.lines().count()),
@@ -57,6 +77,10 @@ pub(super) fn toggle(s: &mut State, id: &str, tx: &mut Tx) {
 }
 
 impl Preview {
+    #[cfg(test)]
+    pub(super) fn title(&self) -> &str {
+        &self.title
+    }
     pub(super) fn present(&self, s: &State) -> bool {
         s.current()
             .input
@@ -80,11 +104,15 @@ impl Preview {
             ));
         } else {
             let id = self.id.clone();
-            heading = heading.child(ghost("转为文本").h(24.).px(6.).on_press(
-                move |s: &mut State, tx: &mut Tx| {
-                    editing::replace(s, &id, Inline::decode(&id).unwrap().body(), tx);
-                },
-            ));
+            heading = heading.child(
+                ghost("转为文本")
+                    .key("reference-expand")
+                    .h(24.)
+                    .px(6.)
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        editing::replace(s, &id, Inline::decode(&id).unwrap().body(), tx);
+                    }),
+            );
         }
         let id = self.id.clone();
         heading = heading

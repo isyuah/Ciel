@@ -198,6 +198,60 @@ impl State {
         tx.scroll_to_bottom_instant("timeline");
         self.advance(id);
     }
+    pub fn edit_failed_send(&mut self, tx: &mut Tx) {
+        let id = self.sessions.active;
+        if self.nav.deleting(id) {
+            return;
+        }
+        let c = &mut self.sessions[id];
+        if !matches!(c.outbox.delivery, Delivery::Failed(_)) {
+            return;
+        }
+        if c.input.history_edit.is_some() || c.outbox.editing.is_some() {
+            self.toast("请先完成或取消当前编辑，再放回失败消息");
+            return;
+        }
+        if !c.input.draft.empty() {
+            self.toast("输入框已有草稿，请先清空或发送后再放回编辑");
+            return;
+        }
+        let Some(failed) = c.outbox.delivery.take_failed() else {
+            return;
+        };
+        let mut draft = failed.message.draft;
+        let end = draft.text.text.len();
+        draft.text.set_caret(end);
+        draft.text.focused = true;
+        c.input.draft = draft;
+        c.input.options = failed.message.options;
+        c.input.prompt_height = None;
+        if c.outbox.queue.is_empty() {
+            c.outbox.state.resume();
+        }
+        c.turn_state.failed = false;
+        c.turn_state.issue = None;
+        self.notices.clear_error();
+        self.save_draft(id);
+        self.reset_prompt_context(tx);
+        tx.follow_edge();
+    }
+    pub fn discard_failed_send(&mut self) {
+        let id = self.sessions.active;
+        if self.nav.deleting(id) {
+            return;
+        }
+        let c = &mut self.sessions[id];
+        if c.outbox.delivery.take_failed().is_none() {
+            return;
+        }
+        if c.outbox.queue.is_empty() {
+            c.outbox.state.resume();
+        }
+        c.turn_state.failed = false;
+        c.turn_state.issue = None;
+        self.notices.clear_error();
+        self.save_draft(id);
+    }
     pub fn stop(&mut self) {
         self.stop_chat(self.sessions.active);
     }

@@ -116,7 +116,49 @@ impl State {
     }
 }
 
+use std::cell::RefCell;
+
+struct PillClick {
+    chat: ChatId,
+    id: String,
+    at: f64,
+}
+
+thread_local! {
+    static LAST_PILL_CLICK: RefCell<Option<PillClick>> = const { RefCell::new(None) };
+}
+
+fn clear_last_pill_click() {
+    LAST_PILL_CLICK.with(|cell| *cell.borrow_mut() = None);
+}
+
+fn is_double_click(s: &State, id: &str, tx: &Tx) -> bool {
+    let now = tx.clock();
+    let interval = tx.double_click_interval();
+    LAST_PILL_CLICK.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let matched = slot.as_ref().is_some_and(|prev| {
+            prev.chat == s.sessions.active
+                && prev.id == id
+                && now >= prev.at
+                && now - prev.at <= interval
+        });
+        if matched {
+            *slot = None;
+            true
+        } else {
+            *slot = Some(PillClick {
+                chat: s.sessions.active,
+                id: id.to_owned(),
+                at: now,
+            });
+            false
+        }
+    })
+}
+
 pub(super) fn replace(s: &mut State, id: &str, text: &str, tx: &mut Tx) -> bool {
+    clear_last_pill_click();
     let edit = &mut s.sessions.current_mut().input.draft.text;
     let Some(range) = edit
         .pills()
@@ -141,12 +183,21 @@ pub(super) fn replace(s: &mut State, id: &str, text: &str, tx: &mut Tx) -> bool 
 pub(super) fn expand(s: &mut State, id: &str, _: PointerPress, tx: &mut Tx) -> bool {
     if let Some(mark) = Inline::decode(id) {
         return match mark {
-            Inline::Text(text) => replace(s, id, text, tx),
-            Inline::Web(_) | Inline::Terminal(_) => {
+            Inline::Text(text) | Inline::Terminal(text) => {
+                if is_double_click(s, id, tx) {
+                    replace(s, id, text, tx)
+                } else {
+                    preview::toggle(s, id, tx);
+                    true
+                }
+            }
+            Inline::Web(_) => {
+                clear_last_pill_click();
                 preview::toggle(s, id, tx);
                 true
             }
             Inline::Image(url) => {
+                clear_last_pill_click();
                 let Some(part) = crate::items::image_part(url) else {
                     s.toast("无法读取引用的图片");
                     return true;
@@ -158,6 +209,7 @@ pub(super) fn expand(s: &mut State, id: &str, _: PointerPress, tx: &mut Tx) -> b
                 true
             }
             Inline::Audio(url) => {
+                clear_last_pill_click();
                 if url.starts_with("https://") || url.starts_with("http://") {
                     if let Err(error) = tx.open_url(url) {
                         s.toast(error.to_string());
@@ -169,6 +221,7 @@ pub(super) fn expand(s: &mut State, id: &str, _: PointerPress, tx: &mut Tx) -> b
             }
         };
     }
+    clear_last_pill_click();
     if let Some(code) = crate::references::Code::decode(id) {
         crate::workbench::reader::revisit(s, code, id, tx);
         return true;

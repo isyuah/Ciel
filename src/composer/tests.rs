@@ -171,3 +171,160 @@ fn up_moves_through_visual_lines_then_to_start_before_recalling() {
     rt.frame(0.05);
     assert_eq!(rt.state.current().input.draft.text.text, draft);
 }
+
+#[test]
+fn zero_match_command_menu_does_not_swallow_enter_or_tab() {
+    let mut rt = crate::app().headless_runtime((1040., 800.), rune::Env::new(true, 1.));
+    let requests = crate::test_support::connect(&mut rt.state);
+    let generative = rt.state.prefs.generative;
+    let chat = rt.state.sessions.current_mut();
+    chat.meta.thread = Some("thread".into());
+    chat.session.subscription = crate::chat::Subscription::Subscribed;
+    chat.session.generative = Some(generative);
+    rt.frame(0.);
+    rt.click("prompt");
+
+    // Mid-sentence slash path opens Menu::Commands with zero matches.
+    rt.paste("请检查 /api/v1/users");
+    rt.frame(0.02);
+    assert_eq!(rt.state.menu, Some(Menu::Commands));
+    assert!(rt.state.suggest.choices.is_empty());
+
+    // Tab must close Menu::Commands and not be swallowed.
+    let tab_handled = rt
+        .state
+        .input_key(&Key::Tab.into(), &mut Tx::default());
+    assert!(!tab_handled);
+    assert_eq!(rt.state.menu, None);
+
+    // Re-trigger zero-match Commands menu; Enter must close menu and submit prompt.
+    rt.paste("/profile");
+    rt.frame(0.02);
+    assert_eq!(rt.state.menu, Some(Menu::Commands));
+    assert!(rt.state.suggest.choices.is_empty());
+    rt.key(Key::Enter.into());
+    rt.frame(0.02);
+    assert_eq!(rt.state.menu, None);
+    let sent = requests
+        .try_iter()
+        .find(|r| r["method"] == "turn/start")
+        .expect("Enter on zero-match slash menu should submit prompt");
+    assert_eq!(sent["params"]["input"][0]["text"], "请检查 /api/v1/users/profile");
+
+    // Matching slash command still selects via Enter.
+    rt.state.config.collaboration = true;
+    rt.paste("/plan");
+    rt.frame(0.02);
+    assert_eq!(rt.state.menu, Some(Menu::Commands));
+    assert!(!rt.state.suggest.choices.is_empty());
+    rt.key(Key::Enter.into());
+    rt.frame(0.02);
+    assert!(rt.state.current().input.options.plan);
+    assert!(rt.state.current().input.draft.text.text.is_empty());
+}
+
+#[test]
+fn text_and_terminal_pills_single_click_preview_and_double_click_expand() {
+    use references::Inline;
+    let mut rt = crate::app().headless_runtime((1060., 760.), rune::Env::new(true, 1.));
+    rt.frame(0.);
+
+    // 1. Pasted long text pill: single-click previews, slow click closes, double-click expands.
+    let body = (1..=30)
+        .map(|i| format!("line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let edit = &mut rt.state.sessions.current_mut().input.draft.text;
+    assert!(editing::insert_text(edit, &body));
+    let text_id = edit.pills().next().unwrap().1.to_owned();
+    let pt = rune::PointerPress { x: 40., y: 40. };
+
+    rt.frame(1.0);
+    rt.update(|s, tx| assert!(editing::expand(s, &text_id, pt, tx)));
+    rt.frame(0.02);
+    assert!(rt.find("reference-preview").is_some());
+    assert!(rt.find("reference-expand").is_some());
+    assert!(rt.find("reference-remove").is_some());
+    assert_eq!(
+        rt.state.suggest.preview.as_ref().unwrap().title(),
+        "粘贴文本（30 行）"
+    );
+    assert_eq!(rt.state.current().input.draft.text.pills().count(), 1);
+
+    // Clicking again after double-click interval toggles preview closed without expanding.
+    rt.frame(0.6);
+    rt.update(|s, tx| assert!(editing::expand(s, &text_id, pt, tx)));
+    rt.frame(0.02);
+    assert!(rt.find("reference-preview").is_none());
+    assert_eq!(rt.state.current().input.draft.text.pills().count(), 1);
+
+    // Double-clicking within double-click interval expands inline and closes preview.
+    rt.frame(0.6);
+    rt.update(|s, tx| assert!(editing::expand(s, &text_id, pt, tx)));
+    rt.frame(0.15);
+    rt.update(|s, tx| assert!(editing::expand(s, &text_id, pt, tx)));
+    rt.frame(0.02);
+    assert!(rt.find("reference-preview").is_none());
+    assert_eq!(rt.state.current().input.draft.text.pills().count(), 0);
+    assert_eq!(rt.state.current().input.draft.text.text, body);
+
+    // 2. @diff pill: preview shows clean label + line count, "转为文本" button expands inline.
+    rt.state.sessions.current_mut().input.draft.text = TextEdit::new("");
+    let diff_body = "diff --git a/a b/a\n+hello";
+    Inline::Text(diff_body).insert(
+        &mut rt.state.sessions.current_mut().input.draft.text,
+        0..0,
+        "@Git 变更",
+    );
+    let diff_id = rt
+        .state
+        .current()
+        .input
+        .draft
+        .text
+        .pills()
+        .next()
+        .unwrap()
+        .1
+        .to_owned();
+    rt.frame(0.6);
+    rt.update(|s, tx| assert!(editing::expand(s, &diff_id, pt, tx)));
+    rt.frame(0.02);
+    assert_eq!(
+        rt.state.suggest.preview.as_ref().unwrap().title(),
+        "Git 变更（2 行）"
+    );
+    rt.click("reference-expand");
+    rt.frame(0.02);
+    assert!(rt.find("reference-preview").is_none());
+    assert_eq!(rt.state.current().input.draft.text.text, diff_body);
+
+    // 3. Terminal pill: single-click previews, double-click expands inline.
+    rt.state.sessions.current_mut().input.draft.text = TextEdit::new("");
+    let term_body = "cargo test\nok";
+    Inline::Terminal(term_body).insert(
+        &mut rt.state.sessions.current_mut().input.draft.text,
+        0..0,
+        "终端输出（2 行）",
+    );
+    let term_id = rt
+        .state
+        .current()
+        .input
+        .draft
+        .text
+        .pills()
+        .next()
+        .unwrap()
+        .1
+        .to_owned();
+    rt.frame(0.6);
+    rt.update(|s, tx| assert!(editing::expand(s, &term_id, pt, tx)));
+    rt.frame(0.02);
+    assert!(rt.find("reference-preview").is_some());
+    rt.frame(0.15);
+    rt.update(|s, tx| assert!(editing::expand(s, &term_id, pt, tx)));
+    rt.frame(0.02);
+    assert!(rt.find("reference-preview").is_none());
+    assert_eq!(rt.state.current().input.draft.text.text, term_body);
+}

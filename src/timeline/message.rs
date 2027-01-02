@@ -97,6 +97,7 @@ pub(super) fn render_message(
                     };
                     bar = bar.child(
                         ui::button(title)
+                            .key(format!("copy-formula-{n}"))
                             .focusable(true)
                             .help(source.clone())
                             .on_press(move |_: &mut State, tx: &mut Tx| {

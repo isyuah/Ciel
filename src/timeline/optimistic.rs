@@ -43,6 +43,7 @@ pub(super) fn optimistic_bubble(s: &State) -> El {
     if !user_parts.is_empty() {
         stack = stack.child(
             row()
+                .key("optimistic-parts")
                 .w_full()
                 .justify_end()
                 .child(col().w_full().max_w(550.).child(crate::media::parts(
@@ -53,80 +54,100 @@ pub(super) fn optimistic_bubble(s: &State) -> El {
                 ))),
         );
     }
-    let indicator = if sending {
-        Some(
-            el().key("sending-spinner")
-                .size(28., 28.)
-                .center()
-                .help("正在发送…")
-                .child(
-                    rune::icon(&ui::SPINNER, 15.)
-                        .color(ui::muted())
-                        .looping(rune::LoopSpec::rotation(0.9)),
-                ),
-        )
-    } else if let Some(err) = failed_error {
-        let (bg, stroke, ink) = ui::Tone::Danger.colors();
-        Some(
-            el().key("retry-failed-send")
-                .size(28., 28.)
-                .radius(14.)
-                .center()
-                .fill(bg)
-                .border(0.9, stroke)
-                .hover_fill(Color::srgba(0xf05d6838))
-                .role("button")
-                .focusable(true)
-                .label("重试发送")
-                .help(format!("发送失败：{err}\n点击重试"))
-                .press_scale(0.92)
-                .motion(rune::tok::motion::SNAPPY)
-                .child(rune::icon(&ic::REFRESH, 14.).color(ink))
-                .on_press(State::retry_failed_send),
-        )
-    } else {
-        None
-    };
-    let mut bubble_row = row().w_full().justify_end().center_y().gap(8.);
-    if let Some(slot) = indicator {
-        bubble_row = bubble_row.child(slot);
-    }
-    if !body.trim().is_empty() {
-        let content = Markdown::borrowed()
-            .hard_breaks(true)
-            .selectable(true)
-            .wrap_anywhere(true)
-            .render_str(&style, &body);
-        let mut bubble = ui::bubble_surface()
-            .key("optimistic-bubble")
-            .max_w(550.)
-            .shrink()
-            .px(17.)
-            .py(if s.prefs.compact { 6. } else { 10. })
-            .child(content);
-        if failed_error.is_some() {
-            bubble = bubble.border(1., ui::Tone::Danger.colors().1);
+    let indicator = sending.then(|| {
+        el().key("sending-spinner")
+            .size(28., 28.)
+            .center()
+            .help("正在发送…")
+            .child(
+                rune::icon(&ui::SPINNER, 15.)
+                    .color(ui::muted())
+                    .looping(rune::LoopSpec::rotation(0.9)),
+            )
+    });
+    if indicator.is_some() || !body.trim().is_empty() {
+        let mut bubble_row = row()
+            .key("optimistic-row")
+            .w_full()
+            .justify_end()
+            .center_y()
+            .gap(8.);
+        if let Some(slot) = indicator {
+            bubble_row = bubble_row.child(slot);
         }
-        bubble_row = bubble_row.child(bubble);
-    } else if let Some(err) = failed_error {
-        bubble_row = bubble_row.child(
-            ui::label(err, 12.5, 500.)
-                .color(ui::Tone::Danger.ink())
-                .max_w(420.)
-                .truncate(),
-        );
+        if !body.trim().is_empty() {
+            let content = Markdown::borrowed()
+                .hard_breaks(true)
+                .selectable(true)
+                .wrap_anywhere(true)
+                .render_str(&style, &body);
+            let mut bubble = ui::bubble_surface()
+                .key("optimistic-bubble")
+                .max_w(550.)
+                .shrink()
+                .px(17.)
+                .py(if s.prefs.compact { 6. } else { 10. })
+                .child(content);
+            if failed_error.is_some() {
+                bubble = bubble.border(1., ui::Tone::Danger.colors().1);
+            }
+            bubble_row = bubble_row.child(bubble);
+        }
+        stack = stack.child(bubble_row);
     }
-    stack = stack.child(bubble_row);
     if let Some(err) = failed_error {
         let short = err.lines().next().unwrap_or(err);
-        stack = stack.child(
-            row().w_full().justify_end().pr(4.).child(
-                ui::label(format!("发送失败：{short}"), 11.5, 480.)
+        let status = row()
+            .w_full()
+            .justify_end()
+            .center_y()
+            .gap(6.)
+            .pr(4.)
+            .child(ui::badge("发送失败", ui::Tone::Danger).h(20.).px(7.))
+            .child(
+                ui::label(short, 12., 480.)
                     .color(ui::Tone::Danger.ink())
-                    .max_w(540.)
+                    .max_w(470.)
                     .truncate()
                     .help(err.to_owned()),
-            ),
+            );
+        let actions = row()
+            .w_full()
+            .justify_end()
+            .center_y()
+            .gap(6.)
+            .pr(4.)
+            .child(
+                ui::secondary("重试")
+                    .key("retry-failed-send")
+                    .h(26.)
+                    .px(10.)
+                    .help(format!("发送失败：{err}\n点击重试"))
+                    .on_press(State::retry_failed_send),
+            )
+            .child(
+                ui::ghost("放回编辑")
+                    .key("edit-failed-send")
+                    .h(26.)
+                    .px(8.)
+                    .help("将失败消息放回输入框重新编辑")
+                    .on_press(State::edit_failed_send),
+            )
+            .child(
+                ui::danger("放弃")
+                    .key("discard-failed-send")
+                    .h(26.)
+                    .px(10.)
+                    .help("放弃这条发送失败的消息")
+                    .on_press(|s: &mut State| s.discard_failed_send()),
+            );
+        stack = stack.child(
+            col()
+                .key("optimistic-failed")
+                .w_full()
+                .gap(6.)
+                .child(status)
+                .child(actions),
         );
     }
     stack

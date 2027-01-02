@@ -61,13 +61,6 @@ pub(super) fn galleries(s: &State, i: usize, markdown: Markdown, body: &str) -> 
 }
 
 pub(super) fn formulas(body: &str) -> Vec<String> {
-    fn inline(e: &rune_kit::markdown::Inline, out: &mut Vec<String>) {
-        for &(a, b, style) in &e.spans {
-            if style == rune_kit::markdown::Style::Math {
-                out.push(e.text[a as usize..b as usize].to_owned());
-            }
-        }
-    }
     if !math::may_have_math(body) {
         return vec![];
     }
@@ -75,21 +68,14 @@ pub(super) fn formulas(body: &str) -> Vec<String> {
     let blocks = rune_kit::markdown::parse_cached(body);
     let rendered = rune_kit::markdown::Rendered::new(body);
     for (block, range) in blocks.iter().zip(rendered.block_sources()) {
-        match block {
-            Block::Code(code) => {
-                let src = body[range.clone()].trim();
-                if src.starts_with("$$") || src.starts_with("\\[") || math::may_have_math_fence(src)
-                {
-                    out.push(code.trim().to_owned());
+        if let Block::Code(code) = block {
+            let src = body[range.clone()].trim();
+            if src.starts_with("$$") || src.starts_with("\\[") || math::may_have_math_fence(src) {
+                let formula = code.trim();
+                if !formula.is_empty() {
+                    out.push(formula.to_owned());
                 }
             }
-            Block::Heading(_, value) | Block::Para(value) => inline(value, &mut out),
-            Block::Table(table) => {
-                for cell in table.head.iter().chain(table.rows.iter().flatten()) {
-                    inline(cell, &mut out);
-                }
-            }
-            _ => (),
         }
     }
     out

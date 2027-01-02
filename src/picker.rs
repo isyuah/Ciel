@@ -34,15 +34,15 @@ pub(crate) fn effort_name(e: &str) -> &str {
         "high" => "高",
         "xhigh" => "极高",
         "max" => "最大",
-        "ultra" => "Ultra",
+        "ultra" => "极致",
         "persistent" | "persistence" => "持久",
         _ => e,
     }
 }
 fn speed_name(tier: &str) -> &str {
     match tier {
-        "priority" | "fast" => "Fast",
-        "ultrafast" => "Ultra Fast",
+        "priority" | "fast" => "快速",
+        "ultrafast" => "极速",
         "default" => "标准",
         _ => tier,
     }
@@ -554,4 +554,70 @@ pub fn demo(s: &mut State) {
     .collect();
     s.picker.found = s.config.names();
     s.menu = Some(Menu::Model);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn effort_and_speed_labels_are_unified_in_chinese() {
+        for (code, expected) in [
+            ("none", "关闭"),
+            ("minimal", "最低"),
+            ("low", "低"),
+            ("medium", "中"),
+            ("high", "高"),
+            ("xhigh", "极高"),
+            ("max", "最大"),
+            ("ultra", "极致"),
+            ("persistent", "持久"),
+            ("persistence", "持久"),
+        ] {
+            assert_eq!(effort_name(code), expected);
+        }
+        assert_eq!(speed_name("default"), "标准");
+        assert_eq!(speed_name("priority"), "快速");
+        assert_eq!(speed_name("fast"), "快速");
+        assert_eq!(speed_name("ultrafast"), "极速");
+
+        let mut s = State::new();
+        demo(&mut s);
+        s.sessions.current_mut().input.options.effort = Some("xhigh".into());
+        s.sessions.current_mut().input.options.speed = Some("priority".into());
+        let summary = current_summary(&s);
+        assert_eq!(summary.effort, "极高");
+        assert_eq!(summary.speed, "快速");
+    }
+
+    #[test]
+    fn picker_view_renders_consistent_chinese_effort_and_speed_labels() {
+        let mut rt = crate::app().headless_runtime((1170., 840.), rune::Env::new(true, 1.));
+        demo(&mut rt.state);
+        rt.state.sessions.current_mut().input.options.effort = Some("xhigh".into());
+        rt.frame(0.05);
+
+        let a11y_label = |rt: &rune::Runtime<State>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|el| el.key.as_deref() == Some(key))
+                .and_then(|el| el.label)
+        };
+        // 7-level model (gpt-6.3)
+        assert_eq!(a11y_label(&rt, "effort-low").as_deref(), Some("低"));
+        assert_eq!(a11y_label(&rt, "effort-high").as_deref(), Some("高"));
+        assert_eq!(a11y_label(&rt, "effort-xhigh").as_deref(), Some("极高"));
+        assert_eq!(a11y_label(&rt, "effort-ultra").as_deref(), Some("极致"));
+        assert_eq!(a11y_label(&rt, "speed-default").as_deref(), Some("标准"));
+        assert_eq!(a11y_label(&rt, "speed-priority").as_deref(), Some("快速"));
+        assert_eq!(a11y_label(&rt, "speed-ultrafast").as_deref(), Some("极速"));
+
+        // Switch to 4-level model (gpt-6.2): tick labels must remain Chinese, not flip to English.
+        rt.click("model-gpt-6.2");
+        rt.frame(0.05);
+        assert_eq!(a11y_label(&rt, "effort-low").as_deref(), Some("低"));
+        assert_eq!(a11y_label(&rt, "effort-medium").as_deref(), Some("中"));
+        assert_eq!(a11y_label(&rt, "effort-high").as_deref(), Some("高"));
+        assert_eq!(a11y_label(&rt, "effort-xhigh").as_deref(), Some("极高"));
+    }
 }

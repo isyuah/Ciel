@@ -30,6 +30,13 @@ impl State {
                     self.choose(i, tx);
                     return true;
                 }
+                Key::Enter if self.menu == Some(Menu::Commands) && !event.mods.shift => {
+                    self.menu = None;
+                }
+                Key::Tab if self.menu == Some(Menu::Commands) && !event.mods.shift => {
+                    self.menu = None;
+                    return false;
+                }
                 Key::Enter | Key::Tab if !event.mods.shift => return true,
                 Key::Up | Key::Down => return false,
                 _ => (),

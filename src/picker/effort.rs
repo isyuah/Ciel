@@ -151,9 +151,11 @@ fn track(s: &State, at: usize, count: usize, reduce: bool) -> El {
 }
 pub fn view(s: &State, levels: Vec<String>, reduce: bool) -> El {
     let current = effort(s);
+    let current_label = effort_name(current);
     let at = levels.iter().position(|name| name == current).unwrap_or(0);
     let (_, tint) = palette(current);
     let badge = el()
+        .key("effort-current")
         .h(22.)
         .px(9.)
         .radius(11.)
@@ -164,9 +166,9 @@ pub fn view(s: &State, levels: Vec<String>, reduce: bool) -> El {
         .child(
             label(
                 if matches!(current, "persistent" | "persistence") {
-                    format!("∞  {current}")
+                    format!("∞  {current_label}")
                 } else {
-                    current.to_owned()
+                    current_label.to_owned()
                 },
                 12.,
                 560.,
@@ -193,19 +195,15 @@ pub fn view(s: &State, levels: Vec<String>, reduce: bool) -> El {
     let descriptors = &s.config.model(model_name(s))["supportedReasoningEfforts"];
     for (i, name) in levels.iter().enumerate() {
         let choices = levels.clone();
-        let detail = descriptors[i]["description"].as_str().unwrap_or(name);
-        let caption = if n <= 5 && name.len() <= 8 {
-            name
-        } else {
-            effort_name(name)
-        };
+        let caption = effort_name(name);
+        let detail = descriptors[i]["description"].as_str().unwrap_or(caption);
         scale = scale.child(
             el().size(WIDTH / n as f32, 24.)
                 .center()
                 .radius(6.)
                 .key(format!("effort-{name}"))
                 .role("button")
-                .label(name.clone())
+                .label(caption.to_owned())
                 .focusable(true)
                 .help(detail.to_owned())
                 .hover_fill(Color::WHITE.alpha(0.06))
@@ -229,7 +227,7 @@ pub fn view(s: &State, levels: Vec<String>, reduce: bool) -> El {
         .knobless(true)
         .keyboard_step(1.)
         .label("推理强度")
-        .value_text(current)
+        .value_text(current_label)
         .content(track(s, at, n, reduce))
         .on_change_tx(move |s: &mut State, value, done, tx| {
             select(s, &choices, value, done, reduce, tx)

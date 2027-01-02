@@ -233,3 +233,133 @@ fn user_message_preserves_single_line_breaks() {
         "single newline in user message should render as a line break: single={single}, multiline={multiline}"
     );
 }
+
+#[test]
+fn failed_optimistic_message_can_edit_back_into_composer_or_discard() {
+    let mut rt = crate::app().headless_runtime((1200., 800.), rune::Env::new(true, 1.));
+    let requests = crate::test_support::connect(&mut rt.state);
+    let chat = &mut rt.state.sessions[ChatId(0)];
+    chat.meta.thread = Some("t".into());
+    chat.session.subscription = crate::chat::Subscription::Subscribed;
+    chat.session.generative = Some(rt.state.prefs.generative);
+    chat.input.options.model = Some("gpt-5.4".into());
+    chat.input
+        .draft
+        .files
+        .push(crate::attachments::Attachment::File("notes.md".into()));
+    chat.input.draft.text.insert("发送失败的消息");
+    rt.state.sessions.threads.insert("t".into(), ChatId(0));
+    rt.state
+        .submit(crate::chat::SendMode::Queue, &mut Tx::default());
+    let _ = requests.try_recv().unwrap();
+    rt.update(|s, _| s.sessions[ChatId(0)].fail_send("network timeout"));
+    rt.frame(0.);
+
+    assert!(rt.find("retry-failed-send").is_some());
+    assert!(rt.find("edit-failed-send").is_some());
+    assert!(rt.find("discard-failed-send").is_some());
+
+    // Non-empty composer draft must not be silently overwritten.
+    rt.update(|s, _| {
+        s.sessions[ChatId(0)]
+            .input
+            .draft
+            .text
+            .insert("已有新草稿");
+    });
+    rt.frame(0.);
+    rt.click("edit-failed-send");
+    rt.frame(0.);
+    assert_eq!(rt.state.current().input.draft.text.text, "已有新草稿");
+    assert!(matches!(
+        rt.state.current().outbox.delivery,
+        crate::chat::Delivery::Failed(_)
+    ));
+
+    // When composer is empty, edit-failed-send restores draft/attachments/options and focuses prompt.
+    rt.update(|s, _| {
+        s.sessions[ChatId(0)].input.draft = Default::default();
+        s.sessions[ChatId(0)].input.options.model = None;
+    });
+    rt.frame(0.);
+    rt.click("edit-failed-send");
+    rt.frame(0.02);
+    assert!(matches!(
+        rt.state.current().outbox.delivery,
+        crate::chat::Delivery::Idle
+    ));
+    assert_eq!(rt.state.current().input.draft.text.text, "发送失败的消息");
+    assert_eq!(rt.state.current().input.draft.files.len(), 1);
+    assert_eq!(
+        rt.state.current().input.options.model.as_deref(),
+        Some("gpt-5.4")
+    );
+    assert_eq!(rt.presented_focus_key(), Some("prompt"));
+    assert!(rt.find("retry-failed-send").is_none());
+
+    // Re-send, fail again, and discard cleanly.
+    rt.update(|s, tx| s.submit(crate::chat::SendMode::Queue, tx));
+    while requests.try_recv().is_ok() {}
+    rt.update(|s, _| s.sessions[ChatId(0)].fail_send("still failing"));
+    rt.frame(0.);
+    assert!(rt.find("discard-failed-send").is_some());
+    rt.click("discard-failed-send");
+    rt.frame(0.);
+    assert!(matches!(
+        rt.state.current().outbox.delivery,
+        crate::chat::Delivery::Idle
+    ));
+    assert!(rt.state.current().input.draft.empty());
+    assert!(rt.find("optimistic-bubble").is_none());
+    assert!(rt.find("discard-failed-send").is_none());
+}
+
+#[test]
+fn formula_copy_bar_collects_only_display_math_and_ignores_inline_spans() {
+    assert!(super::markdown::formulas("设 $x = 1$ 且 $y = 2$，可得 \\(x + y = 3\\)。").is_empty());
+    assert!(
+        super::markdown::formulas("# 标题 $x$\n\n| 列 |\n|---|\n| $a+b$ |\n").is_empty()
+    );
+    assert_eq!(
+        super::markdown::formulas(
+            "行内 $x$ 和 $y$ 不应生成按钮：\n\n$$\nE = mc^2\n$$\n\n以及：\n\n\\[\n\\int_0^1 x\\,dx\n\\]\n\n```math\na^2 + b^2 = c^2\n```"
+        ),
+        vec![
+            "E = mc^2".to_owned(),
+            r"\int_0^1 x\,dx".to_owned(),
+            "a^2 + b^2 = c^2".to_owned(),
+        ]
+    );
+
+    let mut rt = crate::app().headless_runtime((1100., 760.), rune::Env::new(true, 1.));
+    let inline_only = Item::parse(
+        "t",
+        &serde_json::json!({
+            "id": "a1",
+            "type": "agentMessage",
+            "text": "若 $x > 0$ 且 $y > 0$，则 $x + y > 0$。"
+        }),
+        false,
+    )
+    .unwrap();
+    rt.state.sessions[ChatId(0)].history.snapshot(inline_only);
+    rt.frame(0.);
+    assert!(rt.find("copy-formula-0").is_none());
+
+    let mixed = Item::parse(
+        "t",
+        &serde_json::json!({
+            "id": "a2",
+            "type": "agentMessage",
+            "text": "其中 $x$ 为变量：\n\n$$\nE = mc^2\n$$"
+        }),
+        false,
+    )
+    .unwrap();
+    rt.update(|s, _| {
+        s.sessions[ChatId(0)].history.snapshot(mixed);
+    });
+    rt.frame(0.05);
+    assert!(rt.find("copy-formula-0").is_some());
+    assert!(rt.find("copy-formula-1").is_none());
+}
