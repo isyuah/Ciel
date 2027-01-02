@@ -9,7 +9,8 @@ pub(super) enum StoredTab {
     Browser {
         url: String,
         size: [u32; 2],
-        device: usize,
+        #[serde(default)]
+        viewport: browser::Viewport,
     },
 }
 
@@ -117,9 +118,11 @@ impl Workbench {
                     self.reader.restore(chat, id, file);
                     Some(id)
                 }
-                StoredTab::Browser { url, size, device } if browser_enabled => {
-                    self.browser.restore(chat, id, url, size, device)
-                }
+                StoredTab::Browser {
+                    url,
+                    size,
+                    viewport,
+                } if browser_enabled => self.browser.restore(chat, id, url, size, viewport),
                 _ => None,
             }
         });

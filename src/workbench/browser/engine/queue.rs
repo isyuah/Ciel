@@ -51,8 +51,16 @@ impl Commands {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Metrics;
     use super::*;
     use serde_json::json;
+    fn resize(size: [u32; 2]) -> Action {
+        Action::Resize(Metrics {
+            size,
+            dpi: 1.,
+            mobile: false,
+        })
+    }
 
     #[test]
     fn coalesces_motion_without_crossing_clicks_or_tabs() {
@@ -72,7 +80,7 @@ mod tests {
                     delta: [1., -2.],
                 },
             );
-            commands.push(1, Action::Resize([n, 600]));
+            commands.push(1, resize([n, 600]));
         }
         commands.push(1, Action::Mouse(json!({"type":"mousePressed"})));
         commands.push(
@@ -83,8 +91,8 @@ mod tests {
             },
         );
         commands.push(1, Action::Mouse(json!({"type":"mouseReleased"})));
-        commands.push(1, Action::Resize([400, 500]));
-        commands.push(2, Action::Resize([300, 200]));
+        commands.push(1, resize([400, 500]));
+        commands.push(2, resize([300, 200]));
         assert!(
             matches!(commands.pop(), Some((1, Action::Move { point, drag: None })) if point[0] == 10_000.)
         );
@@ -93,7 +101,13 @@ mod tests {
         );
         assert!(matches!(
             commands.pop(),
-            Some((1, Action::Resize([10_000, 600])))
+            Some((
+                1,
+                Action::Resize(Metrics {
+                    size: [10_000, 600],
+                    ..
+                })
+            ))
         ));
         assert!(
             matches!(commands.pop(), Some((1, Action::Mouse(event))) if event["type"] == "mousePressed")
@@ -107,11 +121,23 @@ mod tests {
         );
         assert!(matches!(
             commands.pop(),
-            Some((1, Action::Resize([400, 500])))
+            Some((
+                1,
+                Action::Resize(Metrics {
+                    size: [400, 500],
+                    ..
+                })
+            ))
         ));
         assert!(matches!(
             commands.pop(),
-            Some((2, Action::Resize([300, 200])))
+            Some((
+                2,
+                Action::Resize(Metrics {
+                    size: [300, 200],
+                    ..
+                })
+            ))
         ));
         assert!(commands.pop().is_none());
     }

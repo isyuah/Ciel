@@ -77,7 +77,7 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
         Tab::Sessions => preferences::sessions(s, &matches, &mut rows),
         Tab::Browser => {
             if matches(
-                "内置浏览器 网页链接 本地开发服务器 终端 地址 AI 操作 验证 browser localhost",
+                "内置浏览器 网页链接 视口 分辨率 Cookie 登录状态 项目独立 本地开发服务器 终端 地址 AI 操作 验证 browser localhost",
             ) {
                 rows.push(crate::workbench::browser::settings(s));
             }

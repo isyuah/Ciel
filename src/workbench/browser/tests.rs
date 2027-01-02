@@ -81,6 +81,7 @@ fn settle(rt: &mut Runtime<State>) {
     rt.settle_all();
     rt.frame(0.05);
 }
+#[track_caller]
 fn wait(rt: &mut Runtime<State>, until: impl Fn(&State) -> bool) {
     let end = Instant::now() + Duration::from_secs(22);
     while !until(&rt.state) {
@@ -99,7 +100,7 @@ fn wait(rt: &mut Runtime<State>, until: impl Fn(&State) -> bool) {
         }
         if Instant::now() > end {
             rt.state.workbench.browser.shutdown();
-            panic!("browser timed out");
+            panic!("browser timed out at {}", std::panic::Location::caller());
         }
         thread::sleep(Duration::from_millis(8));
     }
@@ -344,7 +345,7 @@ fn local_page_interaction_and_reference() {
     let path = dir.path().join("预览.html");
     std::fs::write(
         &path,
-        r#"<!doctype html><meta charset="utf-8"><title>本地预览</title>
+        r#"<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>本地预览</title>
         <h2>项目清单</h2><p>浏览器测试</p>
         <input placeholder="任务名称" oninput="document.querySelector('p').innerText=this.value">
         <button id="accept" onclick="document.querySelector('p').innerText='已保存'">保存</button>
@@ -370,7 +371,11 @@ fn local_page_interaction_and_reference() {
     settle(&mut rt);
     let (cx, cy) = rt.find("web-page").unwrap();
     let [w, h] = rt.state.workbench.browser.tabs[&id].viewport();
-    let (x, y) = (cx - w as f32 / 2. + x, cy - h as f32 / 2. + y);
+    let scale = rt.state.workbench.browser.tabs[&id].scale();
+    let (x, y) = (
+        cx + (x - w as f32 / 2.) * scale,
+        cy + (y - h as f32 / 2.) * scale,
+    );
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     wait(&mut rt, |s| {
@@ -382,8 +387,12 @@ fn local_page_interaction_and_reference() {
         .unwrap();
     assert_eq!(selected.selector, "#accept");
     assert!(selected.png.starts_with(b"\x89PNG"));
-    let frame = rt.state.workbench.browser.tabs[&id].frame.as_ref().unwrap();
-    assert_eq!(frame.size(), (w, h));
+    wait(&mut rt, |s| {
+        s.workbench.browser.tabs[&id]
+            .frame
+            .as_ref()
+            .is_some_and(|frame| frame.size() == (w, h))
+    });
     rt.click("web-quote-element");
     settle(&mut rt);
     let draft = &rt.state.current().input.draft;
@@ -393,8 +402,8 @@ fn local_page_interaction_and_reference() {
     );
     assert!(draft.display_text().contains("#accept"));
     let field = &doc["controls"][0];
-    let fx = cx - w as f32 / 2. + field["x"].as_u64().unwrap() as f32;
-    let fy = cy - h as f32 / 2. + field["y"].as_u64().unwrap() as f32;
+    let fx = cx + (field["x"].as_u64().unwrap() as f32 - w as f32 / 2.) * scale;
+    let fy = cy + (field["y"].as_u64().unwrap() as f32 - h as f32 / 2.) * scale;
     rt.pointer_down(fx, fy);
     rt.pointer_up(fx, fy);
     settle(&mut rt);
@@ -539,7 +548,7 @@ fn agent_opens_local_service_and_user_can_quote_http_errors() {
             } else {
                 (
                     "200 OK",
-                    r#"<title>test</title><a href="/popup" target="_blank">open</a><script>fetch('/broken')</script>"#,
+                    r#"<title>test</title><a href="/popup" target="_blank">open</a><script>console.warn('warning');console.info('info');fetch('/broken')</script><div style="height:1500px"></div>"#,
                 )
             };
             let _ = write!(
@@ -561,6 +570,7 @@ fn agent_opens_local_service_and_user_can_quote_http_errors() {
     assert_eq!(rt.state.current().input.draft.display_text(), "输入前");
     let response = command(&mut rt, &name, &["open", &url]);
     assert_eq!(response["ok"], true);
+    assert_eq!(response["viewport"], json!([1440, 900]));
     let focus = rt.presented_focus_key().map(str::to_owned);
     rt.paste("继续输入");
     settle(&mut rt);
@@ -582,7 +592,39 @@ fn agent_opens_local_service_and_user_can_quote_http_errors() {
             .display_text()
             .contains("HTTP 404")
     );
+    let tab = &rt.state.workbench.browser.tabs[&id];
+    assert!(tab.network.iter().any(|line| line.contains("404")));
+    assert!(tab.console.iter().any(|line| line.contains("warning")));
+    assert!(tab.console.iter().any(|line| line.contains("info")));
+    let before = command(&mut rt, &name, &["read"]);
+    assert_eq!(before["viewport"], json!([1440, 900]));
+    command(&mut rt, &name, &["viewport", &id.to_string(), "824", "500"]);
+    let stale = request(
+        &mut rt,
+        &name,
+        &[
+            "click",
+            &id.to_string(),
+            &before["version"].to_string(),
+            "2",
+            "2",
+        ],
+    );
+    assert!(stale["error"].is_string());
+    for args in [vec!["screenshot"], vec!["screenshot", "--full-page"]] {
+        let shot = command(&mut rt, &name, &args);
+        assert_eq!(shot["width"], 824);
+        if args.len() == 1 {
+            assert_eq!(shot["height"], 500);
+        } else {
+            assert!(shot["height"].as_u64().unwrap() > 1500);
+        }
+        let path = Path::new(shot["path"].as_str().unwrap());
+        assert!(std::fs::read(path).unwrap().starts_with(b"\x89PNG"));
+        std::fs::remove_file(path).unwrap();
+    }
     let page = command(&mut rt, &name, &["read"]);
+    assert_eq!(page["viewport"], json!([824, 500]));
     let link = &page["controls"][0];
     command(
         &mut rt,

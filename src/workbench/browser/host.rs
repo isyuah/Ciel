@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, bail};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
+    collections::HashMap,
     env, fs,
     net::{Ipv4Addr, TcpStream},
     path::PathBuf,
@@ -37,25 +38,32 @@ fn executable() -> Result<PathBuf> {
         .context("请先安装 Microsoft Edge 或 Google Chrome")
 }
 
-// Only workers hold strong references. Closing the last chat shuts down
-// Chromium and drops the temporary profile, even if Ciel stays open.
+// One shared host for private contexts. Persistent profiles have their own
+// Chromium process, with storage in that process's default context.
 #[derive(Clone, Default)]
-pub(super) struct Pool(Arc<Mutex<Weak<Host>>>);
-
+pub(super) struct Pool {
+    hosts: Arc<Mutex<HashMap<Option<PathBuf>, Weak<Host>>>>,
+}
 impl Pool {
-    pub fn connect(&self, cancelled: &AtomicBool) -> Result<(Arc<Host>, WebSocket<TcpStream>)> {
-        let mut slot = self.0.lock().unwrap();
+    pub fn connect(
+        &self,
+        cancelled: &AtomicBool,
+        profile: Option<PathBuf>,
+    ) -> Result<(Arc<Host>, WebSocket<TcpStream>)> {
+        let mut hosts = self.hosts.lock().unwrap();
+        hosts.retain(|_, host| host.strong_count() != 0);
+        let slot = hosts.entry(profile.clone()).or_default();
         if cancelled.load(Ordering::Acquire) {
             bail!("浏览器已关闭")
         }
         let host = if let Some(host) = slot.upgrade() {
             host
         } else {
-            let host = Arc::new(Host::start(cancelled)?);
+            let host = Arc::new(Host::start(cancelled, profile)?);
             *slot = Arc::downgrade(&host);
             host
         };
-        drop(slot);
+        drop(hosts);
         let socket = host.connect()?;
         Ok((host, socket))
     }
@@ -63,13 +71,50 @@ impl Pool {
 
 pub(super) struct Host {
     child: Child,
-    profile: TempDir,
+    profile: PathBuf,
+    _temporary: Option<TempDir>,
+    _lock: Option<fs::File>,
+    pub downloads: Arc<TempDir>,
     port: u16,
     path: String,
 }
 impl Host {
-    fn start(cancelled: &AtomicBool) -> Result<Self> {
-        let profile = tempfile::Builder::new().prefix("ciel-web-").tempdir()?;
+    fn start(cancelled: &AtomicBool, path: Option<PathBuf>) -> Result<Self> {
+        let (profile, temporary, lock) = if let Some(path) = path {
+            fs::create_dir_all(&path)?;
+            let lock = fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(path.join("ciel.lock"))?;
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                match lock.try_lock() {
+                    Ok(()) => break,
+                    Err(fs::TryLockError::WouldBlock)
+                        if Instant::now() < deadline && !cancelled.load(Ordering::Acquire) =>
+                    {
+                        thread::sleep(Duration::from_millis(30))
+                    }
+                    Err(error) => {
+                        return Err(anyhow::anyhow!("浏览器配置目录正在使用或不可用，{error}"));
+                    }
+                }
+            }
+            let endpoint = path.join("DevToolsActivePort");
+            if endpoint.try_exists()? {
+                fs::remove_file(endpoint)?;
+            }
+            (path, None, Some(lock))
+        } else {
+            let temp = tempfile::Builder::new().prefix("ciel-web-").tempdir()?;
+            (temp.path().to_owned(), Some(temp), None)
+        };
+        let downloads = Arc::new(
+            tempfile::Builder::new()
+                .prefix("ciel-download-")
+                .tempdir()?,
+        );
         let mut cmd = Command::new(executable()?);
         #[cfg(windows)]
         {
@@ -87,7 +132,7 @@ impl Host {
                 "--remote-debugging-port=0",
                 "--remote-debugging-address=127.0.0.1",
             ])
-            .arg(format!("--user-data-dir={}", profile.path().display()))
+            .arg(format!("--user-data-dir={}", profile.display()))
             .arg("about:blank")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -97,6 +142,9 @@ impl Host {
         let mut host = Self {
             child,
             profile,
+            _temporary: temporary,
+            _lock: lock,
+            downloads,
             port: 0,
             path: String::new(),
         };
@@ -120,7 +168,7 @@ impl Host {
     }
     fn endpoint(&mut self, cancelled: &AtomicBool) -> Result<(u16, String)> {
         let deadline = Instant::now() + Duration::from_secs(12);
-        let file = self.profile.path().join("DevToolsActivePort");
+        let file = self.profile.join("DevToolsActivePort");
         loop {
             if cancelled.load(Ordering::Acquire) {
                 bail!("浏览器已关闭")

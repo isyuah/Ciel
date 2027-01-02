@@ -4,9 +4,14 @@ mod engine;
 mod host;
 mod input;
 mod settings;
+mod tools_ui;
+pub(crate) use tools_ui::context_menu;
 #[cfg(test)]
 mod tests;
 mod view;
+mod viewport;
+use viewport::Metrics;
+pub(super) use viewport::Viewport;
 
 use super::{ChatId, State, Tx, reader};
 use crate::attachments::{Attachment, Viewer};
@@ -37,6 +42,7 @@ pub(super) struct Browser {
     engines: HashMap<ChatId, Engine>,
     closing: Vec<std::thread::JoinHandle<()>>,
     showing: Option<u64>,
+    saves: Vec<tools_ui::Save>,
     bridges: HashMap<ChatId, agent::Bridge>,
 }
 #[derive(Deserialize)]
@@ -61,7 +67,8 @@ pub(super) struct Tab {
     decoding: Latest<DecodedFrame>,
     next_frame: Option<Vec<u8>>,
     size: [u32; 2],
-    device: usize,
+    viewport: Viewport,
+    dpi: f32,
     back: bool,
     forward: bool,
     loading: bool,
@@ -74,6 +81,17 @@ pub(super) struct Tab {
     with_styles: bool,
     issues: VecDeque<String>,
     show_issues: bool,
+    console: VecDeque<String>,
+    network: VecDeque<String>,
+    panel: usize,
+    progress: f32,
+    cursor: rune::Cursor,
+    dialog: Option<Box<tools_ui::Dialog>>,
+    find: Option<TextEdit>,
+    found: Option<bool>,
+    upload: Option<(u64, bool)>,
+    downloads: VecDeque<tools_ui::Download>,
+    point: [f32; 2],
     preedit: String,
 }
 impl Tab {
@@ -81,6 +99,7 @@ impl Tab {
         Self {
             owner,
             size: [800, 600],
+            dpi: 1.,
             with_image: true,
             with_styles: true,
             ..Default::default()
@@ -102,20 +121,15 @@ impl Tab {
         self.picking = false;
         self.show_issues = false;
         self.issues.clear();
+        self.progress = 0.1;
+        self.dialog = None;
+        self.upload = None;
         self.clear_frames();
     }
     fn clear_frames(&mut self) {
         self.frame = None;
         self.decoding.cancel();
         self.next_frame = None;
-    }
-    fn viewport(&self) -> [u32; 2] {
-        match self.device {
-            1 => [390, 844],
-            2 => [768, 1024],
-            3 => [1440, 900],
-            _ => self.size,
-        }
     }
     fn decode(&mut self) -> bool {
         if self.decoding.is_pending() {
@@ -151,7 +165,7 @@ impl Browser {
         id: u64,
         url: String,
         size: [u32; 2],
-        device: usize,
+        viewport: Viewport,
     ) -> Option<u64> {
         let mut page = Tab::new(chat);
         if !url.is_empty() {
@@ -161,7 +175,10 @@ impl Browser {
             page.deferred = true;
         }
         page.size = size.map(|v| v.clamp(1, 4096));
-        page.device = device.min(3);
+        page.viewport = match viewport {
+            Viewport::Custom(size) => Viewport::custom(size).ok()?,
+            preset => preset,
+        };
         self.tabs.insert(id, page);
         self.recent.insert(chat, id);
         Some(id)
@@ -179,7 +196,7 @@ impl Browser {
                 self.closing.push(engine.stop());
                 for (&id, page) in &self.tabs {
                     if page.owner == old && !page.url.is_empty() && !page.deferred {
-                        existing.send(id, Action::Open(page.url.clone(), page.viewport(), None));
+                        existing.send(id, Action::Open(page.url.clone(), page.metrics(), None));
                         if self.showing == Some(id) {
                             self.showing = None;
                         }
@@ -238,12 +255,18 @@ impl Browser {
             engine.send(id, action);
         }
     }
-    fn start(&mut self, chat: ChatId, opening: u64, wake: rune::Waker) -> std::io::Result<()> {
+    fn start(
+        &mut self,
+        chat: ChatId,
+        opening: u64,
+        wake: rune::Waker,
+        profile: Option<std::path::PathBuf>,
+    ) -> std::io::Result<()> {
         if let std::collections::hash_map::Entry::Vacant(entry) = self.engines.entry(chat) {
-            let engine = Engine::start(self.pool.clone(), wake)?;
+            let engine = Engine::start(self.pool.clone(), wake, profile)?;
             for (&id, tab) in &self.tabs {
                 if id != opening && tab.owner == chat && !tab.url.is_empty() && !tab.deferred {
-                    engine.send(id, Action::Open(tab.url.clone(), tab.viewport(), None));
+                    engine.send(id, Action::Open(tab.url.clone(), tab.metrics(), None));
                 }
             }
             entry.insert(engine);
@@ -274,7 +297,7 @@ pub(super) fn stored(page: &Tab) -> super::StoredTab {
     super::StoredTab::Browser {
         url: page.url.clone(),
         size: page.size,
-        device: page.device,
+        viewport: page.viewport,
     }
 }
 // A page opened by a command or a link in another page must not take keyboard
@@ -326,22 +349,25 @@ fn target(s: &mut State, chat: ChatId, url: &str) -> u64 {
         .or_else(|| selected(s, chat).filter(|id| s.workbench.browser.tabs[id].url.is_empty()))
         .unwrap_or_else(|| create(s, chat))
 }
+fn start_engine(s: &mut State, chat: ChatId, id: u64) -> std::io::Result<()> {
+    let profile = settings::profile(s, chat)?;
+    s.workbench
+        .browser
+        .start(chat, id, s.waker.clone().unwrap(), profile)
+}
 fn navigate(s: &mut State, id: u64, url: String, tx: &mut Tx) {
     let chat = s.workbench.browser.tabs[&id].owner;
     if s.workbench.browser.tabs[&id].url != url {
         s.workbench.mark_changed(chat, tx);
     }
-    let result = s
-        .workbench
-        .browser
-        .start(chat, id, s.waker.clone().unwrap());
+    let result = start_engine(s, chat, id);
     let page = tab(s, id);
     page.begin(&url);
     if let Err(error) = result {
         page.fail(error.to_string());
         return;
     }
-    let size = page.viewport();
+    let size = page.metrics();
     send(s, id, Action::Open(url, size, None));
     tx.request_poll();
 }
@@ -457,10 +483,14 @@ fn receive(s: &mut State, chat: ChatId, id: u64, event: Event, tx: &mut Tx) {
     let active = reader::active(s) == Some(id) && s.viewer.is_none();
     if let Event::Popup(target) = event {
         if active {
+            let parent = &s.workbench.browser.tabs[&id];
+            let (viewport, dpi) = (parent.viewport, parent.dpi);
             let id = create(s, chat);
+            tab(s, id).viewport = viewport;
+            tab(s, id).dpi = dpi;
             reveal(s, chat, id, tx);
             let page = tab(s, id);
-            let size = page.viewport();
+            let size = page.metrics();
             send(s, id, Action::Attach(target));
             send(s, id, Action::Resize(size));
         } else if let Some(engine) = s.workbench.browser.engines.get(&chat) {
@@ -469,6 +499,7 @@ fn receive(s: &mut State, chat: ChatId, id: u64, event: Event, tx: &mut Tx) {
         return;
     }
     let Some(page) = s.workbench.browser.tabs.get_mut(&id) else {
+        // The tab may have closed while the browser was sending events.
         return;
     };
     match event {
@@ -501,6 +532,11 @@ fn receive(s: &mut State, chat: ChatId, id: u64, event: Event, tx: &mut Tx) {
             if value {
                 page.selection = None;
                 page.issues.clear();
+                page.console.clear();
+                page.network.clear();
+                page.upload = None;
+                page.found = None;
+                page.progress = 0.1;
                 page.error = None;
                 page.show_issues = false;
             }
@@ -508,12 +544,20 @@ fn receive(s: &mut State, chat: ChatId, id: u64, event: Event, tx: &mut Tx) {
         Event::Error(message) => {
             page.fail(message);
         }
-        Event::Issue(issue) => {
-            if page.issues.len() == 40 {
-                page.issues.pop_front();
+        Event::Issue(issue) => tools_ui::append(&mut page.issues, issue, 40),
+        Event::Console(line) => tools_ui::append(&mut page.console, line, 250),
+        Event::Network(line) => tools_ui::append(&mut page.network, line, 250),
+        Event::Cursor(cursor) => page.cursor = cursor,
+        Event::Progress(value) => page.progress = page.progress.max(value),
+        Event::Dialog(dialog) => {
+            page.dialog = dialog;
+            if active && page.dialog.as_ref().is_some_and(|d| d.prompt.is_some()) {
+                tx.focus("web-prompt", false);
             }
-            page.issues.push_back(issue);
         }
+        Event::Found(found) => page.found = Some(found),
+        Event::Upload(node, multiple) => page.upload = Some((node, multiple)),
+        Event::Download(file) => page.downloads.push_back(file),
         Event::Clipboard(text) if active => tx.copy(text),
         Event::Screenshot(bytes) if active => {
             s.viewer = Some(Viewer::new(
@@ -533,6 +577,7 @@ fn receive(s: &mut State, chat: ChatId, id: u64, event: Event, tx: &mut Tx) {
 }
 pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let mut changed = agent::poll(s, tx);
+    changed |= tools_ui::poll_saves(s);
     let active = reader::active(s)
         .filter(|_| s.viewer.is_none() && tx.window_visible() && s.desktop.tray.visible());
     if let Some(id) = active

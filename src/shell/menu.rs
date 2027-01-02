@@ -4,6 +4,7 @@ use crate::history_actions::HistoryAction;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Menu {
     Browser,
+    WebPage(u64),
     File,
     Edit,
     View,
@@ -279,6 +280,7 @@ pub(super) fn overlay(s: &State, m: Menu, reduce: bool, window: (f32, f32)) -> E
     match m {
         Menu::File | Menu::Edit | Menu::View | Menu::Help | Menu::Connection => top_menu(s, m),
         Menu::Title => title_menu(s),
+        Menu::WebPage(id) => crate::workbench::browser::context_menu(s, id),
         Menu::Browser => crate::workbench::browser::menu(s),
         Menu::Resend(i, generation) => crate::history_actions::confirm_resend(s, i, generation),
         Menu::Revert(i) => crate::history_actions::confirm(s, i),

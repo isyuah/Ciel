@@ -13,20 +13,25 @@ use tungstenite::{Message, WebSocket};
 
 mod actions;
 mod queue;
+mod tools;
 use queue::Commands;
 
 pub(super) const EVENT_CAPACITY: usize = 128;
 const FREEZE_AFTER: Duration = Duration::from_secs(60);
 
 pub(super) enum Action {
-    Open(String, [u32; 2], Option<agent::Reply>),
+    Open(String, Metrics, Option<agent::Reply>),
     Attach(String),
     Dismiss(String),
     Close,
     Show(bool),
-    Resize([u32; 2]),
+    Resize(Metrics),
     Go(i32),
     Reload,
+    Stop,
+    Dialog(bool, String),
+    Upload(u64, Vec<std::path::PathBuf>),
+    Find(String, bool),
     Move { point: [f32; 2], drag: Option<u32> },
     Scroll { point: [f32; 2], delta: [f32; 2] },
     Mouse(Value),
@@ -35,7 +40,7 @@ pub(super) enum Action {
     Copy,
     Screenshot,
     Inspect(i32, i32),
-    Agent(agent::Operation, agent::Reply),
+    Agent(agent::Operation, Metrics, agent::Reply),
 }
 pub(super) enum Event {
     Page {
@@ -47,6 +52,14 @@ pub(super) enum Event {
     Loading(bool),
     Error(String),
     Issue(String),
+    Console(String),
+    Network(String),
+    Cursor(rune::Cursor),
+    Dialog(Option<Box<tools_ui::Dialog>>),
+    Upload(u64, bool),
+    Download(tools_ui::Download),
+    Found(bool),
+    Progress(f32),
     Clipboard(String),
     Screenshot(Arc<[u8]>),
     Element(Element),
@@ -66,7 +79,11 @@ pub(super) struct Engine {
     agent_active: Arc<AtomicBool>,
 }
 impl Engine {
-    pub fn start(pool: host::Pool, wake: rune::Waker) -> io::Result<Self> {
+    pub fn start(
+        pool: host::Pool,
+        wake: rune::Waker,
+        profile: Option<std::path::PathBuf>,
+    ) -> io::Result<Self> {
         let commands = Arc::new(Commands::default());
         let rx = Arc::downgrade(&commands);
         let (tx, events) = mpsc::sync_channel(EVENT_CAPACITY);
@@ -80,10 +97,16 @@ impl Engine {
             .name("ciel-browser".into())
             .spawn(move || {
                 crate::crash::register_thread();
-                let result = pool.connect(&stop).and_then(|(host, socket)| {
+                let persistent = profile.is_some();
+                let result = pool.connect(&stop, profile).and_then(|(host, socket)| {
                     let mut worker =
                         Worker::new(socket, output, tx.clone(), wake.clone(), stop.clone(), busy);
+                    worker.persistent = persistent;
+                    worker.downloads = Some(host.downloads.clone());
                     let result = worker.run(rx);
+                    if persistent {
+                        worker.close_targets();
+                    }
                     if let Some(mut last) = Arc::into_inner(host) {
                         last.close(&mut worker.socket);
                     }
@@ -132,16 +155,23 @@ struct Page {
     target: String,
     session: String,
     snapshot: Option<agent::Snapshot>,
+    metrics: Option<Metrics>,
     detached: bool,
     visibility: Visibility,
     navigating: bool,
+    dialog: bool,
+    cursor: rune::Cursor,
     streaming: bool,
     refresh: bool,
-    requests: HashMap<String, String>,
+    requests: HashMap<String, (String, Instant)>,
+    completed: usize,
 }
 struct Worker {
     socket: WebSocket<TcpStream>,
     context: String,
+    persistent: bool,
+    downloads: Option<Arc<tempfile::TempDir>>,
+    pending_downloads: HashMap<String, (u64, String)>,
     next: u64,
     pages: HashMap<u64, Page>,
     frames: Frames,
@@ -162,6 +192,9 @@ impl Worker {
         Self {
             socket,
             context: String::new(),
+            persistent: false,
+            downloads: None,
+            pending_downloads: HashMap::new(),
             next: 0,
             pages: HashMap::new(),
             frames,
@@ -176,24 +209,38 @@ impl Worker {
             (self.wake)();
         }
     }
+    fn close_targets(&mut self) {
+        for page in self.pages.values() {
+            let close =
+                json!({"id":0, "method":"Target.closeTarget", "params":{"targetId":page.target}});
+            if self.socket.send(Message::text(close.to_string())).is_err() {
+                break;
+            }
+        }
+    }
     fn initialize(&mut self) -> Result<()> {
         // The CDP connection owns this chat's off-the-record storage. Even
         // an unexpected disconnect disposes only the corresponding context.
-        let result = self.call(
-            0,
-            "Target.createBrowserContext",
-            json!({"disposeOnDetach":true}),
-        )?;
-        self.context = result["browserContextId"]
-            .as_str()
-            .context("无法创建浏览器上下文")?
-            .to_owned();
+        if !self.persistent {
+            let result = self.call(
+                0,
+                "Target.createBrowserContext",
+                json!({"disposeOnDetach":true}),
+            )?;
+            self.context = result["browserContextId"]
+                .as_str()
+                .context("无法创建浏览器上下文")?
+                .to_owned();
+        }
         self.call(0, "Target.setDiscoverTargets", json!({"discover":true}))?;
-        self.call(
-            0,
-            "Browser.setDownloadBehavior",
-            json!({"behavior":"deny","browserContextId":self.context}),
-        )?;
+        if let Some(dir) = &self.downloads {
+            let mut params =
+                json!({"behavior":"allowAndName","downloadPath":dir.path(),"eventsEnabled":true});
+            if !self.persistent {
+                params["browserContextId"] = json!(self.context);
+            }
+            self.call(0, "Browser.setDownloadBehavior", params)?;
+        }
         Ok(())
     }
     fn run(&mut self, rx: std::sync::Weak<Commands>) -> Result<()> {
@@ -223,7 +270,11 @@ impl Worker {
                 next_idle_check = now + Duration::from_secs(1);
             }
             if let Some(id) = self.pages.iter().find_map(|(&id, p)| {
-                (p.refresh && !p.navigating && !p.detached && p.visibility != Visibility::Frozen)
+                (p.refresh
+                    && !p.dialog
+                    && !p.navigating
+                    && !p.detached
+                    && p.visibility != Visibility::Frozen)
                     .then_some(id)
             }) {
                 self.pages.get_mut(&id).unwrap().refresh = false;
@@ -266,6 +317,11 @@ impl Worker {
                 }
                 return Ok(body["result"].take());
             }
+            if self.pages.get(&id).is_some_and(|page| page.dialog)
+                && method != "Page.handleJavaScriptDialog"
+            {
+                bail!("请先处理网页对话框");
+            }
         }
         bail!("{method} 超时")
     }
@@ -291,6 +347,7 @@ impl Worker {
         let p = msg["params"].take();
         let method = msg["method"].as_str().unwrap_or_default();
         let Some(session) = msg["sessionId"].as_str() else {
+            self.download(method, &p);
             let info = &p["targetInfo"];
             if matches!(
                 method,
@@ -304,7 +361,7 @@ impl Worker {
             }
             if method == "Target.targetCreated"
                 && info["type"] == "page"
-                && info["browserContextId"] == self.context
+                && (self.persistent || info["browserContextId"] == self.context)
                 && let Some(target) = info["targetId"].as_str()
                 && let Some((&opener, _)) = self
                     .pages
@@ -355,11 +412,13 @@ impl Worker {
             "Page.frameNavigated" if p["frame"]["parentId"].is_null() => {
                 page.snapshot = None;
                 page.navigating = true;
+                page.completed = 0;
                 page.requests.clear();
             }
             "Page.domContentEventFired" => {
                 page.navigating = false;
                 page.refresh = true;
+                self.emit(id, Event::Progress(0.8));
             }
             "Page.loadEventFired" | "Page.navigatedWithinDocument" | "Page.frameStoppedLoading"
                 if p["frameId"].is_null() || p["frameId"] == page.target =>
@@ -372,8 +431,19 @@ impl Worker {
                 self.emit(id, Event::Loading(false));
             }
             "Page.javascriptDialogOpening" => {
-                self.send(id, "Page.handleJavaScriptDialog", json!({"accept":false}))?;
-                self.emit(id, Event::Issue("页面弹窗已取消".into()));
+                page.dialog = true;
+                page.snapshot = None;
+                self.emit(id, Event::Dialog(Some(Box::new(tools_ui::Dialog::new(&p)))));
+            }
+            "Page.javascriptDialogClosed" => {
+                page.dialog = false;
+                page.refresh = true;
+                self.emit(id, Event::Dialog(None));
+            }
+            "Page.fileChooserOpened" => {
+                if let Some(node) = p["backendNodeId"].as_u64() {
+                    self.emit(id, Event::Upload(node, p["mode"] == "selectMultiple"));
+                }
             }
             "Inspector.targetCrashed" | "Inspector.detached" => self.detach(id),
             "Runtime.exceptionThrown" => {
@@ -384,49 +454,11 @@ impl Worker {
                     .unwrap_or("脚本异常");
                 self.issue(id, text);
             }
-            "Runtime.consoleAPICalled" if p["type"] == "error" => {
-                let text = crate::rpc::list(&p["args"])
-                    .take(8)
-                    .filter_map(|a| a["value"].as_str().or(a["description"].as_str()))
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                self.issue(id, &text);
-            }
-            "Network.requestWillBeSent" => {
-                if let (Some(key), Some(url)) =
-                    (p["requestId"].as_str(), p["request"]["url"].as_str())
-                {
-                    if page.requests.len() >= 1024 {
-                        page.requests.clear()
-                    }
-                    page.requests.insert(key.into(), address::public_label(url));
-                }
-            }
-            "Network.responseReceived" => {
-                let r = &p["response"];
-                if let Some(status) = r["status"].as_u64().filter(|&v| v >= 400) {
-                    self.issue(
-                        id,
-                        &format!(
-                            "HTTP {status} {}",
-                            address::public_label(r["url"].as_str().unwrap_or_default())
-                        ),
-                    );
-                }
-            }
-            "Network.loadingFinished" | "Network.loadingFailed" => {
-                if let Some(url) = page
-                    .requests
-                    .remove(p["requestId"].as_str().unwrap_or_default())
-                    && method == "Network.loadingFailed"
-                    && p["canceled"] != true
-                {
-                    self.issue(
-                        id,
-                        &format!("{} {url}", p["errorText"].as_str().unwrap_or("网络异常")),
-                    );
-                }
-            }
+            "Runtime.consoleAPICalled" => self.console(id, &p),
+            "Network.requestWillBeSent"
+            | "Network.responseReceived"
+            | "Network.loadingFinished"
+            | "Network.loadingFailed" => self.network(id, method, &p),
             _ => (),
         }
         Ok(None)
@@ -443,8 +475,17 @@ impl Worker {
         }
     }
     fn issue(&self, id: u64, text: &str) {
+        self.try_emit(
+            id,
+            Event::Console(format!(
+                "错误  {}",
+                text.chars().take(600).collect::<String>()
+            )),
+        );
         // A noisy console must not block input or navigation updates.
-        let issue = Event::Issue(text.chars().take(600).collect());
+        self.try_emit(id, Event::Issue(text.chars().take(600).collect()));
+    }
+    fn try_emit(&self, id: u64, issue: Event) {
         if self.events.try_send((id, issue)).is_ok() {
             (self.wake)();
         }

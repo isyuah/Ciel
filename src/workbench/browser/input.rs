@@ -55,7 +55,24 @@ pub(crate) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if s.menu.is_some() || !tx.focus_within("reader") {
         return false;
     }
+    let page = &s.workbench.browser.tabs[&id];
+    if page.dialog.is_some() {
+        if matches!(event.key, Key::Escape | Key::Enter)
+            && !page
+                .dialog
+                .as_ref()
+                .and_then(|d| d.prompt.as_ref())
+                .is_some_and(TextEdit::is_composing)
+        {
+            tools_ui::answer(s, id, event.key == Key::Enter, tx);
+            return true;
+        }
+        return false;
+    }
     match event.key {
+        Key::Command('f') => tools_ui::open_find(s, id, tx),
+        Key::Escape if page.find.is_some() => tools_ui::close_find(s, id, tx),
+        Key::Escape if page.loading => send(s, id, Action::Stop),
         Key::Command('w') if !event.mods.shift && !event.mods.alt => {
             if !tx.key_repeat() && s.workbench.browser.tabs[&id].preedit.is_empty() {
                 reader::close(s, id, tx);
@@ -125,12 +142,12 @@ pub(super) fn page(id: u64, p: &Tab, scale: f32) -> El {
         .focusable(true)
         .size(size[0] as f32 * scale, size[1] as f32 * scale)
         .clip_rounded(3.)
-        .cursor(if picking {
-            Cursor::Crosshair
-        } else {
-            Cursor::Default
-        })
+        .cursor(if picking { Cursor::Crosshair } else { p.cursor })
         .ime_cursor()
+        .on_secondary_press(move |s: &mut State, press, _| {
+            tab(s, id).point = [press.x, press.y];
+            s.menu = Some(crate::Menu::WebPage(id));
+        })
         .on_focus_change(move |s: &mut State, focus, _| {
             if !focus && let Some(p) = s.workbench.browser.tabs.get_mut(&id) {
                 p.preedit.clear();

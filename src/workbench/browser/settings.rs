@@ -6,6 +6,23 @@ use rune_theme_opencode::icons as ic;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+#[derive(Default, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub(super) enum Resolution {
+    Compact,
+    #[default]
+    Standard,
+    Large,
+}
+impl Resolution {
+    pub(super) fn viewport(self) -> Viewport {
+        match self {
+            Self::Compact => Viewport::Custom([1280, 800]),
+            Self::Standard => Viewport::Custom([1440, 900]),
+            Self::Large => Viewport::Custom([1920, 1080]),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -13,6 +30,9 @@ pub struct Preferences {
     pub web: bool,
     pub local: bool,
     pub detect: bool,
+    pub(super) resolution: Resolution,
+    profile: Profile,
+    profiles: HashMap<PathBuf, Profile>,
     default: Mode,
     projects: HashMap<PathBuf, Mode>,
     threads: HashMap<String, Mode>,
@@ -25,6 +45,9 @@ impl Default for Preferences {
             web: false,
             local: true,
             detect: true,
+            resolution: Resolution::default(),
+            profile: Profile::Private,
+            profiles: HashMap::new(),
             default: Mode::Off,
             projects: HashMap::new(),
             threads: HashMap::new(),
@@ -37,6 +60,75 @@ impl Preferences {
         let had_mode = self.threads.remove(thread).is_some();
         self.context.remove(thread) || had_mode
     }
+}
+#[derive(Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+enum Profile {
+    #[default]
+    Private,
+    Project,
+    Global,
+}
+
+pub(super) fn profile(s: &State, chat: ChatId) -> std::io::Result<Option<PathBuf>> {
+    use sha2::{Digest, Sha256};
+    let project = &s.sessions[chat].workspace.project;
+    let p = &s.prefs.browser;
+    let key = match p.profiles.get(project).copied().unwrap_or(p.profile) {
+        Profile::Private => return Ok(None),
+        Profile::Project if project.as_os_str().is_empty() => return Ok(None),
+        Profile::Project => Sha256::digest(project.as_os_str().as_encoded_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>(),
+        Profile::Global => "global".to_owned(),
+    };
+    Ok(Some(
+        crate::wallpaper::Appearance::file()?
+            .with_file_name("browser-profiles")
+            .join(key),
+    ))
+}
+
+fn profile_fields(s: &State, mut body: El) -> El {
+    let p = &s.prefs.browser;
+    let project = &s.current().workspace.project;
+    let choices = [Profile::Private, Profile::Project, Profile::Global];
+    let labels = ["临时", "项目独立", "全局共享"];
+    let control = segments(
+        "browser-profile",
+        &labels,
+        choices.iter().position(|v| *v == p.profile).unwrap(),
+        270.,
+    )
+    .on_pick(move |s: &mut State, i, _| {
+        s.prefs.browser.profile = choices[i];
+        s.save_prefs()
+    });
+    body = body.child(field("浏览器数据", segmented(control)).key("profile-mode"));
+    if !project.as_os_str().is_empty() {
+        let selected = p
+            .profiles
+            .get(project)
+            .and_then(|v| choices.iter().position(|c| c == v))
+            .map_or(0, |i| i + 1);
+        let control = segments(
+            "browser-project-profile",
+            &["跟随", "临时", "项目独立", "全局共享"],
+            selected,
+            310.,
+        )
+        .on_pick(move |s: &mut State, i, _| {
+            let project = s.current().workspace.project.clone();
+            if i == 0 {
+                s.prefs.browser.profiles.remove(&project);
+            } else {
+                s.prefs.browser.profiles.insert(project, choices[i - 1]);
+            }
+            s.save_prefs();
+        });
+        body = body.child(field("当前项目", segmented(control)).key("project-profile-mode"));
+    }
+    body.child(label("临时模式按会话隔离。项目独立和全局共享会保留 Cookie 和登录状态。关闭该会话全部网页后生效。",12.,450.).key("profile-tip").wrap_anywhere().color(muted()))
 }
 fn override_mode(s: &State, chat: ChatId) -> Option<Mode> {
     let c = &s.sessions[chat];
@@ -232,6 +324,19 @@ pub(crate) fn settings(s: &State) -> El {
         )
         .key("browser-detect-field"),
     );
+    body = profile_fields(s, body);
+    let resolutions = [Resolution::Compact, Resolution::Standard, Resolution::Large];
+    let control = segments(
+        "browser-resolution",
+        &["1280×800", "1440×900", "1920×1080"],
+        resolutions.iter().position(|r| *r == p.resolution).unwrap(),
+        270.,
+    )
+    .on_pick(move |s: &mut State, i, _| {
+        s.prefs.browser.resolution = resolutions[i];
+        s.save_prefs();
+    });
+    body = body.child(field("AI 默认视口", segmented(control)).key("browser-resolution-field"));
     let choices = [Mode::Off, Mode::Allow, Mode::Verify];
     let control = segments(
         "browser-default",

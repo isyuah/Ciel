@@ -184,7 +184,7 @@ impl Layout {
     pub fn build(self, s: &State, scale: f32, conversation: impl FnOnce() -> El) -> El {
         let content = |kind| match kind {
             Kind::Terminal => view::view(s, scale),
-            Kind::File => reader::view(s),
+            Kind::File => reader::view(s, scale),
         };
         if let Some(kind) = self.maximized {
             return content(kind).grow(1.).h_full();

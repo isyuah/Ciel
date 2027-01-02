@@ -217,11 +217,11 @@ fn viewport(chat: ChatId, id: u64, file: &Tab, doc: &Document, code: El) -> El {
     }
 }
 
-pub(in crate::workbench) fn view(s: &State) -> El {
+pub(in crate::workbench) fn view(s: &State, dpi: f32) -> El {
     let id = active(s).unwrap();
     let base = tabs::surface(s, tabs::Kind::File).child(divider());
     if s.workbench.browser.tabs.contains_key(&id) {
-        return browser::view(s, id, base);
+        return browser::view(s, id, base, dpi);
     }
     let file = &s.workbench.reader.docs[&id];
     let mut base = base.child(toolbar(s, id, file));

@@ -120,9 +120,13 @@ impl Worker {
                 target,
                 session,
                 snapshot: None,
+                metrics: None,
                 detached: false,
                 visibility: Visibility::Hidden(Instant::now()),
                 navigating: false,
+                dialog: false,
+                cursor: rune::Cursor::Default,
+                completed: 0,
                 streaming: false,
                 refresh: true,
                 requests: HashMap::new(),
@@ -136,9 +140,14 @@ impl Worker {
         ] {
             self.call(id, method, json!({}))?;
         }
+        self.call(
+            id,
+            "Page.setInterceptFileChooserDialog",
+            json!({"enabled":true}),
+        )?;
         Ok(())
     }
-    fn open(&mut self, id: u64, url: &str, size: [u32; 2]) -> Result<()> {
+    fn open(&mut self, id: u64, url: &str, size: Metrics) -> Result<()> {
         if self.pages.get(&id).is_none_or(|p| p.detached) {
             let visible = self
                 .pages
@@ -147,11 +156,11 @@ impl Worker {
             if let Some(page) = self.pages.remove(&id) {
                 self.send(0, "Target.closeTarget", json!({"targetId":page.target}))?;
             }
-            let result = self.call(
-                0,
-                "Target.createTarget",
-                json!({"url":"about:blank", "browserContextId":self.context}),
-            )?;
+            let mut params = json!({"url":"about:blank"});
+            if !self.persistent {
+                params["browserContextId"] = json!(self.context);
+            }
+            let result = self.call(0, "Target.createTarget", params)?;
             let target = result["targetId"]
                 .as_str()
                 .context("无法新建网页")?
@@ -172,17 +181,34 @@ impl Worker {
         }
         Ok(())
     }
-    fn resize(&mut self, id: u64, [width, height]: [u32; 2]) -> Result<()> {
+    fn resize(&mut self, id: u64, metrics: Metrics) -> Result<()> {
         let page = self.pages.get_mut(&id).context("标签页已关闭")?;
+        if page.metrics == Some(metrics) {
+            return Ok(());
+        }
         page.snapshot = None;
+        let Metrics {
+            size: [width, height],
+            dpi,
+            mobile,
+        } = metrics;
         self.call(
             id,
             "Emulation.setDeviceMetricsOverride",
-            json!({"width":width,"height":height,"deviceScaleFactor":1,"mobile":false}),
+            json!({
+                "width":width,"height":height,"screenWidth":width,"screenHeight":height,
+                "deviceScaleFactor":dpi,"mobile":mobile
+            }),
         )?;
+        self.call(
+            id,
+            "Emulation.setTouchEmulationEnabled",
+            json!({"enabled":mobile}),
+        )?;
+        self.pages.get_mut(&id).unwrap().metrics = Some(metrics);
         Ok(())
     }
-    fn evaluate(&mut self, id: u64, expr: &str) -> Result<Value> {
+    pub(super) fn evaluate(&mut self, id: u64, expr: &str) -> Result<Value> {
         let mut result = self.call(
             id,
             "Runtime.evaluate",
@@ -193,8 +219,8 @@ impl Worker {
         }
         Ok(result["result"]["value"].take())
     }
-    fn screenshot(&mut self, id: u64, clip: Option<Value>) -> Result<Arc<[u8]>> {
-        let mut params = json!({"format":"png","fromSurface":true,"captureBeyondViewport":false});
+    fn screenshot(&mut self, id: u64, clip: Option<Value>, full: bool) -> Result<Arc<[u8]>> {
+        let mut params = json!({"format":"png","fromSurface":true,"captureBeyondViewport":full});
         if let Some(clip) = clip {
             // Chromium temporarily resizes the surface to the clip. Keep that
             // frame out of the preview and resume on the next sync, even on error.
@@ -210,6 +236,55 @@ impl Worker {
         Ok(STANDARD
             .decode(r["data"].as_str().context("未能获取截图")?)?
             .into())
+    }
+    fn capture_png(
+        &mut self,
+        id: u64,
+        metrics: Metrics,
+        full: bool,
+        reply: &agent::Reply,
+    ) -> Result<Value> {
+        use std::io::Write;
+        let page = &self.pages[&id];
+        if page.navigating || page.detached {
+            bail!("请等待网页加载完成再截图")
+        }
+        let clip = if full {
+            let layout = self.call(id, "Page.getLayoutMetrics", json!({}))?;
+            let content = &layout["cssContentSize"];
+            let dimension = |key: &str| {
+                content[key]
+                    .as_f64()
+                    .map(f64::ceil)
+                    .context("无法读取页面尺寸")
+            };
+            // CSS content excludes the space taken up by non-overlay scrollbars.
+            let w = dimension("width")?.max(f64::from(metrics.size[0]));
+            let h = dimension("height")?.max(f64::from(metrics.size[1]));
+            let dpi = f64::from(metrics.dpi);
+            if w.max(h) * dpi > 32768. || w * h * dpi * dpi > 64_000_000. {
+                bail!("整页过大，请按视口截图")
+            }
+            Some(json!({"x":0,"y":0,"width":w,"height":h,"scale":1}))
+        } else {
+            None
+        };
+        let png = self.screenshot(id, clip, full)?;
+        if !reply.active() {
+            bail!("浏览器权限已关闭")
+        }
+        let header = png.get(16..24).context("截图数据不完整")?;
+        let width = u32::from_be_bytes(header[..4].try_into().unwrap());
+        let height = u32::from_be_bytes(header[4..].try_into().unwrap());
+        let mut file = tempfile::Builder::new()
+            .prefix("ciel-page-")
+            .suffix(".png")
+            .tempfile()?;
+        file.write_all(&png)?;
+        let (_, path) = file.keep()?;
+        Ok(
+            json!({"tab":id,"path":path,"width":width,"height":height,"viewport":metrics.size,"deviceScaleFactor":metrics.dpi,"fullPage":full}),
+        )
     }
     fn inspect(&mut self, id: u64, x: i32, y: i32) -> Result<Element> {
         let expr = format!("({})({x},{y})", include_str!("../inspect.js"));
@@ -232,7 +307,7 @@ impl Worker {
             "x": f64::from(left) + scroll_x, "y": f64::from(top) + scroll_y,
             "width": width, "height": height, "scale": 1,
         });
-        element.png = self.screenshot(id, Some(clip))?;
+        element.png = self.screenshot(id, Some(clip), false)?;
         Ok(element)
     }
     pub(super) fn perform(&mut self, id: u64, action: Action) -> Result<()> {
@@ -289,6 +364,33 @@ impl Worker {
                 }
             }
             Action::Resize(size) => self.resize(id, size)?,
+            Action::Stop => {
+                self.send(id, "Page.stopLoading", json!({}))?;
+                self.pages.get_mut(&id).unwrap().navigating = false;
+                self.emit(id, Event::Loading(false));
+            }
+            Action::Dialog(accept, text) => {
+                self.send(
+                    id,
+                    "Page.handleJavaScriptDialog",
+                    json!({"accept":accept,"promptText":text}),
+                )?;
+            }
+            Action::Upload(node, files) => {
+                self.call(
+                    id,
+                    "DOM.setFileInputFiles",
+                    json!({"backendNodeId":node,"files":files}),
+                )?;
+            }
+            Action::Find(text, back) => {
+                let expr = format!(
+                    "window.find({},false,{back},true,false,true,false)",
+                    json!(text)
+                );
+                let found = self.evaluate(id, &expr)?;
+                self.emit(id, Event::Found(found == true));
+            }
             Action::Go(delta) => self.history(id, delta)?,
             Action::Reload => {
                 self.send(id, "Page.reload", json!({}))?;
@@ -302,10 +404,13 @@ impl Worker {
                 } else {
                     json!({"type":"mouseMoved", "x":x, "y":y})
                 };
-                self.call(id, "Input.dispatchMouseEvent", params)?;
+                self.send(id, "Input.dispatchMouseEvent", params)?;
+                if drag.is_none() && !self.pages[&id].dialog {
+                    self.update_cursor(id, x, y)?;
+                }
             }
             Action::Mouse(params) => {
-                self.call(id, "Input.dispatchMouseEvent", params)?;
+                self.send(id, "Input.dispatchMouseEvent", params)?;
             }
             Action::Scroll {
                 point: [x, y],
@@ -339,36 +444,55 @@ impl Worker {
                 }
             }
             Action::Screenshot => {
-                let png = self.screenshot(id, None)?;
+                let png = self.screenshot(id, None, false)?;
                 self.emit(id, Event::Screenshot(png));
             }
             Action::Inspect(x, y) => {
                 let element = self.inspect(id, x, y)?;
                 self.emit(id, Event::Element(element));
             }
-            Action::Agent(op, reply) => {
+            Action::Agent(op, metrics, reply) => {
                 if reply.active() {
-                    let result = self.automate(id, op, &reply);
+                    let result = self.automate(id, op, metrics, &reply);
                     reply.finish(result);
                 }
             }
         }
         Ok(())
     }
-    fn open_for_agent(&mut self, id: u64, url: &str, size: [u32; 2]) -> Result<Value> {
+    fn open_for_agent(&mut self, id: u64, url: &str, size: Metrics) -> Result<Value> {
         self.open(id, url, size)?;
         let until = Instant::now() + Duration::from_secs(5);
-        while self.pages[&id].navigating
+        while !self.pages[&id].dialog
+            && self.pages[&id].navigating
             && Instant::now() < until
             && !self.cancelled.load(Ordering::Acquire)
         {
             self.receive()?;
         }
-        Ok(json!({"ok":true,"tab":id,"loading":self.pages[&id].navigating}))
+        Ok(json!({"ok":true,"tab":id,"viewport":size.size,"loading":self.pages[&id].navigating}))
     }
-    fn automate(&mut self, id: u64, op: Operation, reply: &agent::Reply) -> Result<Value> {
+    fn automate(
+        &mut self,
+        id: u64,
+        op: Operation,
+        metrics: Metrics,
+        reply: &agent::Reply,
+    ) -> Result<Value> {
         const STALE: &str = "页面已变化，请重新 read 当前标签页";
         self.resume(id)?;
+        if self.pages.get(&id).context(STALE)?.dialog {
+            bail!("请在浏览器中处理网页弹窗")
+        }
+        self.resize(id, metrics)?;
+        if let Operation::Viewport(..) = op {
+            return Ok(
+                json!({"ok":true,"tab":id,"viewport":metrics.size,"deviceScaleFactor":metrics.dpi}),
+            );
+        }
+        if let Operation::Screenshot(_, full) = op {
+            return self.capture_png(id, metrics, full, reply);
+        }
         if matches!(op, Operation::Read(_)) {
             static VERSION: AtomicU64 = AtomicU64::new(1);
             let version = VERSION.fetch_add(1, Ordering::Relaxed);
@@ -405,7 +529,7 @@ impl Worker {
         match action {
             Input::Click(x, y) => {
                 for kind in ["mousePressed", "mouseReleased"] {
-                    self.call(
+                    self.send(
                         id,
                         "Input.dispatchMouseEvent",
                         json!({"type":kind,"x":x,"y":y,"button":"left","clickCount":1}),
@@ -417,7 +541,7 @@ impl Worker {
             }
             Input::Key(key) => {
                 for kind in ["keyDown", "keyUp"] {
-                    self.call(
+                    self.send(
                         id,
                         "Input.dispatchKeyEvent",
                         input::key_params(&key, kind, 0),
