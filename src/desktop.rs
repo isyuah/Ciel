@@ -15,6 +15,9 @@ use serde_json::Value;
 pub use preferences::Preferences;
 pub(crate) use preferences::{general, notifications};
 
+#[cfg(target_os = "linux")]
+pub const APP_ID: &str = "dev.ciel.Ciel";
+#[cfg(not(target_os = "linux"))]
 pub const APP_ID: &str = "dev.ciel.desktop";
 #[cfg(windows)]
 const NOTIFICATION_SCHEME: &str = "ciel-desktop";
@@ -130,6 +133,8 @@ pub fn app(mut app: App<State>) -> App<State> {
     }
     let handle = app.handle();
     let identity = Identity::new(APP_ID, "Ciel");
+    #[cfg(target_os = "linux")]
+    let identity = identity.icon_name(APP_ID);
     #[cfg(windows)]
     let identity = {
         app = app.on_open_url(notification_url);

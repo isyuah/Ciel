@@ -88,6 +88,7 @@ impl Workbench {
             .get(&chat)
             .is_some_and(|panel| panel.files.tabs.iter().any(|&id| self.reader.dirty(id)))
     }
+    #[cfg(any(test, not(target_os = "linux")))]
     pub fn running(&self) -> bool {
         self.terminals
             .values()

@@ -32,10 +32,15 @@ fn executable() -> Result<PathBuf> {
         })
         .collect::<Vec<_>>()
         .into_iter();
+    let missing = if cfg!(windows) {
+        "请先安装 Microsoft Edge 或 Google Chrome"
+    } else {
+        "请安装 Chromium 或 Google Chrome，并确保可从 PATH 启动"
+    };
     paths
         .into_iter()
         .find(|path| path.is_absolute() && path.is_file())
-        .context("请先安装 Microsoft Edge 或 Google Chrome")
+        .context(missing)
 }
 
 // One shared host for private contexts. Persistent profiles have their own

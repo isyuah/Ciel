@@ -268,7 +268,8 @@ pub(super) fn rows(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec<El
             );
         }
     }
-    if use_wallpaper && matches("硬件缓存 1080p 视频 转码 显存 内存 分辨率 性能") {
+    if cfg!(windows) && use_wallpaper && matches("硬件缓存 1080p 视频 转码 显存 内存 分辨率 性能")
+    {
         let enabled = a.hardware_cache;
         let mut right = row().center_y().gap(8.);
         if s.wallpaper.is_transcoding() {

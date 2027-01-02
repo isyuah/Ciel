@@ -191,11 +191,17 @@ fn multi_root_project_form_creates_and_updates_project_roots() {
     assert!(rt.find("project-roots-empty").is_some());
     assert!(rt.find("add-project-root").is_some());
 
+    let workspace = std::env::temp_dir().join("Workspace");
+    let frontend = workspace.join("frontend");
+    let backend = workspace.join("backend");
+    let shared = workspace.join("shared");
     rt.update(|s, _| {
-        menu::append_project_root(s, PathBuf::from("D:/Workspace/frontend"));
+        menu::append_project_root(s, frontend.clone());
         // Duplicate path should be ignored.
-        menu::append_project_root(s, PathBuf::from("d:/workspace/frontend"));
-        menu::append_project_root(s, PathBuf::from("D:/Workspace/backend"));
+        menu::append_project_root(s, frontend.clone());
+        #[cfg(windows)]
+        menu::append_project_root(s, workspace.join("FRONTEND"));
+        menu::append_project_root(s, backend.clone());
     });
     rt.frame(0.05);
     assert_eq!(rt.state.nav.menu.project.name.text, "frontend");
@@ -219,8 +225,8 @@ fn multi_root_project_form_creates_and_updates_project_roots() {
     assert_eq!(
         create["params"]["roots"],
         json!([
-            {"path": "D:/Workspace/frontend"},
-            {"path": "D:/Workspace/backend"}
+            {"path": frontend},
+            {"path": backend}
         ])
     );
 
@@ -233,8 +239,8 @@ fn multi_root_project_form_creates_and_updates_project_roots() {
                 "id": "p-multi",
                 "name": "Fullstack",
                 "roots": [
-                    {"path": "D:/Workspace/frontend"},
-                    {"path": "D:/Workspace/backend"}
+                    {"path": frontend},
+                    {"path": backend}
                 ]
             }}),
         )
@@ -243,10 +249,7 @@ fn multi_root_project_form_creates_and_updates_project_roots() {
     rt.frame(0.05);
     // Drain any background requests sent during frame polling.
     let _ = requests.try_iter().count();
-    assert_eq!(
-        rt.state.current().workspace.project,
-        PathBuf::from("D:/Workspace/frontend")
-    );
+    assert_eq!(rt.state.current().workspace.project, frontend);
     assert_eq!(
         rt.state.current().workspace.project_id.as_deref(),
         Some("p-multi")
@@ -266,7 +269,7 @@ fn multi_root_project_form_creates_and_updates_project_roots() {
     rt.frame(0.05);
     assert_eq!(rt.state.nav.menu.project.roots.len(), 1);
     rt.update(|s, _| {
-        menu::append_project_root(s, PathBuf::from("D:/Workspace/shared"));
+        menu::append_project_root(s, shared.clone());
     });
     rt.frame(0.05);
     rt.click("save-project-form");
@@ -281,8 +284,8 @@ fn multi_root_project_form_creates_and_updates_project_roots() {
     assert_eq!(
         update["params"]["roots"],
         json!([
-            {"path": "D:/Workspace/backend"},
-            {"path": "D:/Workspace/shared"}
+            {"path": backend},
+            {"path": shared}
         ])
     );
 }

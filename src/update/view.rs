@@ -1,11 +1,15 @@
-use super::{
-    Install, Phase, Preferences, Progress, blocked, check, download, feed, restart,
-    toggle_auto_restart,
-};
+use super::{Install, Phase, Preferences, Progress, check, download, feed};
+#[cfg(not(target_os = "linux"))]
+use super::{blocked, restart, toggle_auto_restart};
 use crate::{State, ui};
 use rune::{Color, El, ScrollSpec, Tx, col, el, icon, row, tok::motion};
 use rune_kit::{Markdown, MarkdownStyle};
 use rune_theme_opencode::{icons as ic, kit};
+
+#[cfg(target_os = "linux")]
+const READY_LABEL: &str = "查看安装包";
+#[cfg(not(target_os = "linux"))]
+const READY_LABEL: &str = "重启更新";
 
 pub fn open(s: &mut State) {
     s.menu = None;
@@ -30,14 +34,19 @@ pub fn title(s: &State, compact: bool) -> Option<El> {
         return None;
     };
     let (text, tone, spinning, sym) = match install {
-        Install::Downloading(Progress::Full(p) | Progress::Delta(p)) => {
+        Install::Downloading(Progress::Full(p)) => {
+            (format!("下载 {p}%"), ui::Tone::Accent, true, &ic::DOWNLOAD)
+        }
+        #[cfg(not(target_os = "linux"))]
+        Install::Downloading(Progress::Delta(p)) => {
             (format!("下载 {p}%"), ui::Tone::Accent, true, &ic::DOWNLOAD)
         }
         Install::Downloading(_) => ("准备更新".into(), ui::Tone::Accent, true, &ic::DOWNLOAD),
+        #[cfg(not(target_os = "linux"))]
         Install::Ready(_) if s.updater.restart_when_idle => {
             ("等待重启".into(), ui::Tone::Warning, true, &ic::REFRESH)
         }
-        Install::Ready(_) => ("重启更新".into(), ui::Tone::Success, false, &ic::REFRESH),
+        Install::Ready(_) => (READY_LABEL.into(), ui::Tone::Success, false, &ic::REFRESH),
         Install::Failed(_) => ("更新失败".into(), ui::Tone::Danger, false, &ic::WARNING),
         Install::Available => ("发现更新".into(), ui::Tone::Accent, false, &ic::DOWNLOAD),
     };

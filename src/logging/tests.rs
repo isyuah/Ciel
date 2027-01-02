@@ -179,6 +179,7 @@ fn diagnostics_copies_only_matching_records_across_threads() {
                 "--nocapture",
             ])
             .env("LOCALAPPDATA", root.path())
+            .env("XDG_CONFIG_HOME", root.path())
             .env(CHILD, "1")
             .output()
             .unwrap();

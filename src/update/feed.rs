@@ -12,6 +12,14 @@ use ureq::{
 
 pub const RELEASES: &str = "https://github.com/isyuah/Ciel/releases";
 pub const ID: &str = "CielApp";
+#[cfg(target_os = "linux")]
+pub const PLATFORM: &str = "linux-amd64";
+#[cfg(not(target_os = "linux"))]
+pub const PLATFORM: &str = "win-x64";
+#[cfg(target_os = "linux")]
+const MANIFEST: &str = "latest-linux-amd64.json";
+#[cfg(not(target_os = "linux"))]
+const MANIFEST: &str = "latest.json";
 const KEY: &str = include_str!("../../assets/update-public.pem");
 const MANIFEST_LIMIT: u64 = 256 * 1024;
 
@@ -23,11 +31,8 @@ pub struct Asset {
 }
 
 impl Asset {
-    fn validate(&self, version: &Version, kind: &str) -> Result<()> {
-        ensure!(
-            self.file == format!("{ID}-{version}-{kind}.nupkg"),
-            "更新包文件名无效"
-        );
+    fn validate(&self, expected: &str) -> Result<()> {
+        ensure!(self.file == expected, "更新包文件名无效");
         ensure!((1..=2_147_483_648).contains(&self.size), "更新包大小无效");
         ensure!(
             self.sha256.len() == 64 && self.sha256.bytes().all(|b| b.is_ascii_hexdigit()),
@@ -37,6 +42,7 @@ impl Asset {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 #[derive(Clone, Debug, Deserialize)]
 pub struct Delta {
     pub from: Version,
@@ -55,7 +61,10 @@ pub struct Release {
     pub version: Version,
     pub notes: String,
     pub full: Asset,
+    #[cfg(not(target_os = "linux"))]
     pub delta: Option<Delta>,
+    #[cfg(target_os = "linux")]
+    delta: Option<serde::de::IgnoredAny>,
 }
 
 impl Release {
@@ -78,7 +87,7 @@ impl Release {
             .context("更新清单签名验证失败")?;
         let release: Self = serde_json::from_slice(bytes).context("更新清单格式错误")?;
         ensure!(
-            release.app == ID && release.platform == "win-x64",
+            release.app == ID && release.platform == PLATFORM,
             "更新清单不适用于此应用或平台"
         );
         let channel = if preview { "preview" } else { "stable" };
@@ -88,20 +97,34 @@ impl Release {
                 && release.version.build.is_empty(),
             "版本号或发布通道不匹配"
         );
-        release.full.validate(&release.version, "full")?;
-        if let Some(delta) = &release.delta {
+        release.validate_assets()?;
+        Ok(release)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn validate_assets(&self) -> Result<()> {
+        ensure!(cfg!(target_arch = "x86_64"), "此安装包仅支持 amd64");
+        ensure!(self.delta.is_none(), "Debian 安装包不支持增量更新");
+        self.full.validate("ciel_amd64.deb")
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn validate_assets(&self) -> Result<()> {
+        let name = |version: &Version, kind: &str| format!("{ID}-{version}-{kind}.nupkg");
+        self.full.validate(&name(&self.version, "full"))?;
+        if let Some(delta) = &self.delta {
             ensure!(
-                delta.from < release.version && delta.from.build.is_empty(),
+                delta.from < self.version && delta.from.build.is_empty(),
                 "增量更新的起始版本无效"
             );
-            delta.base.validate(&delta.from, "full")?;
+            delta.base.validate(&name(&delta.from, "full"))?;
             if let Some(previous) = &delta.previous_rebuilt {
-                previous.validate(&delta.from, "full")?;
+                previous.validate(&name(&delta.from, "full"))?;
             }
-            delta.patch.validate(&release.version, "delta")?;
-            delta.rebuilt.validate(&release.version, "full")?;
+            delta.patch.validate(&name(&self.version, "delta"))?;
+            delta.rebuilt.validate(&name(&self.version, "full"))?;
         }
-        Ok(release)
+        Ok(())
     }
 }
 
@@ -168,7 +191,7 @@ fn manifest(prefs: &Preferences, preview: bool) -> Result<Option<Release>> {
     } else {
         "latest/download"
     };
-    let url = format!("{RELEASES}/{path}/latest.json");
+    let url = format!("{RELEASES}/{path}/{MANIFEST}");
     let mut body = match fetch(prefs, &url, 25) {
         Ok(body) => body,
         Err(error)

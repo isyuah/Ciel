@@ -109,9 +109,13 @@ impl Default for Appearance {
 
 impl Appearance {
     pub fn file() -> io::Result<PathBuf> {
-        let dir = env::var_os("LOCALAPPDATA")
-            .or_else(|| env::var_os("XDG_CONFIG_HOME"))
+        #[cfg(windows)]
+        let dir = env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        #[cfg(not(windows))]
+        let dir = env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
+            .filter(|path| path.is_absolute());
+        let dir = dir
             .or_else(|| env::home_dir().map(|p| p.join(".config")))
             .ok_or_else(|| io::Error::other("找不到用户配置目录"))?;
         Ok(dir.join("Ciel").join("appearance.json"))
@@ -359,7 +363,7 @@ impl Wallpaper {
         };
         let video = Player::wallpaper(playback_file);
         video.set_waker(waker.clone());
-        if cached.is_none() && self.appearance.hardware_cache {
+        if cfg!(windows) && cached.is_none() && self.appearance.hardware_cache {
             video.set_max_output_size(Some((1920, 1080)));
         }
         if let Some(t) = start_time {
@@ -438,25 +442,28 @@ impl Wallpaper {
         Ok(())
     }
 
-    pub fn poll(&mut self, visible: bool, waker: Option<&Waker>) -> Result<bool, String> {
+    pub fn poll(&mut self, visible: bool, _cache_waker: Option<&Waker>) -> Result<bool, String> {
         if self.hidden == visible {
             self.visibility(visible);
         }
-        let mut cache_changed = false;
+        #[cfg(not(windows))]
+        let cache_changed = false;
         #[cfg(windows)]
-        if self.pending.is_none()
+        let cache_changed = if self.pending.is_none()
             && let Some(outcome) = self.cache.poll()
         {
-            cache_changed = true;
             if let cache::Outcome::Ready { source, cached } = outcome
                 && self.appearance.hardware_cache
                 && self.appearance.background == Background::Wallpaper
                 && self.appearance.path.as_deref() == Some(source.as_path())
                 && self.playing_cached.is_none()
             {
-                self.queue_video(source, Some(cached), true, waker.unwrap());
+                self.queue_video(source, Some(cached), true, _cache_waker.unwrap());
             }
-        }
+            true
+        } else {
+            false
+        };
         if let Some(pending) = &self.pending {
             match pending.media.ready() {
                 Ok(true) => {
@@ -485,7 +492,7 @@ impl Wallpaper {
                     let pending = self.pending.take().unwrap();
                     #[cfg(windows)]
                     if let Some(cached) = pending.cached {
-                        let waker = waker.unwrap();
+                        let waker = _cache_waker.unwrap();
                         let source = pending.path.unwrap();
                         drop(pending.media);
                         self.cache.repair(&source, cached, waker);
@@ -512,7 +519,7 @@ impl Wallpaper {
         {
             #[cfg(windows)]
             if let Some(cached) = self.playing_cached.take() {
-                let waker = waker.unwrap();
+                let waker = _cache_waker.unwrap();
                 let source = self.appearance.path.clone().unwrap();
                 self.queue_video(source.clone(), None, true, waker);
                 self.current = None;
@@ -726,6 +733,7 @@ fn recent_wallpaper_switch_and_removal_leave_selected_background_visible() {
     assert!(!rt.state.wallpaper.has_wallpaper());
 }
 
+#[cfg(windows)]
 #[test]
 fn hardware_cache_defaults_on_for_legacy_appearance_and_toggles_in_settings() {
     let legacy: Appearance = serde_json::from_str(r#"{"background":"Wallpaper"}"#).unwrap();

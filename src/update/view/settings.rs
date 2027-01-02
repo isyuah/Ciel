@@ -52,7 +52,7 @@ pub fn settings(s: &State) -> El {
         Phase::Latest => ("再次检查", Some(("已是最新".to_owned(), ui::Tone::Success))),
         Phase::Failed(_) => ("重新检查", Some(("检查失败".to_owned(), ui::Tone::Danger))),
         Phase::Update(release, Install::Ready(_)) => (
-            "重启更新",
+            READY_LABEL,
             Some((format!("v{} 就绪", release.version), ui::Tone::Success)),
         ),
         Phase::Update(release, _) => (
@@ -97,7 +97,11 @@ pub fn settings(s: &State) -> El {
         .child(toggle(
             s,
             "update-download",
-            "自动下载，重启前询问",
+            if cfg!(target_os = "linux") {
+                "自动下载 .deb 安装包，手动安装"
+            } else {
+                "自动下载，重启前询问"
+            },
             |p| &mut p.download,
         ))
         .child(toggle(s, "update-preview", "接收预发布版本", |p| {
@@ -145,7 +149,11 @@ pub fn settings(s: &State) -> El {
         panel = panel.child(
             ui::inset(row().w_full().padding(10.).center_y())
                 .key("update-install-hint")
-                .child(message("自动检查和下载适用于 Windows x64 安装版。")),
+                .child(message(if cfg!(target_os = "linux") {
+                    "自动检查和下载适用于 Linux amd64。"
+                } else {
+                    "自动检查和下载适用于 Windows x64 安装版。"
+                })),
         );
     }
     panel

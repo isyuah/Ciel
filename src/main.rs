@@ -80,6 +80,8 @@ fn main() -> std::io::Result<()> {
         Some(audio_tool::COMMAND) => return audio_tool::serve(),
         _ => {}
     }
+    #[cfg(target_os = "linux")]
+    rune::set_app_id(desktop::APP_ID);
     #[cfg(windows)]
     velopack::VelopackApp::build()
         .set_auto_apply_on_startup(false)

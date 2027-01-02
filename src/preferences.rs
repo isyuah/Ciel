@@ -8,6 +8,14 @@ use std::{
 };
 
 pub const DEFAULT_CODE_SIZE: f32 = 13.;
+#[cfg(target_os = "linux")]
+pub const UI_FONTS: &str = "Inter, Noto Sans CJK SC, sans-serif";
+#[cfg(not(target_os = "linux"))]
+pub const UI_FONTS: &str = "Inter, Microsoft YaHei UI, sans-serif";
+#[cfg(target_os = "linux")]
+const MONO_FALLBACK: &str = "Noto Sans Mono CJK SC, Noto Sans CJK SC";
+#[cfg(not(target_os = "linux"))]
+const MONO_FALLBACK: &str = "Microsoft YaHei UI";
 
 #[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize, Debug)]
 pub enum Shortcut {
@@ -195,8 +203,11 @@ impl Preferences {
         self.terminal_family.take();
         let [ui, ui_fallback, code, code_fallback] = &self.fonts;
         tx.set_font_families(
-            font_stack(&[ui, ui_fallback], "Inter, Microsoft YaHei UI, sans-serif"),
-            font_stack(&[code, code_fallback], "ui-monospace, Microsoft YaHei UI"),
+            font_stack(&[ui, ui_fallback], UI_FONTS),
+            font_stack(
+                &[code, code_fallback],
+                &format!("ui-monospace, {MONO_FALLBACK}"),
+            ),
         );
     }
     pub fn terminal_font(&self) -> TextStyle {
@@ -216,7 +227,7 @@ impl Preferences {
             let stack = format!(
                 "{}, {}",
                 font_stack(&[primary], "ui-monospace"),
-                font_stack(&[fallback], "Microsoft YaHei UI"),
+                font_stack(&[fallback], MONO_FALLBACK),
             );
             Family::try_intern(&stack).unwrap_or_else(|| {
                 tracing::warn!(

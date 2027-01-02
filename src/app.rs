@@ -14,7 +14,7 @@ use std::path::PathBuf;
 pub(crate) fn app() -> App<State> {
     let spec = AppSpec {
         min_size: Some((840.0, 590.0)),
-        families: ("Inter, Microsoft YaHei UI, sans-serif", "ui-monospace"),
+        families: (crate::preferences::UI_FONTS, "ui-monospace"),
         setup: Some(State::setup),
         poll: Some(State::poll),
         scenes: &[

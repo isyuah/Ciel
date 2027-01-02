@@ -12,4 +12,4 @@ default = []
 view = ["dep:rune"]
 
 [dependencies]
-rune = { git = "https://github.com/isyuah/rune", rev = "4109019e6f502772debae657682c441661e4c07b", version = "0.0.1", default-features = false, optional = true }
+rune = { git = "https://github.com/isyuah/rune", rev = "53aef6eed88b064c5ab370df9fde3a42c20bc53a", version = "0.0.1", default-features = false, optional = true }

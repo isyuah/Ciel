@@ -131,7 +131,7 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
             match tab {
                 Tab::Models => models::rows(s, &matches, &mut rows),
                 Tab::Permissions => {
-                    if matches("Windows 沙箱 隔离 sandbox") {
+                    if cfg!(windows) && matches("Windows 沙箱 隔离 sandbox") {
                         rows.push(permissions::sandbox(s));
                     }
                 }

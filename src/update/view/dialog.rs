@@ -81,6 +81,28 @@ pub fn dialog(s: &State, size: (f32, f32)) -> El {
                         status_card = Some(card.key("update-progress"));
                         (caption, ui::Tone::Accent)
                     }
+                    #[cfg(target_os = "linux")]
+                    Install::Ready(package) => {
+                        let path = package.path.clone();
+                        status_card = Some(notice_banner(
+                            format!(
+                                "安装包已校验。请用系统软件包管理器安装，完成后重新打开 Ciel。\n{}",
+                                path.display()
+                            ),
+                            ui::Tone::Success,
+                        ));
+                        footer = footer.child(action("打开所在文件夹").on_press(
+                            move |s: &mut State, tx: &mut Tx| {
+                                if !path.is_file() {
+                                    s.updater.fail("安装包已被移除，请重新下载".into());
+                                } else if let Err(error) = tx.reveal_path(&path) {
+                                    s.notices.report(error.to_string());
+                                }
+                            },
+                        ));
+                        ("已下载".to_owned(), ui::Tone::Success)
+                    }
+                    #[cfg(not(target_os = "linux"))]
                     Install::Ready(_) => {
                         let busy = blocked(s);
                         let armed = s.updater.restart_when_idle;
@@ -189,10 +211,12 @@ fn release_notes(notes: &str) -> Option<El> {
 }
 fn download_progress(progress: &Progress, width: f32) -> (El, String) {
     let (stage, pct) = match progress {
+        #[cfg(not(target_os = "linux"))]
         Progress::Delta(p) => ("正在下载增量更新包", Some(*p)),
         Progress::Full(p) => ("正在下载完整更新包", Some(*p)),
+        #[cfg(not(target_os = "linux"))]
         Progress::Patching => ("正在合并增量更新包…", None),
-        Progress::Verifying => ("正在校验更新包签名…", None),
+        Progress::Verifying => ("正在校验更新包…", None),
     };
     let mut card = ui::inset(col().w_full().padding(12.).gap(8.)).child(
         row()

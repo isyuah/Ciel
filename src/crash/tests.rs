@@ -100,6 +100,7 @@ fn panic_hook_writes_a_redacted_report_and_chains_on_io_failure() {
             ])
             .env(CHILD, case)
             .env("LOCALAPPDATA", root)
+            .env("XDG_CONFIG_HOME", root)
             .env("RUST_BACKTRACE", "0")
             .output()
             .unwrap();

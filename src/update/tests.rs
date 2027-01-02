@@ -1,13 +1,19 @@
 use super::*;
+#[cfg(not(target_os = "linux"))]
 use crate::ChatId;
 use crate::app;
 use ed25519_dalek::{Signer, SigningKey, pkcs8::DecodePublicKey};
 use serde_json::{Value, json};
 
 fn manifest() -> Value {
-    json!({"app":"CielApp", "platform":"win-x64", "channel":"stable", "version":"1.2.3",
+    let file = if cfg!(target_os = "linux") {
+        "ciel_amd64.deb"
+    } else {
+        "CielApp-1.2.3-full.nupkg"
+    };
+    json!({"app":"CielApp", "platform":feed::PLATFORM, "channel":"stable", "version":"1.2.3",
         "expires":chrono::Utc::now().timestamp()+3600, "notes":"## 改进\n\n- 修复更新提示",
-        "full":{"file":"CielApp-1.2.3-full.nupkg", "size":500, "sha256":"ab".repeat(32)}})
+        "full":{"file":file, "size":500, "sha256":"ab".repeat(32)}})
 }
 
 #[test]
@@ -30,6 +36,10 @@ fn verifies_exact_bytes_and_rejects_incompatible_signed_metadata() {
     for (path, value) in [
         ("/app", json!("Another")),
         ("/platform", json!("win-arm64")),
+        #[cfg(target_os = "linux")]
+        ("/platform", json!("win-x64")),
+        #[cfg(target_os = "linux")]
+        ("/full/file", json!("ciel_arm64.deb")),
         ("/version", json!("1.2.3-alpha.1")),
         ("/channel", json!("preview")),
         ("/full/file", json!("../update.exe")),
@@ -86,11 +96,14 @@ fn title_opens_dismissible_update_and_preserves_download_state() {
         );
     });
     rt.frame(0.1);
-    let (x, y) = rt.find("update-title").unwrap();
-    assert_eq!(
-        rune::runtime::drag_hit_at(&rt.core().window_drag_hits(), x, y),
-        rune::runtime::DragHitKind::Client
-    );
+    #[cfg(windows)]
+    {
+        let (x, y) = rt.find("update-title").unwrap();
+        assert_eq!(
+            rune::runtime::drag_hit_at(&rt.core().window_drag_hits(), x, y),
+            rune::runtime::DragHitKind::Client
+        );
+    }
     rt.click("update-title");
     assert!(rt.state.updater.open && rt.find("update-action").is_some());
     rt.update(|s, _| event(s, Event::Progress(Progress::Full(50))));
@@ -100,8 +113,11 @@ fn title_opens_dismissible_update_and_preserves_download_state() {
         rt.state.updater.phase,
         Phase::Update(_, Install::Downloading(Progress::Full(50)))
     ));
-    rt.state.sessions[ChatId(0)].turn_state.id = Some("active".into());
-    assert!(blocked(&rt.state));
+    #[cfg(not(target_os = "linux"))]
+    {
+        rt.state.sessions[ChatId(0)].turn_state.id = Some("active".into());
+        assert!(blocked(&rt.state));
+    }
 }
 
 #[test]
@@ -123,14 +139,30 @@ fn long_notes_keep_the_update_action_reachable_at_maximum_zoom() {
     rt.frame(0.05);
     assert!(rt.scroll_offset_f64("update-details").unwrap().1 > 0.);
     assert_eq!(rt.find("update-action"), Some(action));
-    rt.update(|s, _| {
-        event(s, Event::Prepared(Box::new(Prepared::dummy())));
-        s.sessions[ChatId(0)].turn_state.id = Some("running".into());
-    });
-    rt.click("update-action");
-    assert!(rt.state.updater.restart_when_idle);
+    #[cfg(not(target_os = "linux"))]
+    {
+        rt.update(|s, _| {
+            event(s, Event::Prepared(Box::new(Prepared::dummy())));
+            s.sessions[ChatId(0)].turn_state.id = Some("running".into());
+        });
+        rt.click("update-action");
+        assert!(rt.state.updater.restart_when_idle);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("removed.deb");
+        rt.update(|s, _| event(s, Event::Prepared(Box::new(Prepared { path }))));
+        rt.frame(0.1);
+        rt.click("update-action");
+        assert!(matches!(
+            rt.state.updater.phase,
+            Phase::Update(_, Install::Failed(_))
+        ));
+    }
 }
 
+#[cfg(not(target_os = "linux"))]
 #[test]
 fn deferred_restart_waits_for_busy_and_queued_turns_then_triggers_after_idle_delay() {
     let mut rt = app().headless_runtime((840., 590.), rune::Env::new(true, 1.));

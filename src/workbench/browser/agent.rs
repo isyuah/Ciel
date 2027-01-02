@@ -290,19 +290,26 @@ pub(super) fn request(name: &str, args: &[String]) -> io::Result<Vec<u8>> {
     Ok(data)
 }
 fn context(mode: Mode, wake: rune::Waker) -> Result<(Bridge, String)> {
-    let exe = std::env::current_exe()?
-        .display()
-        .to_string()
-        .replace('\'', "''");
+    let exe = std::env::current_exe()?;
+    let exe = exe.to_str().context("浏览器命令需要 UTF-8 程序路径")?;
     let (bridge, name) = Bridge::listen(wake)?;
+    #[cfg(windows)]
+    let command = format!(
+        "PowerShell command & '{}' --ciel-browser {name} ACTION | Out-String",
+        exe.replace('\'', "''")
+    );
+    #[cfg(not(windows))]
+    let command = format!(
+        "shell command '{}' --ciel-browser {name} ACTION",
+        exe.replace('\'', r"'\''")
+    );
     let verify = if mode == Mode::Verify {
         "After frontend changes, proactively verify the running page by inspecting a screenshot and checking errors, then report what you observed."
     } else {
         "Use only when relevant to the user's request."
     };
     let instruction = format!(
-        "For this turn only, Ciel's browser is enabled for this chat. Use the PowerShell command \
-         & '{exe}' --ciel-browser {name} ACTION | Out-String. Replace ACTION with: \
+        "For this turn only, Ciel's browser is enabled for this chat. Use the {command}. Replace ACTION with: \
          open 'http://localhost:PORT/' [WIDTH HEIGHT] (or another requested http(s) URL), \
          viewport [TAB] WIDTH HEIGHT (1..4096 CSS pixels), screenshot [TAB] [--full-page] (returns a local PNG path, pixel size and viewport for visual inspection), \
          tabs (list this chat's pages), read [TAB] (text and controls in CSS pixels), errors [TAB]. \
