@@ -34,7 +34,9 @@ pub struct Local {
     pos: usize,
     selected: Option<(String, usize)>,
     pub(crate) source_row: Option<String>,
-    target: Option<String>,
+    target: Option<(String, usize)>,
+    earlier: earlier::Earlier,
+    query_id: u64,
     revision: u64,
     pub(crate) generation: u64,
 }
@@ -58,6 +60,7 @@ struct Global {
     focus: bool,
     due: Option<f64>,
 }
+mod earlier;
 mod global;
 mod local;
 mod matching;

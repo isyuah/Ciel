@@ -142,3 +142,61 @@ fn context_shows_late_unicode_hits_and_keeps_highlight_ranges_valid() {
     assert!(line.starts_with('…'));
     assert_eq!(&line[matches(&line, "rust", false)[0].clone()], "Rust");
 }
+
+#[test]
+fn earlier_results_page_by_query_and_locate_repeated_case_sensitive_hits() {
+    let (mut s, requests) = crate::test_support::connected();
+    let mut tx = Tx::default();
+    s.register(&json!({"id":"long"}));
+    let id = s.sessions.threads["long"];
+    s.sessions.active = id;
+    s.sessions[id].history.loaded = true;
+    s.sessions[id].history.cursor = Some("older".into());
+    s.search.local.query = TextEdit::new("Ab");
+    s.search.local.case = true;
+    open(&mut s, &mut tx);
+    let v = s.search.local.query_id;
+    let hit =
+        json!({"turnId":"t","itemId":"m","snippet":"😀Ab","snippetMatchRange":{"start":2,"end":4}});
+    response(
+        &mut s,
+        Request::Occurrences(id, v - 1),
+        &json!({"data":[hit]}),
+    );
+    assert!(s.search.local.earlier.hits.is_empty());
+    response(
+        &mut s,
+        Request::Occurrences(id, v),
+        &json!({"data":[hit],"nextCursor":"more"}),
+    );
+    let next = requests
+        .try_iter()
+        .find(|r| r["method"] == "thread/searchOccurrences")
+        .unwrap();
+    assert_eq!(next["params"]["cursor"], "more");
+    let mut other = hit.clone();
+    other["snippet"] = json!("😀ab");
+    s.receive(json!({"id":next["id"],"result":{"data":[other,hit]}}))
+        .unwrap();
+    assert_eq!(s.search.local.earlier.hits.len(), 2);
+    local::next(&mut s, true, &mut tx);
+    poll(&mut s, &mut tx);
+    let page = requests
+        .try_iter()
+        .find(|r| r["method"] == "thread/turns/list")
+        .unwrap();
+    s.receive(json!({"id":page["id"],"result":{"data":[{"id":"t","items":[{"type":"agentMessage","id":"m","text":"Ab ab Ab"}]}]}})).unwrap();
+    poll(&mut s, &mut tx);
+    assert_eq!(s.search.local.pos, 1);
+    assert!(s.search.local.earlier.hits.is_empty());
+}
+
+#[test]
+fn empty_filtered_page_requests_the_next_cursor() {
+    let (mut s, requests) = crate::test_support::connected();
+    s.search.global.path = TextEdit::new("other");
+    s.global_search("test".into());
+    let req = requests.try_recv().unwrap();
+    s.receive(json!({"id":req["id"],"result":{"data":[{"thread":{"id":"first","cwd":"D:/Ciel"}}],"nextCursor":"next"}})).unwrap();
+    assert_eq!(requests.try_recv().unwrap()["params"]["cursor"], "next");
+}

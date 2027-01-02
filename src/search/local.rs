@@ -3,6 +3,7 @@ use super::*;
 pub(super) fn refresh(s: &mut State) {
     let q = &mut s.search.local;
     let h = &mut s.sessions.current_mut().history;
+    q.earlier.hits.retain(|(key, _)| h.index_of(key).is_none());
     let mut dirty = HashSet::new();
     for (i, _) in q.matches.drain(..) {
         dirty.insert(i);
@@ -35,20 +36,30 @@ fn locate(s: &mut State, tx: &mut Tx) {
     crate::timeline::jump(s, i, mark(i, start), tx);
 }
 pub(super) fn next(s: &mut State, back: bool, tx: &mut Tx) {
-    let n = s.search.local.matches.len();
-    if n == 0 {
+    let q = &mut s.search.local;
+    let older = q.earlier.hits.len();
+    let n = older + q.matches.len();
+    if n == 0 || q.target.is_some() {
         return;
     }
-    let old = s.search.local.matches[s.search.local.pos].0;
-    s.search.local.target = None;
-    s.search.local.generation += 1;
+    let pos = if q.matches.is_empty() {
+        if back { older - 1 } else { 0 }
+    } else {
+        (older + q.pos + if back { n - 1 } else { 1 }) % n
+    };
+    q.generation += 1;
+    if pos < older {
+        q.target = Some(q.earlier.hits[pos].clone());
+        tx.request_poll();
+        return;
+    }
+    let old = q.matches[q.pos].0;
+    q.pos = pos - older;
     s.sessions.current_mut().history.invalidate(old);
-    s.search.local.pos = (s.search.local.pos + if back { n - 1 } else { 1 }) % n;
     locate(s, tx);
 }
 pub(super) fn begin(s: &mut State, tx: &mut Tx) {
     crate::workbench::reveal_conversation(s, tx);
-    s.search.local.target = None;
     s.search.local.generation += 1;
     s.search.local.finding = true;
     refresh(s);
@@ -56,12 +67,13 @@ pub(super) fn begin(s: &mut State, tx: &mut Tx) {
 }
 pub fn open(s: &mut State, tx: &mut Tx) {
     begin(s, tx);
+    earlier::schedule(s, tx, false);
     locate(s, tx);
 }
 pub fn close(s: &mut State, tx: &mut Tx) {
     s.search.local.finding = false;
     s.search.local.generation += 1;
-    s.search.local.target = None;
+    earlier::reset(s);
     refresh(s);
     tx.focus("prompt", false);
 }
@@ -69,7 +81,7 @@ pub fn switch(s: &mut State, id: ChatId) {
     if id != s.sessions.active {
         s.search.local.finding = false;
         s.search.local.generation += 1;
-        s.search.local.target = None;
+        earlier::reset(s);
         refresh(s);
     }
 }
@@ -78,6 +90,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if !s.search.local.finding {
         return changed;
     }
+    changed |= earlier::poll(s, tx);
     if s.search.local.revision != s.current().history.generation() {
         let selected = s.search.local.selected.take();
         let source = s.search.local.source_row.take();
@@ -92,23 +105,28 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         }
         changed = true;
     }
-    if s.search.local.target.is_some() && !s.current().history.loading {
-        let key = s.search.local.target.as_deref().unwrap();
-        if let Some(pos) = s
-            .search
-            .local
-            .matches
-            .iter()
-            .position(|&(i, _)| s.current().history.items[i].key == key)
-        {
-            s.search.local.pos = pos;
-            s.search.local.target = None;
-            locate(s, tx);
-        } else if s.current().history.cursor.is_some() && !s.current().turn_state.failed {
+    if let Some((key, ordinal)) = &s.search.local.target
+        && !s.current().history.loading
+    {
+        let h = &s.current().history;
+        if let Some(i) = h.index_of(key) {
+            let pos = s.search.local.matches.partition_point(|&(row, _)| row < i) + ordinal;
+            let q = &mut s.search.local;
+            q.target = None;
+            if q.matches.get(pos).is_some_and(|&(row, _)| row == i) {
+                if let Some(&(old, _)) = q.matches.get(q.pos) {
+                    s.sessions.current_mut().history.invalidate(old);
+                }
+                q.pos = pos;
+                locate(s, tx);
+            } else {
+                s.toast("历史消息已更新，请重新查找");
+            }
+        } else if h.cursor.is_some() && !s.current().turn_state.failed && s.rpc.ready {
             s.earlier();
         } else {
             s.search.local.target = None;
-            locate(s, tx);
+            s.toast("无法加载对应的历史消息");
         }
         changed = true;
     }
@@ -211,7 +229,10 @@ pub fn highlight(s: &State, i: usize, body: &str) -> Option<El> {
 }
 pub fn bar(s: &State) -> El {
     let q = &s.search.local;
-    let n = q.matches.len();
+    let older = q.earlier.hits.len();
+    let n = q.matches.len() + older;
+    let partial = s.current().history.cursor.is_some()
+        || !s.current().history.loaded && s.current().meta.thread.is_some();
     floating_panel()
         .pin(None, Some(47.), Some(16.), None)
         .w(384.)
@@ -229,10 +250,7 @@ pub fn bar(s: &State) -> El {
                         .shrink()
                         .on_edit(|s: &mut State| &mut s.search.local.query)
                         .on_input_change(|s: &mut State, tx| {
-                            s.search.local.target = None;
-                            s.search.local.generation += 1;
-                            refresh(s);
-                            locate(s, tx);
+                            open(s, tx);
                         })
                         .on_input_key(|s: &mut State, k, tx| {
                             if k.key != Key::Enter || s.search.local.query.is_composing() {
@@ -243,20 +261,25 @@ pub fn bar(s: &State) -> El {
                         }),
                 )
                 .child(label(
-                    format!("{} / {n}", if n > 0 { q.pos + 1 } else { 0 }),
+                    format!(
+                        "{} / {n}",
+                        if q.matches.is_empty() {
+                            0
+                        } else {
+                            older + q.pos + 1
+                        }
+                    ),
                     12.,
                     480.,
                 ))
                 .child(
-                    button("Aa")
+                    ghost("Aa")
+                        .px(6.)
                         .help("区分大小写")
                         .fill(Color::WHITE.alpha(if q.case { 0.2 } else { 0. }))
                         .on_press(|s: &mut State, tx: &mut Tx| {
-                            s.search.local.target = None;
-                            s.search.local.generation += 1;
                             s.search.local.case = !s.search.local.case;
-                            refresh(s);
-                            locate(s, tx);
+                            open(s, tx);
                         }),
                 )
                 .child(
@@ -269,4 +292,34 @@ pub fn bar(s: &State) -> El {
                 )
                 .child(icon_button(&ic::CLOSE, "关闭查找").on_press(close)),
         )
+        .children((partial && !q.query.text.is_empty()).then(|| {
+            row()
+                .center_y()
+                .gap(6.)
+                .px(6.)
+                .child(
+                    label(
+                        if q.target.is_some() {
+                            "正在定位历史消息…"
+                        } else {
+                            q.earlier.status()
+                        },
+                        12.,
+                        460.,
+                    )
+                    .color(muted())
+                    .shrink(),
+                )
+                .child(rune::el().grow(1.))
+                .children((older > 0 && q.target.is_none()).then(|| {
+                    ghost(&format!("更早的 {older} 处"))
+                        .key("find-earlier")
+                        .on_press(|s: &mut State, tx: &mut Tx| {
+                            let q = &mut s.search.local;
+                            q.target = q.earlier.hits.last().cloned();
+                            q.generation += 1;
+                            tx.request_poll();
+                        })
+                }))
+        }))
 }

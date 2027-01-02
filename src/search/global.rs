@@ -67,18 +67,18 @@ pub fn response(s: &mut State, req: Request, r: &Value) {
     match req {
         Request::Stream(serial) if s.search.global.stream == Some(serial) => {
             collect(s, r);
-            s.search.global.cursor = r["nextCursor"].as_str().map(str::to_owned);
-            s.search.global.stream = None;
+            let q = &mut s.search.global;
+            q.cursor = r["nextCursor"]
+                .as_str()
+                .filter(|&next| Some(next) != q.cursor.as_deref())
+                .map(str::to_owned);
+            q.stream = None;
+            continue_filter(s);
         }
         Request::Occurrences(id, version)
-            if id == s.sessions.active && version == s.search.local.generation =>
+            if id == s.sessions.active && version == s.search.local.query_id =>
         {
-            let hit = &r["data"][0];
-            if let (Some(turn), Some(item)) = (hit["turnId"].as_str(), hit["itemId"].as_str()) {
-                s.search.local.target = Some(format!("{turn}/{item}"));
-            } else {
-                s.toast("未找到可定位的消息");
-            }
+            earlier::response(s, r);
         }
         _ => (),
     }
@@ -88,12 +88,28 @@ pub fn failed(s: &mut State, req: Request, error: &Value) {
         Request::Stream(serial) if s.search.global.stream == Some(serial) => {
             s.search.global.stream = None
         }
-        Request::Occurrences(id, v)
-            if s.sessions.active == id && s.search.local.generation == v => {}
+        Request::Occurrences(id, v) if s.sessions.active == id && s.search.local.query_id == v => {
+            earlier::failed(s);
+        }
         _ => return,
     }
     s.notices
         .report(error["message"].as_str().unwrap_or("搜索失败"));
+}
+fn continue_filter(s: &mut State) {
+    let q = &s.search.global;
+    if s.menu == Some(Menu::GlobalSearch)
+        && q.cursor.is_some()
+        && q.stream.is_none()
+        && (!q.path.text.trim().is_empty() || !q.title.text.trim().is_empty())
+        && filtered(s).is_empty()
+    {
+        run(s, true);
+    }
+}
+fn filter_changed(s: &mut State, _: &mut Tx) {
+    s.search.global.selected = 0;
+    continue_filter(s);
 }
 fn filtered(s: &State) -> Vec<usize> {
     let title = s.search.global.title.text.trim().to_lowercase();
@@ -128,10 +144,7 @@ fn choose(s: &mut State, n: usize, tx: &mut Tx) {
     s.search.local.query = TextEdit::new(&term);
     s.search.local.case = false;
     local::begin(s, tx);
-    s.request(
-        rpc::Request::Search(Request::Occurrences(id, s.search.local.generation)),
-        json!({"threadId":s.current().meta.thread,"searchTerm":term,"limit":1}),
-    );
+    earlier::schedule(s, tx, true);
 }
 pub fn global(s: &State) -> El {
     let q = &s.search.global;
@@ -181,14 +194,14 @@ pub fn global(s: &State) -> El {
                 .grow(1.)
                 .shrink()
                 .on_edit(|s: &mut State| &mut s.search.global.title)
-                .on_input_change(|s: &mut State, _| s.search.global.selected = 0),
+                .on_input_change(filter_changed),
         )
         .child(
             search(&q.path, "search-path", "筛选项目路径")
                 .grow(1.)
                 .shrink()
                 .on_edit(|s: &mut State| &mut s.search.global.path)
-                .on_input_change(|s: &mut State, _| s.search.global.selected = 0),
+                .on_input_change(filter_changed),
         )
         .child(
             if q.archived {
@@ -219,6 +232,8 @@ pub fn global(s: &State) -> El {
                     "输入正文关键词"
                 } else if q.stream.is_some() || q.due.is_some() {
                     "正在搜索…"
+                } else if q.cursor.is_some() {
+                    "已搜索的会话中暂无匹配"
                 } else {
                     "没有匹配的对话"
                 },
@@ -230,13 +245,13 @@ pub fn global(s: &State) -> El {
     } else {
         body = body.child(col().w_full().virtual_rows(
             ids.len(),
-            59.,
+            79.,
             |_: &State, n| format!("search-result-{n}").into(),
             move |s: &State, n| {
                 let idx = ids[n];
                 let (id, snippet) = &s.search.global.results[idx];
                 col()
-                    .h(59.)
+                    .h(79.)
                     .w_full()
                     .radius(9.)
                     .padding(7.)
@@ -248,6 +263,36 @@ pub fn global(s: &State) -> El {
                     }))
                     .hover_fill(Color::WHITE.alpha(0.12))
                     .child(label(s.sessions[*id].title(), 14., 560.).truncate())
+                    .child(
+                        row()
+                            .center_y()
+                            .gap(8.)
+                            .child(
+                                label(
+                                    s.sessions[*id].workspace.project.to_string_lossy(),
+                                    12.,
+                                    450.,
+                                )
+                                .min_w(0.)
+                                .shrink()
+                                .truncate()
+                                .grow(1.)
+                                .color(muted()),
+                            )
+                            .children(
+                                chrono::DateTime::from_timestamp(s.sessions[*id].meta.updated, 0)
+                                    .map(|at| {
+                                        label(
+                                            at.with_timezone(&chrono::Local)
+                                                .format("%Y-%m-%d %H:%M")
+                                                .to_string(),
+                                            12.,
+                                            450.,
+                                        )
+                                        .color(muted())
+                                    }),
+                            ),
+                    )
                     .child(excerpt(snippet, s.search.global.query.text.trim()))
                     .on_press(move |s: &mut State, tx: &mut Tx| choose(s, idx, tx))
             },
