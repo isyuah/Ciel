@@ -169,6 +169,12 @@ fn terminal_focus_routes_ime_and_control_keys_and_quote_returns_to_prompt() {
     rt.ime(Ime::Commit("你".into()));
     rt.key(Key::Tab.into());
     rt.key(Key::Command('c').into());
+    // On macOS Command+C copies without sending input. Control+C interrupts the PTY.
+    #[cfg(target_os = "macos")]
+    rt.key(rune::KeyEvent {
+        key: Key::Text("c".into()),
+        mods: rune::Mods::CTRL,
+    });
     rt.key(Key::Escape.into());
     rt.frame(0.12);
     rt.state

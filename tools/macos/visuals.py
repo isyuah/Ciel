@@ -94,6 +94,10 @@ def launch(binary, project, output, scene, *extra):
                 window.wait("titlebar")
                 try:
                     yield window
+                except RuntimeError:
+                    if process.poll() is None:
+                        window.snap(f"failure-{scene}")
+                    raise
                 finally:
                     if process.poll() is None:
                         window.call("quit", confirm=True)
@@ -172,15 +176,22 @@ def record(window):
             raise RuntimeError(f"Theme did not change: {surface}")
 
 
-def workspace(window):
+def git_diff(window):
+    # Native windows scan on startup. The Git button moves when its counts arrive.
+    if sys.platform == "darwin":
+        window.call("wait", text="visual-check", timeout=12)
     window.click("git-changes")
+    window.wait("git-titlebar")
     window.wait("git-files")
+    window.call("wait", key="git-files", idle=True, timeout=10)
     item = window.call("find", role="button", label="index.html")["match"]
     x, y, width, height = item["rect"]
     window.call("input", type="click", x=x + width / 2, y=y + height / 2, paced=True)
     window.wait("git-detail")
     window.snap("git-diff")
-    window.click("git-close")
+
+
+def workspace(window):
     window.click("project-tree")
     window.click("tree-entry-0")
     window.wait("file-html")
@@ -245,7 +256,7 @@ def video_wallpaper(binary, output, project):
 def review(binary, output, project):
     sample = project / "index.html"
     sample.write_text('<title>Ciel Studio</title>\n<h1>Hello, Ciel</h1>\n')
-    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=project, check=True)
+    subprocess.run(["git", "init", "-q", "-b", "visual-check"], cwd=project, check=True)
     subprocess.run(["git", "add", "index.html"], cwd=project, check=True)
     subprocess.run(["git", "-c", "user.name=Ciel", "-c", "user.email=ci@example.invalid",
                     "commit", "-qm", "Create preview"], cwd=project, check=True)
@@ -274,6 +285,8 @@ def review(binary, output, project):
         window.wait("timeline")
         window.snap("navigation")
         workspace(window)
+    with launch(binary, project, output, "conversation") as window:
+        git_diff(window)
 
 
 def gallery(output):
@@ -304,6 +317,8 @@ a {{ color: inherit; text-decoration: none; }} img {{ width: 100%; display: bloc
     for name, caption in captions.items():
         if (output / f"{name}.png").exists():
             page += f'<a href="{name}.png">{caption}<img src="{name}.png" alt="{caption}"></a>'
+    for path in output.glob("failure-*.png"):
+        page += f'<a href="{path.name}">操作失败时的窗口<img src="{path.name}" alt="失败现场"></a>'
     (output / "index.html").write_text(page + '</main></html>', encoding="utf-8")
 
 

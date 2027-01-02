@@ -173,18 +173,24 @@ jobs:
           python3 tools/macos/visuals.py "$RUNNER_TEMP/Ciel.app/Contents/MacOS/ciel" "$RUNNER_TEMP/visuals"
       - name: Upload macOS visual review
         id: visuals
-        if: always() && inputs.macos_visuals && steps.package.outcome == 'success'
+        if: ${{ !cancelled() && inputs.macos_visuals && steps.package.outcome == 'success' }}
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
+        with: &visual-artifact
           name: Ciel-macos-visuals
           path: ${{ runner.temp }}/visuals/
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
+      - name: Retry macOS visual upload on transfer failure
+        id: retry_visuals
+        if: ${{ !cancelled() && steps.visuals.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: *visual-artifact
       - name: Link to the visual review
-        if: always() && steps.visuals.outcome == 'success'
+        if: always() && (steps.visuals.outcome == 'success' || steps.retry_visuals.outcome == 'success')
         env:
-          ARTIFACT_URL: ${{ steps.visuals.outputs.artifact-url }}
+          ARTIFACT_URL: ${{ steps.visuals.outputs.artifact-url || steps.retry_visuals.outputs.artifact-url }}
         run: |
           echo "[下载 macOS 窗口截图和操作视频]($ARTIFACT_URL)，解压后打开 index.html。" >> "$GITHUB_STEP_SUMMARY"
       - name: Test macOS
