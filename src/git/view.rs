@@ -32,7 +32,7 @@ fn delta(plus: usize, minus: usize) -> El {
         .child(label(format!("−{minus}"), 12., 610.).color(removed()))
 }
 fn stats((plus, minus, count): (usize, usize, usize)) -> El {
-    delta(plus, minus).child(label(format!("· {count} 个文件"), 12., 500.).color(subdued()))
+    delta(plus, minus).child(label(format!("{count} 个文件"), 12., 500.).color(subdued()))
 }
 fn pill(active: bool) -> El {
     row()
@@ -70,7 +70,7 @@ fn project_name(path: &Path) -> String {
         .into_owned()
 }
 pub fn header(s: &State) -> El {
-    let mut badge = pill(s.menu == Some(crate::Menu::Git))
+    let mut badge = pill(super::visible(s))
         .key("git-changes")
         .label("查看 Git 变更")
         .help("变更、代码审查与工作区")
@@ -619,16 +619,47 @@ fn titlebar(s: &State) -> El {
                 }
             }),
         )
-        .child(icon_button(&ic::CLOSE, "关闭 Git 面板").on_press(|s: &mut State| s.menu = None))
+        .child(
+            icon_button(
+                if s.git.docked {
+                    &ic::LAYOUT_RIGHT_FULL
+                } else {
+                    &ic::LAYOUT_RIGHT
+                },
+                if s.git.docked {
+                    "切换为浮层"
+                } else {
+                    "停靠到工作区右侧"
+                },
+            )
+            .key("git-toggle-dock")
+            .on_press(|s: &mut State| {
+                s.git.docked = !s.git.docked;
+                s.menu = (!s.git.docked).then_some(crate::Menu::Git);
+            }),
+        )
+        .child(
+            icon_button(&ic::CLOSE, "关闭 Git 面板")
+                .key("git-close")
+                .on_press(super::close),
+        )
 }
 
 pub fn view(s: &State, window_width: f32) -> El {
     let d = &s.git.drawer;
     let repo = repository(s);
-    let width = (window_width - 14.).clamp(1., if d.detail.is_some() { 720. } else { 484. });
-    let inner = width - 26.;
-    let mut panel = ui::floating_panel()
-        .pin(None, Some(ui::TITLEBAR_HEIGHT + 6.), Some(7.), Some(7.))
+    let width = if s.git.docked {
+        window_width
+    } else {
+        (window_width - 14.).clamp(1., if d.detail.is_some() { 1120. } else { 484. })
+    };
+    let inner = (width - 26.).max(1.);
+    let surface = if s.git.docked {
+        ui::inline_panel().h_full()
+    } else {
+        ui::floating_panel().pin(None, Some(ui::TITLEBAR_HEIGHT + 6.), Some(7.), Some(7.))
+    };
+    let mut panel = surface
         .w(width)
         .padding(13.)
         .gap(10.)
@@ -675,7 +706,18 @@ pub fn view(s: &State, window_width: f32) -> El {
             }
         }
         Page::Branches => branches(s),
-        _ if d.detail.is_some() => files::detail(s),
+        _ if d.detail.is_some() && inner >= 790. => {
+            let rail = (inner * 0.35).clamp(310., 360.);
+            row()
+                .w_full()
+                .min_h(0.)
+                .shrink()
+                .grow(1.)
+                .gap(10.)
+                .child(col().w(rail).h_full().child(files::changes(s)))
+                .child(files::detail(s, true).min_w(0.))
+        }
+        _ if d.detail.is_some() => files::detail(s, false),
         _ => files::changes(s),
     };
     panel.child(content)

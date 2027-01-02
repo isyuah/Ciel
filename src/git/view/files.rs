@@ -1,4 +1,4 @@
-use super::{body, card, heading, icon_button, note, scroll, search, stats, subdued, transfer};
+use super::{body, heading, icon_button, note, scroll, search, stats, subdued, transfer};
 use crate::workbench::reader;
 use crate::{
     State,
@@ -81,6 +81,12 @@ fn stage_button(s: &State, paths: Vec<String>) -> El {
 fn file_row(s: &State, index: usize) -> El {
     let page = s.git.drawer.page;
     let file = &list(s, page).unwrap().files[index];
+    let selected = s
+        .git
+        .drawer
+        .detail
+        .as_ref()
+        .is_some_and(|d| d.file.path == file.path);
     let title = file.title();
     let (dir, name) = file.path.rsplit_once('/').unwrap_or(("", &file.path));
     let color = match file.status {
@@ -129,6 +135,11 @@ fn file_row(s: &State, index: usize) -> El {
         .focusable(true)
         .label(title.clone())
         .help(title)
+        .fill(if selected {
+            ui::accent().alpha(0.17)
+        } else {
+            Color::TRANSPARENT
+        })
         .hover_fill(Color::WHITE.alpha(0.10))
         .child(badge)
         .child(path)
@@ -142,37 +153,56 @@ fn file_row(s: &State, index: usize) -> El {
 }
 
 fn commit(s: &State) -> El {
-    let input = search(&s.git.drawer.commit, "git-subject", "提交说明")
+    let input = search(&s.git.drawer.commit, "git-subject", "提交标题")
         .on_edit(|s: &mut State| &mut s.git.drawer.commit);
-    card("提交").key("git-commit").child(input).child(
-        row()
-            .justify_end()
-            .gap(8.)
-            .w_full()
-            .child(
-                ui::secondary("生成提交说明")
-                    .key("git-generate")
-                    .on_press(|s: &mut State| {
+    let description = ui::editor(&s.git.drawer.body, TextStyle::new(13., 450.).lh(20.))
+        .key("git-commit-body")
+        .label("提交正文")
+        .placeholder("正文（可选）", ui::muted())
+        .w_full()
+        .wrap_anywhere()
+        .on_edit(|s: &mut State| &mut s.git.drawer.body);
+    ui::inset(col().padding(9.).gap(6.).w_full())
+        .key("git-commit")
+        .child(input)
+        .child(
+            ui::inline_panel()
+                .px(8.)
+                .py(5.)
+                .child(rune::auto_grow(description, 1, 4)),
+        )
+        .child(
+            row()
+                .justify_end()
+                .gap(8.)
+                .w_full()
+                .child(ui::secondary("生成提交说明").key("git-generate").on_press(
+                    |s: &mut State| {
                         s.git.drawer.commit = TextEdit::new(repository(s).unwrap().staged.subject())
-                    }),
-            )
-            .child(
-                ui::primary("提交暂存更改")
-                    .disabled(s.git.job.is_some())
-                    .on_press(|s: &mut State| {
-                        let message = s.git.drawer.commit.text.trim().to_owned();
-                        if message.is_empty() {
-                            s.toast("请填写或生成提交说明");
-                            return;
-                        }
-                        let expected = repository(s).unwrap().staged.clone();
-                        write(s, move |location| {
-                            repo::commit(&location.current.path, &message, &expected)?;
-                            Ok(Outcome::Committed)
-                        });
-                    }),
-            ),
-    )
+                    },
+                ))
+                .child(
+                    ui::primary("提交暂存更改")
+                        .disabled(s.git.job.is_some())
+                        .on_press(|s: &mut State| {
+                            let mut message = s.git.drawer.commit.text.trim().to_owned();
+                            if message.is_empty() {
+                                s.toast("请填写或生成提交说明");
+                                return;
+                            }
+                            let body = s.git.drawer.body.text.trim();
+                            if !body.is_empty() {
+                                message.push_str("\n\n");
+                                message.push_str(body);
+                            }
+                            let expected = repository(s).unwrap().staged.clone();
+                            write(s, move |location| {
+                                repo::commit(&location.current.path, &message, &expected)?;
+                                Ok(Outcome::Committed)
+                            });
+                        }),
+                ),
+        )
 }
 
 fn file_list(s: &State) -> El {
@@ -198,8 +228,7 @@ fn file_list(s: &State) -> El {
         .child(heading("文件变更"))
         .child(el().grow(1.))
         .child(
-            ui::secondary("复制全部 Patch")
-                .px(10.)
+            icon_button(&ic::COPY, "复制全部 Patch")
                 .on_press(|s: &mut State, tx: &mut Tx| load(s, None, tx)),
         );
     if matches!(d.page, Page::Work | Page::Staged) {
@@ -244,7 +273,7 @@ pub(super) fn changes(s: &State) -> El {
     if let Some((sha, _)) = &d.remote
         && d.page == Page::Remote
     {
-        panel = panel.child(note(format!("远端基准 · {sha}")));
+        panel = panel.child(ui::kv_text("远端基准", sha));
     }
     if d.page == Page::Compare {
         panel = panel.child(transfer(s));
@@ -425,7 +454,20 @@ fn navigation(s: &State, path: &str) -> El {
         ))
 }
 
-pub(super) fn detail(s: &State) -> El {
+fn selected_hunk(detail: &crate::git::Detail, range: LineRange) -> Option<usize> {
+    if detail.file.status != 'M' || detail.diff.files().len() != 1 {
+        return None;
+    }
+    let contains = |h: &rune_kit::diff::Hunk, at: rune_kit::diff::LineRef| {
+        (h.first_u64(at.side)..h.end_u64(at.side)).contains(&u64::from(at.line))
+    };
+    detail.diff.files()[0]
+        .hunks
+        .iter()
+        .position(|h| contains(h, range.start) && contains(h, range.end))
+}
+
+pub(super) fn detail(s: &State, paired: bool) -> El {
     let d = &s.git.drawer;
     let detail = d.detail.as_ref().unwrap();
     let mut bar = row()
@@ -433,12 +475,19 @@ pub(super) fn detail(s: &State) -> El {
         .gap(7.)
         .center_y()
         .child(
-            icon_button(&ic::ARROW_LEFT, "返回文件列表")
-                .key("git-back")
-                .on_press(|s: &mut State| {
-                    s.git.epoch += 1;
-                    s.git.drawer.detail = None;
-                }),
+            icon_button(
+                if paired { &ic::CLOSE } else { &ic::ARROW_LEFT },
+                if paired {
+                    "收起差异"
+                } else {
+                    "返回文件列表"
+                },
+            )
+            .key("git-back")
+            .on_press(|s: &mut State| {
+                s.git.epoch += 1;
+                s.git.drawer.detail = None;
+            }),
         )
         .child(
             label(detail.file.title(), 13., 550.)
@@ -449,6 +498,30 @@ pub(super) fn detail(s: &State) -> El {
                 .help(detail.file.title()),
         )
         .child(navigation(s, &detail.file.path))
+        .child(
+            icon_button(
+                if d.split {
+                    &ic::LAYOUT_RIGHT_FULL
+                } else {
+                    &ic::SPLIT
+                },
+                if d.split {
+                    "统一差异"
+                } else {
+                    "左右对比"
+                },
+            )
+            .key("git-diff-mode")
+            .on_press(|s: &mut State| {
+                let d = &mut s.git.drawer;
+                d.split = !d.split;
+                d.detail.as_mut().unwrap().diff.set_mode(if d.split {
+                    rune_kit::diff::DiffMode::Split
+                } else {
+                    rune_kit::diff::DiffMode::Unified
+                });
+            }),
+        )
         .child(
             icon_button(&ic::COPY, "复制 Patch").on_press(|s: &mut State, tx: &mut Tx| {
                 super::copy(tx, s.git.drawer.detail.as_ref().unwrap().patch.clone())
@@ -463,8 +536,11 @@ pub(super) fn detail(s: &State) -> El {
             icon_button(&ic::OPEN_FILE, "在外部编辑器打开")
                 .on_press(|s: &mut State, tx: &mut Tx| open_file(s, true, tx)),
         );
-    if let Some(range) = detail.diff.selection() {
-        bar = bar
+    let actions = detail.diff.selection().map(|range| {
+        let mut actions = row()
+            .center_y()
+            .w_full()
+            .gap(6.)
             .child(ui::ghost("引用").key("git-quote").h(27.).on_press(
                 move |s: &mut State, tx: &mut Tx| match selected_code(s, range) {
                     Ok(code) => reader::insert_code(s, &code, None, tx),
@@ -477,7 +553,40 @@ pub(super) fn detail(s: &State) -> El {
                     .h(27.)
                     .on_press(move |s: &mut State, tx: &mut Tx| annotate(s, range, tx)),
             );
-    }
+        if matches!(d.page, Page::Work | Page::Staged)
+            && let Some(hunk) = selected_hunk(detail, range)
+        {
+            let staged = d.page == Page::Staged;
+            actions = actions.child(el().grow(1.)).child(
+                ui::secondary(if staged {
+                    "取消暂存此块"
+                } else {
+                    "暂存此块"
+                })
+                .key("git-stage-hunk")
+                .h(27.)
+                .disabled(s.git.job.is_some())
+                .help("应用选区所在的完整变更块")
+                .on_press(move |s: &mut State| {
+                    let detail = s.git.drawer.detail.as_ref().unwrap();
+                    let paths = detail.file.paths();
+                    let expected = detail.patch.clone();
+                    write(s, move |location| {
+                        repo::stage_hunk(&location.current.path, staged, &paths, &expected, hunk)?;
+                        Ok(Outcome::Done(
+                            if staged {
+                                "已取消暂存变更块"
+                            } else {
+                                "已暂存变更块"
+                            }
+                            .into(),
+                        ))
+                    });
+                }),
+            );
+        }
+        actions
+    });
     if matches!(d.page, Page::Work | Page::Staged) {
         bar = bar.child(stage_button(s, detail.file.paths()).key("git-stage-file"));
     }
@@ -487,7 +596,7 @@ pub(super) fn detail(s: &State) -> El {
                 .on_press(|s: &mut State| s.git.drawer.detail.as_mut().unwrap().confirming = true),
         );
     }
-    let mut panel = body().key("git-detail").child(bar);
+    let mut panel = body().key("git-detail").child(bar).children(actions);
     if detail.confirming {
         let staged = d.page == Page::Staged;
         let action = if staged {
@@ -527,6 +636,7 @@ pub(super) fn detail(s: &State) -> El {
     )
     .key(format!("git-patch-{}", detail.file.path))
     .look(DiffLook::from_kit(kit(true)).code_font(TextStyle::new(13., 450.).mono().lh(22.)))
+    .header_height(0.)
     .scroll_bar(true)
     .focusable(true)
     .on_comment(annotate)

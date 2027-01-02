@@ -49,20 +49,22 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         workspace = workspace.child(settings::tabs(s)).child(settings::view(s));
     } else {
         let size = cx.window_size();
-        let layout = crate::workbench::Layout::new(s, size);
+        let dock = crate::git::dock_width(s, size.0);
+        let remaining = size.0 - dock.map_or(0., |width| width + 6.);
+        let layout = crate::workbench::Layout::new(s, (remaining, size.1));
         let (right, bottom) = layout.occupied();
-        let left = if s.sidebar && !layout.compact {
+        let compact = layout.compact || dock.is_some() && remaining - sidebar::width(s) < 470.;
+        let left = if s.sidebar && !compact {
             sidebar::width(s)
         } else {
             0.
         };
-        let width = (size.0 - 78. - left - right).min(match s.prefs.reading_width {
+        let width = (remaining - 78. - left - right).min(match s.prefs.reading_width {
             0 => 788.,
             1 => 1080.,
             _ => f32::MAX,
         });
         let scale = cx.env().scale;
-        let compact = layout.compact;
         if compact {
             workspace = workspace.child(
                 el().key("compact-sidebar")
@@ -73,8 +75,13 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         } else {
             workspace = workspace.child(sidebar::view(s));
         }
-        workspace = workspace
-            .child(layout.build(s, scale, || conversation(s, width, size.1 - bottom, scale)));
+        if remaining > 0. {
+            workspace = workspace
+                .child(layout.build(s, scale, || conversation(s, width, size.1 - bottom, scale)));
+        }
+        if let Some(extent) = dock {
+            workspace = workspace.child(crate::git::view(s, extent).key("git-dock"));
+        }
         if compact && s.workbench.sidebar_overlay == Some(true) {
             workspace = workspace
                 .child(

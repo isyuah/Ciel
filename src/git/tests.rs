@@ -179,15 +179,35 @@ fn git_drawer_stages_browses_and_unstages_without_losing_the_draft() {
             .clone()
     };
     assert_eq!(detail(&rt), "a.txt");
+    let list = rt.presented("git-files").unwrap().0;
+    let diff = rt.presented("git-detail").unwrap().0;
+    assert!(
+        list[2] >= 300. && list[0] + list[2] <= diff[0] && diff[2] > 400.,
+        "list={list:?} diff={diff:?}"
+    );
+    rt.click("git-diff-mode");
+    rt.frame(0.05);
+    assert_eq!(
+        rt.state.git.drawer.detail.as_ref().unwrap().diff.mode(),
+        rune_kit::diff::DiffMode::Split
+    );
     let panel = rt.presented("menu-Git").unwrap().0;
     assert!(panel[2] > list_width && panel[0] >= 0. && panel[0] + panel[2] <= 840.);
     rt.click_by_role("button", "下一文件");
     complete_jobs(&mut rt);
     assert_eq!(detail(&rt), "b.txt");
+    rt.click("git-toggle-dock");
+    rt.frame(0.05);
+    rt.settle_all();
+    assert!(rt.find("git-dock").is_some() && rt.state.menu.is_none());
+    assert_eq!(detail(&rt), "b.txt");
+    rt.click("git-toggle-dock");
+    rt.frame(0.05);
+    rt.settle_all();
     rt.click_by_role("button", "上一文件");
     complete_jobs(&mut rt);
     assert_eq!(detail(&rt), "a.txt");
-    rt.click_by_role("button", "取消暂存文件");
+    rt.click("git-stage-file");
     complete_jobs(&mut rt);
     assert_eq!(
         git(root, &["diff", "--cached", "--name-only"]).unwrap(),
@@ -511,4 +531,71 @@ fn diff_feedback_keeps_deleted_lines_separate_from_current_source() {
     rt.frame(0.6);
     assert!(rt.find("reader").is_some());
     assert!(rt.state.menu.is_none());
+}
+
+#[test]
+fn stage_and_unstage_one_hunk_and_commit_with_body() {
+    let test = RepoTest::new();
+    let root = &test.0;
+    let paths = vec!["主 文件.txt".to_owned()];
+    let path = root.join(&paths[0]);
+    let base = (1..=30).map(|i| format!("line {i}\n")).collect::<String>();
+    fs::write(&path, &base).unwrap();
+    stage(root, &paths).unwrap();
+    git(root, &["commit", "-m", "base"]).unwrap();
+    let changed = base
+        .replace("line 1\n", "start\nextra\n")
+        .replace("line 30", "end");
+    fs::write(&path, &changed).unwrap();
+    let patch = repo::text(local_patch(root, false, &paths).unwrap()).unwrap();
+    repo::stage_hunk(root, false, &paths, &patch, 1).unwrap();
+    assert!(repo::stage_hunk(root, false, &paths, &patch, 0).is_err());
+    assert_eq!(
+        git(root, &["show", ":主 文件.txt"]).unwrap(),
+        base.replace("line 30", "end")
+    );
+    let staged = repo::text(local_patch(root, true, &paths).unwrap()).unwrap();
+    repo::stage_hunk(root, true, &paths, &staged, 0).unwrap();
+    assert_eq!(git(root, &["show", ":主 文件.txt"]).unwrap(), base);
+    assert_eq!(fs::read_to_string(&path).unwrap(), changed);
+    repo::stage_hunk(root, false, &paths, &patch, 0).unwrap();
+    let message = "补充文件开头\n\n保留最后一行，方便后续复核。";
+    repo::commit(root, message, &Repo::read(root).unwrap().staged).unwrap();
+    assert_eq!(
+        git(root, &["log", "-1", "--format=%B"]).unwrap().trim(),
+        message
+    );
+}
+
+#[test]
+fn wide_git_dock_keeps_conversation_list_and_diff_visible() {
+    let mut rt = crate::app().headless_runtime((1600., 850.), rune::Env::new(true, 1.));
+    let _requests = crate::test_support::connect(&mut rt.state);
+    let patch =
+        "diff --git a/file b/file\n--- a/file\n+++ b/file\n@@ -1 +1 @@\n-old\n+new\n".to_owned();
+    let changes = Changes::parse(patch.clone());
+    let id = rt.state.sessions.active;
+    rt.state.open_git(id);
+    rt.state.git.refresh = false;
+    rt.state.git.scanned = Some(rt.state.current().workspace.project.clone());
+    rt.state.git.drawer.page = Page::Turn;
+    rt.state.git.drawer.show(changes.files[0].clone(), patch);
+    rt.state.git.history.live.insert(id, changes);
+    rt.frame(0.05);
+    rt.click("git-toggle-dock");
+    rt.frame(0.05);
+    rt.settle_all();
+    rt.frame(0.);
+    let rect = |key| rt.presented(key).unwrap().0;
+    let draft = rect("prompt");
+    let list = rect("git-files");
+    let diff = rect("git-detail");
+    assert!(
+        draft[2] > 120.
+            && draft[0] + draft[2] <= list[0]
+            && list[2] >= 300.
+            && list[0] + list[2] <= diff[0]
+            && diff[0] + diff[2] <= 1600.,
+        "draft={draft:?} list={list:?} diff={diff:?}"
+    );
 }

@@ -28,17 +28,40 @@ pub use view::{header, view};
 
 pub(super) const BRANCH_FILTER_KEY: &str = "git-branch-filter";
 
+fn visible(s: &State) -> bool {
+    s.git.docked || s.menu == Some(Menu::Git)
+}
+
+fn close(s: &mut State) {
+    s.git.docked = false;
+    if s.menu == Some(Menu::Git) {
+        s.menu = None;
+    }
+}
+
+pub(crate) fn dock_width(s: &State, width: f32) -> Option<f32> {
+    if !s.git.docked || s.git.drawer.id != s.sessions.active {
+        return None;
+    }
+    let available = width - 12.;
+    let preferred = if s.git.drawer.detail.is_some() {
+        (available * 0.63).clamp(570., 1050.)
+    } else {
+        474.
+    };
+    Some(if available < 930. {
+        available
+    } else {
+        preferred.min(available - 460.)
+    })
+}
+
 pub fn filter_composing(s: &State) -> bool {
-    s.menu == Some(Menu::Git)
-        && s.git.drawer.page == Page::Branches
-        && s.git.drawer.branch_filter.is_composing()
+    visible(s) && s.git.drawer.page == Page::Branches && s.git.drawer.branch_filter.is_composing()
 }
 
 pub fn clear_filter(s: &mut State, tx: &mut Tx) -> bool {
-    if s.menu == Some(Menu::Git)
-        && s.git.drawer.page == Page::Branches
-        && s.git.drawer.branch_filter.clear()
-    {
+    if visible(s) && s.git.drawer.page == Page::Branches && s.git.drawer.branch_filter.clear() {
         tx.focus(BRANCH_FILTER_KEY, false);
         return true;
     }
@@ -85,6 +108,8 @@ struct Drawer {
     loose: bool,
     page: Page,
     commit: TextEdit,
+    body: TextEdit,
+    split: bool,
     base: TextEdit,
     branch: TextEdit,
     branch_filter: TypeFilter,
@@ -105,7 +130,10 @@ struct Detail {
 }
 impl Drawer {
     fn show(&mut self, file: File, patch: String) {
-        let diff = DiffState::new(diff::parse(&patch));
+        let mut diff = DiffState::new(diff::parse(&patch));
+        if self.split {
+            diff.set_mode(diff::DiffMode::Split);
+        }
         self.detail = Some(Detail {
             file,
             patch,
@@ -126,6 +154,8 @@ impl Drawer {
 #[derive(Default)]
 pub struct Panel {
     drawer: Drawer,
+    docked: bool,
+    drafts: HashMap<PathBuf, (TextEdit, TextEdit)>,
     repo: Option<Repo>,
     scanned: Option<PathBuf>,
     scan_error: Option<String>,
@@ -202,9 +232,7 @@ fn finish_error(s: &mut State, kind: Kind, error: String) {
         }
         Kind::Check(token) => checkpoint::fail(s, token, error),
         Kind::Restore(id) => checkpoint::restore_failed(s, id, error),
-        Kind::Read(epoch) | Kind::Write(epoch)
-            if epoch == s.git.epoch && s.menu == Some(Menu::Git) =>
-        {
+        Kind::Read(epoch) | Kind::Write(epoch) if epoch == s.git.epoch && visible(s) => {
             s.git.drawer.error = Some(error);
             s.git.drawer.confirm = None;
         }
@@ -214,7 +242,7 @@ fn finish_error(s: &mut State, kind: Kind, error: String) {
 }
 fn finish(s: &mut State, kind: Kind, result: Result<Outcome>, tx: &mut Tx) {
     let active = match &kind {
-        Kind::Read(e) | Kind::Write(e) => *e == s.git.epoch && s.menu == Some(Menu::Git),
+        Kind::Read(e) | Kind::Write(e) => *e == s.git.epoch && visible(s),
         _ => true,
     };
     if matches!(kind, Kind::Read(_)) && !active {
@@ -272,6 +300,8 @@ fn finish(s: &mut State, kind: Kind, result: Result<Outcome>, tx: &mut Tx) {
         Outcome::Committed => {
             if active {
                 s.git.drawer.commit = TextEdit::default();
+                s.git.drawer.body = TextEdit::default();
+                s.git.drawer.detail = None;
             }
             s.toast("已创建提交");
         }
@@ -324,7 +354,7 @@ fn finish(s: &mut State, kind: Kind, result: Result<Outcome>, tx: &mut Tx) {
 }
 
 fn target(s: &State) -> &Path {
-    if s.menu == Some(Menu::Git) {
+    if visible(s) {
         &s.git.drawer.project
     } else {
         &s.current().workspace.project
@@ -337,7 +367,10 @@ fn repository(s: &State) -> Option<&Repo> {
         .filter(|_| s.git.scanned.as_deref() == Some(target(s)))
 }
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
-    if s.menu != Some(Menu::Git) {
+    if s.git.docked && s.sessions.active != s.git.drawer.id {
+        s.git.docked = false;
+    }
+    if !visible(s) {
         s.git.history.sessions.clear();
         s.git.history.live.clear();
     }
@@ -355,7 +388,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if s.git.job.is_some() || checkpoint::poll(s) {
         return changed;
     }
-    let open = s.menu == Some(Menu::Git);
+    let open = visible(s);
     if (rune::is_headless()
         || s.current().workspace.loose && s.current().workspace.branch.is_empty()
         || !tx.window_visible())
@@ -394,7 +427,22 @@ impl State {
     fn git_drawer(&mut self, id: ChatId, project: PathBuf, loose: bool, page: Page) {
         self.git.epoch += 1;
         self.git.remote = None;
+        let old = &mut self.git.drawer;
+        let split = old.split;
+        if !old.commit.text.is_empty() || !old.body.text.is_empty() {
+            self.git.drafts.insert(
+                old.project.clone(),
+                (
+                    std::mem::take(&mut old.commit),
+                    std::mem::take(&mut old.body),
+                ),
+            );
+        }
+        let (commit, body) = self.git.drafts.remove(&project).unwrap_or_default();
         self.git.drawer = Drawer {
+            commit,
+            body,
+            split,
             id,
             project,
             loose,
@@ -403,11 +451,11 @@ impl State {
         };
         checkpoint::ensure_session(self, id);
         self.git.refresh = true;
-        self.menu = Some(Menu::Git);
+        self.menu = (!self.git.docked).then_some(Menu::Git);
     }
     pub fn open_git(&mut self, id: ChatId) {
-        if self.menu == Some(Menu::Git) && self.git.drawer.id == id {
-            self.menu = None;
+        if visible(self) && self.git.drawer.id == id {
+            close(self);
             return;
         }
         let chat = &self.sessions[id];

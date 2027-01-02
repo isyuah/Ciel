@@ -23,7 +23,7 @@ pub(in crate::git) fn restore_failed(s: &mut State, id: ChatId, error: String) {
     s.notices.report(format!(
         "对话已回退，恢复文件遇到冲突。请在 Git 面板重试或复制补丁。{error}"
     ));
-    if s.sessions.active == id && s.menu != Some(Menu::Git) {
+    if s.sessions.active == id && !crate::git::visible(s) {
         s.open_git(id);
     }
 }

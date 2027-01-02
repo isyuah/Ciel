@@ -36,7 +36,7 @@ pub(in crate::git) fn rebuild(s: &mut State, id: ChatId) {
             }
         });
     }
-    if s.menu == Some(Menu::Git) && s.git.drawer.id == id {
+    if crate::git::visible(s) && s.git.drawer.id == id {
         ensure_session(s, id);
     }
 }

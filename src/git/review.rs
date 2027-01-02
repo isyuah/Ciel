@@ -1,6 +1,6 @@
 use super::{Page, Request, RpcRequest};
 use crate::ChatId;
-use crate::{Menu, State};
+use crate::State;
 use rune::TextEdit;
 use serde_json::{Value, json};
 
@@ -120,7 +120,7 @@ pub(super) fn fail(s: &mut State, req: Request, id: ChatId, message: String) {
         s.sessions[id].history.loading = false;
         s.advance(id);
     }
-    if s.menu == Some(Menu::Git) && s.git.drawer.page == Page::Review && s.git.drawer.id == id {
+    if super::visible(s) && s.git.drawer.page == Page::Review && s.git.drawer.id == id {
         s.git.drawer.error = Some(message);
     } else {
         s.notices.report(message);
@@ -176,11 +176,8 @@ pub(super) fn response(s: &mut State, req: Request, r: &Value) {
             {
                 c.turn_state.id = Some(turn.into());
             }
-            if s.menu == Some(Menu::Git)
-                && s.git.drawer.id == id
-                && s.git.drawer.page == Page::Review
-            {
-                s.menu = None;
+            if super::visible(s) && s.git.drawer.id == id && s.git.drawer.page == Page::Review {
+                super::close(s);
             }
             s.advance(id);
             s.toast("已启动代码审查");

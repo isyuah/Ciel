@@ -160,12 +160,8 @@ impl Scratch {
         let tmp = Self::new(root)?;
         tmp.copy_index(root)?;
         run(
-            tmp.command(root).args([
-                "add",
-                "-N",
-                "--pathspec-from-file=-",
-                "--pathspec-file-nul",
-            ]),
+            tmp.command(root)
+                .args(["add", "-N", "--pathspec-from-file=-", "--pathspec-file-nul"]),
             Some(&names),
         )?;
         Ok(Some(tmp))
@@ -377,6 +373,35 @@ pub(super) fn local_patch(root: &Path, staged: bool, paths: &[String]) -> Result
     )
 }
 
+// Apply just the selected text hunk. Keep the raw path headers and line endings,
+// excluding unrelated file mode changes and full-file object IDs.
+pub(super) fn stage_hunk(
+    root: &Path,
+    staged: bool,
+    paths: &[String],
+    expected: &str,
+    hunk: usize,
+) -> Result<()> {
+    if local_patch(root, staged, paths)? != expected.as_bytes() {
+        return Err("文件内容已变化，请刷新后重新选择变更块".into());
+    }
+    let header = expected.find("\n--- ").ok_or("此文件不支持按块暂存")? + 1;
+    let mut starts = expected
+        .match_indices("\n@@ ")
+        .map(|(offset, _)| offset + 1)
+        .peekable();
+    let first = *starts.peek().ok_or("没有可暂存的文本变更")?;
+    let start = starts.nth(hunk).ok_or("请选择有效的变更块")?;
+    let end = starts.next().unwrap_or(expected.len());
+    let patch = format!("{}{}", &expected[header..first], &expected[start..end]);
+    let options: &[&str] = if staged {
+        &["--cached", "--reverse"]
+    } else {
+        &["--cached"]
+    };
+    apply(root, patch.as_bytes(), options, false)
+}
+
 pub(super) fn discard(root: &Path, staged: bool, paths: &[String], expected: &[u8]) -> Result<()> {
     if expected.is_empty() || local_patch(root, staged, paths)? != expected {
         return Err("文件内容已变化，请刷新后重新确认".into());
@@ -394,7 +419,10 @@ pub(super) fn commit(root: &Path, message: &str, expected: &Changes) -> Result<(
     if staged.files.is_empty() || &staged != expected {
         return Err("暂存区为空或已变化，请刷新后确认".into());
     }
-    run(command(root).args(["commit", "-m", message]), None)?;
+    run(
+        command(root).args(["commit", "-F", "-"]),
+        Some(message.as_bytes()),
+    )?;
     Ok(())
 }
 
