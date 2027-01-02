@@ -191,7 +191,7 @@ pub(super) fn rows(
                 )
             },
         )
-        .virtual_rows_version((count, revision, ui::theme_key(s)))
+        .virtual_rows_version((count, revision))
 }
 pub(super) fn index(
     s: &State,

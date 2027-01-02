@@ -26,6 +26,9 @@ pub(super) fn titlebar(s: &State, cx: &mut Cx<State>) -> El {
             .no_window_drag()
             .on_press(|s: &mut State| s.toggle_sidebar()),
         );
+    if !is_solid() && !is_dark() {
+        bar = bar.fill(glass_fill(0.32));
+    }
     for (name, menu) in [
         ("文件", Menu::File),
         ("编辑", Menu::Edit),

@@ -122,22 +122,18 @@ pub(crate) fn general(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec
     if matches("codex cli 路径 可执行文件 服务 重启 path executable") {
         let pending_edit = s.prefs.codex_input.text.trim() != s.prefs.codex;
         let is_default = s.prefs.codex == "codex" && !pending_edit;
-        let mut footer = row()
-            .w_full()
-            .center_y()
-            .gap(8.)
-            .child(
-                ui::label(
-                    "修改 Codex 可执行文件路径后，重启 Codex 服务生效。",
-                    12.,
-                    450.,
-                )
-                .key("desktop-codex-note")
-                .color(ui::faint())
-                .grow(1.)
-                .shrink()
-                .wrap_anywhere(),
-            );
+        let mut footer = row().w_full().center_y().gap(8.).child(
+            ui::label(
+                "修改 Codex 可执行文件路径后，重启 Codex 服务生效。",
+                12.,
+                450.,
+            )
+            .key("desktop-codex-note")
+            .color(ui::faint())
+            .grow(1.)
+            .shrink()
+            .wrap_anywhere(),
+        );
         if pending_edit {
             footer = footer.child(
                 ui::secondary("应用")

@@ -655,8 +655,8 @@ impl Wallpaper {
         }
         let mut opacity = self.appearance.dim / 100.;
         if !crate::ui::is_dark() {
-            // The title bar sits directly on the wallpaper, outside the glass panes.
-            opacity = 0.42 + 0.58 * opacity;
+            // Keep the minimum legible over black while retaining texture at the default 43%.
+            opacity = 0.62 + 0.38 * opacity * opacity;
         }
         let mut shade = layer().fill(crate::ui::glass_fill(opacity));
         if self.appearance.blur > 0.0 {

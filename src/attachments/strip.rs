@@ -68,11 +68,12 @@ pub fn strip(s: &State, scale: f32) -> El {
             } else {
                 "批注"
             };
-            tile = tile.child(
-                badge(kind, Tone::Neutral)
-                    .fill(elevated())
-                    .pin(Some(4.), None, None, Some(4.)),
-            );
+            tile = tile.child(badge(kind, Tone::Neutral).fill(elevated()).pin(
+                Some(4.),
+                None,
+                None,
+                Some(4.),
+            ));
         }
         if let Some(hint) = file.warning(model) {
             let (bg, stroke, ink) = Tone::Warning.colors();

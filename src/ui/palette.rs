@@ -75,7 +75,7 @@ pub fn tint(opacity: f32) -> Color {
 }
 
 // Rune mixes in linear light, so the WCAG target can be solved directly in luminance.
-pub(super) fn accent_ink(raw: u32, dark: bool) -> Color {
+pub(super) fn accent_ink(raw: u32, dark: bool, solid: bool) -> Color {
     if raw == crate::preferences::DEFAULT_ACCENT {
         return if dark {
             Color::WHITE
@@ -83,7 +83,12 @@ pub(super) fn accent_ink(raw: u32, dark: bool) -> Color {
             Color::srgba(0x202020ff)
         };
     }
-    let background = Color::srgba(if dark { 0x262626ff } else { 0xeeeeeeff });
+    let background = Color::srgba(match (dark, solid) {
+        (true, _) => 0x262626ff,
+        (false, true) => 0xeeeeeeff,
+        // Liquid glass at minimum shade over a black wallpaper.
+        (false, false) => 0xb6b6b6ff,
+    });
     let color = Color::srgba(raw);
     let visible = background.mix(color, color.a).alpha(1.);
     if visible.contrast(background) >= 4.5 {
@@ -105,9 +110,13 @@ mod tests {
 
     #[test]
     fn accent_ink_remains_readable_on_both_surfaces() {
-        for (dark, bg) in [(true, 0x262626ff), (false, 0xeeeeeeff)] {
+        for (dark, solid, bg) in [
+            (true, true, 0x262626ff),
+            (false, true, 0xeeeeeeff),
+            (false, false, 0xb6b6b6ff),
+        ] {
             for raw in [0xffffffff, 0x000000ff, 0xfbbf24ff, 0x4da3ff80, 0x8b7dffff] {
-                assert!(accent_ink(raw, dark).contrast(Color::srgba(bg)) >= 4.4999);
+                assert!(accent_ink(raw, dark, solid).contrast(Color::srgba(bg)) >= 4.4999);
             }
         }
     }

@@ -306,6 +306,7 @@ pub(super) fn rows(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec<El
         right = right.child(
             toggle(enabled, false)
                 .key("wallpaper-hardware-cache")
+                .label("视频壁纸 1080p 硬件缓存")
                 .on_press(move |s: &mut State| s.set_hardware_cache(!enabled)),
         );
         rows.push(

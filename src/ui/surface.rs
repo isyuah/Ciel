@@ -160,7 +160,8 @@ pub fn code_surface() -> El {
     if is_solid() {
         card.fill(recessed()).border(1., tint(0.095))
     } else {
-        card.fill(glass_fill(0.30)).border(0.8, tint(0.08))
+        card.fill(glass_fill(if is_dark() { 0.30 } else { 0.56 }))
+            .border(0.8, tint(0.08))
     }
 }
 pub fn media_surface(base: El) -> El {

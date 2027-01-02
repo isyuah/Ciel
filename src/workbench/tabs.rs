@@ -410,12 +410,7 @@ pub(super) fn surface(s: &State, kind: Kind) -> El {
     }
     let right = s.prefs.workbench.right == terminal;
     let header = header
-        .child(
-            el().key("tab-divider")
-                .w(1.)
-                .h(15.)
-                .fill(selected_fill()),
-        )
+        .child(el().key("tab-divider").w(1.).h(15.).fill(selected_fill()))
         .child(
             icon_button(
                 if right {

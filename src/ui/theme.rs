@@ -63,10 +63,10 @@ pub(crate) fn begin_frame(s: &State, cx: &mut Cx<State>) {
     cx.zoom(s.prefs.ui_size.clamp(70., 160.) / 100.);
     crate::app::shortcuts::bindings::begin_frame(s);
     let dark = s.prefs.theme.native().is_dark(cx.system_dark());
-    ACCENT.set(palette::accent_ink(s.prefs.accent, dark));
+    let solid = !s.wallpaper.has_wallpaper();
+    ACCENT.set(palette::accent_ink(s.prefs.accent, dark, solid));
     TODAY.set(Some(chrono::Local::now().date_naive()));
     let surface_pref = &s.wallpaper.appearance.sidebar;
-    let solid = !s.wallpaper.has_wallpaper();
     BACKDROP.set(BackdropProfile {
         dark,
         solid,

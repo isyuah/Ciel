@@ -57,7 +57,7 @@ pub fn view(s: &State, width: f32, height: f32, scale: f32) -> El {
     let has_optimistic = !s.stress && c.has_optimistic_message();
     let opt_ver = optimistic_version(c);
     let rows = if s.stress {
-        scenes::stress_rows(s, width)
+        scenes::stress_rows(width)
     } else if h.rows.is_empty() && !has_optimistic {
         return welcome::view(s, width, height);
     } else {
@@ -120,7 +120,7 @@ pub fn view(s: &State, width: f32, height: f32, scale: f32) -> El {
                 let refresh = s.timeline.viewport.observe(Page::Chat(id), end);
                 crate::rail::Rail::observe(s, id, start..end) || refresh
             })
-            .virtual_rows_version((h.layout_version(), opt_ver, ui::theme_key(s)))
+            .virtual_rows_version((h.layout_version(), opt_ver))
             .virtual_sticky_header_levels(h.headers.iter().copied())
     };
     col()

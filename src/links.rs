@@ -113,7 +113,7 @@ pub fn link(tile: El, target: &str) -> El {
     tile.focusable(true)
         .role("link")
         .label(target.to_owned())
-        .hover_brightness(1.2)
+        .hover_brightness(if crate::ui::is_dark() { 1.2 } else { 0.8 })
         .on_press(move |s: &mut State, tx: &mut Tx| open(s, &address, tx))
         .on_secondary_press(move |s: &mut State, p, tx| LinkMenu::show(s, &context, p, tx))
 }

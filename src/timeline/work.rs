@@ -232,7 +232,7 @@ fn section(s: &State, id: ChatId, r: Row, i: usize) -> El {
         .role("button")
         .label(name)
         .focusable(true)
-        .hover_brightness(1.32)
+        .hover_brightness(if ui::is_dark() { 1.32 } else { 0.8 })
         .motion(rune::tok::motion::SNAPPY)
         .on_press(move |s: &mut State, tx: &mut Tx| {
             toggle_row(s, id, r, tx);

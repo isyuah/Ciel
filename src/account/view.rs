@@ -28,9 +28,7 @@ use quota::quota;
 use sessions::sessions;
 use usage::usage;
 fn detail(value: impl Into<String>) -> El {
-    label(value, 12.5, 450.)
-        .color(faint())
-        .wrap_anywhere()
+    label(value, 12.5, 450.).color(faint()).wrap_anywhere()
 }
 fn fail(s: &State, op: Op) -> Option<El> {
     s.account.errors.get(&op).map(|error| {

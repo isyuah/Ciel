@@ -27,9 +27,28 @@ impl Call {
         }
     }
 }
+#[derive(Default)]
 struct Brand {
     name: String,
     icon: Option<String>,
+    dark_icon: Option<String>,
+}
+impl Brand {
+    fn new(name: &str, data: &Value) -> Self {
+        Self {
+            name: name.into(),
+            icon: icon(data, false),
+            dark_icon: icon(data, true),
+        }
+    }
+
+    fn source(&self) -> Option<&str> {
+        if ui::is_dark() {
+            self.dark_icon.as_deref().or(self.icon.as_deref())
+        } else {
+            self.icon.as_deref().or(self.dark_icon.as_deref())
+        }
+    }
 }
 #[derive(Default)]
 pub(super) struct Catalog {
@@ -38,8 +57,13 @@ pub(super) struct Catalog {
     icons: RefCell<Icons>,
     cursors: HashSet<(Op, String)>,
 }
-fn icon(v: &Value) -> Option<String> {
-    for key in ["iconDarkAssets", "logoUrlDark", "iconAssets", "logoUrl"] {
+fn icon(v: &Value, dark: bool) -> Option<String> {
+    let keys = if dark {
+        ["iconDarkAssets", "logoUrlDark"]
+    } else {
+        ["iconAssets", "logoUrl"]
+    };
+    for key in keys {
         if let Some(url) = v[key]
             .as_str()
             .or_else(|| v[key].as_object()?.values().find_map(Value::as_str))
@@ -50,6 +74,7 @@ fn icon(v: &Value) -> Option<String> {
     }
     list(&v["icons"])
         .iter()
+        .filter(|i| (i["theme"] == "dark") == dark)
         .find_map(|i| i["src"].as_str().map(str::to_owned))
 }
 impl Catalog {
@@ -64,30 +89,18 @@ impl Catalog {
                     .unwrap_or(server);
                 for key in [server, string(&v["pluginId"])] {
                     if !key.is_empty() {
-                        self.servers.insert(
-                            key.into(),
-                            Brand {
-                                name: name.into(),
-                                icon: icon(info),
-                            },
-                        );
+                        self.servers.insert(key.into(), Brand::new(name, info));
                     }
                 }
             } else if let (Some(id), Some(name)) = (v["id"].as_str(), v["name"].as_str()) {
-                self.apps.insert(
-                    id.into(),
-                    Brand {
-                        name: name.into(),
-                        icon: icon(v),
-                    },
-                );
+                self.apps.insert(id.into(), Brand::new(name, v));
             }
         }
         for v in list(&r["apps"]) {
             if let (Some(id), Some(name)) = (v["id"].as_str(), v["runtimeName"].as_str()) {
                 self.apps.entry(id.into()).or_insert_with(|| Brand {
                     name: name.into(),
-                    icon: None,
+                    ..Default::default()
                 });
             }
         }
@@ -114,8 +127,7 @@ impl Catalog {
             .unwrap_or("MCP");
         (
             name,
-            app.and_then(|a| a.icon.as_deref())
-                .or_else(|| server?.icon.as_deref()),
+            app.and_then(Brand::source).or_else(|| server?.source()),
         )
     }
 }

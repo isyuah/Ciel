@@ -338,7 +338,11 @@ fn navigation(s: &State, width: f32) -> El {
             (Page::Remote, "远端"),
         ] {
             let selected = tab == current;
-            let ink = if selected { crate::ui::ink() } else { subdued() };
+            let ink = if selected {
+                crate::ui::ink()
+            } else {
+                subdued()
+            };
             let mut filter = ui::chip_button(selected)
                 .h(27.)
                 .px(9.)
@@ -429,7 +433,11 @@ fn branches(s: &State) -> El {
         for (pos, name) in matches.iter().enumerate() {
             let branch = name.clone();
             let selected = name == &repo.location.current.branch;
-            let ink = if selected { crate::ui::ink() } else { subdued() };
+            let ink = if selected {
+                crate::ui::ink()
+            } else {
+                subdued()
+            };
             let mut entry = ui::option_card(selected)
                 .key(format!("git-branch-{pos}"))
                 .role("button")

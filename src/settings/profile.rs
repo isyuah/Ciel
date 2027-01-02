@@ -100,11 +100,7 @@ pub(super) fn rows(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec<El
                         .min_w(0.)
                         .gap(2.)
                         .child(label("头像", 14., 520.))
-                        .child(
-                            label(file_name, 12., 460.)
-                                .color(faint())
-                                .truncate(),
-                        ),
+                        .child(label(file_name, 12., 460.).color(faint()).truncate()),
                 )
                 .child(actions),
         );

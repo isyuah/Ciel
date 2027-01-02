@@ -4,30 +4,33 @@
 
 ---
 
-## 1. 双模式表面架构（纯色优先 + 壁纸玻璃）
+## 1. 颜色主题与背景
 
-Ciel 同时支持**纯色深灰模式**（首次启动默认）与**壁纸玻璃模式**（`Soft / Liquid / Frosted / Plain`）：
+在「设置 → 外观」独立选择颜色主题和背景模式。首次启动使用深色主题与纯色背景。
 
-- **单一状态源**：`Wallpaper::has_wallpaper()`（`src/wallpaper.rs`）返回 `background == Background::Wallpaper && current.is_some()`。首次加载期间使用纯色深灰。更换壁纸时继续显示原壁纸，等新资源就绪再切换。
-- **帧级上下文**：`shell::view()` 每帧调用 `ui::begin_frame()`，将 `!s.wallpaper.has_wallpaper()` 与侧栏材质配置写入线程局部 `BACKDROP`。业务组件**不要直接判断壁纸路径或自己拼玻璃效果**，优先调用 `src/ui.rs` 的语义表面原语。
-- **性能原则**：纯色模式下不挂载 `backdrop_blur`，`Wallpaper::view()` 也不执行模糊或 `glass.wgsl` 折射着色器。
-- **第三方样式适配**：仅在无法直接包裹 `El` 原语处（如 `MarkdownStyle`、自定义滑轨、进度条轨道）通过 `ui::is_solid()` 分流取色。
+- **主题**由 `ThemeMode::{System, Light, Dark}` 表示，保存在 `interface.json`。启动时窗口读取偏好，手动切换时同步调用 `tx.set_color_scheme`。`ui::begin_frame` 每帧结合 `cx.system_dark()` 解析实际明暗，组件使用 `ui::is_dark()` 和 `ui::kit()` 取值。
+- **背景**由 `Wallpaper::has_wallpaper()` 判断。首次加载期间使用当前主题的纯色表面，更换时保留原壁纸直到新资源就绪。纯色下浮层、Tooltip 和表面均不挂载 `backdrop_blur`，壁纸层跳过模糊和 `glass.wgsl` 折射。
+- **玻璃**沿用 `Soft / Liquid / Frosted / Plain` 四种材质。壁纸、侧栏和内容区的遮罩在深色下压暗背景，在浅色下提亮背景。浅色按材质设置最低遮罩，兼顾暗色图片和视频中的亮度变化。浮层从 `BACKDROP` 读取侧栏材质参数。
+- **缓存**中保存了颜色的 `memo` 节点须将 `ui::theme_key(s)` 纳入键，覆盖实际明暗、纯色或壁纸、原始强调色。切换主题时保留消息 ID、虚拟行标识、滚动位置和交互状态。
 
 ---
 
-## 2. 纯中性黑灰色阶（零墨蓝 / 藏蓝）
+## 2. 中性灰阶与语义色
 
-纯色模式下所有结构层严格使用**中性黑灰**（R = G = B），禁止给底色、画布、浮层、凹槽混入蓝紫色偏：
+结构层采用中性灰阶（R = G = B），禁止在底色、画布、浮层和凹槽中混入蓝紫色偏。统一通过 `src/ui.rs` 导出的表面原语绘制结构层。
 
-| 层级 | 纯色模式色值与描边 | 壁纸模式表现 | 对应原语 / 区域 |
+| 层级 | 深色纯色 | 浅色纯色 | 原语与位置 |
 | :--- | :--- | :--- | :--- |
-| **L0 窗口基底** | `#0c0c0c` | 壁纸 + `dim` / `blur` | 窗口根背景、顶栏、分栏 6px 间隙 |
-| **L1 结构画布** | 侧栏 `#131313` + `1px white/7.5%`<br>主画布 `#181818` + `1px white/8%` | `Surface::paint()` | `ui::sidebar_surface()`、`ui::surface()` |
-| **L2 内容容器** | 输入框 `#212121` + 渐变描边与阴影<br>用户气泡 `#262626` + `1px white/9.5%`<br>代码/终端/Diff/Parts `#111111` + `1px white/9.5%`<br>音频/媒体占位 `#202020` + `1px white/9.5%`<br>设置外卡 `#1e1e1e` + 渐变描边 | 暗色半透明 + `0.8px white/8%~14%` 细描边 | `ui::composer_surface()`、`ui::bubble_surface()`、`ui::code_surface()`、`ui::media_surface()`、`ui::settings_card()` |
-| **L3 凹槽 / 轨道** | `#111111 ~ #121212` + `1px white/9.5%~11%` | `BLACK.alpha(0.20~0.26)` + 细描边 | `ui::inset()`、`ui::search()`、`ui::segmented()`、进度条轨道 |
-| **L4 浮层 / Tooltip** | 浮层 `#212121`（`0xff`）+ 顶部高光渐变描边 + 强阴影<br>内联浮卡 `#1f1f1f`（`0xff`）<br>原生 Tooltip `#2a2a2a`（`0xff`）+ `1px white/18%` 描边 | 中性 `#101010` 半透明玻璃 + 联动 `backdrop_blur` | `ui::floating_panel()`、`ui::inline_panel()`、`cx.help_look(...)`、`ui::modal_scrim()` |
+| 窗口基底 | `#0c0c0c` | `#eeeeee` | 窗口根背景、顶栏、分栏间隙 |
+| 侧栏 / 主画布 | `#131313` / `#181818` | `#f6f6f6` / `#fdfdfd` | `sidebar_surface()` / `surface()` |
+| 输入区 / 用户气泡 | `#212121` / `#262626` | `#ffffff` / `#f0f0f0` | `composer_surface()` / `bubble_surface()` |
+| 代码、终端与凹槽 | `#111111` | `#f5f5f5` | `code_surface()`、`inset()`、`search()`、`segmented()` |
+| 媒体占位 / 设置外卡 | `#202020` / `#1e1e1e` | `#f4f4f4` / `#ffffff` | `media_surface()` / `settings_card()` |
+| 浮层 / 内联浮卡 / Tooltip | `#212121` / `#1f1f1f` / `#2a2a2a` | `#ffffff` | `floating_panel()`、`inline_panel()`、`cx.help_look(...)` |
 
-> **线性合成注意**：纯色模式下浮层和 Tooltip 必须保持 **100% 不透明（`0xff`）**。即使只留 2% 透明（`0xfa`），盖在白色代码上经线性空间混合仍会出现肉眼可见的透字重影。
+纯色下浮层和 Tooltip 的背景必须 **100% 不透明（`0xff`）**，防止底层代码透字。正文、次要文字、辅助文字和反色文字分别用 `ink()`、`muted()`、`faint()`、`inverse()`。悬停、选中、边界和阴影用 `hover()`、`selected_fill()`、`border()`、`shadow()`。状态色使用 `Tone`。自定义强调色保留用户输入的 RGBA，绘制时使用按参考底色校正对比度的 `accent()`。
+
+Markdown、Diff、终端和自定义着色器均需读取当前主题。终端保留应用显式指定的颜色，工具补丁允许单独切换明暗。图像像素、标注颜色和品牌图标按内容呈现，有两套图标时在渲染时选择对应版本。
 
 ---
 
@@ -48,7 +51,7 @@ Ciel 同时支持**纯色深灰模式**（首次启动默认）与**壁纸玻璃
 | 分段控件 | `ui::segmented(ui::segments(...))` |
 | 单行/搜索输入框 | `ui::search(edit, key, placeholder)` |
 | 内嵌等宽日志/代码/输入凹槽 | `ui::inset(el)` |
-| 弹出菜单与模态遮罩 | `ui::popup(...)`、`ui::floating_panel()`、`ui::modal_scrim(light)` |
+| 弹出菜单与模态遮罩 | `ui::popup(...)`、`ui::floating_panel()`、`ui::modal_scrim(subtle)` |
 
 ---
 
@@ -79,4 +82,5 @@ Ciel 同时支持**纯色深灰模式**（首次启动默认）与**壁纸玻璃
   let pixels = offscreen.read(&gpu.device);
   write_png(path, w as u32, h as u32, &pixels)?;
   ```
+- **切换验收**：交叉检查深浅主题与纯色、壁纸背景。在同一运行时模拟系统明暗变化，核对长列表、已展开的工具输出、终端和全屏图表。检查最低遮罩下的文字可读性。
 - **临时截图代码不入库**：验收完成后清理临时测试代码，保持工作区干净。

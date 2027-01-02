@@ -150,12 +150,7 @@ pub(super) fn shared(s: &State, i: usize) -> El {
                         .center_y()
                         .gap(6.)
                         .child(badge("继承", Tone::Neutral).h(18.).px(6.))
-                        .child(
-                            label(v, 12., 470.)
-                                .color(faint())
-                                .shrink()
-                                .wrap_anywhere(),
-                        )
+                        .child(label(v, 12., 470.).color(faint()).shrink().wrap_anywhere())
                 }))
                 .child(
                     row()
