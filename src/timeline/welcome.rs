@@ -186,7 +186,7 @@ pub(super) fn view(s: &State, width: f32, height: f32) -> El {
                 .on_press(State::earlier),
         );
     }
-    if !s.rpc.ready && !rune::is_headless() && !s.stress {
+    if !s.rpc.ready && !rune::is_headless() && !crate::benchmarking() && !s.stress {
         welcome = welcome.child(connection_card(s, card_width));
     }
     if !c.history.loading && !c.busy() && c.meta.thread.is_none() && !s.stress {

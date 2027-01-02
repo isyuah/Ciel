@@ -143,7 +143,7 @@ fn undo_button() -> El {
 }
 
 fn offline(s: &State) -> bool {
-    !s.rpc.ready && s.rpc.server.is_none() && !rune::is_headless()
+    !s.rpc.ready && s.rpc.server.is_none() && !rune::is_headless() && !crate::benchmarking()
 }
 
 fn restart_button() -> El {
