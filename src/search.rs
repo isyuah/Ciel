@@ -3,7 +3,7 @@ use crate::{Menu, State, rpc, ui::*};
 use rune::{Color, El, Key, ScrollSpec, TextEdit, Tx, col, row};
 use rune_theme_opencode::icons as ic;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy)]
 pub enum Request {
@@ -56,9 +56,9 @@ struct Global {
     projects_open: bool,
     paging: crate::sidebar::Scroll,
     sources: [Source; 2],
-    results: Vec<(ChatId, String)>,
-    seen: HashSet<ChatId>,
-    selected: usize,
+    results: Vec<ChatId>,
+    snippets: HashMap<ChatId, String>,
+    selected: Option<ChatId>,
 
     focus: bool,
     due: Option<f64>,
@@ -66,10 +66,23 @@ struct Global {
 #[derive(Default)]
 struct Source {
     stream: Option<u64>,
+    partial: Vec<ChatId>,
     cursor: Option<String>,
     visited: HashSet<String>,
 }
 impl Global {
+    fn clear_results(&mut self) {
+        self.results.clear();
+        self.snippets.clear();
+        self.selected = None;
+        self.sources = Default::default();
+        self.paging = Default::default();
+    }
+    fn discard_partial(&mut self, source: usize) {
+        for id in self.sources[source].partial.drain(..) {
+            self.snippets.remove(&id);
+        }
+    }
     fn busy(&self) -> bool {
         self.sources.iter().any(|p| p.stream.is_some())
     }

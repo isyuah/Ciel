@@ -23,12 +23,7 @@ impl State {
 fn run(s: &mut State, more: bool) {
     if !more {
         cancel(s);
-        let q = &mut s.search.global;
-        q.results.clear();
-        q.seen.clear();
-        q.selected = 0;
-        q.sources = Default::default();
-        q.paging = Default::default();
+        s.search.global.clear_results();
     }
     s.search.global.due = None;
     for index in 0..2 {
@@ -47,7 +42,7 @@ fn run(s: &mut State, more: bool) {
         s.request(rpc::Request::Search(Request::Stream(id)), params);
     }
 }
-fn collect(s: &mut State, r: &Value, source: usize) {
+fn collect(s: &mut State, r: &Value, source: usize, partial: bool) {
     for hit in r["data"].as_array().into_iter().flatten() {
         let t = &hit["thread"];
         let Some(thread) = t["id"].as_str() else {
@@ -55,14 +50,29 @@ fn collect(s: &mut State, r: &Value, source: usize) {
         };
         s.register(t);
         let id = s.sessions.threads[thread];
-        if s.sessions[id].meta.deleted || !s.search.global.seen.insert(id) {
+        let q = &mut s.search.global;
+        if s.sessions[id].meta.deleted {
             continue;
         }
+        if q.snippets.contains_key(&id) {
+            if partial {
+                continue;
+            }
+            // A thread can be archived while the two streams are in flight.
+            let other = &mut q.sources[1 - source].partial;
+            let Some(index) = other.iter().position(|entry| *entry == id) else {
+                continue;
+            };
+            other.remove(index);
+        }
         s.sessions[id].meta.archived = source == 1;
-        s.search
-            .global
-            .results
-            .push((id, hit["snippet"].as_str().unwrap_or_default().into()));
+        q.snippets
+            .insert(id, hit["snippet"].as_str().unwrap_or_default().into());
+        if partial {
+            q.sources[source].partial.push(id);
+        } else {
+            q.results.push(id);
+        }
     }
 }
 pub fn notify(s: &mut State, method: &str, p: &Value) {
@@ -71,7 +81,7 @@ pub fn notify(s: &mut State, method: &str, p: &Value) {
             .as_u64()
             .and_then(|id| s.search.global.source(id))
     {
-        collect(s, p, index);
+        collect(s, p, index, true);
     }
 }
 pub fn response(s: &mut State, req: Request, r: &Value) {
@@ -80,7 +90,9 @@ pub fn response(s: &mut State, req: Request, r: &Value) {
             let Some(index) = s.search.global.source(serial) else {
                 return;
             };
-            collect(s, r, index);
+            // The final page determines membership, order and snippet text.
+            s.search.global.discard_partial(index);
+            collect(s, r, index, false);
             let q = &mut s.search.global;
             let page = &mut q.sources[index];
             page.cursor = r["nextCursor"]
@@ -90,7 +102,7 @@ pub fn response(s: &mut State, req: Request, r: &Value) {
             page.stream = None;
             if q.scope == 2 && !q.busy() {
                 q.results
-                    .sort_by_key(|(id, _)| std::cmp::Reverse(s.sessions[*id].meta.updated));
+                    .sort_by_key(|id| std::cmp::Reverse(s.sessions[*id].meta.updated));
             }
             continue_filter(s);
         }
@@ -108,6 +120,7 @@ pub fn failed(s: &mut State, req: Request, error: &Value) {
             let Some(index) = s.search.global.source(serial) else {
                 return;
             };
+            s.search.global.discard_partial(index);
             s.search.global.sources[index].stream = None;
         }
         Request::Occurrences(id, v) if s.sessions.active == id && s.search.local.query_id == v => {
@@ -134,23 +147,21 @@ fn continue_filter(s: &mut State) {
     }
 }
 fn filter_changed(s: &mut State, _: &mut Tx) {
-    s.search.global.selected = 0;
+    s.search.global.selected = None;
     continue_filter(s);
 }
-fn filtered(s: &State) -> Vec<usize> {
-    let title = s.search.global.title.text.trim().to_lowercase();
-    let path = s.search.global.path.text.trim().to_lowercase();
-    s.search
-        .global
-        .results
+fn filtered(s: &State) -> Vec<ChatId> {
+    let q = &s.search.global;
+    let title = q.title.text.trim().to_lowercase();
+    let path = q.path.text.trim().to_lowercase();
+    q.results
         .iter()
-        .enumerate()
-        .filter_map(|(n, (id, _))| {
+        .chain(q.sources.iter().flat_map(|page| &page.partial))
+        .copied()
+        .filter(|id| {
             let c = &s.sessions[*id];
-            (!c.meta.deleted
-                && s.search
-                    .global
-                    .project
+            !c.meta.deleted
+                && q.project
                     .as_ref()
                     .is_none_or(|p| crate::sidebar::same_path(p, &c.workspace.project))
                 && (title.is_empty() || c.title().to_lowercase().contains(&title))
@@ -159,13 +170,11 @@ fn filtered(s: &State) -> Vec<usize> {
                         .project
                         .to_string_lossy()
                         .to_lowercase()
-                        .contains(&path)))
-            .then_some(n)
+                        .contains(&path))
         })
         .collect()
 }
-fn choose(s: &mut State, n: usize, tx: &mut Tx) {
-    let id = s.search.global.results[n].0;
+fn choose(s: &mut State, id: ChatId, tx: &mut Tx) {
     let term = s.search.global.query.text.trim().to_owned();
     cancel(s);
     s.select(id, tx);
@@ -233,8 +242,7 @@ pub fn global(s: &State) -> El {
         .on_edit(|s: &mut State| &mut s.search.global.query)
         .on_input_change(|s: &mut State, tx| {
             cancel(s);
-            s.search.global.results.clear();
-            s.search.global.sources = Default::default();
+            s.search.global.clear_results();
             let due = tx.clock() + 0.18;
             s.search.global.due = Some(due);
             tx.wake_at(due);
@@ -252,18 +260,23 @@ pub fn global(s: &State) -> El {
             if count == 0 {
                 return false;
             }
-            match key.key {
-                Key::Down => s.search.global.selected = (s.search.global.selected + 1) % count,
-                Key::Up => {
-                    s.search.global.selected = (s.search.global.selected + count - 1) % count
-                }
+            let selected = s
+                .search
+                .global
+                .selected
+                .and_then(|id| ids.iter().position(|candidate| *candidate == id))
+                .unwrap_or(0);
+            let next = match key.key {
+                Key::Down => (selected + 1) % count,
+                Key::Up => (selected + count - 1) % count,
                 Key::Enter => {
-                    choose(s, ids[s.search.global.selected.min(count - 1)], tx);
+                    choose(s, ids[selected], tx);
                     return true;
                 }
                 _ => return false,
-            }
-            tx.scroll_key_to(format!("search-result-{}", s.search.global.selected), 0.5);
+            };
+            s.search.global.selected = Some(ids[next]);
+            tx.scroll_key_to(format!("search-result-{}", ids[next]), 0.5);
             true
         });
     let filters = row()
@@ -397,14 +410,17 @@ pub fn global(s: &State) -> El {
             .padding(12.),
         );
     } else {
+        let selected = q.selected.filter(|id| ids.contains(id)).unwrap_or(ids[0]);
+        let ids = std::rc::Rc::<[ChatId]>::from(ids);
+        let keys = ids.clone();
         body = body.child(col().w_full().virtual_rows(
             ids.len(),
             79.,
-            |_: &State, n| format!("search-result-{n}").into(),
+            move |_: &State, n| format!("search-result-{}", keys[n]).into(),
             move |s: &State, n| {
-                let idx = ids[n];
-                let (id, snippet) = &s.search.global.results[idx];
-                let (proj, full_path) = project_label(s, *id);
+                let id = ids[n];
+                let snippet = &s.search.global.snippets[&id];
+                let (proj, full_path) = project_label(s, id);
                 let mut proj_el = label(proj, 12., 480.)
                     .min_w(0.)
                     .shrink()
@@ -420,26 +436,22 @@ pub fn global(s: &State) -> El {
                     .radius(9.)
                     .padding(7.)
                     .gap(3.)
-                    .fill(Color::WHITE.alpha(if s.search.global.selected == n {
-                        0.13
-                    } else {
-                        0.
-                    }))
+                    .fill(Color::WHITE.alpha(if selected == id { 0.13 } else { 0. }))
                     .hover_fill(Color::WHITE.alpha(0.12))
-                    .child(label(s.sessions[*id].title(), 14., 560.).truncate())
+                    .child(label(s.sessions[id].title(), 14., 560.).truncate())
                     .child(
                         row()
                             .center_y()
                             .gap(8.)
                             .children(
-                                s.sessions[*id]
+                                s.sessions[id]
                                     .meta
                                     .archived
                                     .then(|| badge("已归档", Tone::Neutral)),
                             )
                             .child(proj_el)
                             .children(
-                                chrono::DateTime::from_timestamp(s.sessions[*id].meta.updated, 0)
+                                chrono::DateTime::from_timestamp(s.sessions[id].meta.updated, 0)
                                     .map(|at| {
                                         label(
                                             at.with_timezone(&chrono::Local)
@@ -453,7 +465,7 @@ pub fn global(s: &State) -> El {
                             ),
                     )
                     .child(excerpt(snippet, s.search.global.query.text.trim()))
-                    .on_press(move |s: &mut State, tx: &mut Tx| choose(s, idx, tx))
+                    .on_press(move |s: &mut State, tx: &mut Tx| choose(s, id, tx))
             },
         ));
     }

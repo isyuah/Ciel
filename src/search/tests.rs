@@ -132,10 +132,26 @@ fn combined_search_keeps_archive_cursors_and_ignores_late_events() {
     let live = requests.try_recv().unwrap();
     let archived = requests.try_recv().unwrap();
     assert_eq!(archived["params"]["archived"], true);
-    for (request, id) in [(&archived, "old"), (&live, "new")] {
-        s.receive(json!({"id":request["id"],"result":{"data":[{"thread":{"id":id,"cwd":"D:/Ciel"}}],"nextCursor":id}})).unwrap();
+    notify(
+        &mut s,
+        "thread/search/partial",
+        &json!({"requestId":live["id"],"data":[
+            {"thread":{"id":"old"}}, {"thread":{"id":"preview"}},
+            {"thread":{"id":"new"},"snippet":"interim"}
+        ]}),
+    );
+    assert_eq!(s.search.global.snippets.len(), 3);
+    for (request, id, at) in [(&archived, "old", 1), (&live, "new", 2)] {
+        s.receive(json!({"id":request["id"],"result":{
+            "data":[{"thread":{"id":id,"cwd":"D:/Ciel","recencyAt":at},"snippet":"final"}],
+            "nextCursor":id
+        }}))
+        .unwrap();
     }
-    assert_eq!(s.search.global.results.len(), 2);
+    let new = s.sessions.threads["new"];
+    assert_eq!(s.search.global.results, [new, s.sessions.threads["old"]]);
+    assert_eq!(s.search.global.snippets.len(), 2);
+    assert_eq!(s.search.global.snippets[&new], "final");
     assert_eq!(s.search.global.sources[1].cursor.as_deref(), Some("old"));
     assert!(s.sessions[s.sessions.threads["old"]].meta.archived);
     s.global_search("new term".into());
@@ -144,7 +160,7 @@ fn combined_search_keeps_archive_cursors_and_ignores_late_events() {
         "thread/search/partial",
         &json!({"requestId":archived["id"],"data":[{"thread":{"id":"late"}}]}),
     );
-    assert!(s.search.global.results.is_empty());
+    assert!(s.search.global.snippets.is_empty());
 }
 #[test]
 fn stale_partial_results_are_ignored() {
@@ -155,7 +171,7 @@ fn stale_partial_results_are_ignored() {
         "thread/search/partial",
         &json!({"requestId":4,"data":[{"thread":{"id":"old"}}]}),
     );
-    assert!(s.search.global.results.is_empty());
+    assert!(s.search.global.snippets.is_empty());
 }
 #[test]
 fn context_shows_late_unicode_hits_and_keeps_highlight_ranges_valid() {
