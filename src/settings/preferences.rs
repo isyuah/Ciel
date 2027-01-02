@@ -276,6 +276,42 @@ pub(crate) fn sessions(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Ve
             );
         }
     }
+    if matches("终端 本地连接 PTY Shell") {
+        let profiles = crate::terminal::profiles();
+        if !profiles.is_empty() {
+            let names: Vec<_> = profiles.iter().map(|p| p.name.as_str()).collect();
+            let selected = profiles
+                .iter()
+                .position(|p| Some(p.shell) == s.prefs.workbench.shell)
+                .unwrap_or(0);
+            rows.push(
+                rune::col()
+                    .w_full()
+                    .gap(6.)
+                    .key("default-shell-setting")
+                    .child(ui::label("默认终端 Shell", 14., 500.))
+                    .child(ui::segmented(
+                        ui::segments("default-shell", &names, selected, 490.).on_pick(
+                            move |s: &mut State, index, _| {
+                                s.prefs.workbench.shell = Some(profiles[index].shell);
+                                s.save_prefs();
+                            },
+                        ),
+                    )),
+            );
+        }
+        rows.push(field(
+            "新终端直连本地 PTY",
+            ui::toggle(p.workbench.local_pty, false)
+                .key("local-pty-setting")
+                .label("新终端直连本地 PTY")
+                .help("独立于 Codex 服务运行，重连时保持会话")
+                .on_press(|s: &mut State| {
+                    s.prefs.workbench.local_pty = !s.prefs.workbench.local_pty;
+                    s.save_prefs();
+                }),
+        ));
+    }
     if matches("自动跟随展开最新活跃步骤 工作流 子代理 follow_latest") {
         rows.push(
             field(

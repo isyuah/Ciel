@@ -219,9 +219,9 @@ pub(super) fn view(s: &State, records: &Filter, mut list: El) -> El {
                     .virtual_rows(
                         commands.len(),
                         if records.query.text.is_empty() {
-                            32.
+                            52.
                         } else {
-                            50.
+                            70.
                         },
                         move |s: &State, index| {
                             s.sessions[chat].history.items[keys[index]]
@@ -289,6 +289,35 @@ fn command_row(s: &State, chat: ChatId, index: usize) -> El {
     let item = &s.sessions[chat].history.items[index];
     let key = &item.key;
     let command = title(item);
+    let Detail::Command(info) = &item.detail else {
+        unreachable!()
+    };
+    let cwd = s.sessions[chat].workspace.project.join(&info.cwd);
+    let mut details = row().w_full().center_y().gap(6.);
+    if let Some(ms) = item.duration_ms {
+        details = details.child(
+            label(crate::output::duration(ms), 11., 480.)
+                .color(muted())
+                .key("duration"),
+        );
+    }
+    if let Some(code) = item.exit_code {
+        details = details.child(
+            label(format!("退出码 {code}"), 11., 480.)
+                .color(muted())
+                .key("exit-code"),
+        );
+    }
+    let dir = cwd.display().to_string();
+    details = details.child(
+        label(dir.clone(), 11., 460.)
+            .key("directory")
+            .color(muted())
+            .shrink()
+            .min_w(0.)
+            .truncate()
+            .help(dir),
+    );
     let hit = s.workbench.panels[&chat].jobs.records.search.hit(key);
     let row_key = key.clone();
     let mut content = col()
@@ -314,10 +343,11 @@ fn command_row(s: &State, chat: ChatId, index: usize) -> El {
     content = content.child(title);
     let height = if let Some(hit) = hit.filter(|hit| hit.output) {
         content = content.child(hit.label().key("output-excerpt").color(muted()));
-        50.
+        70.
     } else {
-        32.
+        52.
     };
+    content = content.child(details);
     let mut entry = row()
         .key(format!("command-{key}"))
         .w_full()
@@ -332,6 +362,27 @@ fn command_row(s: &State, chat: ChatId, index: usize) -> El {
                 .key(format!("interrupt-turn-{key}"))
                 .h(26.)
                 .on_press(State::stop),
+        );
+    }
+    if !item.live() && !command.is_empty() {
+        let text = command.to_owned();
+        entry = entry.child(
+            icon_button(&ic::TERMINAL, "在终端重跑")
+                .key(format!("rerun-{key}"))
+                .size(26., 26.)
+                .help(format!("在终端重跑\n{command}"))
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if !cwd.is_dir() {
+                        s.toast("原工作目录不存在");
+                        return;
+                    }
+                    let previous = s.workbench.serial;
+                    new_terminal_in(s, cwd.clone(), tx);
+                    if s.workbench.serial != previous {
+                        let id = s.workbench.serial;
+                        write(s, id, format!("{}\r", text.trim_end()));
+                    }
+                }),
         );
     }
     entry

@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 #[serde(default)]
 pub struct Preferences {
     pub right: bool,
+    pub local_pty: bool,
+    pub shell: Option<crate::terminal::Shell>,
     width: f32,
     height: f32,
 }
@@ -13,6 +15,8 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             right: false,
+            local_pty: false,
+            shell: None,
             width: 460.,
             height: 288.,
         }

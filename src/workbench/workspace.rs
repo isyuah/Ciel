@@ -133,7 +133,7 @@ impl Workbench {
                 self.reader.remember(chat, id);
             }
         }
-        // Only the visible terminal starts a new shell, after the RPC connection is ready.
+        // Only the visible terminal starts a new shell.
         let terminals =
             saved
                 .terminals

@@ -27,8 +27,54 @@ pub struct Profile {
     args: &'static [&'static str],
 }
 
+impl super::Terminal {
+    pub fn env(&mut self) -> std::io::Result<std::collections::BTreeMap<&'static str, String>> {
+        let mut env = std::collections::BTreeMap::from([
+            ("TERM", "xterm-256color".to_owned()),
+            ("COLORTERM", "truecolor".to_owned()),
+        ]);
+        let executable = self.profile.program.file_stem().and_then(|s| s.to_str());
+        if executable == Some("bash") {
+            env.insert("PROMPT_COMMAND", super::directory::bash_prompt());
+        }
+        #[cfg(not(windows))]
+        if executable == Some("sh") {
+            env.insert(
+                "PS1",
+                r#"$(printf '\033]7;file://%s\007' "$PWD")$ "#.to_owned(),
+            );
+        }
+        #[cfg(not(windows))]
+        if executable == Some("zsh") {
+            let dir = tempfile::tempdir()?;
+            std::fs::write(dir.path().join(".zshrc"), super::directory::ZSH_RC)?;
+            let original = std::env::var("ZDOTDIR")
+                .or_else(|_| std::env::var("HOME"))
+                .map_err(std::io::Error::other)?;
+            env.insert("CIEL_ZDOTDIR", original);
+            env.insert("ZDOTDIR", dir.path().to_string_lossy().into_owned());
+            self.shell_dir = Some(dir);
+        }
+        Ok(env)
+    }
+}
 impl Profile {
     pub fn command(&self) -> Vec<String> {
+        #[cfg(windows)]
+        if self.shell == Shell::Wsl {
+            return vec![
+                self.program.to_string_lossy().into_owned(),
+                "--exec".into(),
+                "env".into(),
+                format!("PROMPT_COMMAND={}", super::directory::bash_prompt()),
+                "bash".into(),
+                "-i".into(),
+            ];
+        }
+        #[cfg(not(windows))]
+        if self.program.file_stem().is_some_and(|s| s == "fish") {
+            return vec![self.program.to_string_lossy().into_owned(), "-i".into(), "-C".into(), r#"function __ciel_pwd --on-event fish_prompt; printf '\e]7;file://%s\a' (string replace -a '%2F' / (string escape --style=url -- $PWD)); end"#.into()];
+        }
         std::iter::once(self.program.to_string_lossy().into_owned())
             .chain(self.args.iter().map(|arg| arg.to_string()))
             .collect()

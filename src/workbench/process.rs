@@ -40,24 +40,53 @@ pub fn resize(s: &mut State, id: u64, size: Size) {
     } else if !matches!(term.status, Status::New) {
         return;
     }
-    match term.status {
-        Status::New => {
-            term.status = Status::Starting;
-            term.sent_size = size;
-            let params = json!({
-                "processHandle": handle(id),
-                "command": term.profile.command(),
-                "cwd": term.start_dir,
-                "tty": true,
-                "size": size,
-                "timeoutMs": null,
-                "outputBytesCap": null,
-                "env": {"TERM": "xterm-256color", "COLORTERM": "truecolor"}
-            });
-            s.request(rpc::Request::Workbench(Request::Spawn(id)), params);
+    if let Some(local) = &term.local {
+        local.resize(size);
+        return;
+    }
+    if matches!(term.status, Status::Running) {
+        send_resize(s, id, size);
+        return;
+    }
+    if !matches!(term.status, Status::New) {
+        return;
+    }
+    let env = match term.env() {
+        Ok(env) => env,
+        Err(error) => {
+            term.finish(format!("Shell 初始化失败，{error}"));
+            return;
         }
-        Status::Running => send_resize(s, id, size),
-        _ => (),
+    };
+    if s.prefs.workbench.local_pty {
+        let wake = s
+            .waker
+            .clone()
+            .unwrap_or_else(|| std::sync::Arc::new(|| {}));
+        match crate::terminal::Local::start(term.profile, term.start_dir.clone(), env, size, wake) {
+            Ok(local) => {
+                term.status = Status::Running;
+                if !term.pending.is_empty() {
+                    local.write(std::mem::take(&mut term.pending));
+                }
+                term.local = Some(local);
+            }
+            Err(error) => term.finish(format!("启动失败，{error}")),
+        }
+    } else {
+        term.status = Status::Starting;
+        term.sent_size = size;
+        let params = json!({
+            "processHandle": handle(id),
+            "command": term.profile.command(),
+            "cwd": term.start_dir,
+            "tty": true,
+            "size": size,
+            "timeoutMs": null,
+            "outputBytesCap": null,
+            "env": env
+        });
+        s.request(rpc::Request::Workbench(Request::Spawn(id)), params);
     }
 }
 fn send_resize(s: &mut State, id: u64, size: Size) {
@@ -81,7 +110,9 @@ pub fn write(s: &mut State, id: u64, text: String) {
     let Some(term) = s.workbench.terminal(id) else {
         return;
     };
-    if matches!(term.status, Status::New | Status::Starting) || term.writing {
+    if let Some(local) = &term.local {
+        local.write(text);
+    } else if matches!(term.status, Status::New | Status::Starting) || term.writing {
         term.pending.push_str(&text);
     } else if matches!(term.status, Status::Running) {
         term.writing = true;
@@ -125,6 +156,10 @@ pub(super) fn close(s: &mut State, chat: ChatId, id: u64) {
     let Some(term) = s.workbench.terminal(id) else {
         return;
     };
+    if term.local.is_some() {
+        s.workbench.terminals.remove(&id);
+        return;
+    }
     term.pending.clear();
     match term.status {
         Status::Starting => term.status = Status::Closing(chat),
@@ -263,6 +298,9 @@ pub fn notify(s: &mut State, method: &str, p: &Value) -> bool {
     let Some(term) = s.workbench.terminal(id) else {
         return false;
     };
+    if term.local.is_some() {
+        return false;
+    }
     if matches!(term.status, Status::Closing(_) | Status::Reaping { .. }) {
         if method == "process/exited" {
             let retrying = matches!(term.status, Status::Reaping { .. });
@@ -302,10 +340,12 @@ pub fn shutdown_terminals(s: &mut State) {
     };
     let mut pending = std::collections::HashSet::new();
     for (&id, term) in &s.workbench.terminals {
-        if matches!(
-            term.status,
-            Status::Running | Status::Starting | Status::Closing(_) | Status::Reaping { .. }
-        ) {
+        if term.local.is_none()
+            && matches!(
+                term.status,
+                Status::Running | Status::Starting | Status::Closing(_) | Status::Reaping { .. }
+            )
+        {
             let token = handle(id);
             if server
                 .send(json!({"id":token,"method":"process/kill","params":{"processHandle":token}}))

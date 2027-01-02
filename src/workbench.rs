@@ -21,6 +21,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use workspace::{StoredTab, mark_changed};
 
+pub(crate) use activity::running as running_jobs;
 pub use activity::{show as show_commands, show_output};
 pub use layout::{Layout, Preferences};
 pub use process::{Request, failed, notify, resize, response, shutdown_terminals, write};
@@ -62,6 +63,9 @@ impl Workbench {
     }
     pub fn active(&self, chat: ChatId) -> Option<u64> {
         self.panel(chat).filter(|p| !p.activity)?.term.selected
+    }
+    pub fn terminal_ref(&self, id: u64) -> Option<&Terminal> {
+        self.terminals.get(&id)
     }
     pub fn terminal(&mut self, id: u64) -> Option<&mut Terminal> {
         self.terminals.get_mut(&id)
@@ -153,6 +157,7 @@ impl Workbench {
 
 pub fn shutdown(s: &mut State) {
     s.workbench.browser.shutdown();
+    s.workbench.terminals.retain(|_, term| term.local.is_none());
     shutdown_terminals(s);
 }
 
@@ -222,8 +227,13 @@ pub fn new_terminal(s: &mut State, tx: &mut Tx) {
     new_terminal_in(s, s.current().workspace.project.clone(), tx);
 }
 
-fn new_terminal_in(s: &mut State, cwd: std::path::PathBuf, tx: &mut Tx) {
-    if let Some(profile) = crate::terminal::profiles().first() {
+pub(crate) fn new_terminal_in(s: &mut State, cwd: std::path::PathBuf, tx: &mut Tx) {
+    let profiles = crate::terminal::profiles();
+    if let Some(profile) = profiles
+        .iter()
+        .find(|p| Some(p.shell) == s.prefs.workbench.shell)
+        .or_else(|| profiles.first())
+    {
         launch_in(s, profile, cwd, tx);
     } else {
         s.toast("未找到可用的终端程序");
@@ -331,6 +341,9 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     workspace::poll(s, tx);
     process::retry_cleanup(s, std::time::Instant::now(), tx);
     let mut changed = activity::poll(s, tx);
+    for term in s.workbench.terminals.values_mut() {
+        changed |= term.poll_local(tx);
+    }
     changed |= reader::poll(s, tx);
     changed |= tree::poll(s);
     changed |= browser::poll(s, tx);

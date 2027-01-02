@@ -102,6 +102,18 @@ pub(super) fn titlebar(s: &State, cx: &mut Cx<State>) -> El {
                     .on_press(crate::workbench::browser::toggle_panel),
             );
         }
+        let jobs = crate::workbench::running_jobs(s);
+        if jobs > 0 {
+            bar = bar.child(
+                badge(format!("后台 {jobs}"), Tone::Accent)
+                    .key("active-jobs")
+                    .no_window_drag()
+                    .focusable(true)
+                    .role("button")
+                    .label(format!("查看当前会话的 {jobs} 个后台进程"))
+                    .on_press(crate::workbench::show_commands),
+            );
+        }
         let active = s.workbench.open(s.sessions.active);
         bar = bar.child(
             icon_button(

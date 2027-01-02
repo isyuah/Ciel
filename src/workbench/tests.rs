@@ -700,6 +700,44 @@ fn switching_chats_preserves_shell_and_coalesces_resize_requests() {
 
 #[test]
 #[cfg(windows)]
+#[ignore = "Starts a local Windows PTY"]
+fn local_terminal_survives_rpc_disconnect() {
+    let (mut s, requests) = test_support::connected();
+    let mut tx = Tx::default();
+    s.prefs.workbench.local_pty = true;
+    s.prefs.workbench.shell = Some(crate::terminal::Shell::Cmd);
+    new_terminal(&mut s, &mut tx);
+    resize(&mut s, 1, Size::default());
+    s.disconnect(std::io::Error::other("offline"));
+    resize(&mut s, 1, Size { cols: 93, rows: 26 });
+    write(
+        &mut s,
+        1,
+        "echo CIEL_RESULT_%COMSPEC:~-3%\rexit 17\r".into(),
+    );
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(12);
+    let term = s.workbench.terminal(1).unwrap();
+    while !matches!(term.status, Status::Finished(_)) {
+        assert!(std::time::Instant::now() < until);
+        term.poll_local(&mut tx);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(matches!(&term.status, Status::Finished(message) if message.ends_with("退出码 17")));
+    assert!(
+        term.screen
+            .output()
+            .to_lowercase()
+            .contains("ciel_result_exe")
+    );
+    assert!(
+        !requests
+            .try_iter()
+            .any(|r| r["method"].as_str().unwrap().starts_with("process/"))
+    );
+}
+
+#[test]
+#[cfg(windows)]
 #[ignore = "Requires the installed Codex CLI and PowerShell"]
 fn live_terminal() {
     use std::time::{Duration, Instant};

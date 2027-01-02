@@ -14,7 +14,7 @@ pub fn view(s: &State, scale: f32) -> El {
     }
     let id = panel.term.selected.unwrap();
     let term = &s.workbench.terminals[&id];
-    if !s.rpc.ready && matches!(term.status, Status::New) {
+    if !s.prefs.workbench.local_pty && !s.rpc.ready && matches!(term.status, Status::New) {
         return base.child(pending_label("正在连接 Codex…"));
     }
     let mut footer = row()
@@ -24,6 +24,9 @@ pub fn view(s: &State, scale: f32) -> El {
         .center_y()
         .gap(5.)
         .px(3.);
+    if term.local.is_some() {
+        footer = footer.child(badge("本地", Tone::Neutral).key("local-pty"));
+    }
     let path = term.cwd().to_string_lossy().into_owned();
     let source = if term.screen.directory().is_some() {
         "当前目录"

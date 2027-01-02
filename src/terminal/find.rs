@@ -48,7 +48,84 @@ impl RowMatches<'_> {
     }
 }
 
+fn append_line(
+    row: &alacritty_terminal::grid::Row<alacritty_terminal::term::cell::Cell>,
+    line: Line,
+    text: &mut String,
+    cells: &mut Vec<(usize, Point, Point)>,
+) {
+    for col in 0..row.line_length().0 {
+        let cell = &row[Column(col)];
+        if cell
+            .flags
+            .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+        {
+            continue;
+        }
+        let end = col + usize::from(cell.flags.contains(Flags::WIDE_CHAR));
+        cells.push((
+            text.len(),
+            Point::new(line, Column(col)),
+            Point::new(line, Column(end)),
+        ));
+        if cell.flags.contains(Flags::HIDDEN) || cell.c.is_control() {
+            text.push(' ');
+        } else {
+            text.push(cell.c);
+            if let Some(marks) = cell.zerowidth() {
+                text.extend(marks);
+            }
+        }
+    }
+}
+
 impl Screen {
+    pub(super) fn address_at(&self, x: usize, y: usize) -> Option<String> {
+        let grid = self.term.grid();
+        let line = Line(y as i32 - grid.display_offset() as i32);
+        if line > grid.bottommost_line() || x >= grid.columns() {
+            return None;
+        }
+        let point = Point::new(line, Column(x));
+        let wrapped = |line: Line| {
+            grid[line][grid.last_column()]
+                .flags
+                .contains(Flags::WRAPLINE)
+        };
+        let mut first = line;
+        while first > grid.topmost_line() && wrapped(first - 1) {
+            first -= 1;
+        }
+        let mut text = String::new();
+        let mut cells = Vec::new();
+        for n in first.0..=grid.bottommost_line().0 {
+            append_line(&grid[Line(n)], Line(n), &mut text, &mut cells);
+            if !wrapped(Line(n)) {
+                break;
+            }
+        }
+        let byte = cells
+            .iter()
+            .find(|(_, start, end)| *start <= point && point <= *end)?
+            .0;
+        static TOKEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r#"["'][^"']+["'](?::\d+){0,2}|[^\s"'<>`]+"#).unwrap()
+        });
+        let token = TOKEN
+            .find_iter(&text)
+            .find(|m| m.range().contains(&byte))?
+            .as_str();
+        let token = token
+            .trim_start_matches(['(', '[', '{'])
+            .trim_end_matches(['.', ',', ';', ':', '}', ']']);
+        let token = if token.ends_with(')') && !token.contains('(') {
+            &token[..token.len() - 1]
+        } else {
+            token
+        };
+        Some(token.replace(['"', '\''], ""))
+    }
+
     pub(super) fn mark_find_dirty(&mut self) {
         if let Some(find) = &mut self.find
             && !find.query.input.text.is_empty()
@@ -78,29 +155,7 @@ impl Screen {
             for n in grid.topmost_line().0..=grid.bottommost_line().0 {
                 let line = Line(n);
                 let row = &grid[line];
-                for col in 0..row.line_length().0 {
-                    let cell = &row[Column(col)];
-                    if cell
-                        .flags
-                        .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
-                    {
-                        continue;
-                    }
-                    let end = col + usize::from(cell.flags.contains(Flags::WIDE_CHAR));
-                    cells.push((
-                        text.len(),
-                        Point::new(line, Column(col)),
-                        Point::new(line, Column(end)),
-                    ));
-                    if cell.flags.contains(Flags::HIDDEN) || cell.c.is_control() {
-                        text.push(' ');
-                    } else {
-                        text.push(cell.c);
-                        if let Some(marks) = cell.zerowidth() {
-                            text.extend(marks);
-                        }
-                    }
-                }
+                append_line(row, line, &mut text, &mut cells);
                 if row[grid.last_column()].flags.contains(Flags::WRAPLINE)
                     && line != grid.bottommost_line()
                 {
@@ -138,6 +193,17 @@ impl Screen {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn links_keep_wide_cells_wraps_and_source_locations() {
+        let mut screen = Screen::new();
+        screen.resize(super::super::Size { cols: 16, rows: 4 });
+        screen.feed("路径 src/main.rs:23:7\r\n(https://example.org/page)".as_bytes());
+        assert_eq!(screen.address_at(1, 1).as_deref(), Some("src/main.rs:23:7"));
+        assert_eq!(
+            screen.address_at(3, 3).as_deref(),
+            Some("https://example.org/page")
+        );
+    }
     #[test]
     fn matches_wide_and_wrapped_cells_in_scrollback() {
         let mut screen = Screen::new();

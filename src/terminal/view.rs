@@ -1,5 +1,9 @@
 use super::*;
-use alacritty_terminal::{grid::Scroll, term::TermMode, vte::ansi::CursorShape};
+use alacritty_terminal::{
+    grid::{Dimensions, Scroll},
+    term::TermMode,
+    vte::ansi::CursorShape,
+};
 use rune::{Color, Cursor, El, Phase, TextStyle, el, grid, text};
 
 pub fn view(term: &Terminal, id: u64, font: TextStyle, scale: f32) -> El {
@@ -37,6 +41,24 @@ pub fn view(term: &Terminal, id: u64, font: TextStyle, scale: f32) -> El {
             let x = d.x / w;
             let y = d.y / h;
             let mode = *term.screen.term.mode();
+            if d.press_mods.ctrl || d.press_mods.cmd {
+                if d.phase == Phase::Up
+                    && !d.cancelled()
+                    && d.dx.abs() < w
+                    && d.dy.abs() < h
+                    && let Some(address) = term.screen.address_at(x as usize, y as usize)
+                {
+                    match crate::links::Target::resolve(&address, term.cwd()) {
+                        Ok(crate::links::Target::Web(url)) => crate::links::open(s, &url, tx),
+                        Ok(crate::links::Target::Local(path)) if path.exists() => {
+                            let location = crate::link_preview::local::split_location(&address).1;
+                            crate::links::open_local(s, path, location, tx);
+                        }
+                        _ => s.toast("未找到可打开的路径或网址"),
+                    }
+                }
+                return;
+            }
             if !d.press_mods.shift
                 && mode.intersects(TermMode::MOUSE_MODE)
                 && mode.contains(TermMode::SGR_MOUSE)
@@ -57,13 +79,10 @@ pub fn view(term: &Terminal, id: u64, font: TextStyle, scale: f32) -> El {
                     .select(x, y, (d.phase == Phase::Down).then_some(d.clicks));
             }
         })
-        .on_secondary_press(move |s: &mut State, _, tx: &mut Tx| {
-            if let Some(term) = s.workbench.terminal(id)
-                && let Some(text) = term.screen.selection()
-            {
-                tx.copy(text);
-            } else {
-                input::read_clipboard(id, tx);
+        .on_secondary_press(move |s: &mut State, p, _| {
+            if let Some(term) = s.workbench.terminal(id) {
+                term.menu_point = [p.x, p.y];
+                s.menu = Some(crate::Menu::Terminal(id));
             }
         })
         .on_wheel(move |s: &mut State, event, _| {
@@ -126,7 +145,8 @@ pub fn view(term: &Terminal, id: u64, font: TextStyle, scale: f32) -> El {
             );
         }
     }
-    el().key(format!("terminal-viewport-{id}-{w}-{h}"))
+    let mut viewport = el()
+        .key(format!("terminal-viewport-{id}-{w}-{h}"))
         .w_full()
         .grow(1.)
         .shrink()
@@ -134,18 +154,115 @@ pub fn view(term: &Terminal, id: u64, font: TextStyle, scale: f32) -> El {
         .min_w(0.)
         .clip_rounded(2.)
         .on_layout_tx(move |s: &mut State, [_, _, width, height], _| {
-            if width >= w * 2. && height >= h {
+            if width >= w * 2. + 9. && height >= h {
                 workbench::resize(
                     s,
                     id,
                     Size {
-                        cols: (width / w) as u16,
+                        cols: ((width - 9.) / w) as u16,
                         rows: (height / h) as u16,
                     },
                 );
             }
         })
-        .child(cells.pin(Some(0.), Some(0.), None, None))
+        .child(cells.pin(Some(0.), Some(0.), None, None));
+    let history = screen.term.grid().history_size() as f32;
+    if history > 0. {
+        let rows = f32::from(screen.size.rows);
+        let height = rows * h;
+        let thumb = (height * rows / (rows + history)).max(18.).min(height);
+        let offset = content.display_offset as f32;
+        let travel = height - thumb;
+        viewport = viewport.child(
+            el().key("terminal-scrollbar")
+                .w(9.)
+                .h(height)
+                .pin(None, Some(0.), Some(0.), None)
+                .cursor(Cursor::Pointer)
+                .child(
+                    el().w(6.)
+                        .h(thumb)
+                        .radius(3.)
+                        .fill(crate::ui::muted().alpha(0.6))
+                        .pin(Some(1.), Some(travel * (1. - offset / history)), None, None),
+                )
+                .on_drag(move |s: &mut State, d, _| {
+                    let Some(term) = s.workbench.terminal(id) else {
+                        return;
+                    };
+                    if d.phase == Phase::Down {
+                        let top = travel * (1. - offset / history);
+                        d.data = if (top..=top + thumb).contains(&d.y) {
+                            d.y - top
+                        } else {
+                            thumb / 2.
+                        };
+                    }
+                    let next = (1. - ((d.y - d.data) / travel.max(1.)).clamp(0., 1.)) * history;
+                    let delta =
+                        next.round() as i32 - term.screen.term.grid().display_offset() as i32;
+                    term.screen.scroll(Scroll::Delta(delta));
+                }),
+        );
+    }
+    viewport
+}
+
+pub fn context_menu(s: &State, id: u64) -> El {
+    use crate::ui::*;
+    use rune_theme_opencode::icons as ic;
+    let Some(term) = s.workbench.terminal_ref(id) else {
+        return el();
+    };
+    let [x, y] = term.menu_point;
+    floating_panel()
+        .w(188.)
+        .padding(6.)
+        .anchored_rect_fit([x, y, 0., 0.], rune::Side::Bottom, rune::Align::Start, 3.)
+        .child(
+            action(
+                &ic::COPY,
+                if term.screen.term_selection() {
+                    "复制选区"
+                } else {
+                    "复制当前屏幕"
+                },
+                false,
+            )
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                s.menu = None;
+                if let Some(term) = s.workbench.terminal(id) {
+                    tx.copy(term.screen.output());
+                }
+            }),
+        )
+        .child(
+            action(&ic::FILE_DOCUMENT, "粘贴", false)
+                .disabled(matches!(term.status, Status::Finished(_)))
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.menu = None;
+                    input::read_clipboard(id, tx);
+                }),
+        )
+        .child(action(&ic::FOLDER, "打开当前目录", false).on_press(
+            move |s: &mut State, tx: &mut Tx| {
+                s.menu = None;
+                if let Some(term) = s.workbench.terminal(id)
+                    && let Err(error) = tx.open_path(term.cwd())
+                {
+                    s.notices.report(error.to_string());
+                }
+            },
+        ))
+        .child(divider())
+        .child(action(&ic::PLUS, "在此新建终端", false).on_press(
+            move |s: &mut State, tx: &mut Tx| {
+                if let Some(term) = s.workbench.terminal(id) {
+                    let cwd = term.cwd().to_owned();
+                    workbench::new_terminal_in(s, cwd, tx);
+                }
+            },
+        ))
 }
 
 fn mouse(code: u8, x: f32, y: f32, up: bool) -> String {

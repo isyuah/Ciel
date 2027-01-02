@@ -53,7 +53,11 @@ impl Interrupt {
                 .map(|c| c.title())
                 .collect()
         };
-        (chats, s.workbench.live_terminals(self.targets()))
+        let mut terms = s.workbench.live_terminals(self.targets());
+        if matches!(self, Self::Restart) {
+            terms.retain(|(id, _)| s.workbench.terminal_ref(*id).unwrap().local.is_none());
+        }
+        (chats, terms)
     }
     fn request(self, s: &mut State, tx: &mut Tx) {
         s.menu = None;

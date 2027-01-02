@@ -53,6 +53,13 @@ struct Job {
     cwd: String,
 }
 
+pub(crate) fn running(s: &State) -> usize {
+    s.workbench
+        .panels
+        .get(&s.sessions.active)
+        .map_or(0, |panel| panel.jobs.running.len())
+}
+
 pub fn show(s: &mut State, tx: &mut Tx) {
     reveal(s, tx);
     choose(s, None);
@@ -142,15 +149,19 @@ pub(super) fn failed(s: &mut State, chat: ChatId, message: &str) {
 }
 pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let chat = s.sessions.active;
-    let Some(panel) = s.workbench.panel(chat) else {
-        return false;
-    };
-    if !panel.activity || s.settings || !tx.window_visible() {
+    if s.settings || !tx.window_visible() {
         return false;
     }
-    let changed = panel.jobs.command(s, chat).is_none() && records::poll(s);
-    let jobs = &s.workbench.panels[&chat].jobs;
-    if !s.rpc.ready || jobs.busy || jobs.error.is_some() || s.current().meta.thread.is_none() {
+    let visible = s
+        .workbench
+        .panel(chat)
+        .is_some_and(|panel| panel.activity && panel.jobs.command(s, chat).is_none());
+    let changed = visible && records::poll(s);
+    if !visible && !s.current().session.subscribed() && running(s) == 0 {
+        return changed;
+    }
+    let jobs = &s.workbench.panels.entry(chat).or_default().jobs;
+    if !s.rpc.ready || jobs.busy || jobs.error.is_some() || s.sessions[chat].meta.thread.is_none() {
         return changed;
     }
     if let Some(delay) = jobs
@@ -404,7 +415,9 @@ fn background(s: &State, jobs: &Jobs, mut list: El) -> El {
                     icon_button(&ic::STOP, "结束后台进程")
                         .key(format!("terminate-{pid}"))
                         .size(25., 25.)
-                        .on_press(move |s: &mut State| arm_confirm(s, ConfirmStop::One(arm_pid.clone()))),
+                        .on_press(move |s: &mut State| {
+                            arm_confirm(s, ConfirmStop::One(arm_pid.clone()))
+                        }),
                 );
             }
         }

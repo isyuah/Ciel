@@ -1,6 +1,8 @@
 mod directory;
 mod find;
 mod input;
+mod local;
+pub(crate) use local::Local;
 mod render;
 mod screen;
 mod shell;
@@ -12,7 +14,7 @@ pub use input::{ime, key};
 use rune::Tx;
 pub use screen::{Screen, Size};
 use std::path::PathBuf;
-pub use view::view;
+pub use view::{context_menu, view};
 
 pub const FOCUS: &str = "terminal-screen";
 
@@ -29,6 +31,9 @@ pub enum Status {
 }
 
 pub struct Terminal {
+    pub local: Option<Local>,
+    #[cfg(not(windows))]
+    shell_dir: Option<tempfile::TempDir>,
     pub start_dir: PathBuf,
     pub profile: &'static Profile,
     pub title: Option<String>,
@@ -40,12 +45,16 @@ pub struct Terminal {
     pub pending: String,
     focused: bool,
     preedit: String,
+    menu_point: [f32; 2],
     wheel: f32,
 }
 
 impl Terminal {
     pub fn new(start_dir: PathBuf, profile: &'static Profile) -> Self {
         Self {
+            local: None,
+            #[cfg(not(windows))]
+            shell_dir: None,
             start_dir,
             profile,
             title: None,
@@ -57,6 +66,7 @@ impl Terminal {
             pending: String::new(),
             focused: false,
             preedit: String::new(),
+            menu_point: [0.; 2],
             wheel: 0.,
         }
     }
@@ -76,7 +86,7 @@ impl Terminal {
         self.status = Status::Finished(message);
     }
     pub fn disconnect(&mut self) {
-        if matches!(self.status, Status::Finished(_)) {
+        if self.local.is_some() || matches!(self.status, Status::Finished(_)) {
             return;
         }
         self.finish("Codex 连接已断开".into());
