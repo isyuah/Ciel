@@ -7,9 +7,9 @@ use crate::ChatId;
 use crate::history_actions::HistoryAction;
 use crate::{
     Menu, State,
-    ui::{button, label, muted, secondary},
+    ui::{Tone, badge, danger, ghost, inset, label, muted, secondary},
 };
-use rune::{El, col};
+use rune::{Color, El, ScrollSpec, TextStyle, col, row};
 use rune_kit::diff::{self, FileDiff, FileStatus};
 use serde_json::{Value, json};
 use std::{
@@ -41,6 +41,7 @@ pub(super) struct History {
     recorded: HashMap<ChatId, HashMap<String, Vec<Value>>>,
     serial: u64,
     reading: Option<Reading>,
+    ready: Option<Ready>,
     pending: Option<(ChatId, Plan)>,
     restore: Option<(ChatId, Plan)>,
     retry: Option<(ChatId, Plan)>,
@@ -48,8 +49,22 @@ pub(super) struct History {
 impl History {
     pub fn disconnect(&mut self) {
         self.reading = None;
+        self.ready = None;
         self.pending = None;
     }
+}
+struct Ready {
+    id: ChatId,
+    item: usize,
+    key: String,
+    project: PathBuf,
+    plan: Plan,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct AffectedFile {
+    pub path: String,
+    pub moved_from: Option<String>,
+    pub status: FileStatus,
 }
 struct Reading {
     id: ChatId,
@@ -71,33 +86,298 @@ pub(super) struct Plan {
     location: repo::Tree,
     patch: Vec<u8>,
     paths: Vec<String>,
+    changes: Vec<AffectedFile>,
     after: String,
 }
+
+fn status_badge(status: FileStatus) -> (&'static str, Tone) {
+    match status {
+        FileStatus::Added | FileStatus::Copied => ("恢复文件", Tone::Success),
+        FileStatus::Deleted => ("移除新增", Tone::Danger),
+        FileStatus::Renamed => ("恢复路径", Tone::Accent),
+        FileStatus::Modified => ("还原修改", Tone::Warning),
+    }
+}
+
+fn apply_forward_change(
+    effects: &mut HashMap<String, AffectedFile>,
+    path: String,
+    moved_to: Option<String>,
+    status: FileStatus,
+) {
+    match status {
+        FileStatus::Added | FileStatus::Copied => {
+            effects.insert(
+                path.clone(),
+                AffectedFile {
+                    path,
+                    moved_from: None,
+                    status: FileStatus::Deleted,
+                },
+            );
+        }
+        FileStatus::Deleted => {
+            if let Some(prev) = effects.get(&path)
+                && prev.status == FileStatus::Deleted
+            {
+                effects.remove(&path);
+            } else {
+                effects.insert(
+                    path.clone(),
+                    AffectedFile {
+                        path,
+                        moved_from: None,
+                        status: FileStatus::Added,
+                    },
+                );
+            }
+        }
+        FileStatus::Renamed => {
+            let dest = moved_to.unwrap_or_else(|| path.clone());
+            if let Some(prev) = effects.remove(&path) {
+                if prev.status == FileStatus::Deleted {
+                    effects.insert(
+                        dest.clone(),
+                        AffectedFile {
+                            path: dest,
+                            moved_from: None,
+                            status: FileStatus::Deleted,
+                        },
+                    );
+                } else {
+                    let origin = prev.path;
+                    effects.insert(
+                        origin.clone(),
+                        AffectedFile {
+                            path: origin,
+                            moved_from: Some(dest),
+                            status: FileStatus::Renamed,
+                        },
+                    );
+                }
+            } else {
+                effects.insert(
+                    path.clone(),
+                    AffectedFile {
+                        path,
+                        moved_from: Some(dest),
+                        status: FileStatus::Renamed,
+                    },
+                );
+            }
+        }
+        FileStatus::Modified => {
+            effects.entry(path.clone()).or_insert(AffectedFile {
+                path,
+                moved_from: None,
+                status: FileStatus::Modified,
+            });
+        }
+    }
+}
+
+fn estimated_changes(s: &State, i: usize) -> Vec<AffectedFile> {
+    let chat = s.current();
+    let Some(items) = chat.history.items.get(i..) else {
+        return Vec::new();
+    };
+    let mut effects: HashMap<String, AffectedFile> = HashMap::new();
+    let mut seen_turns = HashSet::new();
+    let mut turn_order = Vec::new();
+    for item in items {
+        let turn = item.turn();
+        if seen_turns.insert(turn) {
+            turn_order.push(turn);
+        }
+        if item.status == "completed" && !item.changes.is_empty() {
+            for change in &item.changes {
+                apply_forward_change(
+                    &mut effects,
+                    change.path.clone(),
+                    change.moved_to.clone(),
+                    change.status,
+                );
+            }
+        }
+    }
+    if effects.is_empty()
+        && let Some(recorded) = s.git.history.recorded.get(&s.sessions.active)
+    {
+        for turn in turn_order {
+            if let Some(changes) = recorded.get(turn) {
+                for change in changes {
+                    let Some(path) = change["path"].as_str() else {
+                        continue;
+                    };
+                    let moved_to = change["kind"]["move_path"].as_str().map(str::to_owned);
+                    let status = match change["kind"]["type"].as_str() {
+                        Some("add") => FileStatus::Added,
+                        Some("delete") => FileStatus::Deleted,
+                        _ if moved_to.is_some() => FileStatus::Renamed,
+                        _ => FileStatus::Modified,
+                    };
+                    apply_forward_change(&mut effects, path.to_owned(), moved_to, status);
+                }
+            }
+        }
+    }
+    let mut list: Vec<_> = effects.into_values().collect();
+    list.sort_by(|a, b| a.path.cmp(&b.path));
+    list
+}
+
+fn file_list_view(key_prefix: &str, files: &[AffectedFile], max_h: f32) -> El {
+    let mut box_el = inset(col())
+        .key(format!("{key_prefix}-files"))
+        .w_full()
+        .padding(8.)
+        .gap(5.)
+        .max_h(max_h)
+        .scroll(ScrollSpec::default());
+    for (idx, file) in files.iter().enumerate() {
+        let (tag, tone) = status_badge(file.status);
+        let display_path = if let Some(from) = &file.moved_from {
+            format!("{from} → {}", file.path)
+        } else {
+            file.path.clone()
+        };
+        box_el = box_el.child(
+            row()
+                .key(format!("{key_prefix}-file-{idx}"))
+                .w_full()
+                .center_y()
+                .gap(7.)
+                .child(badge(tag, tone).h(20.).px(7.))
+                .child(
+                    label(display_path, 12., 480.)
+                        .font(TextStyle::new(12., 480.).mono())
+                        .color(Color::WHITE.alpha(0.9))
+                        .grow(1.)
+                        .shrink()
+                        .wrap_anywhere()
+                        .selectable(true),
+                ),
+        );
+    }
+    box_el
+}
+
 pub fn checkpoint(s: &State, i: usize) -> El {
     let h = &s.git.history;
-    let message = if h.reading.is_some() {
+    let key = s.current().history.items[i].key.clone();
+    if let Some(ready) = &h.ready
+        && ready.id == s.sessions.active
+        && ready.item == i
+        && ready.key == key
+    {
+        let changes = &ready.plan.changes;
+        let mut section = col()
+            .key("git-checkpoint-ready")
+            .w_full()
+            .gap(8.)
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .flex_wrap()
+                    .gap(6.)
+                    .child(label("待恢复的本地文件", 13., 600.))
+                    .child(badge("已校验无冲突", Tone::Success).h(20.).px(7.))
+                    .child(
+                        badge(
+                            if changes.is_empty() {
+                                "无文件内容差异".into()
+                            } else {
+                                format!("{} 个文件", changes.len())
+                            },
+                            if changes.is_empty() {
+                                Tone::Neutral
+                            } else {
+                                Tone::Warning
+                            },
+                        )
+                        .h(20.)
+                        .px(7.),
+                    ),
+            );
+        if !changes.is_empty() {
+            section = section.child(file_list_view("checkpoint-verified", changes, 160.));
+        }
+        let ready_view = section
+            .child(
+                label(
+                    "确认后将先回退对话，再按上述列表恢复或覆盖本地工作区文件。",
+                    12.,
+                    500.,
+                )
+                .wrap_anywhere()
+                .color(Tone::Warning.ink()),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .flex_wrap()
+                    .gap(6.)
+                    .child(
+                        danger("确认回退对话并恢复文件")
+                            .key("git-checkpoint-confirm")
+                            .on_press(confirm_restore),
+                    )
+                    .child(
+                        ghost("取消文件恢复")
+                            .key("git-checkpoint-cancel")
+                            .on_press(|s: &mut State| {
+                                s.git.history.ready = None;
+                            }),
+                    ),
+            );
+        return col()
+            .key("git-checkpoint-section")
+            .w_full()
+            .child(ready_view);
+    }
+
+    let loading = h.reading.is_some();
+    let message = if loading {
         "正在校验文件补丁…"
     } else {
-        "同时恢复本地文件并回退对话"
+        "校验并预览待恢复的本地文件"
     };
-    let key = s.current().history.items[i].key.clone();
-    col()
-        .w_full()
-        .gap(5.)
-        .child(
-            label(
-                "下方“确认回退”仅移除对话。恢复文件会先检查本轮及后续轮次的补丁冲突。",
-                12.,
-                470.,
+    let estimated = estimated_changes(s, i);
+    let mut section = col().key("git-checkpoint-preview").w_full().gap(7.).child(
+        label(
+            "下方“仅回退对话”不会改动本地文件。如需同时恢复本地文件，请先校验补丁并确认受影响文件。",
+            12.,
+            470.,
+        )
+        .wrap_anywhere()
+        .color(muted()),
+    );
+    if !estimated.is_empty() {
+        section = section
+            .child(
+                row()
+                    .key("checkpoint-estimated-header")
+                    .w_full()
+                    .center_y()
+                    .gap(6.)
+                    .child(label("预计涉及的本地文件", 12.5, 560.))
+                    .child(
+                        badge(format!("{} 个文件", estimated.len()), Tone::Warning)
+                            .h(20.)
+                            .px(7.),
+                    ),
             )
-            .wrap_anywhere()
-            .color(muted()),
-        )
-        .child(
-            button(message)
+            .child(file_list_view("checkpoint-estimated", &estimated, 130.));
+    }
+    col().key("git-checkpoint-section").w_full().child(
+        section.child(
+            secondary(message)
                 .key("git-checkpoint")
+                .disabled(loading)
                 .on_press(move |s: &mut State| begin(s, i, &key)),
-        )
+        ),
+    )
 }
 fn begin(s: &mut State, i: usize, key: &str) {
     let c = s.current();
@@ -127,9 +407,26 @@ fn begin(s: &mut State, i: usize, key: &str) {
         patches: vec![],
         started: false,
     };
+    s.git.history.ready = None;
     s.git.history.serial += 1;
     s.git.history.reading = Some(reading);
     request(s, Value::Null);
+}
+fn confirm_restore(s: &mut State) {
+    let Some(ready) = s.git.history.ready.take() else {
+        return;
+    };
+    if !valid_target(s, ready.id, ready.item, &ready.key, &ready.project) {
+        s.toast("会话已更新，请重新选择回退位置");
+        return;
+    }
+    if super::busy(s, &ready.plan.root) {
+        s.notices.report("工作区有运行中的任务，请等任务结束后回退");
+        return;
+    }
+    let item = ready.item;
+    s.git.history.pending = Some((ready.id, ready.plan));
+    s.change_history(HistoryAction::RevertBefore(item));
 }
 fn request(s: &mut State, cursor: Value) {
     let h = &s.git.history;
@@ -142,16 +439,16 @@ fn request(s: &mut State, cursor: Value) {
         }),
     );
 }
-fn valid(s: &State, reading: &Reading) -> bool {
-    let c = &s.sessions[reading.id];
-    s.sessions.active == reading.id
-        && s.menu == Some(Menu::Revert(reading.item))
-        && c.workspace.project == reading.project
+fn valid_target(s: &State, id: ChatId, item: usize, key: &str, project: &Path) -> bool {
+    let c = &s.sessions[id];
+    s.sessions.active == id
+        && s.menu == Some(Menu::Revert(item))
+        && c.workspace.project == project
         && c.can_change_history()
-        && c.history
-            .items
-            .get(reading.item)
-            .is_some_and(|i| i.key == reading.key)
+        && c.history.items.get(item).is_some_and(|i| i.key == key)
+}
+fn valid(s: &State, reading: &Reading) -> bool {
+    valid_target(s, reading.id, reading.item, &reading.key, &reading.project)
 }
 pub(super) fn fail(s: &mut State, token: u64, error: String) {
     if s.git.history.serial == token && s.git.history.reading.take().is_some() {
@@ -226,6 +523,12 @@ pub(super) fn poll(s: &mut State) -> bool {
         });
         return true;
     }
+    if let Some(ready) = &s.git.history.ready
+        && !valid_target(s, ready.id, ready.item, &ready.key, &ready.project)
+    {
+        s.git.history.ready = None;
+        return true;
+    }
     if let Some(reading) = &s.git.history.reading
         && !valid(s, reading)
     {
@@ -256,7 +559,12 @@ pub(super) fn prepared(s: &mut State, token: u64, plan: Plan) {
             s.notices.report("工作区有运行中的任务，请等任务结束后回退");
             return;
         }
-        s.git.history.pending = Some((reading.id, plan));
-        s.change_history(HistoryAction::RevertBefore(reading.item));
+        s.git.history.ready = Some(Ready {
+            id: reading.id,
+            item: reading.item,
+            key: reading.key,
+            project: reading.project,
+            plan,
+        });
     }
 }

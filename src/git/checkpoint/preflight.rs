@@ -83,11 +83,40 @@ pub(super) fn prepare(project: &Path, sources: Vec<Source>) -> Result<Plan> {
     if !patch.is_empty() {
         repo::apply(&root, &patch, &[], true)?;
     }
+    let patch_text = String::from_utf8_lossy(&patch);
+    let mut changes: Vec<AffectedFile> = diff::parse(&patch_text)
+        .into_iter()
+        .filter_map(|file| {
+            let (path, moved_from) = match file.status {
+                FileStatus::Deleted => (file.old_path?, None),
+                FileStatus::Renamed => (file.new_path?, file.old_path),
+                _ => (file.new_path.or(file.old_path)?, None),
+            };
+            Some(AffectedFile {
+                path,
+                moved_from,
+                status: file.status,
+            })
+        })
+        .collect();
+    if changes.is_empty() && !patch.is_empty() {
+        changes = paths
+            .iter()
+            .cloned()
+            .map(|path| AffectedFile {
+                path,
+                moved_from: None,
+                status: FileStatus::Modified,
+            })
+            .collect();
+    }
+    changes.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(Plan {
         root,
         location,
         patch,
         paths,
+        changes,
         after,
     })
 }

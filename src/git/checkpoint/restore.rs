@@ -37,7 +37,15 @@ pub(in crate::git) fn recovery(s: &State) -> Option<El> {
     let project = plan.root.display().to_string();
     Some(
         col()
-            .child(label(format!("待恢复文件 · {project}"), 12., 520.).truncate())
+            .gap(6.)
+            .child(
+                rune::row()
+                    .w_full()
+                    .center_y()
+                    .gap(6.)
+                    .child(badge("待恢复文件", Tone::Warning).h(20.).px(7.))
+                    .child(label(project, 12., 520.).grow(1.).shrink().truncate()),
+            )
             .child(
                 rune::row()
                     .gap(4.)

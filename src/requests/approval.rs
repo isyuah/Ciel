@@ -1,9 +1,19 @@
 use super::*;
 
+const COMPACT_DETAIL_HEIGHT: f32 = 168.;
+const EXPANDED_DETAIL_HEIGHT: f32 = 460.;
+
+enum Rule {
+    ExecPrefix(String),
+    Network { allow: bool, host: String },
+}
+
 pub(super) struct Decision {
     label: String,
     result: Value,
     shortcut: Option<char>,
+    rule: Option<Rule>,
+    expanded: bool,
 }
 
 fn argv(args: &Value) -> String {
@@ -21,26 +31,42 @@ fn argv(args: &Value) -> String {
 }
 
 fn decision(d: &Value, legacy: bool) -> Option<Decision> {
-    let (label, shortcut) = match d.as_str() {
-        Some("accept") => ("允许本次".into(), Some('y')),
-        Some("acceptForSession") => ("本会话允许".into(), None),
-        Some("decline") => ("拒绝并调整".into(), Some('n')),
-        Some("cancel") => ("拒绝并中断".into(), None),
+    let (label, shortcut, rule) = match d.as_str() {
+        Some("accept") => ("允许本次".into(), Some('y'), None),
+        Some("acceptForSession") => ("本会话允许".into(), None, None),
+        Some("decline") => ("拒绝并调整".into(), Some('n'), None),
+        Some("cancel") => ("拒绝并中断".into(), None, None),
         _ if let Some(rule) = d["acceptWithExecpolicyAmendment"].get("execpolicy_amendment")
             && rule
                 .as_array()
                 .is_some_and(|args| !args.is_empty() && args.iter().all(Value::is_string)) =>
         {
-            (format!("永久允许  {} *", argv(rule)), None)
+            (
+                "永久允许此规则".into(),
+                None,
+                Some(Rule::ExecPrefix(format!("{} *", argv(rule)))),
+            )
         }
         _ if let Some(rule) = d["applyNetworkPolicyAmendment"].get("network_policy_amendment") => {
             let host = rule["host"].as_str()?;
-            let kind = match rule["action"].as_str()? {
-                "allow" => "允许",
-                "deny" => "拒绝",
+            let allow = match rule["action"].as_str()? {
+                "allow" => true,
+                "deny" => false,
                 _ => return None,
             };
-            (format!("始终{kind}访问  {host}"), None)
+            (
+                if allow {
+                    "始终允许此主机"
+                } else {
+                    "始终拒绝此主机"
+                }
+                .into(),
+                None,
+                Some(Rule::Network {
+                    allow,
+                    host: host.to_owned(),
+                }),
+            )
         }
         _ => return None,
     };
@@ -59,6 +85,8 @@ fn decision(d: &Value, legacy: bool) -> Option<Decision> {
         label,
         shortcut,
         result: json!({"decision":result}),
+        rule,
+        expanded: false,
     })
 }
 
@@ -108,6 +136,7 @@ pub(super) fn decisions(method: &str, p: &Value) -> Vec<Decision> {
 pub(super) struct Grant {
     session: bool,
     strict: bool,
+    expanded: bool,
 }
 impl Grant {
     fn result(&self, profile: &Value, allow: bool) -> Value {
@@ -126,20 +155,21 @@ impl Grant {
         let mut scope = row().w_full().center_y().gap(5.).child(detail("授权范围"));
         for (value, label) in [(false, "仅本轮"), (true, "本会话")] {
             let selected = self.session == value;
-            scope = scope.child(
-                button(label)
-                    .fill(Color::WHITE.alpha(if selected { 0.16 } else { 0. }))
-                    .on_press(move |s: &mut State, tx: &mut Tx| {
-                        if let Some(Pending {
-                            kind: Kind::Permissions(g),
-                            ..
-                        }) = pending(s, token)
-                        {
-                            g.session = value;
-                        }
-                        tx.focus("prompt", false);
-                    }),
-            );
+            let btn = if selected {
+                ui::secondary(label)
+            } else {
+                ui::ghost(label)
+            };
+            scope = scope.child(btn.h(28.).px(10.).on_press(move |s: &mut State, tx: &mut Tx| {
+                if let Some(Pending {
+                    kind: Kind::Permissions(g),
+                    ..
+                }) = pending(s, token)
+                {
+                    g.session = value;
+                }
+                tx.focus("prompt", false);
+            }));
         }
         let toggle = choice("本轮后续命令均需严格审查", self.strict)
             .key("approval-strict")
@@ -166,6 +196,8 @@ impl Grant {
             );
         }
         layout(
+            token,
+            self.expanded,
             body.child(permissions(&entry.params["permissions"]))
                 .child(scope)
                 .child(toggle),
@@ -392,6 +424,21 @@ pub(super) fn key(s: &mut State, token: u64, event: &KeyEvent, tx: &mut Tx) -> b
     }
     true
 }
+fn toggle_expand(s: &mut State, token: u64) {
+    let Some(entry) = pending(s, token) else {
+        return;
+    };
+    match &mut entry.kind {
+        Kind::Command(ds) | Kind::Files(ds, _) => {
+            if let Some(first) = ds.first_mut() {
+                first.expanded = !first.expanded;
+            }
+        }
+        Kind::Permissions(g) => g.expanded = !g.expanded,
+        _ => (),
+    }
+}
+
 pub(super) fn view(s: &State, entry: &Pending) -> El {
     let p = &entry.params;
     let mut body = col().w_full().gap(5.);
@@ -419,49 +466,146 @@ pub(super) fn view(s: &State, entry: &Pending) -> El {
     if decisions.is_empty() {
         return body.child(detail("服务端未提供可用决策，可在输入区中断本轮。"));
     }
-    let mut actions = row().w_full().flex_wrap().gap(6.).center_y();
+    let expanded = decisions.first().is_some_and(|d| d.expanded);
+    let token = entry.token;
+    let mut rules_col = col().key("decision-rules").w_full().gap(6.);
+    let mut has_rules = false;
+    let mut standard_row = row()
+        .key("decision-standard")
+        .w_full()
+        .flex_wrap()
+        .gap(6.)
+        .center_y();
+    let mut has_standard = false;
+
     for (i, decision) in decisions.iter().enumerate() {
         let result = decision.result.clone();
-        let token = entry.token;
-        let title = if decision.label.chars().count() > 22 {
-            format!("{}…", decision.label.chars().take(20).collect::<String>())
-        } else {
-            decision.label.clone()
-        };
-        let mut action = match result["decision"].as_str() {
-            Some("accept" | "approved") => ui::primary(&title),
-            Some("cancel" | "abort") => ui::danger(&title),
-            _ => ui::secondary(&title),
-        }
-        .px(10.)
-        .max_w(235.)
-        .help(decision.label.clone());
-        if let Some(letter) = decision.shortcut {
-            let cap = ui::keycap(if letter == 'y' { "Y" } else { "N" });
-            action = action.child(if letter == 'y' {
-                cap.fill(Color::srgba(0x181818cc))
+        if let Some(rule) = &decision.rule {
+            has_rules = true;
+            let (tag, tone, text, is_danger, ink) = match rule {
+                Rule::ExecPrefix(prefix) => (
+                    "永久命令规则",
+                    ui::Tone::Warning,
+                    prefix.as_str(),
+                    false,
+                    Color::srgba(0xbde9ffff),
+                ),
+                Rule::Network { allow, host } => (
+                    if *allow { "网络允许规则" } else { "网络拒绝规则" },
+                    if *allow {
+                        ui::Tone::Accent
+                    } else {
+                        ui::Tone::Danger
+                    },
+                    host.as_str(),
+                    !*allow,
+                    Color::WHITE.alpha(0.92),
+                ),
+            };
+            let btn = if is_danger {
+                ui::danger(&decision.label)
             } else {
-                cap
-            });
+                ui::secondary(&decision.label)
+            }
+            .h(28.)
+            .px(10.)
+            .key(format!("decision-{i}"))
+            .on_press(move |s: &mut State, tx: &mut Tx| finish(s, token, result.clone(), tx));
+            rules_col = rules_col.child(
+                ui::inset(col())
+                    .key(format!("decision-rule-{i}"))
+                    .w_full()
+                    .padding(8.)
+                    .gap(5.)
+                    .child(
+                        row()
+                            .w_full()
+                            .center_y()
+                            .gap(6.)
+                            .child(ui::badge(tag, tone).h(20.).px(7.))
+                            .child(el().grow(1.))
+                            .child(btn),
+                    )
+                    .child(
+                        col()
+                            .w_full()
+                            .max_h(72.)
+                            .scroll(ScrollSpec::default())
+                            .child(
+                                ui::label(text, 12.5, 500.)
+                                    .key(format!("decision-rule-text-{i}"))
+                                    .font(TextStyle::new(12.5, 500.).mono().lh(18.))
+                                    .color(ink)
+                                    .wrap_anywhere()
+                                    .selectable(true),
+                            ),
+                    ),
+            );
+        } else {
+            has_standard = true;
+            let mut action = match result["decision"].as_str() {
+                Some("accept" | "approved") => ui::primary(&decision.label),
+                Some("cancel" | "abort") => ui::danger(&decision.label),
+                _ => ui::secondary(&decision.label),
+            }
+            .px(10.);
+            if let Some(letter) = decision.shortcut {
+                let cap = ui::keycap(if letter == 'y' { "Y" } else { "N" });
+                action = action.child(if letter == 'y' {
+                    cap.fill(Color::srgba(0x181818cc))
+                } else {
+                    cap
+                });
+            }
+            standard_row = standard_row.child(
+                action
+                    .key(format!("decision-{i}"))
+                    .on_press(move |s: &mut State, tx: &mut Tx| finish(s, token, result.clone(), tx)),
+            );
         }
-        actions = actions.child(
-            action
-                .key(format!("decision-{i}"))
-                .on_press(move |s: &mut State, tx: &mut Tx| finish(s, token, result.clone(), tx)),
-        );
     }
-    layout(body, actions)
+
+    let mut actions = col().w_full().gap(8.);
+    if has_rules {
+        actions = actions.child(rules_col);
+    }
+    if has_standard {
+        actions = actions.child(standard_row);
+    }
+    layout(token, expanded, body, actions)
 }
-fn layout(body: El, actions: El) -> El {
+fn layout(token: u64, expanded: bool, body: El, actions: El) -> El {
+    let bar = row()
+        .key("approval-detail-bar")
+        .w_full()
+        .center_y()
+        .gap(6.)
+        .child(ui::label("审批详情", 11.5, 520.).color(ui::muted()))
+        .child(el().grow(1.))
+        .child(
+            ui::ghost(if expanded { "收起详情" } else { "展开详情" })
+                .h(24.)
+                .px(8.)
+                .key("approval-expand")
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    toggle_expand(s, token);
+                    tx.focus("prompt", false);
+                }),
+        );
     col()
         .w_full()
-        .gap(10.)
-        .child(ui::divider())
+        .gap(8.)
+        .child(ui::divider().key("approval-divider-top"))
+        .child(bar)
         .child(
             body.key("approval-detail")
-                .max_h(168.)
+                .max_h(if expanded {
+                    EXPANDED_DETAIL_HEIGHT
+                } else {
+                    COMPACT_DETAIL_HEIGHT
+                })
                 .scroll(ScrollSpec::default()),
         )
-        .child(ui::divider())
+        .child(ui::divider().key("approval-divider-bottom"))
         .child(actions.key("approval-actions"))
 }

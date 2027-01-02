@@ -18,6 +18,7 @@ struct Review {
     data: Value,
     state: Status,
     error: Option<String>,
+    raw_open: bool,
 }
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Status {
@@ -90,6 +91,7 @@ pub fn notify(s: &mut State, method: &str, p: &Value) {
             if entry.state == Status::Checking {
                 entry.data = p.clone();
                 entry.state = state;
+                entry.raw_open = false;
             }
             return;
         }
@@ -107,6 +109,7 @@ pub fn notify(s: &mut State, method: &str, p: &Value) {
         data: p.clone(),
         state,
         error: None,
+        raw_open: false,
     });
 }
 
@@ -232,6 +235,360 @@ fn reviews(s: &State) -> &[Review] {
 pub(super) fn visible(s: &State) -> bool {
     !reviews(s).is_empty()
 }
+#[derive(Debug, PartialEq, Eq)]
+struct ActionField {
+    key: &'static str,
+    value: String,
+    mono: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ActionSummary {
+    kind_label: String,
+    kind_tone: ui::Tone,
+    command: Option<String>,
+    fields: Vec<ActionField>,
+    files: Vec<String>,
+    has_permissions: bool,
+}
+
+fn format_argv(args: &Value) -> Option<String> {
+    let parts: Vec<String> = list(args)
+        .filter_map(Value::as_str)
+        .map(|arg| {
+            if arg.is_empty() || arg.contains(char::is_whitespace) || arg.contains(['"', '\'']) {
+                json!(arg).to_string()
+            } else {
+                arg.to_owned()
+            }
+        })
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+fn format_source(raw: &str) -> &str {
+    match raw {
+        "unifiedExec" | "unified_exec" => "统一终端",
+        "shell" => "Shell",
+        "mcp" => "MCP",
+        other => other,
+    }
+}
+
+fn format_protocol(raw: &str) -> String {
+    match raw {
+        "socks5Tcp" | "socks5_tcp" => "SOCKS5 TCP".into(),
+        "socks5Udp" | "socks5_udp" => "SOCKS5 UDP".into(),
+        other => other.to_ascii_uppercase(),
+    }
+}
+
+fn structured_action(action: &Value) -> ActionSummary {
+    let str_field = |key: &str| {
+        action[key]
+            .as_str()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+    };
+    let kind = str_field("type").unwrap_or_default();
+    let (kind_label, kind_tone) = match kind {
+        "command" => ("执行命令".to_owned(), ui::Tone::Warning),
+        "execve" => ("执行程序".to_owned(), ui::Tone::Warning),
+        "writeStdin" | "write_stdin" => ("向终端输入".to_owned(), ui::Tone::Warning),
+        "networkAccess" | "network_access" => ("网络访问".to_owned(), ui::Tone::Accent),
+        "applyPatch" | "apply_patch" => ("应用文件补丁".to_owned(), ui::Tone::Warning),
+        "mcpToolCall" | "mcp_tool_call" => ("MCP 工具调用".to_owned(), ui::Tone::Accent),
+        "requestPermissions" | "request_permissions" => ("申请扩展权限".to_owned(), ui::Tone::Warning),
+        other if !other.is_empty() => (other.to_owned(), ui::Tone::Neutral),
+        _ => ("待复核操作".to_owned(), ui::Tone::Neutral),
+    };
+
+    let mut command = None;
+    let mut fields = Vec::new();
+    let mut files: Vec<String> = Vec::new();
+    let mut push_field = |key: &'static str, value: String, mono: bool| {
+        if !value.is_empty() {
+            fields.push(ActionField { key, value, mono });
+        }
+    };
+
+    match kind {
+        "command" => {
+            command = str_field("command")
+                .map(str::to_owned)
+                .or_else(|| format_argv(&action["command"]))
+                .or_else(|| format_argv(&action["argv"]));
+        }
+        "execve" => {
+            let argv_line = format_argv(&action["argv"]);
+            let program = str_field("program");
+            if let Some(line) = argv_line {
+                if let Some(prog) = program
+                    && action["argv"][0].as_str() != Some(prog)
+                {
+                    push_field("程序路径", prog.to_owned(), true);
+                }
+                command = Some(line);
+            } else if let Some(prog) = program {
+                command = Some(prog.to_owned());
+            }
+        }
+        "writeStdin" | "write_stdin" => {
+            if let Some(pid) = str_field("processId").or_else(|| str_field("process_id")) {
+                push_field("终端进程", format!("#{pid}"), true);
+            }
+            if let Some(input) = str_field("chars")
+                .or_else(|| str_field("input"))
+                .or_else(|| str_field("data"))
+            {
+                command = Some(input.to_owned());
+            }
+        }
+        "networkAccess" | "network_access" => {
+            if let Some(protocol) = str_field("protocol") {
+                push_field("协议", format_protocol(protocol), false);
+            }
+            if let Some(method) = str_field("method") {
+                push_field("请求方法", method.to_ascii_uppercase(), true);
+            }
+            let target = str_field("url")
+                .map(str::to_owned)
+                .or_else(|| str_field("target").map(str::to_owned))
+                .or_else(|| {
+                    let host = str_field("host")?;
+                    if let Some(port) = action["port"].as_u64() {
+                        Some(format!("{host}:{port}"))
+                    } else {
+                        Some(host.to_owned())
+                    }
+                });
+            if let Some(target) = target {
+                push_field("目标地址", target.clone(), true);
+                if let Some(host) = str_field("host")
+                    && host != target
+                    && !target.starts_with(&format!("{host}:"))
+                {
+                    push_field("主机", host.to_owned(), true);
+                }
+            }
+        }
+        "mcpToolCall" | "mcp_tool_call" => {
+            if let Some(server) = str_field("server") {
+                push_field("MCP 服务", server.to_owned(), true);
+            }
+            if let Some(connector) = str_field("connectorName")
+                .or_else(|| str_field("connector_name"))
+                .or_else(|| str_field("connectorId"))
+                .or_else(|| str_field("connector_id"))
+            {
+                push_field("连接器", connector.to_owned(), false);
+            }
+            let tool_name = str_field("toolName").or_else(|| str_field("tool_name"));
+            let tool_title = str_field("toolTitle").or_else(|| str_field("tool_title"));
+            match (tool_title, tool_name) {
+                (Some(title), Some(name)) if title != name => {
+                    push_field("工具名称", title.to_owned(), false);
+                    push_field("工具标识", name.to_owned(), true);
+                }
+                (Some(title), _) => push_field("工具名称", title.to_owned(), false),
+                (None, Some(name)) => push_field("工具名称", name.to_owned(), true),
+                (None, None) => (),
+            }
+        }
+        "applyPatch" | "apply_patch" => {}
+        "requestPermissions" | "request_permissions" => {}
+        _ => {
+            command = str_field("command")
+                .map(str::to_owned)
+                .or_else(|| format_argv(&action["argv"]))
+                .or_else(|| str_field("program").map(str::to_owned));
+            if let Some(url) = str_field("url")
+                .or_else(|| str_field("target"))
+                .or_else(|| str_field("host"))
+            {
+                push_field("目标地址", url.to_owned(), true);
+            }
+            if let Some(server) = str_field("server") {
+                push_field("MCP 服务", server.to_owned(), true);
+            }
+            if let Some(tool) = str_field("toolName").or_else(|| str_field("tool_name")) {
+                push_field("工具名称", tool.to_owned(), true);
+            }
+        }
+    }
+
+    if let Some(cwd) = str_field("cwd") {
+        push_field("工作目录", cwd.to_owned(), true);
+    }
+    for path in list(&action["files"])
+        .chain(list(&action["paths"]))
+        .filter_map(Value::as_str)
+        .filter(|p| !p.is_empty())
+    {
+        if !files.iter().any(|existing| existing == path) {
+            files.push(path.to_owned());
+        }
+    }
+    if let Some(path) = str_field("path")
+        && !files.iter().any(|existing| existing == path)
+    {
+        files.push(path.to_owned());
+    }
+    if let Some(source) = str_field("source") {
+        push_field("来源", format_source(source).to_owned(), false);
+    }
+    if let Some(reason) = str_field("reason").or_else(|| str_field("summary")) {
+        push_field("操作说明", reason.to_owned(), false);
+    }
+    let has_permissions = action["permissions"]
+        .as_object()
+        .is_some_and(|map| !map.is_empty());
+
+    ActionSummary {
+        kind_label,
+        kind_tone,
+        command,
+        fields,
+        files,
+        has_permissions,
+    }
+}
+
+fn confirm_action_view(token: u64, action: &Value, raw_open: bool) -> El {
+    let parsed = structured_action(action);
+    let mut card = ui::inset(col())
+        .key(format!("guardian-summary-{token}"))
+        .w_full()
+        .padding(9.)
+        .gap(5.)
+        .child(ui::kv_row(
+            "操作类型",
+            ui::badge(&parsed.kind_label, parsed.kind_tone).h(20.).px(7.),
+        ));
+    if let Some(cmd) = &parsed.command {
+        card = card.child(
+            ui::inset(col())
+                .key(format!("guardian-command-{token}"))
+                .w_full()
+                .px(8.)
+                .py(6.)
+                .child(
+                    ui::label(cmd, 12.5, 500.)
+                        .font(TextStyle::new(12.5, 500.).mono().lh(19.))
+                        .color(Color::srgba(0xbde9ffff))
+                        .wrap_anywhere()
+                        .selectable(true),
+                ),
+        );
+    }
+    for (idx, field) in parsed.fields.iter().enumerate() {
+        let row_el = if field.mono {
+            ui::kv_row(
+                field.key,
+                ui::label(&field.value, 12.5, 500.)
+                    .font(TextStyle::new(12.5, 500.).mono())
+                    .color(Color::WHITE.alpha(0.92))
+                    .shrink()
+                    .wrap_anywhere()
+                    .selectable(true),
+            )
+        } else {
+            ui::kv_text(field.key, &field.value)
+        };
+        card = card.child(row_el.key(format!("guardian-field-{token}-{idx}")));
+    }
+    if !parsed.files.is_empty() {
+        card = card.child(
+            ui::kv_row(
+                "涉及文件",
+                ui::badge(format!("{} 个文件", parsed.files.len()), ui::Tone::Neutral)
+                    .h(20.)
+                    .px(7.),
+            )
+            .key(format!("guardian-files-header-{token}")),
+        );
+        let mut list_box = col()
+            .key(format!("guardian-files-{token}"))
+            .w_full()
+            .gap(3.)
+            .max_h(110.)
+            .scroll(ScrollSpec::default());
+        for (idx, path) in parsed.files.iter().enumerate() {
+            list_box = list_box.child(
+                ui::label(path, 12., 480.)
+                    .key(format!("guardian-file-{token}-{idx}"))
+                    .font(TextStyle::new(12., 480.).mono())
+                    .color(Color::WHITE.alpha(0.88))
+                    .wrap_anywhere()
+                    .selectable(true),
+            );
+        }
+        card = card.child(list_box);
+    }
+    if parsed.has_permissions {
+        card = card.child(
+            approval::permissions(&action["permissions"]).key(format!("guardian-perms-{token}")),
+        );
+    }
+    if parsed.command.is_none()
+        && parsed.fields.is_empty()
+        && parsed.files.is_empty()
+        && !parsed.has_permissions
+    {
+        let fallback = summary(action);
+        card = card.child(
+            detail(if fallback.is_empty() {
+                "无结构化摘要，可展开原始数据查看".into()
+            } else {
+                fallback
+            })
+            .key(format!("guardian-fallback-{token}")),
+        );
+    }
+
+    let mut container = col().key(format!("guardian-confirm-{token}")).w_full().gap(6.);
+    container = container.child(card).child(
+        row()
+            .key(format!("guardian-raw-bar-{token}"))
+            .w_full()
+            .center_y()
+            .child(
+                ui::ghost(if raw_open {
+                    "收起原始数据"
+                } else {
+                    "查看原始数据"
+                })
+                .h(26.)
+                .px(8.)
+                .key(format!("guardian-raw-toggle-{token}"))
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if let Some(review) = lookup(s, token) {
+                        review.raw_open = !review.raw_open;
+                    }
+                    tx.focus("prompt", false);
+                }),
+            ),
+    );
+    if raw_open {
+        container = container.child(
+            ui::inset(col())
+                .key(format!("guardian-raw-json-{token}"))
+                .w_full()
+                .max_h(160.)
+                .padding(9.)
+                .scroll(ScrollSpec::default())
+                .child(
+                    ui::label(format!("{action:#}"), 12., 460.)
+                        .font(TextStyle::new(12., 460.).mono())
+                        .color(Color::srgba(0xbde9ffff))
+                        .wrap_anywhere()
+                        .selectable(true),
+                ),
+        );
+    }
+    container
+}
+
 fn summary(action: &Value) -> String {
     let text = |key: &str| action[key].as_str().unwrap_or_default();
     match text("type") {
@@ -312,37 +669,29 @@ impl Review {
                 },
             ));
         }
-        let mut body = col().w_full().gap(6.).child(title);
+        let mut body = col().w_full().gap(6.).child(title.key(format!("guardian-title-{token}")));
         if self.state == Status::Confirm {
-            body = body.child(
-                ui::inset(col())
-                    .w_full()
-                    .max_h(160.)
-                    .padding(9.)
-                    .scroll(ScrollSpec::default())
-                    .child(
-                        ui::label(format!("{action:#}"), 12., 460.)
-                            .font(TextStyle::new(12., 460.).mono())
-                            .color(Color::srgba(0xbde9ffff))
-                            .wrap_anywhere()
-                            .selectable(true),
-                    ),
-            );
+            body = body.child(confirm_action_view(token, action, self.raw_open));
         } else if !action.is_null() {
-            body = body.child(detail(summary(action)));
+            body = body.child(detail(summary(action)).key(format!("guardian-brief-{token}")));
         }
         if let Some(reason) = review["rationale"]
             .as_str()
             .or_else(|| self.data["message"].as_str())
         {
-            body = body.child(detail(reason));
+            body = body.child(detail(reason).key(format!("guardian-rationale-{token}")));
         }
         if let Some(error) = &self.error {
-            body = body.child(detail(error).color(Color::srgba(0xffb0aaff)));
+            body = body.child(
+                detail(error)
+                    .key(format!("guardian-error-{token}"))
+                    .color(Color::srgba(0xffb0aaff)),
+            );
         }
         if self.state == Status::Confirm {
             body = body.child(
                 row()
+                    .key(format!("guardian-actions-{token}"))
                     .gap(6.)
                     .child(
                         ui::danger("允许重试一次")
@@ -354,28 +703,42 @@ impl Review {
                                 tx.focus("prompt", false);
                             }),
                     )
-                    .child(ui::secondary("保留拒绝").h(30.).px(11.).on_press(
-                        move |s: &mut State, tx: &mut Tx| {
-                            if let Some(r) = lookup(s, token) {
-                                r.error = None;
-                                r.state = Status::Denied;
-                            }
-                            tx.focus("prompt", false);
-                        },
-                    )),
+                    .child(
+                        ui::secondary("保留拒绝")
+                            .h(30.)
+                            .px(11.)
+                            .key(format!("keep-denied-{token}"))
+                            .on_press(move |s: &mut State, tx: &mut Tx| {
+                                if let Some(r) = lookup(s, token) {
+                                    r.error = None;
+                                    r.raw_open = false;
+                                    r.state = Status::Denied;
+                                }
+                                tx.focus("prompt", false);
+                            }),
+                    ),
             );
         }
         body
     }
 }
 pub(super) fn view(s: &State) -> El {
+    let entries = reviews(s);
+    let confirming = entries.iter().any(|r| r.state == Status::Confirm);
+    let max_h = if current(s).is_some() {
+        if confirming { 220. } else { 100. }
+    } else if confirming {
+        360.
+    } else {
+        210.
+    };
     let mut body = col()
         .w_full()
         .gap(7.)
-        .max_h(if current(s).is_some() { 100. } else { 210. })
+        .max_h(max_h)
         .scroll(ScrollSpec::default());
-    for entry in reviews(s).iter().rev() {
-        body = body.child(entry.view());
+    for entry in entries.iter().rev() {
+        body = body.child(entry.view().key(format!("guardian-review-{}", entry.token)));
     }
     body
 }
@@ -391,4 +754,40 @@ fn denied_network_event_uses_canonical_fields() {
     assert_eq!(event["risk_level"], "high");
     assert_eq!(event["action"]["type"], "network_access");
     assert_eq!(event["action"]["protocol"], "socks5_tcp");
+}
+
+#[test]
+fn structured_action_extracts_fields_for_common_action_types() {
+    let net = structured_action(&json!({
+        "type": "networkAccess",
+        "protocol": "socks5Tcp",
+        "target": "api.example.com:443",
+        "host": "api.example.com",
+        "port": 443
+    }));
+    assert_eq!(net.kind_label, "网络访问");
+    assert!(net.fields.iter().any(|f| f.key == "协议" && f.value == "SOCKS5 TCP"));
+    assert!(net.fields.iter().any(|f| f.key == "目标地址" && f.value == "api.example.com:443"));
+
+    let mcp = structured_action(&json!({
+        "type": "mcpToolCall",
+        "server": "github",
+        "toolName": "delete_branch",
+        "toolTitle": "Delete Branch",
+        "connectorName": "GitHub"
+    }));
+    assert_eq!(mcp.kind_label, "MCP 工具调用");
+    assert!(mcp.fields.iter().any(|f| f.key == "MCP 服务" && f.value == "github"));
+    assert!(mcp.fields.iter().any(|f| f.key == "连接器" && f.value == "GitHub"));
+    assert!(mcp.fields.iter().any(|f| f.key == "工具名称" && f.value == "Delete Branch"));
+    assert!(mcp.fields.iter().any(|f| f.key == "工具标识" && f.value == "delete_branch"));
+
+    let patch = structured_action(&json!({
+        "type": "applyPatch",
+        "files": ["src/main.rs", "Cargo.toml"],
+        "cwd": "/repo"
+    }));
+    assert_eq!(patch.kind_label, "应用文件补丁");
+    assert_eq!(patch.files, vec!["src/main.rs", "Cargo.toml"]);
+    assert!(patch.fields.iter().any(|f| f.key == "工作目录" && f.value == "/repo"));
 }

@@ -20,7 +20,7 @@ pub struct Removed {
     chat: ChatId,
     before: Option<u64>,
     position: usize,
-    message: crate::chat::Outgoing,
+    messages: Vec<crate::chat::Outgoing>,
     until: f64,
 }
 pub fn expire(s: &mut State, now: f64, tx: &mut Tx) -> bool {
@@ -39,17 +39,35 @@ pub fn undo(s: &mut State) {
     };
     let id = removed.chat;
     let queue = &mut s.sessions[id].outbox.queue;
-    let boundary = queue.partition_point(|m| m.mode == SendMode::Steer);
-    let position = removed
-        .before
-        .and_then(|next| queue.iter().position(|m| m.id == next))
-        .unwrap_or(removed.position.min(queue.len()));
-    let at = if removed.message.mode == SendMode::Steer {
-        position.min(boundary)
+    if removed.messages.len() == 1 {
+        let message = removed.messages.into_iter().next().unwrap();
+        let boundary = queue.partition_point(|m| m.mode == SendMode::Steer);
+        let position = removed
+            .before
+            .and_then(|next| queue.iter().position(|m| m.id == next))
+            .unwrap_or(removed.position.min(queue.len()));
+        let at = if message.mode == SendMode::Steer {
+            position.min(boundary)
+        } else {
+            position.max(boundary)
+        };
+        queue.insert(at, message);
     } else {
-        position.max(boundary)
-    };
-    queue.insert(at, removed.message);
+        let (steers, waits): (Vec<_>, Vec<_>) = removed
+            .messages
+            .into_iter()
+            .partition(|m| m.mode == SendMode::Steer);
+        let boundary = queue.partition_point(|m| m.mode == SendMode::Steer);
+        let steer_at = removed.position.min(boundary);
+        for (offset, message) in steers.into_iter().enumerate() {
+            queue.insert(steer_at + offset, message);
+        }
+        let boundary = queue.partition_point(|m| m.mode == SendMode::Steer);
+        let wait_at = removed.position.max(boundary).min(queue.len());
+        for (offset, message) in waits.into_iter().enumerate() {
+            queue.insert(wait_at + offset, message);
+        }
+    }
     s.save_draft(id);
     if s.rpc.ready && !s.sessions[id].meta.archived {
         s.advance(id);
@@ -84,10 +102,18 @@ impl State {
             chat.input.options = edit.options;
             tx.focus("prompt", false);
         }
-        chat.outbox.queue.clear();
-        self.notices
-            .removed
-            .retain(|v| v.chat != self.sessions.active);
+        let messages: Vec<_> = chat.outbox.queue.drain(..).collect();
+        if !messages.is_empty() {
+            let until = tx.clock() + 5.;
+            self.notices.removed.push(Removed {
+                chat: self.sessions.active,
+                before: None,
+                position: 0,
+                messages,
+                until,
+            });
+            tx.wake_at(until);
+        }
         self.save_draft(self.sessions.active);
     }
     fn move_pending(&mut self, source: u64, target: u64, tx: &mut Tx) {
@@ -162,7 +188,7 @@ impl State {
             chat: self.sessions.active,
             before,
             position,
-            message,
+            messages: vec![message],
             until,
         });
         tx.wake_at(until);

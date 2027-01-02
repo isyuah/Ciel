@@ -10,6 +10,12 @@ use std::time::{Duration, Instant};
 
 pub(super) mod records;
 
+#[derive(PartialEq, Eq)]
+enum ConfirmStop {
+    All,
+    One(String),
+}
+
 #[derive(Default)]
 pub(super) struct Jobs {
     running: Vec<Job>,
@@ -20,6 +26,7 @@ pub(super) struct Jobs {
     selected: Option<String>,
     records: records::Filter,
     selection: Option<String>,
+    confirm_stop: Option<ConfirmStop>,
     pub(super) find: Option<LogFind>,
 }
 
@@ -107,6 +114,15 @@ pub(super) fn response(s: &mut State, chat: ChatId, req: Request, r: &Value) {
             return;
         }
         jobs.running = std::mem::take(&mut jobs.pages);
+        match &jobs.confirm_stop {
+            Some(ConfirmStop::All) if jobs.running.is_empty() => jobs.confirm_stop = None,
+            Some(ConfirmStop::One(pid))
+                if !jobs.running.iter().any(|job| job.process_id == *pid) =>
+            {
+                jobs.confirm_stop = None;
+            }
+            _ => (),
+        }
         jobs.busy = false;
         jobs.due = Some(Instant::now() + Duration::from_secs(4));
     } else {
@@ -147,12 +163,27 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     refresh(s);
     true
 }
+fn arm_confirm(s: &mut State, target: ConfirmStop) {
+    let chat = s.sessions.active;
+    if let Some(panel) = s.workbench.panels.get_mut(&chat)
+        && !panel.jobs.busy
+    {
+        panel.jobs.confirm_stop = Some(target);
+    }
+}
+fn clear_confirm(s: &mut State) {
+    let chat = s.sessions.active;
+    if let Some(panel) = s.workbench.panels.get_mut(&chat) {
+        panel.jobs.confirm_stop = None;
+    }
+}
 fn stop(s: &mut State, process: Option<&str>) {
     let chat = s.sessions.active;
     let jobs = &mut s.workbench.panels.get_mut(&chat).unwrap().jobs;
     if jobs.busy {
         return;
     }
+    jobs.confirm_stop = None;
     let Some(thread) = s.sessions[chat].meta.thread.as_ref() else {
         return;
     };
@@ -190,24 +221,25 @@ pub(super) fn view(s: &State, jobs: &Jobs) -> El {
 
 fn background(s: &State, jobs: &Jobs, mut list: El) -> El {
     let history = &s.current().history;
+    let confirming_all =
+        !jobs.busy && !jobs.running.is_empty() && jobs.confirm_stop == Some(ConfirmStop::All);
     let mut header = row()
         .key("jobs-header")
         .w_full()
         .center_y()
         .gap(5.)
         .h(31.)
-        .child(label(
-            format!("后台进程  {}", jobs.running.len()),
-            12.,
-            560.,
-        ))
-        .child(el().grow(1.));
-    if !jobs.busy && !jobs.running.is_empty() {
+        .child(
+            label(format!("后台进程  {}", jobs.running.len()), 12., 560.)
+                .key("jobs-title"),
+        )
+        .child(el().key("jobs-spacer").grow(1.));
+    if !jobs.busy && !jobs.running.is_empty() && !confirming_all {
         header = header.child(
             danger("结束全部后台进程")
                 .key("jobs-clean")
                 .h(26.)
-                .on_press(|s: &mut State| stop(s, None)),
+                .on_press(|s: &mut State| arm_confirm(s, ConfirmStop::All)),
         );
     }
     header = header.child(
@@ -217,6 +249,45 @@ fn background(s: &State, jobs: &Jobs, mut list: El) -> El {
             .on_press(refresh),
     );
     list = list.child(header);
+    if confirming_all {
+        list = list.child(
+            inset(row())
+                .key("jobs-confirm-clean")
+                .w_full()
+                .center_y()
+                .px(9.)
+                .py(6.)
+                .gap(6.)
+                .border(1., Tone::Danger.colors().1)
+                .child(rune::icon(&ic::WARNING, 14.).color(Tone::Danger.ink()))
+                .child(
+                    label(
+                        format!(
+                            "确认结束全部 {} 个后台进程？正在运行的服务或构建将被中断。",
+                            jobs.running.len()
+                        ),
+                        12.,
+                        500.,
+                    )
+                    .color(Tone::Danger.ink())
+                    .grow(1.)
+                    .shrink()
+                    .wrap_anywhere(),
+                )
+                .child(
+                    ghost("取消")
+                        .key("jobs-clean-cancel")
+                        .h(26.)
+                        .on_press(clear_confirm),
+                )
+                .child(
+                    danger("确认结束全部")
+                        .key("jobs-clean-confirm")
+                        .h(26.)
+                        .on_press(|s: &mut State| stop(s, None)),
+                ),
+        );
+    }
     if let Some(error) = &jobs.error {
         list = list.child(
             label(error, 12., 480.)
@@ -234,6 +305,7 @@ fn background(s: &State, jobs: &Jobs, mut list: El) -> El {
     }
     for job in &jobs.running {
         let pid = job.process_id.clone();
+        let confirming_one = matches!(&jobs.confirm_stop, Some(ConfirmStop::One(target)) if target == &pid);
         let mut entry = row()
             .key(format!("job-{pid}"))
             .w_full()
@@ -242,6 +314,7 @@ fn background(s: &State, jobs: &Jobs, mut list: El) -> El {
             .h(32.)
             .child(
                 label(&job.command, 12., 500.)
+                    .key(format!("job-cmd-{pid}"))
                     .grow(1.)
                     .shrink()
                     .truncate()
@@ -262,12 +335,32 @@ fn background(s: &State, jobs: &Jobs, mut list: El) -> El {
             );
         }
         if !jobs.busy {
-            entry = entry.child(
-                icon_button(&ic::STOP, "结束后台进程")
-                    .key(format!("terminate-{pid}"))
-                    .size(25., 25.)
-                    .on_press(move |s: &mut State| stop(s, Some(&pid))),
-            );
+            if confirming_one {
+                let confirm_pid = pid.clone();
+                entry = entry
+                    .child(
+                        ghost("取消")
+                            .key(format!("cancel-terminate-{pid}"))
+                            .h(25.)
+                            .px(8.)
+                            .on_press(clear_confirm),
+                    )
+                    .child(
+                        danger("确认结束")
+                            .key(format!("confirm-terminate-{pid}"))
+                            .h(25.)
+                            .px(8.)
+                            .on_press(move |s: &mut State| stop(s, Some(&confirm_pid))),
+                    );
+            } else {
+                let arm_pid = pid.clone();
+                entry = entry.child(
+                    icon_button(&ic::STOP, "结束后台进程")
+                        .key(format!("terminate-{pid}"))
+                        .size(25., 25.)
+                        .on_press(move |s: &mut State| arm_confirm(s, ConfirmStop::One(arm_pid.clone()))),
+                );
+            }
         }
         list = list.child(entry);
     }
@@ -278,6 +371,7 @@ fn choose(s: &mut State, key: Option<String>) {
     jobs.selected = key;
     jobs.find = None;
     jobs.selection = None;
+    jobs.confirm_stop = None;
 }
 fn log<'a>(s: &'a State, chat: ChatId, key: &str) -> &'a rune_kit::AnsiLog {
     let history = &s.sessions[chat].history;
@@ -457,4 +551,125 @@ fn output(s: &State, item: &Item, jobs: &Jobs) -> El {
         .child(header)
         .children(find.map(|f| find::Target::Command(chat).bar(&f.query)))
         .child(body.grow(1.).shrink().min_h(0.))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support;
+    use rune::Env;
+
+    #[test]
+    fn background_process_kill_requires_inline_confirmation_for_single_and_all() {
+        let mut rt = crate::app().headless_runtime((840., 590.), Env::new(true, 1.));
+        let requests = test_support::connect(&mut rt.state);
+        let chat = rt.state.sessions.active;
+        rt.state.sessions[chat].meta.thread = Some("thread".into());
+        rt.frame(0.);
+        rt.update(show);
+        rt.frame(0.02);
+        let list = requests
+            .try_iter()
+            .find(|e| e["method"] == "thread/backgroundTerminals/list")
+            .unwrap();
+        rt.update(|s, _| {
+            s.receive(json!({
+                "id": list["id"],
+                "result": {
+                    "data": [
+                        {"processId": "42", "itemId": "cmd1", "cwd": "dir", "command": "cargo watch"},
+                        {"processId": "43", "itemId": "cmd2", "cwd": "dir", "command": "npm run dev"}
+                    ]
+                }
+            }))
+            .unwrap();
+        });
+        rt.frame(0.04);
+        while requests.try_recv().is_ok() {}
+
+        // Single process stop requires inline confirmation.
+        rt.click("terminate-42");
+        rt.frame(0.06);
+        assert!(rt.find("confirm-terminate-42").is_some());
+        assert!(rt.find("cancel-terminate-42").is_some());
+        assert!(
+            !requests
+                .try_iter()
+                .any(|e| e["method"] == "thread/backgroundTerminals/terminate")
+        );
+
+        rt.click("cancel-terminate-42");
+        rt.frame(0.08);
+        assert!(rt.find("confirm-terminate-42").is_none());
+        assert!(rt.find("terminate-42").is_some());
+        assert!(
+            !requests
+                .try_iter()
+                .any(|e| e["method"] == "thread/backgroundTerminals/terminate")
+        );
+
+        rt.click("terminate-42");
+        rt.frame(0.10);
+        rt.click("confirm-terminate-42");
+        rt.frame(0.12);
+        let stop_req = requests
+            .try_iter()
+            .find(|e| e["method"] == "thread/backgroundTerminals/terminate")
+            .expect("confirmed terminate request");
+        assert_eq!(
+            stop_req["params"],
+            json!({"threadId": "thread", "processId": "42"})
+        );
+        rt.update(|s, _| {
+            s.receive(json!({"id": stop_req["id"], "result": {"terminated": true}}))
+                .unwrap();
+        });
+        let refresh_req = requests
+            .try_iter()
+            .find(|e| e["method"] == "thread/backgroundTerminals/list")
+            .expect("refresh after terminate");
+        rt.update(|s, _| {
+            s.receive(json!({
+                "id": refresh_req["id"],
+                "result": {
+                    "data": [{"processId": "43", "itemId": "cmd2", "cwd": "dir", "command": "npm run dev"}]
+                }
+            }))
+            .unwrap();
+        });
+        rt.frame(0.14);
+        while requests.try_recv().is_ok() {}
+
+        // Clean all requires inline confirmation.
+        rt.click("jobs-clean");
+        rt.frame(0.16);
+        assert!(rt.find("jobs-confirm-clean").is_some());
+        assert!(rt.find("jobs-clean-cancel").is_some());
+        assert!(rt.find("jobs-clean-confirm").is_some());
+        assert!(
+            !requests
+                .try_iter()
+                .any(|e| e["method"] == "thread/backgroundTerminals/clean")
+        );
+
+        rt.click("jobs-clean-cancel");
+        rt.frame(0.18);
+        assert!(rt.find("jobs-confirm-clean").is_none());
+        assert!(rt.find("jobs-clean").is_some());
+        assert!(
+            !requests
+                .try_iter()
+                .any(|e| e["method"] == "thread/backgroundTerminals/clean")
+        );
+
+        rt.click("jobs-clean");
+        rt.frame(0.20);
+        rt.click("jobs-clean-confirm");
+        rt.frame(0.22);
+        let clean_req = requests
+            .try_iter()
+            .find(|e| e["method"] == "thread/backgroundTerminals/clean")
+            .expect("confirmed clean request");
+        assert_eq!(clean_req["params"], json!({"threadId": "thread"}));
+    }
 }

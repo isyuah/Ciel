@@ -177,7 +177,7 @@ pub fn confirm(s: &State, i: usize) -> El {
     let title = "回退到这一轮之前？";
     let warning = "将移除这一轮和之后的全部对话记录，包括同轮插队的消息。";
     let mut panel = floating_panel()
-        .w(390.)
+        .w(456.)
         .shrink()
         .min_h(0.)
         .scroll(rune::ScrollSpec::default())
@@ -189,7 +189,7 @@ pub fn confirm(s: &State, i: usize) -> El {
         .child(label(warning, 13., 460.).wrap_anywhere().color(muted()));
     panel = panel.child(crate::git::checkpoint(s, i));
     let key = item.key.clone();
-    let confirm = danger("确认回退")
+    let confirm = danger("仅回退对话")
         .key("confirm-revert")
         .on_press(move |s: &mut State| {
             if !s
@@ -213,6 +213,7 @@ pub fn confirm(s: &State, i: usize) -> El {
         });
     panel = panel.child(
         row()
+            .key("confirm-revert-actions")
             .w_full()
             .justify_end()
             .gap(6.)

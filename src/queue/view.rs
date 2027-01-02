@@ -177,19 +177,49 @@ fn pending(s: &State, index: usize) -> El {
     )
 }
 
+pub(super) fn pause_reason(chat: &Chat) -> (String, Tone) {
+    if matches!(chat.outbox.delivery, crate::chat::Delivery::Failed(_)) {
+        ("上一条消息发送失败，队列已自动暂停".into(), Tone::Danger)
+    } else if chat.turn_state.failed {
+        let text = match chat.turn_state.issue.as_ref().and_then(|issue| issue.code) {
+            Some(code) => format!("上一轮执行失败（HTTP {code}），队列已自动暂停"),
+            None => "上一轮执行失败，队列已自动暂停".into(),
+        };
+        (text, Tone::Danger)
+    } else if chat.meta.archived {
+        ("会话已归档，队列已暂停".into(), Tone::Warning)
+    } else if matches!(chat.session.subscription, crate::chat::Subscription::Released) {
+        ("会话连接已释放，确认后可继续发送".into(), Tone::Warning)
+    } else {
+        ("队列已暂停（上次已中断或恢复草稿）".into(), Tone::Warning)
+    }
+}
+
 pub fn view(s: &State) -> El {
     const ROW: f32 = 36.;
-    let count = s.current().outbox.queue.len();
+    let chat = s.current();
+    let count = chat.outbox.queue.len();
+    let paused = chat.outbox.state.paused() && !chat.outbox.state.stopping();
+    let pause_info = paused.then(|| pause_reason(chat));
     let mut header = row()
+        .key("queue-header")
         .w_full()
         .center_y()
         .h(31.)
         .px(6.)
         .gap(6.)
         .child(label("待发送", 12.5, 560.).color(muted()))
-        .child(badge(count.to_string(), Tone::Neutral).h(19.).px(6.))
-        .child(rune::el().grow(1.));
-    if s.current().outbox.state.paused() && !s.current().outbox.state.stopping() {
+        .child(badge(count.to_string(), Tone::Neutral).h(19.).px(6.));
+    if let Some((_, tone)) = &pause_info {
+        header = header.child(
+            badge("已暂停", *tone)
+                .key("queue-paused-badge")
+                .h(19.)
+                .px(6.),
+        );
+    }
+    header = header.child(rune::el().grow(1.));
+    if paused {
         header = header.child(
             primary("继续发送队列")
                 .key("queue-resume")
@@ -224,6 +254,27 @@ pub fn view(s: &State) -> El {
         .h((count as f32 * ROW).min(ROW * 4.25))
         .scroll(ScrollSpec::default())
         .child(rows);
+    let mut panel = inline_panel().padding(8.).gap(5.).child(header);
+    if let Some((reason, tone)) = pause_info {
+        panel = panel.child(
+            inset(row())
+                .key("queue-pause-reason")
+                .w_full()
+                .center_y()
+                .px(8.)
+                .py(5.)
+                .gap(6.)
+                .border(1., tone.colors().1)
+                .child(icon(&ic::WARNING, 13.5).color(tone.ink()))
+                .child(
+                    label(reason, 12., 500.)
+                        .color(tone.ink())
+                        .grow(1.)
+                        .shrink()
+                        .wrap_anywhere(),
+                ),
+        );
+    }
     reveal(
         col()
             .key("queue-tray")
@@ -232,12 +283,5 @@ pub fn view(s: &State) -> El {
             .px(14.),
         rune::Side::Top,
     )
-    .child(
-        inline_panel()
-            .padding(8.)
-            .gap(5.)
-            .child(header)
-            .child(divider())
-            .child(list),
-    )
+    .child(panel.child(divider().key("queue-divider")).child(list))
 }

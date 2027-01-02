@@ -274,3 +274,137 @@ fn composing_prompt_cannot_approve_or_interrupt() {
     assert!(!current(&s).unwrap().collapsed && !s.current().outbox.state.stopping());
     assert!(rx.try_recv().is_err());
 }
+
+#[test]
+fn guardian_confirm_renders_structured_fields_and_toggles_raw_json() {
+    let mut rt = crate::app().headless_runtime((1040., 800.), rune::Env::new(true, 1.));
+    let _rx = crate::test_support::attach_transport(&mut rt.state);
+    rt.state.sessions[ChatId(0)].meta.thread = Some("t".into());
+    rt.state.sessions.threads.insert("t".into(), ChatId(0));
+    let p = json!({
+        "threadId": "t",
+        "turnId": "turn",
+        "reviewId": "rev-1",
+        "targetItemId": "tool",
+        "startedAtMs": 10,
+        "completedAtMs": 20,
+        "decisionSource": "agent",
+        "review": {
+            "status": "denied",
+            "riskLevel": "high",
+            "userAuthorization": "low",
+            "rationale": "命令会修改系统配置"
+        },
+        "action": {
+            "type": "command",
+            "source": "unifiedExec",
+            "command": "git reset --hard HEAD~1",
+            "cwd": "E:/Proj/Ciel"
+        }
+    });
+    notify(&mut rt.state, "item/autoApprovalReview/completed", &p);
+    rt.frame(0.);
+    rt.click("review-1");
+    rt.frame(0.02);
+    assert!(rt.find("guardian-summary-1").is_some());
+    assert!(rt.find("guardian-command-1").is_some());
+    assert!(rt.find("guardian-raw-toggle-1").is_some());
+    assert!(rt.find("guardian-raw-json-1").is_none());
+    let texts: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.text)
+        .collect();
+    assert!(texts.iter().any(|t| t == "执行命令"));
+    assert!(texts.iter().any(|t| t == "git reset --hard HEAD~1"));
+    assert!(texts.iter().any(|t| t == "E:/Proj/Ciel"));
+    assert!(texts.iter().any(|t| t == "查看原始数据"));
+    assert!(!texts.iter().any(|t| t.contains("\"unifiedExec\"")));
+
+    rt.click("guardian-raw-toggle-1");
+    rt.frame(0.04);
+    assert!(rt.find("guardian-raw-json-1").is_some());
+    let expanded_texts: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.text)
+        .collect();
+    assert!(expanded_texts.iter().any(|t| t == "收起原始数据"));
+    assert!(expanded_texts.iter().any(|t| t.contains("\"unifiedExec\"")));
+
+    rt.click("guardian-raw-toggle-1");
+    rt.frame(0.06);
+    assert!(rt.find("guardian-raw-json-1").is_none());
+}
+
+#[test]
+fn approval_detail_toggles_height_and_shows_full_persistent_rule() {
+    let mut rt = crate::app().headless_runtime((1040., 1080.), rune::Env::new(true, 1.));
+    let rx = crate::test_support::attach_transport(&mut rt.state);
+    let long_cmd = "cargo test --bin ciel -- requests::tests::very_long_command_prefix_name_check";
+    let long_body = (0..40)
+        .map(|i| format!("line-{i}: echo testing long approval details"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let p = json!({
+        "command": long_body,
+        "availableDecisions": [
+            "accept",
+            {"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ["cargo", "test", "--bin", "ciel", "--", "requests::tests::very_long_command_prefix_name_check"]}},
+            {"applyNetworkPolicyAmendment": {"network_policy_amendment": {"action": "allow", "host": "api.internal.example.com"}}},
+            "decline"
+        ]
+    });
+    receive(
+        &mut rt.state,
+        ChatId(0),
+        &json!(77),
+        "item/commandExecution/requestApproval",
+        &p,
+    );
+    rt.frame(0.);
+    let compact_h = rt.presented("approval-detail").unwrap().0[3];
+    assert!(compact_h <= 170., "expected compact detail height, got {compact_h}");
+
+    let expected_prefix = format!("{long_cmd} *");
+    let texts: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.text)
+        .collect();
+    assert!(
+        texts.iter().any(|t| t == &expected_prefix),
+        "expected full untruncated persistent rule prefix in UI"
+    );
+    assert!(texts.iter().any(|t| t == "api.internal.example.com"));
+    assert!(texts.iter().any(|t| t == "展开详情"));
+
+    rt.click("approval-expand");
+    rt.settle_all();
+    rt.frame(0.02);
+    let expanded_h = rt.presented("approval-detail").unwrap().0[3];
+    assert!(
+        expanded_h > compact_h + 100.,
+        "expected expanded detail height > compact ({compact_h}), got {expanded_h}"
+    );
+    assert!(
+        rt.elements()
+            .into_iter()
+            .filter_map(|e| e.text)
+            .any(|t| t == "收起详情")
+    );
+
+    rt.click("approval-expand");
+    rt.settle_all();
+    rt.frame(0.04);
+    let restored_h = rt.presented("approval-detail").unwrap().0[3];
+    assert!(restored_h <= 170., "expected collapsed detail height, got {restored_h}");
+
+    rt.click("decision-1");
+    rt.frame(0.06);
+    assert!(rx.try_iter().any(|r| {
+        r["id"] == 77
+            && r["result"]["decision"]["acceptWithExecpolicyAmendment"]["execpolicy_amendment"][5]
+                == "requests::tests::very_long_command_prefix_name_check"
+    }));
+}

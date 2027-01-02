@@ -175,6 +175,20 @@ fn paginated_checkpoint_waits_for_revert_and_can_retry_after_rejection() {
             &json!({"data":[turn("first", "base", "middle")]}),
         );
         finish_job(&mut s);
+        assert!(
+            rx.try_recv().is_err(),
+            "revert must wait for explicit user confirmation after preflight preview"
+        );
+        let ready = s.git.history.ready.as_ref().expect("ready preview plan");
+        assert_eq!(
+            ready.plan.changes,
+            vec![AffectedFile {
+                path: "主 文件.txt".into(),
+                moved_from: None,
+                status: FileStatus::Modified,
+            }]
+        );
+        confirm_restore(&mut s);
         let request = rx.try_recv().unwrap();
         assert_eq!(request["method"], "thread/revert");
         assert_eq!(request["params"]["beforeTurnId"], "first");
@@ -188,6 +202,97 @@ fn paginated_checkpoint_waits_for_revert_and_can_retry_after_rejection() {
     }
     finish_job(&mut s);
     assert_eq!(fs::read_to_string(&path).unwrap(), "base\n");
+}
+
+#[test]
+fn revert_modal_previews_affected_files_and_requires_confirmation() {
+    let working = RepoTest::new();
+    let path = working.0.join("主 文件.txt");
+    fs::write(&path, "updated\n").unwrap();
+    let mut rt = crate::app().headless_runtime((1040., 800.), rune::Env::new(true, 1.));
+    let rx = crate::test_support::connect(&mut rt.state);
+    let c = &mut rt.state.sessions[ChatId(0)];
+    c.meta.thread = Some("thread".into());
+    c.session.subscription = crate::chat::Subscription::Subscribed;
+    c.workspace.project = working.0.clone();
+    let user = crate::items::Item::parse(
+        "first",
+        &json!({
+            "type":"userMessage", "id":"prompt", "content":[{"type":"text","text":"edit file"}]
+        }),
+        false,
+    )
+    .unwrap();
+    let fc = crate::items::Item::parse(
+        "first",
+        &json!({
+            "type":"fileChange", "id":"fc", "status":"completed",
+            "changes":[{"path":"主 文件.txt","kind":{"type":"update"},"diff":"@@ -1 +1 @@\n-base\n+updated\n"}]
+        }),
+        false,
+    )
+    .unwrap();
+    c.history.prepend(vec![user, fc]);
+    rt.state.confirm_revert(0);
+    rt.frame(0.);
+
+    assert!(rt.find("checkpoint-estimated-files").is_some());
+    assert!(rt.find("git-checkpoint").is_some());
+    let texts: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|t| t == "主 文件.txt"));
+    assert!(texts.iter().any(|t| t == "还原修改"));
+
+    while rx.try_recv().is_ok() {}
+    rt.click("git-checkpoint");
+    rt.frame(0.02);
+    assert!(rt.state.git.history.reading.is_some());
+    assert!(
+        rx.try_iter()
+            .any(|r| r["method"] == "thread/turns/list")
+    );
+
+    let token = rt.state.git.history.serial;
+    rt.update(|s, tx| {
+        page(
+            s,
+            token,
+            &json!({"data":[{
+                "id":"first", "itemsView":"full", "status":"completed", "items":[{
+                    "type":"fileChange", "status":"completed", "changes":[{
+                        "path":"主 文件.txt", "kind":{"type":"update"},
+                        "diff":"@@ -1 +1 @@\n-base\n+updated\n"
+                    }]
+                }]
+            }]}),
+        );
+        while s.git.job.is_some() || poll(s) {
+            if let Some(job) = s.git.job.take() {
+                let result = job
+                    .rx
+                    .recv_timeout(std::time::Duration::from_secs(30))
+                    .unwrap();
+                assert!(result.is_ok(), "git job failed: {:?}", result.err());
+                super::super::finish(s, job.kind, result, tx);
+            }
+        }
+        assert!(s.git.history.ready.is_some());
+    });
+    rt.frame(0.04);
+
+    assert!(rt.find("git-checkpoint-ready").is_some());
+    assert!(rt.find("checkpoint-verified-files").is_some());
+    assert!(rt.find("git-checkpoint-confirm").is_some());
+    assert!(
+        !rx.try_iter()
+            .any(|r| r["method"] == "thread/revert")
+    );
+
+    rt.click("git-checkpoint-confirm");
+    rt.frame(0.06);
+    assert!(
+        rx.try_iter()
+            .any(|r| r["method"] == "thread/revert")
+    );
 }
 
 #[test]
