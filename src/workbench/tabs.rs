@@ -1,6 +1,6 @@
 use super::*;
 use crate::ui::*;
-use rune::{Color, El, el, row};
+use rune::{Color, El, Icon, el, icon, row};
 use rune_theme_opencode::icons as ic;
 
 mod commands;
@@ -177,6 +177,26 @@ fn describe(s: &State, kind: Kind, id: u64) -> (String, String, &'static rune::I
     }
 }
 
+fn tab_icon(
+    symbol: &'static Icon,
+    icon_size: f32,
+    box_size: f32,
+    ink: Color,
+    title: &'static str,
+) -> El {
+    el().size(box_size, box_size)
+        .center()
+        .radius(5.)
+        .role("button")
+        .label(title)
+        .help(title)
+        .help_delay(0.45)
+        .focusable(true)
+        .hover_fill(Color::WHITE.alpha(0.14))
+        .press_scale(0.9)
+        .child(icon(symbol, icon_size).color(ink))
+}
+
 fn tab(s: &State, kind: Kind, id: u64, selected: bool, pinned: bool, width: f32) -> El {
     let prefix = kind.prefix();
     let (title, path, symbol, closing) = describe(s, kind, id);
@@ -191,8 +211,9 @@ fn tab(s: &State, kind: Kind, id: u64, selected: bool, pinned: bool, width: f32)
         .h(28.)
         .w(width)
         .center_y()
+        .gap(1.)
         .radius(8.)
-        .px(3.)
+        .px(2.)
         .hover_fill(Color::WHITE.alpha(0.065))
         .on_secondary_press(move |s: &mut State, _, _| {
             s.menu = Some(crate::Menu::Workbench(TabMenu::Tab(kind, id)));
@@ -215,10 +236,28 @@ fn tab(s: &State, kind: Kind, id: u64, selected: bool, pinned: bool, width: f32)
                 tx.scroll_into_view(format!("{prefix}-tab-{id}"));
             });
     }
-    let marker = if pinned { &ic::ARROW_UP } else { symbol };
+    let marker = if pinned { &PIN } else { symbol };
+    let marker_ink = if pinned {
+        accent()
+    } else if selected {
+        Color::WHITE.alpha(0.86)
+    } else {
+        Color::WHITE.alpha(0.55)
+    };
+    let close_title = if s.workbench.browser.tabs.contains_key(&id) {
+        "关闭网页"
+    } else if kind == Kind::File {
+        "关闭文件"
+    } else {
+        "关闭终端并结束进程"
+    };
+    let close_ink = if selected {
+        Color::WHITE.alpha(0.76)
+    } else {
+        Color::WHITE.alpha(0.42)
+    };
     tab.child(
-        icon_button(marker, pin)
-            .size(20., 20.)
+        tab_icon(marker, 12., 18., marker_ink, pin)
             .key(format!("{prefix}-pin-{id}"))
             .preserve_focus_on_press(true)
             .on_press(move |s: &mut State, tx: &mut Tx| {
@@ -234,7 +273,7 @@ fn tab(s: &State, kind: Kind, id: u64, selected: bool, pinned: bool, width: f32)
             .min_w(0.)
             .h_full()
             .center_y()
-            .px(3.)
+            .px(2.)
             .role("button")
             .label(title.clone())
             .help(path)
@@ -249,29 +288,20 @@ fn tab(s: &State, kind: Kind, id: u64, selected: bool, pinned: bool, width: f32)
             .child(label(title, 12., 530.).color(color).shrink().truncate()),
     )
     .child(
-        icon_button(
-            &ic::CLOSE,
-            if s.workbench.browser.tabs.contains_key(&id) {
-                "关闭网页  Ctrl+W"
-            } else if kind == Kind::File {
-                "关闭文件  Ctrl+W"
-            } else {
-                "关闭终端并结束进程  Ctrl+W"
-            },
-        )
-        .key(format!("{prefix}-close-{id}"))
-        .size(20., 20.)
-        .disabled(closing)
-        .on_press(move |s: &mut State, tx: &mut Tx| match kind {
-            Kind::Terminal => close(s, id, tx),
-            Kind::File => reader::close(s, id, tx),
-        }),
+        tab_icon(&ic::CLOSE, 11., 16., close_ink, close_title)
+            .help(shortcut_help(close_title, "Ctrl+W"))
+            .key(format!("{prefix}-close-{id}"))
+            .disabled(closing)
+            .on_press(move |s: &mut State, tx: &mut Tx| match kind {
+                Kind::Terminal => close(s, id, tx),
+                Kind::File => reader::close(s, id, tx),
+            }),
     )
 }
 
 pub(super) fn surface(s: &State, kind: Kind) -> El {
     const TAB_GAP: f32 = 3.;
-    const MIN_WIDTH: f32 = 108.;
+    const MIN_WIDTH: f32 = 116.;
     let panel = &s.workbench.panels[&s.sessions.active];
     let terminal = kind == Kind::Terminal;
     let (group, key) = if terminal {
@@ -369,7 +399,8 @@ pub(super) fn surface(s: &State, kind: Kind) -> El {
             );
         }
         header = header.child(
-            icon_button(&ic::PLUS, "快速打开文件  Ctrl+P")
+            icon_button(&ic::PLUS, "快速打开文件")
+                .help(shortcut_help("快速打开文件", "Ctrl+P"))
                 .key("file-new")
                 .size(27., 27.)
                 .on_press(crate::composer::quick_open),

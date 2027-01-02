@@ -34,19 +34,6 @@ fn delta(plus: usize, minus: usize) -> El {
 fn stats((plus, minus, count): (usize, usize, usize)) -> El {
     delta(plus, minus).child(label(format!("{count} 个文件"), 12., 500.).color(subdued()))
 }
-fn pill(active: bool) -> El {
-    row()
-        .center()
-        .h(29.)
-        .radius(15.)
-        .px(10.)
-        .gap(5.)
-        .role("button")
-        .focusable(true)
-        .fill(Color::WHITE.alpha(if active { 0.17 } else { 0.05 }))
-        .border(1., Color::WHITE.alpha(if active { 0.28 } else { 0.10 }))
-        .hover_fill(Color::WHITE.alpha(0.14))
-}
 fn icon_button(symbol: &'static Icon, title: &'static str) -> El {
     ui::icon_button(symbol, title)
         .size(28., 28.)
@@ -58,7 +45,10 @@ fn heading(title: &str) -> El {
     label(title, 13., 640.)
 }
 fn card(title: &str) -> El {
-    ui::inset(col().w_full().padding(12.).gap(10.)).child(heading(title))
+    ui::section_card()
+        .padding(12.)
+        .gap(10.)
+        .child(heading(title))
 }
 fn search(input: &TextEdit, key: &str, prompt: &str) -> El {
     ui::search(input, key, prompt).placeholder(prompt.to_owned(), subdued())
@@ -69,14 +59,15 @@ fn project_name(path: &Path) -> String {
         .to_string_lossy()
         .into_owned()
 }
-pub fn header(s: &State) -> El {
-    let mut badge = pill(super::visible(s))
+pub fn header(s: &State, width: f32) -> El {
+    let mut badge = ui::chip_button(super::visible(s))
         .key("git-changes")
         .label("查看 Git 变更")
         .help("变更、代码审查与工作区")
         .gap(4.);
-    if super::is_worktree(s, s.sessions.active) {
-        badge = badge.child(label("Worktree", 12., 580.).color(Color::srgba(0xd2b9ffff)));
+    let worktree = super::is_worktree(s, s.sessions.active);
+    if worktree && width >= 650. {
+        badge = badge.child(ui::badge("Worktree", ui::Tone::Accent));
     }
     let counts = s
         .git
@@ -91,8 +82,20 @@ pub fn header(s: &State) -> El {
                 .get(&s.sessions.active)
                 .map(Changes::total)
         });
-    if let Some(total) = counts {
-        badge = badge.child(stats(total));
+    if let Some((added, removed, files)) = counts {
+        let scope = if worktree { "Worktree" } else { "Git" };
+        badge = badge.help(format!(
+            "{scope} 变更（{files} 个文件，新增 {added} 行，删除 {removed} 行）"
+        ));
+        if width < 500. {
+            badge = badge
+                .child(icon(&ic::OUTLINE_LIST_CHANGELOG, 16.).color(subdued()))
+                .child(label(files.to_string(), 12., 540.));
+        } else if width < 650. {
+            badge = badge.child(delta(added, removed));
+        } else {
+            badge = badge.child(stats((added, removed, files)));
+        }
     } else {
         badge = badge.child(icon(&ic::OUTLINE_LIST_CHANGELOG, 16.).color(subdued()));
     }
@@ -120,16 +123,176 @@ fn scroll(key: &str) -> El {
     body().key(key.to_owned()).scroll(ScrollSpec::default())
 }
 
-fn segments(control: rune_kit::SegmentedControl) -> El {
-    let mut theme = ui::segment_theme();
-    let look = theme.metrics.segmented_look.as_mut().unwrap();
-    look.track_fill = if ui::is_solid() {
-        Color::srgba(0x111111ff)
+fn is_not_git_repo(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    lower.contains("not a git repository")
+}
+
+pub(super) fn parse_git_error(raw: &str) -> (String, Option<&str>) {
+    let lower = raw.to_ascii_lowercase();
+    let summary = if raw.starts_with("gitDiffToRemote：") {
+        Some("读取远端差异失败")
+    } else if raw.starts_with("review/start：")
+        || raw.starts_with("thread/start：")
+        || raw.starts_with("thread/resume：")
+    {
+        Some("启动代码审查失败")
+    } else if lower.contains("not a git repository") {
+        Some("当前目录不是 Git 仓库")
+    } else if lower.contains("无法启动 git") || lower.contains("program not found") {
+        Some("未检测到 Git，请确认已安装并加入 PATH")
+    } else if lower.contains("nothing to commit") {
+        Some("暂存区没有可提交的更改")
+    } else if lower.contains("conflict")
+        || lower.contains("could not apply")
+        || raw.contains("补丁冲突")
+    {
+        Some("存在合并或补丁冲突，请先解决冲突后再重试")
+    } else if lower.contains("your local changes")
+        || lower.contains("would be overwritten")
+        || raw.contains("还有本地文件变更")
+    {
+        Some("工作区有未提交的本地更改，请先处理后再操作")
+    } else if lower.contains("authentication failed")
+        || lower.contains("permission denied")
+        || lower.contains("could not read username")
+    {
+        Some("Git 身份认证失败，请检查凭据或 SSH 配置")
+    } else if lower.contains("index.lock") {
+        Some("仓库索引已锁定，请等待其他 Git 操作完成后重试")
+    } else if lower.contains("already exists") {
+        Some("目标分支或 Worktree 名称已存在")
+    } else if lower.contains("not a valid object name")
+        || lower.contains("unknown revision")
+        || lower.contains("invalid reference")
+        || lower.contains("did not match any")
+    {
+        Some("找不到指定的分支、引用或提交")
+    } else if lower.contains("unable to access") || lower.contains("could not resolve host") {
+        Some("无法连接远端仓库，请检查网络或代理设置")
+    } else if lower.contains("dubious ownership") {
+        Some("Git 安全目录校验未通过，请将该目录添加到 safe.directory")
+    } else if lower.contains("please tell me who you are")
+        || lower.contains("author identity unknown")
+    {
+        Some("尚未配置 Git 提交者身份（user.name / user.email）")
     } else {
-        Color::BLACK.alpha(0.28)
+        None
     };
-    look.inactive_ink = subdued();
-    control.build(&theme).border(1., Color::WHITE.alpha(0.10))
+    if let Some(summary) = summary {
+        return (summary.to_owned(), (raw != summary).then_some(raw));
+    }
+    if raw.starts_with("Git 退出")
+        || lower.contains("fatal:")
+        || lower.contains("error:")
+        || raw.contains('\n')
+    {
+        return ("Git 操作未能完成，可展开查看原始输出".to_owned(), Some(raw));
+    }
+    (raw.to_owned(), None)
+}
+
+fn error_banner(s: &State, error: &str, dismissible: bool) -> El {
+    let (summary, detail) = parse_git_error(error);
+    let expanded = s.git.drawer.error_expanded;
+    let mut header = row()
+        .w_full()
+        .center_y()
+        .gap(6.)
+        .child(icon(&ic::WARNING, 14.).color(ui::Tone::Danger.ink()))
+        .child(
+            label(summary, 12.5, 540.)
+                .color(ui::Tone::Danger.ink())
+                .grow(1.)
+                .shrink()
+                .min_w(0.)
+                .wrap_anywhere(),
+        );
+    if detail.is_some() {
+        header = header.child(
+            ui::ghost(if expanded {
+                "收起详情"
+            } else {
+                "原始输出"
+            })
+            .key("git-error-toggle")
+            .h(24.)
+            .px(7.)
+            .on_press(|s: &mut State| {
+                s.git.drawer.error_expanded = !s.git.drawer.error_expanded;
+            }),
+        );
+    }
+    if dismissible {
+        header = header.child(
+            ui::icon_button(&ic::CLOSE, "关闭提示")
+                .key("git-error-dismiss")
+                .size(22., 22.)
+                .on_press(|s: &mut State| {
+                    s.git.drawer.error = None;
+                    s.git.drawer.error_expanded = false;
+                }),
+        );
+    }
+    let mut box_el = ui::inset(col().w_full().padding(9.).gap(7.))
+        .key("git-error")
+        .border(1., ui::Tone::Danger.colors().1)
+        .child(header);
+    if expanded && let Some(raw) = detail {
+        box_el = box_el.child(
+            ui::inset(
+                col()
+                    .w_full()
+                    .max_h(104.)
+                    .padding(7.)
+                    .scroll(ScrollSpec::default())
+                    .child(
+                        label(raw, 11.5, 450.)
+                            .font(TextStyle::new(11.5, 450.).mono().lh(17.))
+                            .color(subdued())
+                            .wrap_anywhere()
+                            .selectable(true),
+                    ),
+            )
+            .key("git-error-raw"),
+        );
+    }
+    box_el
+}
+
+fn non_git_empty_state(s: &State) -> El {
+    let project = &s.git.drawer.project;
+    let empty_text = if project.as_os_str().is_empty() {
+        "当前尚未选择项目目录。打开包含 .git 的本地项目后，即可在此查看文件差异、管理暂存区、切换分支和创建 Worktree。"
+    } else {
+        "当前目录未初始化 Git 仓库。打开包含 .git 的项目目录，或先在终端执行 git init 后刷新。"
+    };
+    let mut card_el = ui::section_card()
+        .key("git-non-repo")
+        .items_center()
+        .padding(18.)
+        .gap(8.)
+        .child(icon(&ic::BRANCH, 26.).color(subdued()))
+        .child(label("当前目录不是 Git 仓库", 14., 600.))
+        .child(
+            label(empty_text, 12.5, 460.)
+                .color(subdued())
+                .wrap_anywhere()
+                .w_full(),
+        );
+    if !project.as_os_str().is_empty() {
+        card_el = card_el.child(
+            ui::inset(row().w_full().px(9.).py(6.)).child(
+                label(project.display().to_string(), 11.5, 450.)
+                    .font(TextStyle::new(11.5, 450.).mono())
+                    .color(subdued())
+                    .truncate()
+                    .selectable(true)
+                    .w_full(),
+            ),
+        );
+    }
+    col().w_full().grow(1.).justify_center().child(card_el)
 }
 
 fn navigation(s: &State, width: f32) -> El {
@@ -152,9 +315,9 @@ fn navigation(s: &State, width: f32) -> El {
         .key("git-navigation")
         .w_full()
         .gap(10.)
-        .child(segments(main));
+        .child(ui::segmented(main));
     if active == 0 {
-        let mut filters = row().w_full().gap(5.).center_y();
+        let mut filters = row().w_full().flex_wrap().gap(5.).center_y();
         for (tab, name) in [
             (Page::Work, "未暂存"),
             (Page::Staged, "暂存区"),
@@ -164,9 +327,9 @@ fn navigation(s: &State, width: f32) -> El {
         ] {
             let selected = tab == current;
             let ink = if selected { Color::WHITE } else { subdued() };
-            let mut filter = pill(selected)
-                .px(8.)
-                .shrink()
+            let mut filter = ui::chip_button(selected)
+                .h(27.)
+                .px(9.)
                 .label(name)
                 .key(format!("git-{tab:?}"))
                 .child(label(name, 12.5, 560.).color(ink))
@@ -174,14 +337,16 @@ fn navigation(s: &State, width: f32) -> El {
             if let Some(changes) = files::list(s, tab).filter(|c| !c.files.is_empty()) {
                 let count = changes.files.len();
                 filter = filter.child(
-                    row()
-                        .h(17.)
-                        .min_w(17.)
-                        .px(4.)
-                        .radius(8.5)
-                        .center()
-                        .fill(Color::WHITE.alpha(0.12))
-                        .child(label(count.to_string(), 11., 610.).color(ink)),
+                    ui::badge(
+                        count.to_string(),
+                        if selected {
+                            ui::Tone::Accent
+                        } else {
+                            ui::Tone::Neutral
+                        },
+                    )
+                    .h(18.)
+                    .px(5.),
                 );
             }
             filters = filters.child(filter);
@@ -269,7 +434,7 @@ fn branches(s: &State) -> El {
                 entry = entry.fill(ui::accent().alpha(0.16));
             }
             if selected {
-                entry = entry.child(label("当前", 12., 500.).color(subdued()));
+                entry = entry.child(ui::badge("当前", ui::Tone::Accent));
             }
             panel = panel.child(entry.disabled(selected).on_press(move |s: &mut State| {
                 let branch = branch.clone();
@@ -313,7 +478,7 @@ fn review(s: &State, width: f32) -> El {
     let active = targets.iter().position(|t| *t == draft.target).unwrap();
     let mut form = card("审查目标")
         .child(note(d.project.display().to_string()))
-        .child(segments(
+        .child(ui::segmented(
             ui::segments(
                 "git-review-target",
                 &["未提交更改", "基准分支", "指定提交", "自定义规则"],
@@ -350,7 +515,7 @@ fn review(s: &State, width: f32) -> El {
     };
     form = form.child(ui::divider()).child(heading("审查会话"));
     if s.sessions[d.id].workspace.project == d.project {
-        form = form.child(segments(
+        form = form.child(ui::segmented(
             ui::segments(
                 "git-review-mode",
                 &["当前会话", "独立审查会话"],
@@ -411,14 +576,18 @@ fn workspace(s: &State) -> El {
     };
     if repo.location.linked() {
         here = here
-            .child(note(format!(
-                "主工作区 · {} · {}",
-                repo.location.main.name(),
-                repo.location.main.path.display()
-            )))
+            .child(ui::kv_row(
+                "主工作区分支",
+                ui::badge(repo.location.main.name(), ui::Tone::Neutral),
+            ))
+            .child(ui::kv_text(
+                "主工作区路径",
+                repo.location.main.path.display().to_string(),
+            ))
             .child(
                 row()
-                    .gap(4.)
+                    .gap(6.)
+                    .flex_wrap()
                     .child(ui::secondary("对比主工作区").on_press(compare))
                     .child(
                         ui::danger("清理 Worktree")
@@ -435,12 +604,12 @@ fn workspace(s: &State) -> El {
             search(
                 &d.base,
                 "git-base",
-                &format!("基准分支 · 默认 {}", repo.location.current.name()),
+                &format!("基准分支（默认 {}）", repo.location.current.name()),
             )
             .on_edit(|s: &mut State| &mut s.git.drawer.base),
         )
         .child(
-            search(&d.branch, "git-branch", "新分支名 · 留空自动生成")
+            search(&d.branch, "git-branch", "新分支名（留空自动生成）")
                 .on_edit(|s: &mut State| &mut s.git.drawer.branch),
         )
         .child(
@@ -473,8 +642,9 @@ fn workspace(s: &State) -> El {
         }
         let path = path.clone();
         panel = panel.child(
-            ui::secondary(&format!("打开 · {}", path.display()))
+            ui::secondary(&format!("打开 Worktree：{}", project_name(&path)))
                 .key(format!("git-open-{}", path.display()))
+                .help(path.display().to_string())
                 .w_full()
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     s.new_in(path.clone(), crate::chat::WorkspaceKind::Project, tx)
@@ -552,19 +722,37 @@ fn transfer(s: &State) -> El {
         );
     }
     let mut panel = col()
-        .gap(4.)
+        .gap(6.)
         .w_full()
-        .child(note(format!(
-            "{} → {} · {} 个独有提交",
-            comparison.location.current.name(),
-            comparison.location.main.name(),
-            comparison.commits.len()
-        )))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(6.)
+                .flex_wrap()
+                .child(
+                    label(
+                        format!(
+                            "{} → {}",
+                            comparison.location.current.name(),
+                            comparison.location.main.name()
+                        ),
+                        12.5,
+                        540.,
+                    )
+                    .color(subdued()),
+                )
+                .child(ui::badge(
+                    format!("{} 个独有提交", comparison.commits.len()),
+                    ui::Tone::Accent,
+                )),
+        )
         .child(bar);
     if let Some((sha, title)) = comparison.commits.first() {
         let sha = sha.clone();
         panel = panel.child(
-            ui::secondary(&format!("选用最近提交 · {} · {title}", &sha[..8]))
+            ui::secondary(&format!("选用最近提交（{}）{title}", &sha[..8]))
+                .help(title.clone())
                 .w_full()
                 .on_press(move |s: &mut State| s.git.drawer.sha = TextEdit::new(sha.clone())),
         );
@@ -592,7 +780,7 @@ fn titlebar(s: &State) -> El {
                 .help(d.project.display().to_string()),
         )
         .child(
-            pill(d.page == Page::Branches)
+            ui::chip_button(d.page == Page::Branches)
                 .key("git-Branches")
                 .label("切换分支")
                 .max_w(210.)
@@ -680,20 +868,22 @@ pub fn view(s: &State, window_width: f32) -> El {
     } else if s.git.job.is_some() {
         panel = panel.child(note("Git 正在处理…").key("git-processing"));
     }
-    if let Some(error) = d.error.as_ref().or_else(|| {
+    let shows_non_repo_state = !scanning
+        && repo.is_none()
+        && matches!(
+            d.page,
+            Page::Work | Page::Staged | Page::Compare | Page::Branches
+        );
+    let active_error = d.error.as_deref().map(|e| (e, true)).or_else(|| {
         s.git
             .scan_error
-            .as_ref()
+            .as_deref()
             .filter(|_| s.git.scanned.as_ref() == Some(&d.project))
-    }) {
-        panel = panel.child(
-            col()
-                .key("git-error")
-                .max_h(86.)
-                .w_full()
-                .scroll(ScrollSpec::default())
-                .child(note(error).selectable(true).color(Color::srgba(0xffaaa2ff))),
-        );
+            .filter(|e| !(shows_non_repo_state && is_not_git_repo(e)))
+            .map(|e| (e, false))
+    });
+    if let Some((error, dismissible)) = active_error {
+        panel = panel.child(error_banner(s, error, dismissible));
     }
     let content = match d.page {
         Page::Review => review(s, inner),
@@ -702,7 +892,7 @@ pub fn view(s: &State, window_width: f32) -> El {
             if scanning {
                 el()
             } else {
-                note("请选择可用的 Git 仓库")
+                non_git_empty_state(s)
             }
         }
         Page::Branches => branches(s),

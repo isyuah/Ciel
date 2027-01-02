@@ -179,6 +179,15 @@ fn git_drawer_stages_browses_and_unstages_without_losing_the_draft() {
             .clone()
     };
     assert_eq!(detail(&rt), "a.txt");
+    rt.click("git-detail-more");
+    rt.frame(0.05);
+    rt.settle_all();
+    rt.click("git-discard-file");
+    rt.frame(0.05);
+    assert!(rt.find("git-discard-confirm").is_some());
+    rt.click_by_role("button", "取消");
+    rt.frame(0.05);
+    assert!(rt.find("git-discard-confirm").is_none());
     let list = rt.presented("git-files").unwrap().0;
     let diff = rt.presented("git-detail").unwrap().0;
     assert!(
@@ -598,4 +607,87 @@ fn wide_git_dock_keeps_conversation_list_and_diff_visible() {
             && diff[0] + diff[2] <= 1600.,
         "draft={draft:?} list={list:?} diff={diff:?}"
     );
+}
+
+#[test]
+fn git_error_parser_and_non_repo_empty_state_work_cleanly() {
+    let (summary, raw) = view::parse_git_error(
+        "Git 退出（exit code: 128）：fatal: not a git repository (or any of the parent directories): .git",
+    );
+    assert_eq!(summary, "当前目录不是 Git 仓库");
+    assert!(raw.is_some());
+
+    let (summary, raw) =
+        view::parse_git_error("补丁冲突，Git 退出（exit code: 1）：error: patch failed");
+    assert!(summary.contains("冲突"));
+    assert!(raw.is_some());
+
+    let (summary, raw) = view::parse_git_error("请先解决工作区合并冲突");
+    assert_eq!(summary, "请先解决工作区合并冲突");
+    assert!(raw.is_none());
+
+    let mut rt = crate::app().headless_runtime((920., 700.), rune::Env::new(true, 1.));
+    let id = rt.state.sessions.active;
+    rt.state.open_git(id);
+    rt.state.git.refresh = false;
+    rt.state.git.scanned = Some(rt.state.current().workspace.project.clone());
+    rt.state.git.repo = None;
+    rt.state.git.scan_error =
+        Some("Git 退出（exit code: 128）：fatal: not a git repository".into());
+    rt.frame(0.05);
+    rt.settle_all();
+    // Non-repo empty state replaces the raw error banner on repo-dependent pages.
+    assert!(rt.find("git-non-repo").is_some());
+    assert!(rt.find("git-error").is_none());
+
+    // Action error shows friendly banner with collapsible raw stderr.
+    rt.state.git.drawer.error =
+        Some("Git 退出（exit code: 128）：fatal: invalid reference: missing-branch".into());
+    rt.frame(0.05);
+    rt.settle_all();
+    assert!(rt.find("git-error").is_some());
+    assert!(rt.find("git-error-toggle").is_some());
+    assert!(rt.find("git-error-raw").is_none());
+    rt.click("git-error-toggle");
+    rt.frame(0.05);
+    assert!(rt.find("git-error-raw").is_some());
+    rt.click("git-error-dismiss");
+    rt.frame(0.05);
+    assert!(rt.find("git-error").is_none());
+}
+
+#[test]
+fn narrow_docked_git_detail_keeps_header_and_secondary_toolbar_separate() {
+    let mut rt = crate::app().headless_runtime((1080., 760.), rune::Env::new(true, 1.));
+    let _requests = crate::test_support::connect(&mut rt.state);
+    let patch = "diff --git a/src/very/deeply/nested/component_view.rs b/src/very/deeply/nested/component_view.rs\n--- a/src/very/deeply/nested/component_view.rs\n+++ b/src/very/deeply/nested/component_view.rs\n@@ -1 +1 @@\n-old\n+new\n".to_owned();
+    let changes = Changes::parse(patch.clone());
+    let id = rt.state.sessions.active;
+    rt.state.open_git(id);
+    rt.state.git.docked = true;
+    rt.state.menu = None;
+    rt.state.git.refresh = false;
+    rt.state.git.scanned = Some(rt.state.current().workspace.project.clone());
+    rt.state.git.drawer.page = Page::Turn;
+    rt.state.git.drawer.show(changes.files[0].clone(), patch);
+    rt.state.git.history.live.insert(id, changes);
+    rt.frame(0.05);
+    rt.settle_all();
+    let header = rt.presented("git-detail-header").unwrap().0;
+    let tools = rt.presented("git-detail-tools").unwrap().0;
+    assert!(
+        tools[1] >= header[1] + header[3] - 1.,
+        "expected secondary toolbar below header: header={header:?} tools={tools:?}"
+    );
+    assert!(rt.find("git-diff-mode").is_some());
+    assert!(rt.find("git-source").is_some());
+    rt.click("git-detail-more");
+    rt.frame(0.05);
+    rt.settle_all();
+    assert!(rt.find("git-copy-file").is_some());
+    assert!(rt.find("git-discard-file").is_none());
+    rt.key(rune::Key::Escape.into());
+    rt.frame(0.05);
+    assert!(rt.find("git-file-actions").is_none());
+    assert!(rt.find("git-source").is_some());
 }

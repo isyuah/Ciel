@@ -51,7 +51,8 @@ fn toolbar(s: &State, id: u64, file: &Tab) -> El {
             wrap = wrap.fill(Color::WHITE.alpha(0.14));
         }
         bar = bar.child(wrap).child(
-            icon_button(&ic::MAGNIFYING_GLASS, "文件内查找  Ctrl+F")
+            icon_button(&ic::MAGNIFYING_GLASS, "文件内查找")
+                .help(shortcut_help("文件内查找", "Ctrl+F"))
                 .key("file-search")
                 .size(26., 26.)
                 .on_press(move |s: &mut State, tx: &mut Tx| start_find(s, id, tx)),
@@ -62,7 +63,8 @@ fn toolbar(s: &State, id: u64, file: &Tab) -> El {
             .key("file-copy")
             .size(26., 26.)
             .on_press(move |s: &mut State, tx: &mut Tx| {
-                tx.copy(s.workbench.reader.path(id).display().to_string())
+                tx.copy(s.workbench.reader.path(id).display().to_string());
+                s.toast("已复制文件路径");
             }),
     )
     .child(
@@ -227,27 +229,80 @@ pub(in crate::workbench) fn view(s: &State) -> El {
         if let Some(note) = &file.note {
             base = base.child(feedback::editor_view(id, note, true));
         }
-        let mut message = col()
-            .key("source-status")
-            .w_full()
-            .grow(1.)
-            .min_h(0.)
-            .justify_center()
-            .items_center()
-            .gap(8.)
-            .child(
-                label(file.error.as_deref().unwrap_or("正在读取文件…"), 13., 480.)
-                    .color(muted())
-                    .wrap_anywhere(),
-            );
-        if file.error.is_some() {
-            message = message.child(secondary("重新加载").on_press(
-                |s: &mut State, tx: &mut Tx| {
-                    s.workbench.reader.watch = None;
-                    tx.request_poll();
-                },
-            ));
-        }
+        let message = if let Some(err) = &file.error {
+            col()
+                .key("source-status")
+                .w_full()
+                .grow(1.)
+                .min_h(0.)
+                .justify_center()
+                .items_center()
+                .padding(16.)
+                .child(
+                    section_card()
+                        .max_w(380.)
+                        .items_center()
+                        .padding(16.)
+                        .gap(10.)
+                        .child(rune::icon(&ic::WARNING, 26.).color(Tone::Danger.ink()))
+                        .child(label("无法读取文件", 14., 600.))
+                        .child(
+                            inset(col().w_full().padding(8.))
+                                .border(1., Tone::Danger.colors().1)
+                                .child(
+                                    label(err, 12., 480.)
+                                        .color(Tone::Danger.ink())
+                                        .wrap_anywhere()
+                                        .selectable(true),
+                                ),
+                        )
+                        .child(
+                            row()
+                                .w_full()
+                                .center()
+                                .flex_wrap()
+                                .gap(6.)
+                                .child(
+                                    primary("重新加载")
+                                        .key("file-reload")
+                                        .h(28.)
+                                        .px(11.)
+                                        .on_press(|s: &mut State, tx: &mut Tx| {
+                                            s.workbench.reader.watch = None;
+                                            tx.request_poll();
+                                        }),
+                                )
+                                .child(
+                                    secondary("外部打开")
+                                        .key("file-error-external")
+                                        .h(28.)
+                                        .px(10.)
+                                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                                            let path = s.workbench.reader.path(id).to_owned();
+                                            crate::links::external(s, &path, None, tx);
+                                        }),
+                                )
+                                .child(
+                                    ghost("关闭标签")
+                                        .key("file-error-close")
+                                        .h(28.)
+                                        .px(9.)
+                                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                                            close(s, id, tx);
+                                        }),
+                                ),
+                        ),
+                )
+        } else {
+            col()
+                .key("source-status")
+                .w_full()
+                .grow(1.)
+                .min_h(0.)
+                .justify_center()
+                .items_center()
+                .child(pending_label("正在读取文件…"))
+        };
         return base.child(message);
     };
     let size = s.prefs.code_size;
@@ -349,19 +404,22 @@ pub(in crate::workbench) fn view(s: &State) -> El {
     } else {
         format!("行 {}–{}", loc.start, loc.end)
     };
+    let narrow = file.width > 0. && file.width < 340.;
+    let has_selection = !doc.edit.selected().is_empty();
+    let mention_text = if narrow { "文件" } else { "引用文件" };
+    let quote_text = match (narrow, has_selection) {
+        (true, true) => "选区",
+        (true, false) => "此行",
+        (false, true) => "引用选区",
+        (false, false) => "引用此行",
+    };
     let mut footer = row()
         .key("source-actions")
         .h(32.)
         .w_full()
         .gap(4.)
         .center_y()
-        .child(
-            label(position, 12., 510.)
-                .color(muted())
-                .shrink()
-                .truncate()
-                .grow(1.),
-        );
+        .child(label(position, 12., 510.).color(muted()).min_w(44.));
     if detached > 0 {
         footer = footer.child(
             badge(format!("{detached} 条原文"), Tone::Warning)
@@ -369,29 +427,32 @@ pub(in crate::workbench) fn view(s: &State) -> El {
         );
     }
     footer = footer
+        .child(el().grow(1.).min_w(4.))
         .child(
-            ghost("引用文件")
+            ghost(mention_text)
                 .key("file-mention")
+                .help("引用整个文件路径到输入框")
                 .h(26.)
-                .px(6.)
+                .px(if narrow { 5. } else { 6. })
                 .on_press(move |s: &mut State, tx: &mut Tx| feedback::mention(s, id, tx)),
         )
         .child(
-            ghost(if doc.edit.selected().is_empty() {
-                "引用此行"
-            } else {
-                "引用选区"
-            })
-            .key("file-quote")
-            .h(26.)
-            .px(6.)
-            .on_press(move |s: &mut State, tx: &mut Tx| feedback::selected(s, id, false, tx)),
+            ghost(quote_text)
+                .key("file-quote")
+                .help(if has_selection {
+                    "引用选中代码到输入框"
+                } else {
+                    "引用当前行代码到输入框"
+                })
+                .h(26.)
+                .px(if narrow { 5. } else { 6. })
+                .on_press(move |s: &mut State, tx: &mut Tx| feedback::selected(s, id, false, tx)),
         )
         .child(
             secondary("批注")
                 .key("file-comment")
                 .h(26.)
-                .px(9.)
+                .px(if narrow { 7. } else { 9. })
                 .help("选择代码或拖动行号后添加批注")
                 .on_press(move |s: &mut State, tx: &mut Tx| feedback::selected(s, id, true, tx)),
         );

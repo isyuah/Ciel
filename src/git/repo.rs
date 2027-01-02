@@ -3,7 +3,7 @@ use std::{
     env, fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Command, Output, Stdio},
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -34,6 +34,21 @@ pub(super) fn command(root: &Path) -> Command {
     cmd
 }
 
+fn exit_error(out: &Output) -> String {
+    let message = if out.stderr.is_empty() {
+        &out.stdout
+    } else {
+        &out.stderr
+    };
+    let detail = String::from_utf8_lossy(message);
+    let detail = detail.trim();
+    if detail.is_empty() {
+        format!("Git 退出（{}）", out.status)
+    } else {
+        format!("Git 退出（{}）：{detail}", out.status)
+    }
+}
+
 pub(super) fn run(cmd: &mut Command, input: Option<&[u8]>) -> Result<Vec<u8>> {
     if input.is_some() {
         cmd.stdin(Stdio::piped());
@@ -49,16 +64,7 @@ pub(super) fn run(cmd: &mut Command, input: Option<&[u8]>) -> Result<Vec<u8>> {
     });
     let out = out.map_err(|e| e.to_string())?;
     if !out.status.success() {
-        let message = if out.stderr.is_empty() {
-            &out.stdout
-        } else {
-            &out.stderr
-        };
-        return Err(format!(
-            "Git {} · {}",
-            out.status,
-            String::from_utf8_lossy(message).trim()
-        ));
+        return Err(exit_error(&out));
     }
     if let Some(write) = write {
         write.map_err(|e| e.to_string())?;
@@ -317,11 +323,7 @@ pub(super) fn unstage(root: &Path, paths: &[String]) -> Result<()> {
         // Before the first commit there is no tree to restore. Only remove index
         // entries, including files edited again since they were staged.
         Some(1) => update_index(root, &["rm", "--cached", "-rf"], paths),
-        _ => Err(format!(
-            "Git {} · {}",
-            head.status,
-            String::from_utf8_lossy(&head.stderr).trim()
-        )),
+        _ => Err(exit_error(&head)),
     }
 }
 

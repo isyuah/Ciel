@@ -234,7 +234,7 @@ pub(super) fn editor_view(id: u64, note: &Note, stale: bool) -> El {
                 .h(26.)
                 .px(8.)
                 .key("file-note-save")
-                .help("添加到对话草稿  Ctrl+Enter")
+                .help(shortcut_help("添加到对话草稿", "Ctrl+Enter"))
                 .disabled(note.text.text.trim().is_empty())
                 .on_press(move |s: &mut State, tx: &mut Tx| save(s, id, tx)),
             ),

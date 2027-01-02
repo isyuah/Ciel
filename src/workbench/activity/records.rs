@@ -33,6 +33,7 @@ pub(super) struct Filter {
     query: TextEdit,
     scope: Scope,
     search: Search,
+    width: f32,
 }
 
 impl Hit {
@@ -125,11 +126,17 @@ fn open(s: &mut State, key: &str, tx: &mut Tx) {
 }
 
 fn controls(records: &Filter, first: Option<String>) -> El {
+    let narrow = records.width > 0. && records.width < 430.;
+    let seg_width = if narrow {
+        (records.width - 8.).max(196.)
+    } else {
+        196.
+    };
     let scope = segments(
         "command-state",
         &["全部", "运行中", "成功", "失败"],
         records.scope as usize,
-        196.,
+        seg_width,
     )
     .segment_key(0, "commands-all")
     .segment_key(1, "commands-running")
@@ -139,30 +146,36 @@ fn controls(records: &Filter, first: Option<String>) -> El {
         filter(s).scope = [Scope::All, Scope::Running, Scope::Success, Scope::Failed][i];
         tx.scroll_to_instant("agent-command-list", 0., 0.);
     });
-    row()
-        .key("command-filters")
-        .w_full()
-        .center_y()
-        .h(41.)
-        .gap(6.)
-        .child(
-            search(&records.query, FIELD, "搜索命令或输出")
-                .grow(1.)
-                .shrink()
-                .min_w(0.)
-                .on_edit(|s: &mut State| &mut filter(s).query)
-                .on_input_change(changed)
-                .on_input_key(move |s: &mut State, event, tx| {
-                    if event.key != Key::Enter || filter(s).query.is_composing() {
-                        return false;
-                    }
-                    if let Some(key) = &first {
-                        open(s, key, tx);
-                    }
-                    true
-                }),
-        )
-        .child(segmented(scope))
+    let input = search(&records.query, FIELD, "搜索命令或输出")
+        .on_edit(|s: &mut State| &mut filter(s).query)
+        .on_input_change(changed)
+        .on_input_key(move |s: &mut State, event, tx| {
+            if event.key != Key::Enter || filter(s).query.is_composing() {
+                return false;
+            }
+            if let Some(key) = &first {
+                open(s, key, tx);
+            }
+            true
+        });
+    if narrow {
+        col()
+            .key("command-filters")
+            .w_full()
+            .gap(6.)
+            .py(4.)
+            .child(input.w_full())
+            .child(segmented(scope))
+    } else {
+        row()
+            .key("command-filters")
+            .w_full()
+            .center_y()
+            .h(41.)
+            .gap(6.)
+            .child(input.grow(1.).shrink().min_w(0.))
+            .child(segmented(scope))
+    }
 }
 
 pub(super) fn view(s: &State, records: &Filter, mut list: El) -> El {
@@ -190,9 +203,14 @@ pub(super) fn view(s: &State, records: &Filter, mut list: El) -> El {
         let rows = commands.clone();
         list = list
             .child(
-                label(format!("命令记录  {}", commands.len()), 12., 560.)
+                row()
                     .key("command-history")
-                    .pt(4.),
+                    .w_full()
+                    .center_y()
+                    .gap(6.)
+                    .pt(4.)
+                    .child(label("命令记录", 12., 560.))
+                    .child(badge(commands.len().to_string(), Tone::Neutral)),
             )
             .child(
                 col()
@@ -248,6 +266,17 @@ pub(super) fn view(s: &State, records: &Filter, mut list: El) -> El {
         .grow(1.)
         .min_h(0.)
         .px(4.)
+        .on_layout_tx(move |s: &mut State, [_, _, width, _], tx| {
+            let Some(panel) = s.workbench.panels.get_mut(&chat) else {
+                tx.live_only();
+                return;
+            };
+            if (panel.jobs.records.width - width).abs() < 1. {
+                tx.live_only();
+            } else {
+                panel.jobs.records.width = width;
+            }
+        })
         .child(controls(records, first))
         .child(list)
 }
@@ -293,10 +322,10 @@ fn command_row(s: &State, chat: ChatId, index: usize) -> El {
         .key(format!("command-{key}"))
         .w_full()
         .center_y()
-        .gap(4.)
+        .gap(5.)
         .h(height)
         .child(content.h(height - 2.))
-        .child(label(crate::output::status(item), 12., 500.).color(muted()));
+        .child(status_badge(item));
     if item.live() && s.current().turn_state.id.as_deref() == Some(item.turn()) {
         entry = entry.child(
             ghost("中断回合")

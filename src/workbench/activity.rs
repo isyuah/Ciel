@@ -219,6 +219,27 @@ pub(super) fn view(s: &State, jobs: &Jobs) -> El {
     records::view(s, &jobs.records, list)
 }
 
+pub(super) fn status_tone(item: &Item) -> Tone {
+    if item.failed() || item.exit_code.is_some_and(|n| n != 0) {
+        Tone::Danger
+    } else if item.live() || matches!(item.status.as_str(), "running" | "inProgress") {
+        Tone::Accent
+    } else if matches!(
+        item.status.as_str(),
+        "interrupted" | "stopped" | "blocked" | "declined"
+    ) {
+        Tone::Warning
+    } else if matches!(item.status.as_str(), "completed" | "") {
+        Tone::Success
+    } else {
+        Tone::Neutral
+    }
+}
+
+pub(super) fn status_badge(item: &Item) -> El {
+    badge(crate::output::status(item), status_tone(item))
+}
+
 fn background(s: &State, jobs: &Jobs, mut list: El) -> El {
     let history = &s.current().history;
     let confirming_all =
@@ -227,12 +248,10 @@ fn background(s: &State, jobs: &Jobs, mut list: El) -> El {
         .key("jobs-header")
         .w_full()
         .center_y()
-        .gap(5.)
+        .gap(6.)
         .h(31.)
-        .child(
-            label(format!("后台进程  {}", jobs.running.len()), 12., 560.)
-                .key("jobs-title"),
-        )
+        .child(label("后台进程", 12., 560.).key("jobs-title"))
+        .child(badge(jobs.running.len().to_string(), Tone::Neutral).key("jobs-count"))
         .child(el().key("jobs-spacer").grow(1.));
     if !jobs.busy && !jobs.running.is_empty() && !confirming_all {
         header = header.child(
@@ -290,17 +309,44 @@ fn background(s: &State, jobs: &Jobs, mut list: El) -> El {
     }
     if let Some(error) = &jobs.error {
         list = list.child(
-            label(error, 12., 480.)
+            inset(row())
                 .key("jobs-error")
-                .color(muted())
-                .wrap_anywhere(),
+                .w_full()
+                .center_y()
+                .px(9.)
+                .py(6.)
+                .gap(6.)
+                .border(1., Tone::Danger.colors().1)
+                .child(rune::icon(&ic::CIRCLE_EXCLAMATION, 14.).color(Tone::Danger.ink()))
+                .child(
+                    label(error, 12., 500.)
+                        .color(Tone::Danger.ink())
+                        .grow(1.)
+                        .shrink()
+                        .min_w(0.)
+                        .wrap_anywhere(),
+                ),
         );
     }
     if !s.rpc.ready {
         list = list.child(
-            label("Codex 已断开", 12., 480.)
+            inset(row())
                 .key("jobs-disconnected")
-                .color(muted()),
+                .w_full()
+                .center_y()
+                .px(9.)
+                .py(6.)
+                .gap(6.)
+                .border(1., Tone::Warning.colors().1)
+                .child(rune::icon(&ic::WARNING, 14.).color(Tone::Warning.ink()))
+                .child(
+                    label("Codex 已断开，暂时无法获取后台进程状态", 12., 500.)
+                        .color(Tone::Warning.ink())
+                        .grow(1.)
+                        .shrink()
+                        .min_w(0.)
+                        .wrap_anywhere(),
+                ),
         );
     }
     for job in &jobs.running {
@@ -450,7 +496,7 @@ fn output(s: &State, item: &Item, jobs: &Jobs) -> El {
                 .help(title.to_owned())
                 .grow(1.),
         )
-        .child(label(crate::output::status(item), 12., 500.).color(muted()));
+        .child(status_badge(item));
     if !item.body.is_empty() {
         header = header
             .child(find::Target::Command(chat).button())

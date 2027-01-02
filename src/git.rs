@@ -63,6 +63,14 @@ pub fn filter_composing(s: &State) -> bool {
 }
 
 pub fn clear_filter(s: &mut State, tx: &mut Tx) -> bool {
+    if visible(s)
+        && let Some(detail) = &mut s.git.drawer.detail
+        && detail.more_open
+    {
+        detail.more_open = false;
+        tx.focus("git-detail-more", false);
+        return true;
+    }
     if visible(s) && s.git.drawer.page == Page::Branches && s.git.drawer.branch_filter.clear() {
         tx.focus(BRANCH_FILTER_KEY, false);
         return true;
@@ -123,6 +131,7 @@ struct Drawer {
     detail: Option<Detail>,
     confirm: Option<worktree::Action>,
     error: Option<String>,
+    error_expanded: bool,
 }
 struct Detail {
     file: File,
@@ -130,6 +139,7 @@ struct Detail {
     diff: DiffState,
     note: Option<(crate::references::Code, TextEdit)>,
     confirming: bool,
+    more_open: bool,
 }
 impl Drawer {
     fn show(&mut self, file: File, patch: String) {
@@ -143,6 +153,7 @@ impl Drawer {
             diff,
             note: None,
             confirming: false,
+            more_open: false,
         });
     }
     fn select(&mut self, page: Page) {
@@ -152,6 +163,7 @@ impl Drawer {
         self.detail = None;
         self.confirm = None;
         self.error = None;
+        self.error_expanded = false;
     }
 }
 
@@ -235,16 +247,18 @@ fn finish_error(s: &mut State, kind: Kind, error: String) {
             s.git.repo = None;
             s.git.drawer.generation = None;
             s.git.scan_error = Some(error);
+            s.git.drawer.error_expanded = false;
         }
         Kind::Check(token) => checkpoint::fail(s, token, error),
         Kind::Restore(id) => checkpoint::restore_failed(s, id, error),
         Kind::Read(epoch) | Kind::Write(epoch) if epoch == s.git.epoch && visible(s) => {
             s.git.drawer.generation = None;
             s.git.drawer.error = Some(error);
+            s.git.drawer.error_expanded = false;
             s.git.drawer.confirm = None;
         }
         Kind::Read(_) => (),
-        Kind::Write(_) => s.notices.report(error),
+        Kind::Write(_) => s.notices.report_from("Git 操作失败", error),
     }
 }
 fn finish(s: &mut State, kind: Kind, result: Result<Outcome>, tx: &mut Tx) {
@@ -338,7 +352,7 @@ fn finish(s: &mut State, kind: Kind, result: Result<Outcome>, tx: &mut Tx) {
                     s.nav.invalidate();
                 }
             }
-            s.toast(format!("已新建 Worktree · {}", path.display()));
+            s.toast(format!("已新建 Worktree：{}", path.display()));
         }
         Outcome::Removed(path, main) => {
             s.git.linked.retain(|dir| !dir.starts_with(&path));
@@ -555,7 +569,7 @@ pub fn response(s: &mut State, req: Request, r: &Value) {
 }
 pub fn failed(s: &mut State, req: Request, error: &Value) {
     let message = format!(
-        "{} · {}",
+        "{}：{}",
         req.method(),
         error["message"].as_str().unwrap_or("请求失败")
     );
@@ -564,6 +578,7 @@ pub fn failed(s: &mut State, req: Request, error: &Value) {
             if s.git.remote == Some(epoch) {
                 s.git.remote = None;
                 s.git.drawer.error = Some(message);
+                s.git.drawer.error_expanded = false;
             }
         }
         Request::History(token) => checkpoint::fail(s, token, message),

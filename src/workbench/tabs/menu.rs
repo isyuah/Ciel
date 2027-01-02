@@ -37,11 +37,7 @@ fn list(s: &State, kind: Kind) -> El {
         .children(group.tabs.iter().enumerate().map(|(index, &id)| {
             let (title, path, icon, closing) = describe(s, kind, id);
             let selected = group.selected == Some(id) && (kind == Kind::File || !panel.activity);
-            let icon = if index < group.pinned {
-                &ic::ARROW_UP
-            } else {
-                icon
-            };
+            let icon = if index < group.pinned { &PIN } else { icon };
             action(icon, &title, selected)
                 .key(format!("{prefix}-pick-{id}"))
                 .help(path)
@@ -136,7 +132,7 @@ fn context(s: &State, kind: Kind, id: u64) -> El {
     }
     menu = menu.child(
         action(
-            &ic::ARROW_UP,
+            &PIN,
             if pinned {
                 "取消固定"
             } else {

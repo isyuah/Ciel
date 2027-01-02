@@ -1,7 +1,53 @@
 use super::*;
 use crate::ui::*;
-use rune::{col, el, row};
+use rune::{TextStyle, col, el, row};
 use rune_theme_opencode::icons as ic;
+
+pub(super) fn friendly_error(raw: &str) -> (String, Option<&str>) {
+    let summary = if raw.contains("ERR_CONNECTION_REFUSED") {
+        Some("无法连接到服务器，请确认目标服务已启动")
+    } else if raw.contains("ERR_NAME_NOT_RESOLVED") {
+        Some("无法解析域名，请检查网址拼写或网络连接")
+    } else if raw.contains("ERR_CONNECTION_TIMED_OUT") || raw.contains("ERR_TIMED_OUT") {
+        Some("连接超时，目标服务器长时间未响应")
+    } else if raw.contains("ERR_INTERNET_DISCONNECTED") {
+        Some("当前网络已断开，无法加载网页")
+    } else if raw.contains("ERR_CONNECTION_RESET") {
+        Some("网络连接被意外重置，请重试")
+    } else if raw.contains("ERR_CONNECTION_CLOSED") {
+        Some("服务器意外关闭了连接")
+    } else if raw.contains("ERR_ADDRESS_UNREACHABLE") {
+        Some("无法访问目标地址，请检查网络或代理设置")
+    } else if raw.contains("ERR_CERT_") || raw.contains("ERR_SSL_") {
+        Some("安全证书或 HTTPS 连接校验失败")
+    } else if raw.contains("ERR_FILE_NOT_FOUND") {
+        Some("找不到指定的本地文件")
+    } else if raw.contains("ERR_EMPTY_RESPONSE") {
+        Some("服务器未返回任何内容")
+    } else if raw.contains("ERR_TOO_MANY_REDIRECTS") {
+        Some("页面重定向次数过多")
+    } else if raw.contains("ERR_ABORTED") {
+        Some("页面加载已中止")
+    } else if raw.contains("ERR_BLOCKED_BY_") {
+        Some("页面加载被安全策略拦截")
+    } else if raw.contains("net::ERR_") {
+        Some("网页加载失败，请检查网络连接或网址")
+    } else if raw.split_once('.').is_some_and(|(domain, method)| {
+        domain.starts_with(|c: char| c.is_ascii_uppercase())
+            && domain.chars().all(|c| c.is_ascii_alphabetic())
+            && method.starts_with(|c: char| c.is_ascii_lowercase())
+    }) {
+        Some("浏览器未能完成操作，请刷新网页后重试")
+    } else if raw.is_ascii() || raw.contains('\n') {
+        Some("浏览器连接异常，请重试")
+    } else {
+        None
+    };
+    match summary {
+        Some(text) => (text.to_owned(), Some(raw)),
+        None => (raw.to_owned(), None),
+    }
+}
 
 pub(super) fn reload(s: &mut State, id: u64, tx: &mut Tx) {
     let page = &s.workbench.browser.tabs[&id];
@@ -35,7 +81,8 @@ fn toolbar(id: u64, p: &Tab) -> El {
                 .on_press(move |s: &mut State| send(s, id, Action::Go(1))),
         )
         .child(
-            icon_button(&ic::REFRESH, "刷新  Ctrl+R")
+            icon_button(&ic::REFRESH, "刷新")
+                .help(shortcut_help("刷新", "Ctrl+R"))
                 .key("web-refresh")
                 .size(25., 25.)
                 .on_press(move |s: &mut State, tx: &mut Tx| reload(s, id, tx)),
@@ -55,7 +102,7 @@ fn toolbar(id: u64, p: &Tab) -> El {
                         navigate(s, id, url, tx);
                         tx.focus("web-page", false);
                     } else {
-                        tab(s, id).error = Some("请输入有效网址或本机 HTML 文件路径".into());
+                        tab(s, id).fail("请输入有效网址或本机 HTML 文件路径".into());
                     }
                 }),
         )
@@ -101,6 +148,38 @@ fn footer(id: u64, p: &Tab) -> El {
     if p.picking {
         pick = pick.fill(accent().alpha(0.28));
     }
+    let errors_btn = if p.issues.is_empty() {
+        ghost("错误 0")
+            .key("web-errors")
+            .h(26.)
+            .px(6.)
+            .disabled(true)
+    } else {
+        let (bg, stroke, ink) = Tone::Danger.colors();
+        let fill = if p.show_issues { bg.alpha(0.32) } else { bg };
+        row()
+            .key("web-errors")
+            .h(26.)
+            .px(8.)
+            .gap(4.)
+            .center()
+            .radius(9.)
+            .role("button")
+            .label(format!("错误 {}", p.issues.len()))
+            .help("查看页面控制台与网络错误")
+            .focusable(true)
+            .fill(fill)
+            .border(0.8, stroke)
+            .hover_fill(bg.alpha(0.32))
+            .child(rune::icon(&ic::CIRCLE_EXCLAMATION, 12.5).color(ink))
+            .child(label(format!("错误 {}", p.issues.len()), 12., 580.).color(ink))
+            .on_press(move |s: &mut State| {
+                let page = tab(s, id);
+                page.show_issues = !page.show_issues;
+                page.selection = None;
+                page.picking = false;
+            })
+    };
     row()
         .w_full()
         .key("web-footer")
@@ -125,19 +204,7 @@ fn footer(id: u64, p: &Tab) -> El {
                     reference(s, id, WebContent::Page, tx);
                 }),
         )
-        .child(
-            ghost(&format!("错误 {}", p.issues.len()))
-                .key("web-errors")
-                .h(26.)
-                .px(5.)
-                .disabled(p.issues.is_empty())
-                .on_press(move |s: &mut State| {
-                    let page = tab(s, id);
-                    page.show_issues = !page.show_issues;
-                    page.selection = None;
-                    page.picking = false;
-                }),
-        )
+        .child(errors_btn)
         .child(el().grow(1.))
         .child(
             ghost(["自适应", "手机 390", "平板 768", "桌面 1440"][p.device])
@@ -219,16 +286,38 @@ fn selection(id: u64, page: &Tab, element: &Element) -> El {
         )
 }
 fn issues(id: u64, p: &Tab) -> El {
-    let mut panel = inline_panel()
-        .key("web-issues")
-        .max_h(158.)
-        .padding(6.)
+    let header = row()
+        .w_full()
+        .center_y()
+        .gap(6.)
+        .child(label("页面错误", 12., 580.))
+        .child(badge(p.issues.len().to_string(), Tone::Danger))
+        .child(el().grow(1.))
+        .child(
+            ghost("清空")
+                .key("web-issues-clear")
+                .h(24.)
+                .px(7.)
+                .on_press(move |s: &mut State| {
+                    let page = tab(s, id);
+                    page.issues.clear();
+                    page.show_issues = false;
+                }),
+        )
+        .child(
+            icon_button(&ic::CLOSE, "收起错误列表")
+                .size(22., 22.)
+                .on_press(move |s: &mut State| tab(s, id).show_issues = false),
+        );
+    let mut list = col()
+        .w_full()
+        .max_h(132.)
         .gap(4.)
         .scroll(Default::default());
     for (i, error) in p.issues.iter().rev().enumerate() {
         let text = error.clone();
-        panel =
-            panel.child(
+        list =
+            list.child(
                 row()
                     .key(format!("issue-{i}"))
                     .w_full()
@@ -249,7 +338,13 @@ fn issues(id: u64, p: &Tab) -> El {
                     )),
             );
     }
-    panel
+    inline_panel()
+        .key("web-issues")
+        .padding(7.)
+        .gap(6.)
+        .child(header)
+        .child(divider())
+        .child(list)
 }
 pub(in crate::workbench) fn view(s: &State, id: u64, base: El) -> El {
     let p = &s.workbench.browser.tabs[&id];
@@ -305,29 +400,71 @@ pub(in crate::workbench) fn view(s: &State, id: u64, base: El) -> El {
         }
     }
     if let Some(error) = &p.error {
+        let (summary, raw_code) = friendly_error(error);
+        let mut banner = row()
+            .w_full()
+            .center_y()
+            .gap(7.)
+            .child(rune::icon(&ic::WARNING, 15.).color(Tone::Danger.ink()))
+            .child(
+                label(summary, 12.5, 540.)
+                    .grow(1.)
+                    .shrink()
+                    .min_w(0.)
+                    .color(Tone::Danger.ink())
+                    .wrap_anywhere(),
+            );
+        if raw_code.is_some() {
+            banner = banner.child(
+                ghost(if p.error_expanded { "收起" } else { "详情" })
+                    .key("web-error-toggle")
+                    .h(25.)
+                    .on_press(move |s: &mut State| {
+                        let page = tab(s, id);
+                        page.error_expanded = !page.error_expanded;
+                    }),
+            );
+        }
+        if !p.url.is_empty() {
+            banner = banner.child(
+                secondary("重试")
+                    .key("web-retry")
+                    .h(25.)
+                    .px(9.)
+                    .on_press(move |s: &mut State, tx: &mut Tx| reload(s, id, tx)),
+            );
+        }
+        banner = banner.child(
+            icon_button(&ic::CLOSE, "关闭错误")
+                .size(24., 24.)
+                .on_press(move |s: &mut State| tab(s, id).error = None),
+        );
         content = content.child(
             inline_panel()
                 .key("browser-error")
                 .w((p.size[0] as f32 - 12.).max(0.))
                 .pin(Some(6.), Some(6.), None, None)
-                .padding(8.)
-                .child(
-                    row()
-                        .w_full()
-                        .center_y()
-                        .child(
-                            label(error, 12., 480.)
-                                .color(Tone::Warning.ink())
-                                .wrap_anywhere()
-                                .grow(1.)
-                                .shrink(),
-                        )
-                        .child(
-                            icon_button(&ic::CLOSE, "关闭错误")
-                                .size(24., 24.)
-                                .on_press(move |s: &mut State| tab(s, id).error = None),
-                        ),
-                ),
+                .border(1., Tone::Danger.colors().1)
+                .padding(9.)
+                .gap(6.)
+                .child(banner)
+                .children(raw_code.filter(|_| p.error_expanded).map(|raw| {
+                    inset(
+                        col()
+                            .key("web-error-detail")
+                            .w_full()
+                            .max_h((p.size[1] as f32 * 0.4).min(124.))
+                            .scroll(rune::ScrollSpec::default())
+                            .padding(7.)
+                            .child(
+                                label(raw, 11.5, 450.)
+                                    .font(TextStyle::new(11.5, 450.).mono())
+                                    .color(muted())
+                                    .wrap_anywhere()
+                                    .selectable(true),
+                            ),
+                    )
+                })),
         );
     } else if p.selection.is_some() || (p.show_issues && !p.issues.is_empty()) {
         let panel = match &p.selection {

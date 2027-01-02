@@ -248,6 +248,61 @@ fn browser_mode_is_bound_on_send_and_revoked_when_the_turn_finishes() {
 }
 
 #[test]
+fn browser_errors_translate_cdp_codes_and_issues_panel_can_clear() {
+    let (summary, raw) = view::friendly_error("页面加载失败，net::ERR_CONNECTION_REFUSED");
+    assert!(summary.contains("无法连接到服务器"));
+    assert!(raw.is_some());
+
+    let (summary, raw) = view::friendly_error("页面加载失败，net::ERR_NAME_NOT_RESOLVED");
+    assert!(summary.contains("域名"));
+    assert!(raw.is_some());
+
+    let (summary, raw) = view::friendly_error("请输入有效网址");
+    assert_eq!(summary, "请输入有效网址");
+    assert!(raw.is_none());
+
+    let mut rt = crate::app().headless_runtime((1080., 720.), Env::new(true, 1.));
+    rt.frame(0.);
+    rt.update(new_tab);
+    settle(&mut rt);
+    let tab_id = reader::active(&rt.state).unwrap();
+    let page = tab(&mut rt.state, tab_id);
+    page.url = "http://localhost:5173/".into();
+    page.issues.push_back("TypeError: boom".into());
+    settle(&mut rt);
+
+    rt.click("web-errors");
+    settle(&mut rt);
+    assert!(rt.find("web-issues").is_some());
+    assert!(rt.find("web-issues-clear").is_some());
+    rt.click("web-issues-clear");
+    settle(&mut rt);
+    assert!(rt.state.workbench.browser.tabs[&tab_id].issues.is_empty());
+    assert!(rt.find("web-issues").is_none());
+
+    tab(&mut rt.state, tab_id).error = Some("页面加载失败，net::ERR_TIMED_OUT".into());
+    settle(&mut rt);
+    assert!(rt.find("browser-error").is_some());
+    assert!(rt.find("web-retry").is_some());
+    assert!(rt.find("web-error-detail").is_none());
+    rt.click("web-error-toggle");
+    settle(&mut rt);
+    assert!(rt.find("web-error-detail").is_some());
+    rt.update(|s, tx| {
+        receive(
+            s,
+            s.sessions.active,
+            tab_id,
+            Event::Error("Page.navigate 超时".into()),
+            tx,
+        )
+    });
+    settle(&mut rt);
+    assert!(rt.find("web-error-detail").is_none());
+    assert!(rt.find("web-error-toggle").is_some());
+}
+
+#[test]
 #[ignore = "Requires Microsoft Edge or Chrome"]
 fn restored_page_waits_until_revealed_and_uses_saved_viewport() {
     let dir = tempfile::tempdir().unwrap();

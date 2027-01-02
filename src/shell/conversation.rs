@@ -6,7 +6,7 @@ pub(super) fn conversation(s: &State, width: f32, height: f32, scale: f32) -> El
     }
     let c = s.current();
     let title = if s.stress {
-        "渲染测试 · 10,000 条消息".into()
+        "渲染测试（10,000 条消息）".into()
     } else {
         c.title()
     };
@@ -63,6 +63,8 @@ pub(super) fn conversation(s: &State, width: f32, height: f32, scale: f32) -> El
         header = header.child(
             row()
                 .key("chat-project")
+                .shrink()
+                .min_w(0.)
                 .h(28.)
                 .px(8.)
                 .gap(5.)
@@ -111,15 +113,23 @@ pub(super) fn conversation(s: &State, width: f32, height: f32, scale: f32) -> El
         header = header.child(
             row()
                 .key("chat-branch")
+                .shrink()
+                .min_w(0.)
                 .gap(4.)
                 .center_y()
                 .child(icon(&ic::BRANCH, 14.).color(muted()))
-                .child(label(&c.workspace.branch, 12., 500.).max_w(125.).truncate()),
+                .child(
+                    label(&c.workspace.branch, 12., 500.)
+                        .max_w(125.)
+                        .shrink()
+                        .truncate()
+                        .help(c.workspace.branch.clone()),
+                ),
         );
     }
     header = header
         .child(el().grow(1.))
-        .child(crate::git::header(s))
+        .child(crate::git::header(s, width))
         .child(
             icon_button(&ic::MAGNIFYING_GLASS, "查找对话")
                 .key("find-message")
@@ -127,7 +137,7 @@ pub(super) fn conversation(s: &State, width: f32, height: f32, scale: f32) -> El
         );
     if c.meta.thread.is_some() {
         header = header.child(
-            icon_button(&ic::FILE_DOCUMENT, "导出 Markdown")
+            icon_button(&ic::DOWNLOAD, "导出 Markdown")
                 .key("export-thread")
                 .on_press(|s: &mut State, tx: &mut Tx| sidebar::export(s, s.sessions.active, tx)),
         );

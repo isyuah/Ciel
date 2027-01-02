@@ -136,7 +136,8 @@ impl Target {
         }
     }
     pub(super) fn button(self) -> El {
-        icon_button(&ic::MAGNIFYING_GLASS, "查找输出  Ctrl+F")
+        icon_button(&ic::MAGNIFYING_GLASS, "查找输出")
+            .help(shortcut_help("查找输出", "Ctrl+F"))
             .key("find-output")
             .size(25., 25.)
             .on_press(move |s: &mut State, tx: &mut Tx| self.open(s, tx))

@@ -32,49 +32,67 @@ pub fn view(s: &State, scale: f32) -> El {
     };
     match &term.status {
         Status::Finished(reason) => {
+            let tone = if reason.ends_with("退出码 0") {
+                Tone::Success
+            } else {
+                Tone::Danger
+            };
             footer = footer
                 .child(
-                    label(reason, 12., 510.)
+                    badge(reason, tone)
                         .key("exit-reason")
                         .shrink()
-                        .truncate()
+                        .min_w(0.)
                         .help(reason.clone()),
                 )
-                .child(ghost("重新启动").key("terminal-restart").h(25.).on_press(
-                    move |s: &mut State, tx: &mut Tx| {
-                        let old = &s.workbench.terminals[&id];
-                        let mut term = Terminal::new(old.cwd().to_owned(), old.profile);
-                        term.title.clone_from(&old.title);
-                        close(s, id, tx);
-                        insert_terminal(s, term, tx);
-                    },
-                ));
+                .child(
+                    secondary("重新启动")
+                        .key("terminal-restart")
+                        .h(25.)
+                        .px(9.)
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            let old = &s.workbench.terminals[&id];
+                            let mut term = Terminal::new(old.cwd().to_owned(), old.profile);
+                            term.title.clone_from(&old.title);
+                            close(s, id, tx);
+                            insert_terminal(s, term, tx);
+                        }),
+                )
+                .child(el().grow(1.));
         }
         Status::Starting | Status::New => {
-            footer = footer.child(label("正在启动…", 12., 500.).key("starting").color(muted()))
+            footer = footer
+                .child(badge("正在启动…", Tone::Neutral).key("starting"))
+                .child(el().grow(1.));
         }
         Status::Closing(_) => {
-            footer = footer.child(
-                label("正在结束进程…", 12., 500.)
-                    .key("closing")
-                    .color(muted()),
-            )
+            footer = footer
+                .child(badge("正在结束进程…", Tone::Warning).key("closing"))
+                .child(el().grow(1.));
         }
         _ => {
-            footer = footer
-                .child(icon(&ic::FOLDER, 13.).key("cwd-icon").color(muted()))
-                .child(
-                    label(&path, 12., 470.)
-                        .key("cwd")
-                        .color(muted())
-                        .shrink()
-                        .truncate()
-                        .help(format!("{source}  {path}")),
-                )
+            footer = footer.child(
+                row()
+                    .key("cwd-row")
+                    .grow(1.)
+                    .shrink()
+                    .min_w(0.)
+                    .center_y()
+                    .gap(4.)
+                    .child(icon(&ic::FOLDER, 13.).key("cwd-icon").color(muted()))
+                    .child(
+                        label(&path, 12., 470.)
+                            .key("cwd")
+                            .color(muted())
+                            .shrink()
+                            .min_w(0.)
+                            .truncate()
+                            .help(format!("{source}：{path}")),
+                    ),
+            );
         }
     }
     let selected = term.screen.term_selection();
-    footer = footer.child(el().grow(1.));
     if s.prefs.browser.enabled
         && s.prefs.browser.detect
         && let Some(url) = term
@@ -147,9 +165,14 @@ pub fn view(s: &State, scale: f32) -> El {
             ghost(if selected {
                 "引用选区"
             } else {
-                "引用当前屏幕"
+                "引用屏幕"
             })
             .key("terminal-quote")
+            .help(if selected {
+                "引用终端选中内容到输入框"
+            } else {
+                "引用当前终端屏幕内容到输入框"
+            })
             .h(25.)
             .px(6.)
             .on_press(move |s: &mut State, tx: &mut Tx| {

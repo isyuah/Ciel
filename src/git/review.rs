@@ -122,8 +122,9 @@ pub(super) fn fail(s: &mut State, req: Request, id: ChatId, message: String) {
     }
     if super::visible(s) && s.git.drawer.page == Page::Review && s.git.drawer.id == id {
         s.git.drawer.error = Some(message);
+        s.git.drawer.error_expanded = false;
     } else {
-        s.notices.report(message);
+        s.notices.report_from("代码审查失败", message);
     }
 }
 pub(super) fn response(s: &mut State, req: Request, r: &Value) {

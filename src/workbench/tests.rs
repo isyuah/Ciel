@@ -887,3 +887,36 @@ fn narrow_window_keeps_both_terminal_and_file_panels_visible() {
         assert!(rt.find("prompt").is_some());
     }
 }
+
+#[test]
+fn activity_filters_stack_when_narrow_and_terminal_exit_renders_semantic_badge() {
+    let mut rt = crate::app().headless_runtime((860., 720.), Env::new(true, 1.));
+    let _requests = test_support::connect(&mut rt.state);
+    rt.state.sidebar = false;
+    rt.state.prefs.workbench.right = true;
+    rt.frame(0.);
+    rt.update(show_commands);
+    rt.frame(0.05);
+    rt.settle_all();
+    rt.frame(0.05);
+    let search = rt.presented("command-search").unwrap().0;
+    let seg = rt.presented("commands-all").unwrap().0;
+    // In a docked right pane narrower than 430px, segmented control stacks below search.
+    assert!(
+        seg[1] >= search[1] + search[3] - 1. && search[2] > 200.,
+        "expected stacked filters when narrow: search={search:?} seg={seg:?}"
+    );
+
+    rt.update(new_terminal);
+    rt.frame(0.05);
+    let id = rt.state.workbench.active(rt.state.sessions.active).unwrap();
+    rt.state
+        .workbench
+        .terminal(id)
+        .unwrap()
+        .finish("已退出，退出码 1".into());
+    rt.frame(0.05);
+    rt.settle_all();
+    assert!(rt.find("exit-reason").is_some());
+    assert!(rt.find("terminal-restart").is_some());
+}

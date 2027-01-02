@@ -5,7 +5,7 @@ use crate::{
     git::{Changes, Kind, Outcome, Page, repo, repository, run, write},
     ui::{self, label},
 };
-use rune::{Color, El, TextEdit, TextStyle, Tx, col, el, row};
+use rune::{Color, El, TextEdit, TextStyle, Tx, col, el, icon, row};
 use rune_kit::diff::{Annotation, DiffLook, DiffView, LineRange, Side};
 use rune_theme_opencode::{icons as ic, kit};
 use std::path::{Component, Path};
@@ -78,6 +78,65 @@ fn stage_button(s: &State, paths: Vec<String>) -> El {
         .on_press(move |s: &mut State| change_stage(s, paths.clone()))
 }
 
+fn status_chip(status: char) -> El {
+    let tone = match status {
+        'A' => ui::Tone::Success,
+        'D' => ui::Tone::Danger,
+        'R' => ui::Tone::Accent,
+        _ => ui::Tone::Warning,
+    };
+    ui::badge(status.to_string(), tone)
+        .size(22., 22.)
+        .px(0.)
+        .radius(6.)
+}
+
+fn more_actions(s: &State) -> El {
+    let d = &s.git.drawer;
+    let detail = d.detail.as_ref().unwrap();
+    let mut menu = ui::popup(
+        "git-detail-more",
+        rune::Side::Bottom,
+        rune::Align::End,
+        176.,
+    )
+    .key("git-file-actions")
+    .modal(true, |s: &mut State| {
+        s.git.drawer.detail.as_mut().unwrap().more_open = false
+    })
+    .modal_escape_dismiss(false)
+    .child(
+        ui::action(&ic::COPY, "复制补丁", false)
+            .key("git-copy-file")
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                let detail = s.git.drawer.detail.as_mut().unwrap();
+                detail.more_open = false;
+                super::copy(tx, detail.patch.clone());
+            }),
+    )
+    .child(
+        ui::action(&ic::OPEN_FILE, "在外部编辑器打开", false).on_press(
+            |s: &mut State, tx: &mut Tx| {
+                s.git.drawer.detail.as_mut().unwrap().more_open = false;
+                open_file(s, true, tx);
+            },
+        ),
+    );
+    if matches!(d.page, Page::Work | Page::Staged) && detail.file.status != 'U' {
+        menu = menu.child(ui::divider()).child(
+            ui::danger("丢弃更改…")
+                .key("git-discard-file")
+                .disabled(s.git.job.is_some())
+                .on_press(|s: &mut State| {
+                    let detail = s.git.drawer.detail.as_mut().unwrap();
+                    detail.more_open = false;
+                    detail.confirming = true;
+                }),
+        );
+    }
+    menu
+}
+
 fn file_row(s: &State, index: usize) -> El {
     let page = s.git.drawer.page;
     let file = &list(s, page).unwrap().files[index];
@@ -89,18 +148,7 @@ fn file_row(s: &State, index: usize) -> El {
         .is_some_and(|d| d.file.path == file.path);
     let title = file.title();
     let (dir, name) = file.path.rsplit_once('/').unwrap_or(("", &file.path));
-    let color = match file.status {
-        'A' => super::added(),
-        'D' => super::removed(),
-        'R' => Color::srgba(0xd2b9ffff),
-        _ => Color::srgba(0x99caffff),
-    };
-    let badge = row()
-        .size(22., 22.)
-        .center()
-        .radius(6.)
-        .fill(color.alpha(0.16))
-        .child(label(file.status.to_string(), 12., 660.).color(color));
+    let badge = status_chip(file.status);
     let mut path = row()
         .grow(1.)
         .shrink()
@@ -118,7 +166,7 @@ fn file_row(s: &State, index: usize) -> El {
         );
     }
     let counts = if file.binary {
-        label("二进制", 12., 500.).color(subdued())
+        ui::badge("二进制", ui::Tone::Neutral)
     } else {
         super::delta(file.additions, file.deletions)
     };
@@ -467,6 +515,7 @@ pub(super) fn detail(s: &State, paired: bool) -> El {
     let d = &s.git.drawer;
     let detail = d.detail.as_ref().unwrap();
     let mut bar = row()
+        .key("git-detail-header")
         .w_full()
         .gap(7.)
         .center_y()
@@ -485,28 +534,39 @@ pub(super) fn detail(s: &State, paired: bool) -> El {
                 s.git.drawer.detail = None;
             }),
         )
+        .child(status_chip(detail.file.status))
         .child(
-            label(detail.file.title(), 13., 550.)
+            label(detail.file.title(), 13., 560.)
                 .grow(1.)
                 .shrink()
                 .min_w(0.)
                 .truncate()
                 .help(detail.file.title()),
         )
-        .child(navigation(s, &detail.file.path))
+        .child(navigation(s, &detail.file.path));
+    if matches!(d.page, Page::Work | Page::Staged) {
+        bar = bar.child(stage_button(s, detail.file.paths()).key("git-stage-file"));
+    }
+
+    let tools = row()
+        .key("git-detail-tools")
+        .w_full()
+        .center_y()
+        .gap(4.)
+        .flex_wrap()
         .child(
-            icon_button(
-                if d.split {
-                    &ic::LAYOUT_RIGHT_FULL
-                } else {
-                    &ic::SPLIT
-                },
+            ui::action(
+                if d.split { &ic::UNIFIED } else { &ic::SPLIT },
                 if d.split {
                     "统一差异"
                 } else {
                     "左右对比"
                 },
+                false,
             )
+            .h(27.)
+            .px(7.)
+            .gap(5.)
             .key("git-diff-mode")
             .on_press(|s: &mut State| {
                 let d = &mut s.git.drawer;
@@ -519,19 +579,21 @@ pub(super) fn detail(s: &State, paired: bool) -> El {
             }),
         )
         .child(
-            icon_button(&ic::COPY, "复制 Patch").on_press(|s: &mut State, tx: &mut Tx| {
-                super::copy(tx, s.git.drawer.detail.as_ref().unwrap().patch.clone())
-            }),
-        )
-        .child(
-            icon_button(&ic::FILE_DOCUMENT, "在工作区预览源文件")
+            ui::action(&ic::FILE_DOCUMENT, "预览源文件", false)
+                .h(27.)
+                .px(7.)
+                .gap(5.)
                 .key("git-source")
+                .help("在工作区预览源文件")
                 .on_press(|s: &mut State, tx: &mut Tx| open_file(s, false, tx)),
         )
+        .child(el().grow(1.))
         .child(
-            icon_button(&ic::OPEN_FILE, "在外部编辑器打开")
-                .on_press(|s: &mut State, tx: &mut Tx| open_file(s, true, tx)),
+            icon_button(&ic::OUTLINE_DOTS, "更多文件操作")
+                .key("git-detail-more")
+                .on_press(|s: &mut State| s.git.drawer.detail.as_mut().unwrap().more_open = true),
         );
+
     let actions = detail.diff.selection().map(|range| {
         let mut actions = row()
             .center_y()
@@ -583,16 +645,11 @@ pub(super) fn detail(s: &State, paired: bool) -> El {
         }
         actions
     });
-    if matches!(d.page, Page::Work | Page::Staged) {
-        bar = bar.child(stage_button(s, detail.file.paths()).key("git-stage-file"));
-    }
-    if matches!(d.page, Page::Work | Page::Staged) && detail.file.status != 'U' {
-        bar = bar.child(
-            icon_button(&ic::TRASH, "丢弃此文件更改")
-                .on_press(|s: &mut State| s.git.drawer.detail.as_mut().unwrap().confirming = true),
-        );
-    }
-    let mut panel = body().key("git-detail").child(bar).children(actions);
+    let mut panel = body()
+        .key("git-detail")
+        .child(bar)
+        .child(tools)
+        .children(actions);
     if detail.confirming {
         let staged = d.page == Page::Staged;
         let action = if staged {
@@ -602,29 +659,53 @@ pub(super) fn detail(s: &State, paired: bool) -> El {
         } else {
             "丢弃未暂存的更改"
         };
-        panel = panel
-            .child(note(format!("确认{action}？{}", detail.file.title())))
-            .child(
-                row()
-                    .gap(4.)
-                    .child(ui::secondary("取消").on_press(|s: &mut State| {
-                        s.git.drawer.detail.as_mut().unwrap().confirming = false
-                    }))
-                    .child(ui::danger("确认丢弃").on_press(move |s: &mut State| {
-                        let detail = s.git.drawer.detail.as_ref().unwrap();
-                        let paths = detail.file.paths();
-                        let expected = detail.patch.clone();
-                        write(s, move |location| {
-                            repo::discard(
-                                &location.current.path,
-                                staged,
-                                &paths,
-                                expected.as_bytes(),
-                            )?;
-                            Ok(Outcome::Done("已丢弃文件更改".into()))
-                        });
-                    })),
-            );
+        panel = panel.child(
+            ui::inset(col().w_full().padding(9.).gap(7.))
+                .key("git-discard-confirm")
+                .border(1., ui::Tone::Danger.colors().1)
+                .child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .gap(6.)
+                        .child(icon(&ic::WARNING, 14.).color(ui::Tone::Danger.ink()))
+                        .child(
+                            label(format!("确认{action}？{}", detail.file.title()), 12.5, 520.)
+                                .color(ui::Tone::Danger.ink())
+                                .grow(1.)
+                                .shrink()
+                                .min_w(0.)
+                                .wrap_anywhere(),
+                        ),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .justify_end()
+                        .gap(6.)
+                        .child(ui::ghost("取消").h(26.).on_press(|s: &mut State| {
+                            s.git.drawer.detail.as_mut().unwrap().confirming = false
+                        }))
+                        .child(
+                            ui::danger("确认丢弃")
+                                .h(26.)
+                                .on_press(move |s: &mut State| {
+                                    let detail = s.git.drawer.detail.as_ref().unwrap();
+                                    let paths = detail.file.paths();
+                                    let expected = detail.patch.clone();
+                                    write(s, move |location| {
+                                        repo::discard(
+                                            &location.current.path,
+                                            staged,
+                                            &paths,
+                                            expected.as_bytes(),
+                                        )?;
+                                        Ok(Outcome::Done("已丢弃文件更改".into()))
+                                    });
+                                }),
+                        ),
+                ),
+        );
     }
     let view = DiffView::new(
         |s: &State| &s.git.drawer.detail.as_ref().unwrap().diff,
@@ -643,5 +724,7 @@ pub(super) fn detail(s: &State, paired: bool) -> El {
     .shrink()
     .min_h(0.)
     .clip_rounded(9.);
-    panel.child(view)
+    panel
+        .child(view)
+        .children(detail.more_open.then(|| more_actions(s)))
 }

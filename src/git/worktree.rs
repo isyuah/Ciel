@@ -241,7 +241,7 @@ pub(super) fn execute(
         }
     }
     Ok(Outcome::Done(format!(
-        "{}完成 · {}",
+        "{}完成（{}）",
         action.name(),
         location.main.name()
     )))

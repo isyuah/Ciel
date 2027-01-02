@@ -39,6 +39,20 @@ pub fn danger(title: &str) -> El {
         .hover_fill(Color::srgba(0xe5484d34))
 }
 
+pub fn chip_button(active: bool) -> El {
+    row()
+        .center()
+        .h(29.)
+        .radius(15.)
+        .px(10.)
+        .gap(5.)
+        .role("button")
+        .focusable(true)
+        .fill(Color::WHITE.alpha(if active { 0.17 } else { 0.05 }))
+        .border(1., Color::WHITE.alpha(if active { 0.28 } else { 0.10 }))
+        .hover_fill(Color::WHITE.alpha(0.14))
+}
+
 pub fn icon_button(symbol: &'static Icon, title: &'static str) -> El {
     el().size(32.0, 32.0)
         .center()

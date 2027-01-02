@@ -465,3 +465,31 @@ fn watcher_reports_replacements_deletion_and_recreation() {
     fs::write(&path, "restored").unwrap();
     assert_eq!(next().unwrap().text, "restored");
 }
+
+#[test]
+fn reader_copy_toasts_and_error_empty_state_offers_recovery_actions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sample.rs");
+    fs::write(&path, "fn main() {}\n").unwrap();
+    let mut rt = crate::app().headless_runtime((960., 720.), Env::new(true, 1.));
+    let clip = rune::clipboard::memory();
+    rt.use_clipboard(&clip);
+    rt.frame(0.);
+    let id = load(&mut rt, path.to_str().unwrap());
+    rt.click("file-copy");
+    settle(&mut rt);
+    assert_eq!(std::path::Path::new(&clip.text().unwrap()), path);
+    assert_eq!(
+        rt.state.notices.toast.as_ref().map(|t| t.0.as_str()),
+        Some("已复制文件路径")
+    );
+
+    rt.state.workbench.reader.docs.get_mut(&id).unwrap().error = Some("文件已被删除".into());
+    settle(&mut rt);
+    assert!(rt.find("file-reload").is_some());
+    assert!(rt.find("file-error-external").is_some());
+    assert!(rt.find("file-error-close").is_some());
+    rt.click("file-error-close");
+    settle(&mut rt);
+    assert!(active(&rt.state).is_none());
+}

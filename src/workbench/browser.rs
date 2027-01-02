@@ -67,6 +67,7 @@ pub(super) struct Tab {
     loading: bool,
     deferred: bool,
     error: Option<String>,
+    error_expanded: bool,
     picking: bool,
     selection: Option<Element>,
     with_image: bool,
@@ -84,6 +85,11 @@ impl Tab {
             with_styles: true,
             ..Default::default()
         }
+    }
+    fn fail(&mut self, message: String) {
+        self.error = Some(message);
+        self.error_expanded = false;
+        self.loading = false;
     }
     fn begin(&mut self, url: &str) {
         self.deferred = false;
@@ -332,8 +338,7 @@ fn navigate(s: &mut State, id: u64, url: String, tx: &mut Tx) {
     let page = tab(s, id);
     page.begin(&url);
     if let Err(error) = result {
-        page.error = Some(error.to_string());
-        page.loading = false;
+        page.fail(error.to_string());
         return;
     }
     let size = page.viewport();
@@ -442,8 +447,7 @@ fn receive(s: &mut State, chat: ChatId, id: u64, event: Event, tx: &mut Tx) {
         let browser = &mut s.workbench.browser;
         browser.engines.remove(&chat);
         for (&id, tab) in browser.tabs.iter_mut().filter(|(_, tab)| tab.owner == chat) {
-            tab.loading = false;
-            tab.error = Some(message.clone());
+            tab.fail(message.clone());
             if browser.showing == Some(id) {
                 browser.showing = None;
             }
@@ -502,8 +506,7 @@ fn receive(s: &mut State, chat: ChatId, id: u64, event: Event, tx: &mut Tx) {
             }
         }
         Event::Error(message) => {
-            page.error = Some(message);
-            page.loading = false;
+            page.fail(message);
         }
         Event::Issue(issue) => {
             if page.issues.len() == 40 {
