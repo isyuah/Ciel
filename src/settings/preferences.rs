@@ -1,12 +1,38 @@
 use super::field;
 use crate::{State, preferences::DEFAULT_CODE_SIZE, ui};
-use rune::El;
+use rune::{Color, El, TextEdit};
 use rune_kit::Slider;
 use rune_theme_opencode::kit;
+
+const DEFAULT_ACCENT: u32 = 0xffffffff;
+const ACCENT_PRESETS: [(&str, u32); 8] = [
+    ("默认白", DEFAULT_ACCENT),
+    ("淡紫", 0x8b7dffff),
+    ("晴空蓝", 0x4da3ffff),
+    ("青碧", 0x2dd4bfff),
+    ("翠绿", 0x4ade80ff),
+    ("琥珀", 0xfbbf24ff),
+    ("珊瑚橙", 0xfb923cff),
+    ("绯红", 0xf87171ff),
+];
 
 fn save(s: &mut State, tx: &mut rune::Tx) {
     s.prefs.apply(tx);
     s.save_prefs();
+}
+
+fn format_color(color: u32) -> String {
+    if color & 0xff == 0xff {
+        format!("#{:06x}", color >> 8)
+    } else {
+        format!("#{color:08x}")
+    }
+}
+
+fn apply_accent(s: &mut State, color: u32, tx: &mut rune::Tx) {
+    s.prefs.accent = color;
+    s.config.accent_input = TextEdit::new(format_color(color));
+    save(s, tx);
 }
 fn scale(s: &State, title: &'static str, value: f32, limit: f32, key: &'static str) -> El {
     let _ = s;
@@ -62,41 +88,107 @@ pub(crate) fn appearance(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut 
         }),
     );
     if matches("强调色 颜色 accent") {
-        rows.push(field(
-            "强调色",
-            rune::row()
-                .center_y()
-                .gap(8.)
-                .child(
-                    ui::search(
-                        &s.config.accent_input,
-                        "preference-accent",
-                        "十六进制颜色，例如 #8b7dff",
-                    )
-                    .w(220.)
-                    .on_edit(|s: &mut State| &mut s.config.accent_input)
-                    .on_submit(|s: &mut State, tx: &mut rune::Tx| {
-                        if !s.config.accent_input.is_composing()
-                            && let Some(color) = parse_color(&s.config.accent_input.text)
-                        {
-                            s.prefs.accent = color;
-                            save(s, tx);
-                        }
-                    }),
+        let parsed = parse_color(&s.config.accent_input.text);
+        let preview = parsed.unwrap_or(p.accent);
+        let mut swatches = rune::row().center_y().gap(7.);
+        for (i, (name, color)) in ACCENT_PRESETS.into_iter().enumerate() {
+            let active = p.accent == color;
+            let swatch = rune::el()
+                .key(format!("accent-preset-{i}"))
+                .size(24., 24.)
+                .radius(7.)
+                .center()
+                .role("button")
+                .focusable(true)
+                .label(name)
+                .help(format!("{name} ({})", format_color(color)))
+                .border(
+                    if active { 1.5 } else { 1. },
+                    if active {
+                        Color::WHITE
+                    } else {
+                        Color::WHITE.alpha(0.18)
+                    },
                 )
+                .press_scale(0.92)
+                .hover_brightness(1.12)
+                .motion(rune::tok::motion::SNAPPY)
                 .child(
-                    ui::secondary("应用")
-                        .h(36.)
-                        .px(13.)
-                        .disabled(parse_color(&s.config.accent_input.text).is_none())
-                        .on_press(|s: &mut State, tx: &mut rune::Tx| {
-                            if let Some(color) = parse_color(&s.config.accent_input.text) {
-                                s.prefs.accent = color;
-                                save(s, tx);
-                            }
-                        }),
+                    rune::el()
+                        .size(16., 16.)
+                        .radius(4.5)
+                        .fill(Color::srgba(color)),
+                )
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| apply_accent(s, color, tx));
+            swatches = swatches.child(swatch);
+        }
+        rows.push(
+            rune::col()
+                .key("preference-accent-section")
+                .w_full()
+                .gap(8.)
+                .child(field(
+                    "强调色",
+                    rune::row()
+                        .center_y()
+                        .gap(8.)
+                        .child(
+                            rune::el()
+                                .key("preference-accent-preview")
+                                .size(28., 28.)
+                                .radius(8.)
+                                .fill(Color::srgba(preview))
+                                .border(1., Color::WHITE.alpha(0.24))
+                                .help(format!("当前强调色 {}", format_color(preview))),
+                        )
+                        .child(
+                            ui::search(
+                                &s.config.accent_input,
+                                "preference-accent",
+                                "十六进制颜色，例如 #8b7dff",
+                            )
+                            .w(176.)
+                            .on_edit(|s: &mut State| &mut s.config.accent_input)
+                            .on_submit(|s: &mut State, tx: &mut rune::Tx| {
+                                if !s.config.accent_input.is_composing()
+                                    && let Some(color) = parse_color(&s.config.accent_input.text)
+                                {
+                                    apply_accent(s, color, tx);
+                                }
+                            }),
+                        )
+                        .child(
+                            ui::secondary("应用")
+                                .h(36.)
+                                .px(12.)
+                                .key("preference-accent-apply")
+                                .disabled(parsed.is_none())
+                                .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                                    if let Some(color) = parse_color(&s.config.accent_input.text) {
+                                        apply_accent(s, color, tx);
+                                    }
+                                }),
+                        )
+                        .child(
+                            ui::ghost("恢复默认")
+                                .h(36.)
+                                .px(10.)
+                                .key("preference-accent-reset")
+                                .disabled(p.accent == DEFAULT_ACCENT)
+                                .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                                    apply_accent(s, DEFAULT_ACCENT, tx);
+                                }),
+                        ),
+                ))
+                .child(
+                    rune::row()
+                        .w_full()
+                        .center_y()
+                        .gap(8.)
+                        .child(ui::label("预设色", 12.5, 480.).color(ui::muted()).grow(1.))
+                        .child(swatches),
                 ),
-        ));
+        );
     }
     if matches("全局界面缩放 ui_size 界面大小") {
         rows.push(scale(s, "全局界面缩放", p.ui_size, 160., "ui"));
@@ -182,27 +274,39 @@ pub(crate) fn sessions(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Ve
 }
 
 fn parse_color(input: &str) -> Option<u32> {
-    let raw = input
-        .trim()
+    let trimmed = input.trim();
+    let raw = trimmed
         .strip_prefix('#')
-        .or_else(|| input.trim().strip_prefix("0x"))
-        .unwrap_or(input.trim());
+        .or_else(|| trimmed.strip_prefix("0x"))
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .unwrap_or(trimmed);
     let value = match raw.len() {
         6 => u32::from_str_radix(raw, 16).ok()? << 8 | 0xff,
         8 => u32::from_str_radix(raw, 16).ok()?,
         _ => return None,
     };
-    ((value >> 24) & 0xff >= 0x20 && (value & 0xff) > 0).then_some(value)
+    let r = (value >> 24) & 0xff;
+    let g = (value >> 16) & 0xff;
+    let b = (value >> 8) & 0xff;
+    let a = value & 0xff;
+    (a > 0 && r.max(g).max(b) >= 0x38).then_some(value)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn accent_requires_readable_opaque_color() {
-        assert!(parse_color("#8b7dff").is_some());
+    fn accent_accepts_visible_colors_across_all_rgb_channels() {
+        assert_eq!(parse_color("#8b7dff"), Some(0x8b7dffff));
+        assert_eq!(parse_color("#0088ff"), Some(0x0088ffff));
+        assert_eq!(parse_color("#00d4ff"), Some(0x00d4ffff));
+        assert_eq!(parse_color("#00cc66"), Some(0x00cc66ff));
+        assert_eq!(parse_color("#ffffff80"), Some(0xffffff80));
+        assert_eq!(parse_color("0x4da3ff"), Some(0x4da3ffff));
         assert!(parse_color("#000000").is_none());
-        assert!(parse_color("#ffffff80").is_some());
+        assert!(parse_color("#181818").is_none());
+        assert!(parse_color("#ffffff00").is_none());
         assert!(parse_color("red").is_none());
+        assert!(parse_color("").is_none());
     }
 }

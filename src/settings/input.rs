@@ -32,6 +32,33 @@ pub(super) fn rows(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec<El
     if matches("ctrl + enter 发送 换行 排队 插队") {
         rows.push(keyboard(s, true));
     }
+    if matches("双击 Esc 中断 生成 停止 double_esc escape") {
+        rows.push(
+            col()
+                .key("input-double-esc")
+                .w_full()
+                .gap(4.)
+                .child(field(
+                    "双击 Esc 中断",
+                    toggle(s.prefs.double_esc, false)
+                        .key("double-esc")
+                        .label("双击 Esc 中断")
+                        .on_press(|s: &mut State| {
+                            s.prefs.double_esc = !s.prefs.double_esc;
+                            s.save_prefs();
+                        }),
+                ))
+                .child(
+                    label(
+                        "开启后需在 0.8 秒内连续按两次 Esc 才会中断生成，防止误触；关闭后单次 Esc 立即中断。",
+                        12.,
+                        450.,
+                    )
+                    .color(muted())
+                    .wrap_anywhere(),
+                ),
+        );
+    }
     if matches("自动跟随展开最新活跃步骤 工作流 子代理") {
         rows.push(field(
             "自动跟随展开最新活跃步骤",

@@ -39,6 +39,25 @@ pub(super) fn response(s: &mut State, op: Op, r: &Value) {
             }
         }
         Op::Summary => {
+            if let Some(thread) = s.hub.thread.clone() {
+                let parsed_mode = r["mode"]
+                    .as_str()
+                    .or_else(|| r["memoryMode"].as_str())
+                    .and_then(|mode| match mode {
+                        "enabled" => Some(true),
+                        "disabled" => Some(false),
+                        _ => None,
+                    })
+                    .or_else(|| {
+                        r["summary"]
+                            .as_str()
+                            .filter(|text| !text.trim().is_empty())
+                            .map(|_| true)
+                    });
+                if let Some(enabled) = parsed_mode {
+                    s.hub.memory.modes.insert(thread, enabled);
+                }
+            }
             s.hub.memory.summary = Some(
                 r["summary"]
                     .as_str()
@@ -76,7 +95,7 @@ pub(super) fn view(s: &State) -> El {
             .child(heading("跨会话记忆"))
             .child(el().grow(1.))
             .child(
-                action("清空全部记忆…", h.busy(), |s| {
+                danger_action("清空全部记忆…", h.busy(), |s| {
                     confirm(
                         s,
                         "清空所有会话的记忆？此操作无法撤销。".into(),

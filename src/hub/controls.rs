@@ -204,7 +204,10 @@ pub(super) fn problems(s: &mut State, errors: &Value, field: &str) {
     }
 }
 fn confirmation(c: &Confirm) -> El {
-    let destructive = matches!(c.op, Op::Uninstall | Op::WriteServer);
+    let destructive = matches!(
+        c.op,
+        Op::Uninstall | Op::WriteServer | Op::Reset | Op::RemoveMarket
+    );
     let confirm_btn = if destructive {
         danger_action("确认", false, |s| {
             let c = s.hub.confirm.take().unwrap();

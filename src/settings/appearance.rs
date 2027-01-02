@@ -88,7 +88,12 @@ fn slider(
                 .label(name)
                 .hide_label()
                 .fill()
-                .on_change(move |s: &mut State, v, _| update(&mut s.wallpaper.appearance, v))
+                .on_change(move |s: &mut State, v, done| {
+                    update(&mut s.wallpaper.appearance, v);
+                    if done {
+                        s.save();
+                    }
+                })
                 .build(kit(true))
                 .w_full(),
         )
@@ -114,7 +119,10 @@ fn surface_controls(a: &Appearance, sidebar: bool) -> El {
         .segment_key(1, format!("{key}-soft"))
         .segment_key(2, format!("{key}-frosted"))
         .segment_key(3, format!("{key}-liquid"))
-        .on_pick(move |s: &mut State, i, _| select(&mut s.wallpaper.appearance).glass = modes[i]),
+        .on_pick(move |s: &mut State, i, _| {
+            select(&mut s.wallpaper.appearance).glass = modes[i];
+            s.save();
+        }),
     );
     let mut panel = col()
         .key(format!("{key}-surface"))

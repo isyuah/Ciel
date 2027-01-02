@@ -128,3 +128,76 @@ fn render_scenario_enters_diagnostics_and_starts_streaming() {
     }
     assert!(rt.state.stress && !rt.state.settings);
 }
+
+#[test]
+fn accent_presets_blue_hex_and_reset_work_from_appearance_settings() {
+    let mut s = State::new();
+    s.panel.tab = Tab::Appearance;
+    let mut rt = rune::Runtime::new(s, |s, _| view(s), (840., 800.), rune::Env::new(true, 1.));
+    rt.frame(0.);
+    rt.settle_all();
+
+    rt.update(|_, tx| tx.scroll_into_view("accent-preset-2"));
+    rt.frame(0.05);
+    rt.click("accent-preset-2");
+    assert_eq!(rt.state.prefs.accent, 0x4da3ffff);
+    assert_eq!(rt.state.config.accent_input.text, "#4da3ff");
+
+    rt.state.config.accent_input = TextEdit::new("#0088ff");
+    rt.frame(0.02);
+    rt.click("preference-accent-apply");
+    assert_eq!(rt.state.prefs.accent, 0x0088ffff);
+
+    rt.click("preference-accent-reset");
+    assert_eq!(rt.state.prefs.accent, 0xffffffff);
+    assert_eq!(rt.state.config.accent_input.text, "#ffffff");
+}
+
+#[test]
+fn double_esc_toggle_and_codex_path_controls_update_preferences() {
+    let mut s = State::new();
+    s.panel.tab = Tab::Input;
+    let mut rt = rune::Runtime::new(s, |s, _| view(s), (840., 760.), rune::Env::new(true, 1.));
+    rt.frame(0.);
+    rt.settle_all();
+    assert!(rt.state.prefs.double_esc);
+    rt.click("double-esc");
+    assert!(!rt.state.prefs.double_esc);
+
+    rt.state.panel.tab = Tab::General;
+    rt.state.prefs.codex_input = TextEdit::new("C:\\custom\\codex.exe");
+    rt.frame(0.05);
+    rt.settle_all();
+    rt.click("desktop-codex-apply");
+    assert_eq!(rt.state.prefs.codex, "C:\\custom\\codex.exe");
+
+    rt.click("desktop-codex-reset");
+    assert_eq!(rt.state.prefs.codex, "codex");
+    assert_eq!(rt.state.prefs.codex_input.text, "codex");
+}
+
+#[test]
+fn magpie_badge_only_renders_for_magpie_providers() {
+    let mut s = State::new();
+    s.panel.tab = Tab::Models;
+    s.config.values = json!({
+        "model_provider": "openai",
+        "model_providers": {
+            "openai": { "name": "openai" },
+            "custom-gw": { "name": "Magpie" }
+        }
+    });
+    let mut rt = rune::Runtime::new(s, |s, _| view(s), (840., 760.), rune::Env::new(true, 1.));
+    rt.frame(0.);
+    rt.settle_all();
+    assert!(rt.find("provider-name").is_some());
+    assert!(rt.find("provider-magpie").is_none());
+
+    rt.state.config.values["model_provider"] = json!("custom-gw");
+    rt.frame(0.);
+    assert!(rt.find("provider-magpie").is_some());
+
+    rt.state.config.values["model_provider"] = json!("magpie");
+    rt.frame(0.);
+    assert!(rt.find("provider-magpie").is_some());
+}

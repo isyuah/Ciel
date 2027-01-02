@@ -142,6 +142,7 @@ pub struct Account {
     now: i64,
     next_refresh: Option<Instant>,
     refresh_limits: bool,
+    pub(crate) confirm_logout: bool,
 }
 impl Account {
     fn busy(&self) -> bool {
@@ -165,6 +166,7 @@ impl Account {
         self.messages = None;
         self.next_refresh = None;
         self.refresh_limits = false;
+        self.confirm_logout = false;
     }
     fn accepted(&mut self, req: Request) -> bool {
         if self
@@ -196,6 +198,27 @@ impl Account {
     }
     fn has_chatgpt(&self) -> bool {
         self.chatgpt() || self.local_chatgpt_session().is_some()
+    }
+    pub(crate) fn needs_login(&self, config: &crate::config::Config) -> bool {
+        if self.busy() || !matches!(self.login, Login::Idle) {
+            return false;
+        }
+        let Some(profile) = &self.profile else {
+            return false;
+        };
+        if self.pending.contains_key(&Op::Read) || self.pending.contains_key(&Op::Sessions) {
+            return false;
+        }
+        if profile.account.is_some() || self.local_chatgpt_session().is_some() {
+            return false;
+        }
+        if profile.requires_openai_auth {
+            return true;
+        }
+        let external_provider = config.values["model_provider"]
+            .as_str()
+            .is_some_and(|v| !v.is_empty() && v != "openai");
+        !external_provider
     }
 }
 
@@ -351,6 +374,10 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let visible = s.settings && s.panel.tab == crate::config::Tab::Account && tx.window_visible();
     if !visible && matches!(s.account.login, Login::Key(_)) {
         s.account.login.close_editor();
+        changed = true;
+    }
+    if !visible && s.account.confirm_logout {
+        s.account.confirm_logout = false;
         changed = true;
     }
     let expired = s

@@ -254,3 +254,56 @@ fn skills_use_paths_and_memory_reset_needs_explicit_confirmation() {
     rt.click("hub-confirm");
     next(&requests, "memory/reset");
 }
+
+#[test]
+fn memory_summary_populates_thread_mode_and_market_removal_confirms() {
+    let (mut s, requests) = connected();
+    s.sessions[ChatId(0)].meta.thread = Some("mem-thread".into());
+    s.sessions[ChatId(0)].session.subscription = crate::chat::Subscription::Subscribed;
+    open(&mut s, Tab::Memory);
+    next(&requests, "memory/status");
+    assert_eq!(next(&requests, "thread/memory/read")["threadId"], "mem-thread");
+    answer(
+        &mut s,
+        Op::Summary,
+        json!({"summary": "Remembered architecture details"}),
+    );
+    let mut rt = runtime(s);
+    rt.frame(0.);
+    // Active mode is enabled because a non-empty summary was returned.
+    rt.click("hub-memory-on");
+    assert!(requests.try_recv().is_err());
+
+    // Explicit disabled mode from server overrides summary inference.
+    open(&mut rt.state, Tab::Memory);
+    next(&requests, "memory/status");
+    next(&requests, "thread/memory/read");
+    answer(
+        &mut rt.state,
+        Op::Summary,
+        json!({"summary": null, "mode": "disabled"}),
+    );
+    rt.frame(0.);
+    rt.click("hub-memory-off");
+    assert!(requests.try_recv().is_err());
+
+    // Marketplace removal requires confirmation.
+    rt.click("hub-plugins");
+    next(&requests, "config/read");
+    next(&requests, "plugin/list");
+    next(&requests, "plugin/installed");
+    let local = std::env::current_dir().unwrap().join("local-market.json");
+    answer(
+        &mut rt.state,
+        Op::Catalog,
+        json!({"marketplaces": [{"name": "local", "path": local, "plugins": []}]}),
+    );
+    rt.click("hub-manage");
+    rt.click("hub-remove-market-0");
+    assert!(requests.try_recv().is_err());
+    rt.click("hub-confirm");
+    assert_eq!(
+        next(&requests, "marketplace/remove"),
+        json!({"marketplaceName": "local"})
+    );
+}

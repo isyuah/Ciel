@@ -44,6 +44,8 @@ pub struct Preferences {
     pub generative: Generative,
     pub nickname: String,
     pub codex: String,
+    #[serde(skip)]
+    pub(crate) codex_input: rune::TextEdit,
     pub disable_plugin_suggestions: bool,
     pub expose_audio_tool: bool,
     pub avatar: String,
@@ -55,6 +57,8 @@ pub struct Preferences {
     pub detached_threads: HashSet<String>,
     pub pinned: HashSet<String>,
     pub sidebar_width: f32,
+    #[serde(default)]
+    pub sidebar_sort: crate::sidebar::Sort,
     #[serde(skip)]
     pub tasks: crate::sidebar::TaskPreferences,
     pub detailed_sessions: bool,
@@ -98,6 +102,7 @@ impl Default for Preferences {
             generative: Generative::Ciel,
             nickname: String::new(),
             codex: "codex".into(),
+            codex_input: rune::TextEdit::new("codex"),
             disable_plugin_suggestions: true,
             expose_audio_tool: true,
             avatar: String::new(),
@@ -108,6 +113,7 @@ impl Default for Preferences {
             detached_threads: HashSet::new(),
             pinned: HashSet::new(),
             sidebar_width: 268.,
+            sidebar_sort: crate::sidebar::Sort::default(),
             tasks: Default::default(),
             detailed_sessions: false,
             recent_by_visit: false,
@@ -165,6 +171,16 @@ impl Preferences {
         } else {
             &self.nickname
         }
+    }
+    pub fn set_codex_path(&mut self, value: impl Into<String>) {
+        let raw = value.into();
+        let trimmed = raw.trim();
+        self.codex = if trimmed.is_empty() {
+            "codex".into()
+        } else {
+            trimmed.to_owned()
+        };
+        self.codex_input = rune::TextEdit::new(&self.codex);
     }
     pub fn apply(&mut self, tx: &mut Tx) {
         self.terminal_family.take();
@@ -267,5 +283,26 @@ mod tests {
                 .get("color_scheme")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn sidebar_sort_and_codex_path_round_trip_with_defaults() {
+        let mut prefs: Preferences = serde_json::from_str("{}").unwrap();
+        assert_eq!(prefs.sidebar_sort, crate::sidebar::Sort::Position);
+        assert_eq!(prefs.codex, "codex");
+
+        prefs.sidebar_sort = crate::sidebar::Sort::Recent;
+        prefs.set_codex_path("  C:\\tools\\codex.exe  ");
+        assert_eq!(prefs.codex, "C:\\tools\\codex.exe");
+        assert_eq!(prefs.codex_input.text, "C:\\tools\\codex.exe");
+
+        let saved = serde_json::to_vec(&prefs).unwrap();
+        let restored: Preferences = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(restored.sidebar_sort, crate::sidebar::Sort::Recent);
+        assert_eq!(restored.codex, "C:\\tools\\codex.exe");
+
+        prefs.set_codex_path("   ");
+        assert_eq!(prefs.codex, "codex");
+        assert_eq!(prefs.codex_input.text, "codex");
     }
 }

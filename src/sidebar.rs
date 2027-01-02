@@ -111,6 +111,20 @@ pub fn restore_closed(s: &mut State) {
     s.nav.invalidate();
 }
 
+pub fn restore_sort(s: &mut State) {
+    s.nav.sort = s.prefs.sidebar_sort;
+    s.nav.invalidate();
+}
+
+pub fn set_sort(s: &mut State, sort: Sort) {
+    s.nav.sort = sort;
+    s.nav.invalidate();
+    if s.prefs.sidebar_sort != sort {
+        s.prefs.sidebar_sort = sort;
+        s.save_prefs();
+    }
+}
+
 pub fn toggle_project_flyout(s: &mut State) {
     s.prefs.project_flyout = !s.prefs.project_flyout;
     s.nav.browser = None;
@@ -215,8 +229,8 @@ pub fn expand_all_groups(s: &mut State, tx: &mut Tx) {
     set_all_groups(s, false, tx);
 }
 
-#[derive(Clone, Copy, Default, PartialEq)]
-enum Sort {
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+pub enum Sort {
     #[default]
     Position,
     Recent,

@@ -1,6 +1,6 @@
 use super::placement::Frame;
 use crate::{State, ui};
-use rune::{El, row};
+use rune::{Color, El, FileDialogOptions, Tx, col, row};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -101,6 +101,130 @@ pub(crate) fn general(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec
             |p| &mut p.taskbar_progress,
         ));
     }
+    if matches("codex cli 路径 可执行文件 服务 重启 path executable") {
+        let pending_edit = s.prefs.codex_input.text.trim() != s.prefs.codex;
+        let is_default = s.prefs.codex == "codex" && !pending_edit;
+        let mut footer = row()
+            .w_full()
+            .center_y()
+            .gap(8.)
+            .child(
+                ui::label(
+                    "修改 Codex 可执行文件路径后，重启 Codex 服务生效。",
+                    12.,
+                    450.,
+                )
+                .key("desktop-codex-note")
+                .color(Color::WHITE.alpha(0.56))
+                .grow(1.)
+                .shrink()
+                .wrap_anywhere(),
+            );
+        if pending_edit {
+            footer = footer.child(
+                ui::secondary("应用")
+                    .h(28.)
+                    .px(10.)
+                    .key("desktop-codex-apply")
+                    .on_press(apply_codex_path),
+            );
+        }
+        footer = footer.child(
+            ui::secondary("重启服务")
+                .h(28.)
+                .px(10.)
+                .key("desktop-codex-restart")
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    apply_codex_path_silent(s);
+                    crate::desktop::tray::restart(s, tx);
+                }),
+        );
+        rows.push(
+            col()
+                .key("desktop-codex")
+                .w_full()
+                .gap(6.)
+                .child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .gap(8.)
+                        .child(ui::label("Codex CLI 路径", 14., 510.).grow(1.).shrink())
+                        .child(
+                            ui::search(
+                                &s.prefs.codex_input,
+                                "desktop-codex-path",
+                                "codex（默认从 PATH 查找）",
+                            )
+                            .w(210.)
+                            .on_edit(|s: &mut State| &mut s.prefs.codex_input)
+                            .on_submit(|s: &mut State, _| {
+                                if !s.prefs.codex_input.is_composing() {
+                                    apply_codex_path(s);
+                                }
+                            }),
+                        )
+                        .child(
+                            ui::secondary("浏览…")
+                                .h(36.)
+                                .px(11.)
+                                .key("desktop-codex-browse")
+                                .on_press(pick_codex_path),
+                        )
+                        .child(
+                            ui::ghost("恢复默认")
+                                .h(36.)
+                                .px(10.)
+                                .key("desktop-codex-reset")
+                                .disabled(is_default)
+                                .on_press(reset_codex_path),
+                        ),
+                )
+                .child(footer),
+        );
+    }
+}
+
+fn apply_codex_path_silent(s: &mut State) -> bool {
+    let raw = s.prefs.codex_input.text.clone();
+    let previous = s.prefs.codex.clone();
+    s.prefs.set_codex_path(raw);
+    if s.prefs.codex != previous {
+        s.save_prefs();
+        true
+    } else {
+        false
+    }
+}
+
+fn apply_codex_path(s: &mut State) {
+    if apply_codex_path_silent(s) {
+        s.toast("已保存 Codex 路径，重启服务后生效");
+    }
+}
+
+fn reset_codex_path(s: &mut State) {
+    let changed = s.prefs.codex != "codex";
+    s.prefs.set_codex_path("codex");
+    if changed {
+        s.save_prefs();
+        s.toast("已恢复默认 Codex 路径，重启服务后生效");
+    }
+}
+
+fn pick_codex_path(_: &mut State, tx: &mut Tx) {
+    let options = FileDialogOptions::new();
+    #[cfg(windows)]
+    let options = options.filter("可执行文件", &["exe", "cmd", "bat"]);
+    tx.open_file(options, |s: &mut State, answer, _| match answer {
+        Ok(Some(path)) => {
+            s.prefs.set_codex_path(path.display().to_string());
+            s.save_prefs();
+            s.toast("已保存 Codex 路径，重启服务后生效");
+        }
+        Err(e) => s.notices.report(e.to_string()),
+        Ok(None) => (),
+    });
 }
 
 pub(crate) fn notifications(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec<El>) {

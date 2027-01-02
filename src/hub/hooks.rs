@@ -95,19 +95,43 @@ pub(super) fn notify(s: &mut State, p: &Value) {
         s.hub.revision += 1;
     }
 }
-fn status(run: &Value) -> String {
-    let status = match string(&run["status"]) {
-        "running" => "执行中",
-        "completed" => "已完成",
-        "blocked" => "已阻止",
-        "failed" => "执行失败",
-        "stopped" => "已停止",
-        _ => "未知状态",
-    };
-    match run["durationMs"].as_u64() {
-        Some(ms) => format!("{status} · {ms} ms"),
-        None => status.into(),
+fn run_status(run: &Value) -> (&'static str, ui::Tone) {
+    match string(&run["status"]) {
+        "running" => ("执行中", ui::Tone::Accent),
+        "completed" => ("已完成", ui::Tone::Success),
+        "blocked" => ("已阻止", ui::Tone::Danger),
+        "failed" => ("执行失败", ui::Tone::Danger),
+        "stopped" => ("已停止", ui::Tone::Warning),
+        _ => ("未知状态", ui::Tone::Neutral),
     }
+}
+
+fn summary_tone(summary: &str) -> ui::Tone {
+    if summary.contains("已启用") || summary.contains("完成") {
+        ui::Tone::Success
+    } else if summary.contains("失败")
+        || summary.contains("错误")
+        || summary.contains("拦截")
+        || summary.contains("已阻止")
+    {
+        ui::Tone::Danger
+    } else if summary.contains("执行中") {
+        ui::Tone::Accent
+    } else if summary.contains("已停止") {
+        ui::Tone::Warning
+    } else {
+        ui::Tone::Neutral
+    }
+}
+
+#[test]
+fn blocked_hook_status_uses_danger_tone() {
+    assert_eq!(run_status(&json!({"status": "blocked"})), ("已阻止", ui::Tone::Danger));
+    assert_eq!(summary_tone("已阻止"), ui::Tone::Danger);
+    assert_eq!(run_status(&json!({"status": "failed"})), ("执行失败", ui::Tone::Danger));
+    assert_eq!(run_status(&json!({"status": "completed"})), ("已完成", ui::Tone::Success));
+    assert_eq!(run_status(&json!({"status": "running"})), ("执行中", ui::Tone::Accent));
+    assert_eq!(run_status(&json!({"status": "stopped"})), ("已停止", ui::Tone::Warning));
 }
 
 #[test]
@@ -132,29 +156,33 @@ fn select(s: &mut State, i: usize) {
 }
 fn entry(s: &State, i: usize) -> El {
     let h = &s.hub.hooks;
-    let (v, summary) = if h.history {
+    let (v, summary, tag_tone, duration) = if h.history {
         let v = h.run(i);
-        (v, status(v))
+        let (label, tone) = run_status(v);
+        (v, label, tone, v["durationMs"].as_u64())
     } else {
         let v = &h.entries[i];
-        let state = if v["enabled"] == true {
-            "已启用"
+        if let Some(run) = h.latest(v) {
+            let (label, tone) = run_status(run);
+            (v, label, tone, run["durationMs"].as_u64())
         } else {
-            "已停用"
-        };
-        (v, h.latest(v).map_or_else(|| state.into(), status))
+            let state = if v["enabled"] == true {
+                "已启用"
+            } else {
+                "已停用"
+            };
+            (v, state, summary_tone(state), None)
+        }
     };
-    let tag_tone = if summary.contains("已启用") || summary.contains("完成") {
-        ui::Tone::Success
-    } else if summary.contains("失败") || summary.contains("错误") || summary.contains("拦截") {
-        ui::Tone::Danger
-    } else {
-        ui::Tone::Neutral
+    let handler = string(&v["handlerType"]);
+    let subtitle = match duration {
+        Some(ms) => format!("{handler} ({ms} ms)"),
+        None => handler.to_owned(),
     };
     item_with_badge(
         string(&v["eventName"]),
-        string(&v["handlerType"]),
-        Some((&summary, tag_tone)),
+        &subtitle,
+        Some((summary, tag_tone)),
         h.selected == Some(i),
     )
     .on_press(move |s: &mut State, tx: &mut Tx| {
@@ -259,7 +287,16 @@ fn detail(s: &State) -> El {
     }
     let mut body = scroll("hub-hook-detail").child(header);
     if let Some(run) = run {
-        let mut exec_card = card().child(heading(status(run)));
+        let (label, tone) = run_status(run);
+        let mut exec_header = bar()
+            .flex_wrap()
+            .gap(6.)
+            .child(heading("执行状态"))
+            .child(ui::badge(label, tone));
+        if let Some(ms) = run["durationMs"].as_u64() {
+            exec_header = exec_header.child(ui::badge(format!("{ms} ms"), ui::Tone::Neutral));
+        }
+        let mut exec_card = card().child(exec_header);
         if let Some(message) = run["statusMessage"].as_str() {
             exec_card = exec_card.child(note(message));
         }

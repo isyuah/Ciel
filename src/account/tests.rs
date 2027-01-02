@@ -418,3 +418,79 @@ fn external_provider_with_active_local_session_loads_quota_and_usage() {
     assert!(view::account_summary(&s).who.contains("isyuah@gmail.com"));
     assert!(view::account_summary(&s).plan.unwrap().0.contains("Plus"));
 }
+
+#[test]
+fn logout_requires_inline_confirmation_before_sending_rpc() {
+    let (mut s, requests) = connected();
+    ready(&mut s);
+    take(&requests, "account/read");
+    take(&requests, "accountSession/list");
+    reply(&mut s, Op::Read, &profile());
+    requests.try_iter().for_each(drop);
+
+    let mut rt = rune::Runtime::new(
+        s,
+        |s, _| rune::col().w_full().h_full().child(view(s)),
+        (760., 680.),
+        rune::Env::new(true, 1.),
+    );
+    rt.frame(0.);
+    assert!(rt.find("account-logout").is_some());
+    assert!(rt.find("account-logout-confirm").is_none());
+
+    rt.click("account-logout");
+    assert!(rt.state.account.confirm_logout);
+    assert!(requests.try_recv().is_err());
+    assert!(rt.find("account-logout-confirm").is_some());
+
+    rt.click("account-logout-cancel");
+    assert!(!rt.state.account.confirm_logout);
+    assert!(requests.try_recv().is_err());
+    assert!(rt.find("account-logout").is_some());
+
+    rt.click("account-logout");
+    rt.click("account-logout-confirm");
+    assert!(!rt.state.account.confirm_logout);
+    assert!(take(&requests, "account/logout")["params"].is_null());
+}
+
+#[test]
+fn needs_login_respects_loading_and_external_provider_state() {
+    let (mut s, requests) = connected();
+    assert!(!s.account.needs_login(&s.config));
+
+    ready(&mut s);
+    take(&requests, "account/read");
+    take(&requests, "accountSession/list");
+    reply(
+        &mut s,
+        Op::Read,
+        &json!({"account": null, "requiresOpenaiAuth": true}),
+    );
+    // Sessions still pending
+    assert!(!s.account.needs_login(&s.config));
+
+    reply(
+        &mut s,
+        Op::Sessions,
+        &json!({"supportsChatgptAccountSwitching": false, "sessions": []}),
+    );
+    assert!(s.account.needs_login(&s.config));
+
+    // External provider with requiresOpenaiAuth = false does not require login.
+    s.config.values = json!({"model_provider": "magpie"});
+    ready(&mut s);
+    take(&requests, "account/read");
+    take(&requests, "accountSession/list");
+    reply(
+        &mut s,
+        Op::Read,
+        &json!({"account": null, "requiresOpenaiAuth": false}),
+    );
+    reply(
+        &mut s,
+        Op::Sessions,
+        &json!({"supportsChatgptAccountSwitching": false, "sessions": []}),
+    );
+    assert!(!s.account.needs_login(&s.config));
+}

@@ -148,20 +148,55 @@ fn authorization(s: &State, url: &str, code: Option<&str>) -> El {
 }
 
 fn account_actions(s: &State) -> El {
-    let mut actions = row().w_full().flex_wrap().gap(7.).center_y();
+    if s.account.confirm_logout {
+        return row()
+            .key("account-logout-confirm-bar")
+            .w_full()
+            .flex_wrap()
+            .gap(7.)
+            .center_y()
+            .child(
+                detail("确定要退出当前登录的账户吗？")
+                    .key("account-logout-prompt")
+                    .grow(1.)
+                    .shrink(),
+            )
+            .child(
+                ghost("取消")
+                    .key("account-logout-cancel")
+                    .on_press(|s: &mut State| s.account.confirm_logout = false),
+            )
+            .child(
+                danger("确认退出登录")
+                    .key("account-logout-confirm")
+                    .on_press(|s: &mut State| {
+                        s.account.confirm_logout = false;
+                        login::start(s, Op::Logout, Value::Null);
+                    }),
+            );
+    }
+    let mut actions = row()
+        .key("account-actions-bar")
+        .w_full()
+        .flex_wrap()
+        .gap(7.)
+        .center_y();
     if s.account
         .sessions
         .as_ref()
         .is_some_and(|list| list.supports_chatgpt_account_switching)
     {
         actions = actions.child(secondary("添加账户").key("account-add").on_press(
-            |s: &mut State| login::start(s, Op::Add, json!({"switchToAddedAccount":true})),
+            |s: &mut State| {
+                s.account.confirm_logout = false;
+                login::start(s, Op::Add, json!({"switchToAddedAccount":true}));
+            },
         ));
     }
     actions.child(
         danger("退出登录")
             .key("account-logout")
-            .on_press(|s: &mut State| login::start(s, Op::Logout, Value::Null)),
+            .on_press(|s: &mut State| s.account.confirm_logout = true),
     )
 }
 

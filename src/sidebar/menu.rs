@@ -361,19 +361,20 @@ pub fn menu(s: &State, m: Menu) -> El {
 
 fn sorting(s: &State) -> El {
     let mut list = col();
-    for (sort, name) in [
-        (Sort::Position, "手动排序"),
-        (Sort::Recent, "最近活动"),
-        (Sort::Name, "按名称排序"),
+    for (sort, name, key) in [
+        (Sort::Position, "手动排序", "sort-position"),
+        (Sort::Recent, "最近活动", "sort-recent"),
+        (Sort::Name, "按名称排序", "sort-name"),
     ] {
-        list = list.child(action(&ic::SELECTOR, name, s.nav.sort == sort).on_press(
-            move |s: &mut State, tx: &mut Tx| {
-                s.menu = None;
-                s.nav.invalidate();
-                s.nav.sort = sort;
-                tx.scroll_to_y("history", 0.);
-            },
-        ));
+        list = list.child(
+            action(&ic::SELECTOR, name, s.nav.sort == sort)
+                .key(key)
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.menu = None;
+                    super::set_sort(s, sort);
+                    tx.scroll_to_y("history", 0.);
+                }),
+        );
     }
     list
 }

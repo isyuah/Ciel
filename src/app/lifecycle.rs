@@ -37,7 +37,9 @@ impl State {
             match preferences::Preferences::read() {
                 Ok(prefs) => {
                     self.prefs = prefs;
+                    self.prefs.codex_input = TextEdit::new(&self.prefs.codex);
                     sidebar::restore_closed(self);
+                    sidebar::restore_sort(self);
                     self.apply_fonts = true;
                 }
                 Err(e) => self.notices.report(e.to_string()),
@@ -114,8 +116,18 @@ impl State {
     pub(crate) fn toggle_settings(&mut self) {
         self.menu = None;
         self.panel.search = TextEdit::new("");
-        if !self.settings && self.rpc.ready && !self.config.writing {
-            crate::config::refresh_settings(self);
+        if !self.settings {
+            self.prefs.codex_input = TextEdit::new(&self.prefs.codex);
+            let accent = self.prefs.accent;
+            let hex = if accent & 0xff == 0xff {
+                format!("#{:06x}", accent >> 8)
+            } else {
+                format!("#{accent:08x}")
+            };
+            self.config.accent_input = TextEdit::new(hex);
+            if self.rpc.ready && !self.config.writing {
+                crate::config::refresh_settings(self);
+            }
         }
         self.settings = !self.settings;
         if !self.settings {

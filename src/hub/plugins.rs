@@ -302,14 +302,17 @@ fn market(s: &State, i: usize) -> El {
             .child(action("更新", s.hub.busy(), move |s| {
                 send(s, Op::Upgrade, json!({"marketplaceName":target}))
             }))
-            .child(action("移除", s.hub.busy(), move |s| {
-                confirm(
-                    s,
-                    format!("移除市场「{name}」？"),
-                    Op::RemoveMarket,
-                    json!({"marketplaceName":name}),
-                )
-            }));
+            .child(
+                danger_action("移除", s.hub.busy(), move |s| {
+                    confirm(
+                        s,
+                        format!("移除市场「{name}」？"),
+                        Op::RemoveMarket,
+                        json!({"marketplaceName":name}),
+                    )
+                })
+                .key(format!("hub-remove-market-{i}")),
+            );
     }
     line
 }
