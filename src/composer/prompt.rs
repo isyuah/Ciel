@@ -149,7 +149,7 @@ fn prompt(s: &State, scale: f32, limit: f32) -> El {
                 .child(icon(&ic::PENCIL_LINE, 15.).color(ink))
                 .child(badge("编辑历史", Tone::Warning).h(20.).px(7.))
                 .child(
-                    label("发送后将从此轮重新生成", 12.5, 520.)
+                    label("发送时可选择新建分支或回退原会话", 12.5, 520.)
                         .color(ink)
                         .grow(1.)
                         .shrink()

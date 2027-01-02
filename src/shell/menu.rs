@@ -12,6 +12,7 @@ pub enum Menu {
     User,
     Title,
     Revert(usize),
+    Resend(usize, u64),
     Rename,
     Sidebar,
     Activity,
@@ -246,6 +247,7 @@ pub(super) fn overlay(s: &State, m: Menu, reduce: bool, window: (f32, f32)) -> E
         Menu::File | Menu::Edit | Menu::View | Menu::Help | Menu::Connection => top_menu(s, m),
         Menu::Title => title_menu(s),
         Menu::Browser => crate::workbench::browser::menu(s),
+        Menu::Resend(i, generation) => crate::history_actions::confirm_resend(s, i, generation),
         Menu::Revert(i) => crate::history_actions::confirm(s, i),
         Menu::Rename => popup("chat-title", Side::Bottom, Align::Start, 290.)
             .child(

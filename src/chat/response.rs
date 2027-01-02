@@ -126,6 +126,10 @@ impl State {
             string(&r["thread"]["id"]).ok_or_else(|| io::Error::other("分支缺少会话 ID"))?;
         self.register(&r["thread"]);
         let branch = self.sessions.threads[&thread];
+        if branch == id {
+            self.chat_failed(Request::Fork(id), &json!({"message":"服务未创建独立分支"}));
+            return Ok(());
+        }
         self.sessions[id].history.loading = false;
         let options = self.sessions[id].input.options.clone();
 
@@ -134,6 +138,16 @@ impl State {
         c.resumed_from(r);
         c.input.options = options;
 
+        if let Some(resend) = self.sessions[id].turn_state.after_revert.take() {
+            let target = &mut self.sessions[branch];
+            target.outbox.next_message += 1;
+            let mut message = resend.message;
+            message.id = target.outbox.next_message;
+            target.outbox.queue.push_front(message);
+            target.outbox.state.resume();
+            self.save_submission(branch);
+            self.load_turns(branch);
+        }
         self.sessions.select_branch = Some((id, branch));
         self.advance(id);
         Ok(())

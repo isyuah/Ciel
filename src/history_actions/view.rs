@@ -80,7 +80,7 @@ pub fn answer_actions(s: &State, i: usize, copies: &Copies) -> El {
             bar = bar.child(
                 icon_button(&ic::REFRESH, "重新生成")
                     .key(format!("regenerate-{i}"))
-                    .on_press(move |s: &mut State| s.regenerate(first)),
+                    .on_press(move |s: &mut State, tx: &mut Tx| s.regenerate(first, tx)),
             );
         }
     }
@@ -92,6 +92,73 @@ pub fn answer_actions(s: &State, i: usize, copies: &Copies) -> El {
         );
     }
     bar
+}
+
+pub fn confirm_resend(s: &State, index: usize, generation: u64) -> El {
+    let c = s.current();
+    let h = &c.history;
+    let cancel = secondary("取消").on_press(|s: &mut State, tx: &mut Tx| {
+        s.menu = None;
+        tx.focus("prompt", false);
+    });
+    let mut panel = floating_panel()
+        .w(432.)
+        .shrink()
+        .min_h(0.)
+        .scroll(rune::ScrollSpec::default())
+        .padding(18.)
+        .gap(12.)
+        .hit();
+    if h.generation() != generation {
+        return dialog_layer().child(
+            panel
+                .child(label("会话已更新，请重新选择消息", 14., 530.))
+                .child(cancel),
+        );
+    }
+    let item = &h.items[index];
+    let turns = h.items[index..]
+        .iter()
+        .map(|m| m.turn())
+        .collect::<std::collections::HashSet<_>>()
+        .len();
+    let title = if c.input.history_edit.is_some() {
+        "发送编辑后的消息"
+    } else {
+        "重新生成回答"
+    };
+    panel = panel
+        .child(label(title, 16., 620.))
+        .child(label(&item.body, 13., 520.).truncate().color(muted()))
+        .child(label("新分支从本轮之前开始，原会话完整保留。", 13., 500.).wrap_anywhere())
+        .child(
+            label(
+                format!("回退重发将移除原会话从本轮起的 {turns} 轮记录，包含同轮插队消息。"),
+                13.,
+                500.,
+            )
+            .color(Tone::Warning.ink())
+            .wrap_anywhere(),
+        )
+        .child(
+            label("两种方式均使用当前工作区的文件。", 13., 460.)
+                .color(muted())
+                .wrap_anywhere(),
+        )
+        .child(
+            row()
+                .w_full()
+                .justify_end()
+                .gap(8.)
+                .child(cancel)
+                .child(danger("回退并重发").key("resend-original").on_press(
+                    |s: &mut State, tx: &mut Tx| s.confirm_resend(super::Destination::Original, tx),
+                ))
+                .child(primary("在新分支重发").key("resend-branch").on_press(
+                    |s: &mut State, tx: &mut Tx| s.confirm_resend(super::Destination::Branch, tx),
+                )),
+        );
+    dialog_layer().child(appear(panel))
 }
 
 pub fn confirm(s: &State, i: usize) -> El {

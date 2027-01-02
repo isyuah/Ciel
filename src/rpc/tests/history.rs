@@ -131,6 +131,10 @@ fn revert_notification_and_response_in_either_order_preserve_resend() {
         s.edit_message(0, &mut Tx::default());
         s.sessions[ChatId(0)].input.draft.text = rune::TextEdit::new("new");
         s.submit(crate::chat::SendMode::Queue, &mut Tx::default());
+        s.confirm_resend(
+            crate::history_actions::Destination::Original,
+            &mut Tx::default(),
+        );
         let req = requests.try_recv().unwrap();
         assert_eq!(req["method"], "thread/revert");
         let notice = json!({"method":"thread/reverted","params":{"threadId":"thread"}});
@@ -245,6 +249,8 @@ fn edit_is_local_until_send_and_can_be_cancelled_or_retried() {
     assert!(requests.try_recv().is_err());
     s.edit_message(0, &mut tx);
     send(&mut s, " edited", SendMode::Queue);
+    assert!(requests.try_recv().is_err());
+    s.confirm_resend(crate::history_actions::Destination::Original, &mut tx);
     let first = requests.try_recv().unwrap();
     assert_eq!(first["method"], "thread/revert");
     s.receive(json!({"id":first["id"],"error":{"message":"busy"}}))
@@ -252,6 +258,7 @@ fn edit_is_local_until_send_and_can_be_cancelled_or_retried() {
     assert_eq!(s.current().input.draft.text.text, "old edited");
     assert!(s.current().input.history_edit.is_some());
     s.submit(crate::chat::SendMode::Queue, &mut tx);
+    s.confirm_resend(crate::history_actions::Destination::Original, &mut tx);
     let revert = requests.try_recv().unwrap();
     assert_eq!(revert["params"]["beforeTurnId"], "a");
     assert!(requests.try_recv().is_err());
@@ -344,4 +351,42 @@ fn compact_resumes_unloaded_thread_before_starting_compaction() {
         .receive(json!({"id":direct["id"],"error":{"message":"failed"}}))
         .unwrap();
     assert!(!state.sessions[ChatId(0)].turn_state.compacting);
+}
+
+#[test]
+fn editing_on_a_branch_preserves_the_source_and_retries_a_failed_fork() {
+    let (mut s, requests) = connected();
+    let mut tx = Tx::default();
+    for turn in ["a", "b"] {
+        let value = json!({"type":"userMessage","id":"q","content":[{"type":"text","text":turn}]});
+        s.sessions
+            .current_mut()
+            .history
+            .snapshot(Item::parse(turn, &value, false).unwrap());
+    }
+    s.sessions.current_mut().input.draft.text.insert("draft");
+    s.edit_message(0, &mut tx);
+    send(&mut s, " edited", SendMode::Queue);
+    for fail in [true, false] {
+        s.confirm_resend(crate::history_actions::Destination::Branch, &mut tx);
+        let req = requests.try_recv().unwrap();
+        assert_eq!(req["method"], "thread/fork");
+        assert_eq!(req["params"]["beforeTurnId"], "a");
+        if fail {
+            s.receive(json!({"id":req["id"],"error":{"message":"busy"}}))
+                .unwrap();
+            assert_eq!(s.current().input.draft.text.text, "a edited");
+            s.submit(SendMode::Queue, &mut tx);
+        } else {
+            s.receive(json!({"id":req["id"],"result":{"thread":{"id":"branch","cwd":"work"}}}))
+                .unwrap();
+        }
+    }
+    let branch = s.sessions.threads["branch"];
+    assert_eq!(
+        s.sessions[branch].outbox.queue[0].draft.text.text,
+        "a edited"
+    );
+    assert_eq!(s.current().history.items.len(), 2);
+    assert_eq!(s.current().input.draft.text.text, "draft");
 }

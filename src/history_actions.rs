@@ -9,10 +9,11 @@ use crate::{
 };
 use rune::Tx;
 use serde_json::json;
-pub use view::{answer_actions, confirm, message_actions};
+pub use view::{answer_actions, confirm, confirm_resend, message_actions};
 
 pub enum HistoryAction {
     ForkAt(usize),
+    ForkBefore(usize),
     RevertBefore(usize),
 }
 
@@ -21,6 +22,12 @@ pub struct HistoryEdit {
     pub key: String,
     tail: String,
     height: Option<f32>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Destination {
+    Branch,
+    Original,
 }
 
 pub struct Resend {
@@ -118,29 +125,37 @@ impl State {
             self.toast("历史已更新，请重新选择要编辑的消息");
             return;
         };
-        let edit = c.input.history_edit.take().unwrap();
-        let draft = std::mem::replace(&mut c.input.draft, edit.original);
-        c.input.prompt_height = edit.height;
-        self.reset_prompt_context(tx);
-        self.resend_after_revert(i, draft, Some((edit.key, edit.tail)));
+        self.menu = Some(Menu::Resend(i, c.history.generation()));
+        tx.focus("resend-branch", false);
     }
-    fn regenerate(&mut self, i: usize) {
+    fn regenerate(&mut self, i: usize, tx: &mut Tx) {
         let c = self.current();
-        if !c.can_change_history() {
-            return;
-        }
-        let item = &c.history.items[i];
-        if c.history.items.last().unwrap().turn() != item.turn() {
-            self.toast("只能重新生成最后一轮回答");
-            return;
-        }
-        match restore(item) {
-            Ok(draft) => self.resend_after_revert(i, draft, None),
-            Err(reason) => self.toast(reason),
+        if c.can_change_history()
+            && c.history.items.last().unwrap().turn() == c.history.items[i].turn()
+        {
+            self.menu = Some(Menu::Resend(i, c.history.generation()));
+            tx.focus("resend-branch", false);
         }
     }
-    fn resend_after_revert(&mut self, i: usize, draft: Draft, edited: Option<(String, String)>) {
+    pub(crate) fn confirm_resend(&mut self, destination: Destination, tx: &mut Tx) {
+        let Some(Menu::Resend(i, generation)) = self.menu.take() else {
+            return;
+        };
         let c = self.sessions.current_mut();
+        if !c.available() || c.history.generation() != generation {
+            self.toast("会话已更新，请重新选择要发送的消息");
+            return;
+        }
+        let (draft, edited) = if let Some(edit) = c.input.history_edit.take() {
+            let draft = std::mem::replace(&mut c.input.draft, edit.original);
+            c.input.prompt_height = edit.height;
+            (draft, Some((edit.key, edit.tail)))
+        } else {
+            match restore(&c.history.items[i]) {
+                Ok(draft) => (draft, None),
+                Err(reason) => return self.toast(reason),
+            }
+        };
         c.outbox.next_message += 1;
         let message = crate::chat::Outgoing {
             id: c.outbox.next_message,
@@ -149,7 +164,11 @@ impl State {
             mode: crate::chat::SendMode::Queue,
         };
         c.turn_state.after_revert = Some(Resend { message, edited });
-        self.change_history(HistoryAction::RevertBefore(i));
+        self.reset_prompt_context(tx);
+        self.change_history(match destination {
+            Destination::Branch => HistoryAction::ForkBefore(i),
+            Destination::Original => HistoryAction::RevertBefore(i),
+        });
     }
     pub fn change_history(&mut self, action: HistoryAction) {
         self.menu = None;
@@ -162,6 +181,12 @@ impl State {
         }
         chat.history.loading = true;
         match action {
+            HistoryAction::ForkBefore(item) => {
+                let turn = chat.history.items[item].turn();
+                let params =
+                    json!({"threadId":chat.meta.thread,"beforeTurnId":turn,"excludeTurns":true});
+                self.chat_request(Request::Fork(id), params);
+            }
             HistoryAction::ForkAt(item) => {
                 let turn = chat.history.items[item].turn();
                 let params =
