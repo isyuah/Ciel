@@ -121,13 +121,15 @@ pub(crate) fn general(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec
                 )),
         );
     }
-    if matches("任务栏显示运行进度 taskbar_progress") {
-        rows.push(toggle(
-            p,
-            "desktop-progress",
-            "任务栏显示运行进度",
-            |p| &mut p.taskbar_progress,
-        ));
+    let progress = if mac {
+        "在程序坞图标上标记运行中的会话"
+    } else {
+        "任务栏显示运行进度"
+    };
+    if matches(progress) || matches("taskbar_progress") || (mac && matches("Dock")) {
+        rows.push(toggle(p, "desktop-progress", progress, |p| {
+            &mut p.taskbar_progress
+        }));
     }
     if matches("codex cli 路径 可执行文件 服务 重启 path executable") {
         let pending_edit = s.prefs.codex_input.text.trim() != s.prefs.codex;

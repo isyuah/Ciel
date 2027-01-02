@@ -229,7 +229,7 @@ fn file_actions(mut menu: El, s: &State, id: u64) -> El {
         );
     }
     menu.child(
-        action(&ic::FOLDER, "在资源管理器中显示", false)
+        action(&ic::FOLDER, crate::desktop::REVEAL_PATH_LABEL, false)
             .key("reveal-tab-file")
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 s.menu = None;

@@ -287,21 +287,14 @@ impl LinkMenu {
         }
         if self.path.is_some() {
             panel = panel.child(
-                ui::action(
-                    &ic::FOLDER,
-                    if cfg!(windows) {
-                        "在资源管理器中显示"
-                    } else {
-                        "在文件夹中显示"
+                ui::action(&ic::FOLDER, crate::desktop::REVEAL_PATH_LABEL, false).on_press(
+                    |s: &mut State, tx: &mut Tx| {
+                        let path = s.link_menu.take().unwrap().path.unwrap();
+                        if let Err(err) = tx.reveal_path(path) {
+                            s.notices.report(err.to_string());
+                        }
                     },
-                    false,
-                )
-                .on_press(|s: &mut State, tx: &mut Tx| {
-                    let path = s.link_menu.take().unwrap().path.unwrap();
-                    if let Err(err) = tx.reveal_path(path) {
-                        s.notices.report(err.to_string());
-                    }
-                }),
+                ),
             );
             has_items = true;
         }

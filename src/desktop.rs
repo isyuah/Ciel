@@ -22,6 +22,13 @@ pub(crate) use preferences::{general, notifications};
 pub const APP_ID: &str = "dev.ciel.Ciel";
 #[cfg(windows)]
 pub const APP_ID: &str = "dev.ciel.desktop";
+pub(crate) const REVEAL_PATH_LABEL: &str = if cfg!(target_os = "macos") {
+    "在访达中显示"
+} else if cfg!(windows) {
+    "在资源管理器中显示"
+} else {
+    "在文件夹中显示"
+};
 #[cfg(windows)]
 const NOTIFICATION_SCHEME: &str = "ciel-desktop";
 const SAVE_DELAY: f64 = 0.6;

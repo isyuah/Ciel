@@ -345,6 +345,8 @@ impl Summary {
             state.badge(self.waiting, format!("{} 个会话等待处理", self.waiting))
         } else if self.error {
             state.dot("会话运行出错")
+        } else if cfg!(target_os = "macos") && bar == TaskbarProgress::Busy {
+            state.dot("会话运行中")
         } else {
             state
         }

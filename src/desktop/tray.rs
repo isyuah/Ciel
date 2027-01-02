@@ -195,7 +195,14 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) {
         if tray.enabled {
             match create(app.clone()) {
                 Ok(icon) => tray.icon = Some(icon),
-                Err(e) => s.notices.report(format!("系统托盘不可用。{e}")),
+                Err(e) => {
+                    let label = if cfg!(target_os = "macos") {
+                        "菜单栏图标"
+                    } else {
+                        "系统托盘"
+                    };
+                    s.notices.report(format!("{label}不可用。{e}"));
+                }
             }
         }
     }
