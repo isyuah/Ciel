@@ -280,6 +280,7 @@ fn detail(s: &State) -> El {
             bar()
                 .child(heading(string(&v["name"])).grow(1.).shrink().min_w(0.))
                 .child(ui::badge(scope(v), ui::Tone::Accent))
+                .child(open_source(path))
                 .child(toggle_btn.key("hub-toggle-skill")),
         )
         .child(ui::kv_row(
@@ -294,13 +295,10 @@ fn detail(s: &State) -> El {
         .child(note(string(&v["description"])));
     let mut body = scroll("hub-skill-detail").child(header);
     if let Some(text) = &p.body {
-        body = body
-            .child(heading("SKILL.md"))
-            .child(
-                ui::inset(col())
-                    .w_full()
-                    .padding(11.)
-                    .child(note(if text.is_empty() {
+        body =
+            body.child(heading("SKILL.md"))
+                .child(ui::inset(col()).w_full().padding(11.).child(markdown(
+                    if text.is_empty() {
                         "文件为空"
                     } else {
                         text

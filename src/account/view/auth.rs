@@ -125,12 +125,24 @@ fn authorization(s: &State, url: &str, code: Option<&str>) -> El {
         .child(ghost("取消授权").on_press(|s: &mut State| login::cancel(s)));
     let mut flow = col().w_full().gap(8.).child(link);
     if let Some(code) = code {
+        let value = code.to_owned();
         flow = flow.child(
-            inset(row()).w_full().center().py(10.).child(
-                label(code, 20., 660.)
-                    .font(TextStyle::new(20., 660.).mono())
-                    .selectable(true),
-            ),
+            inset(row())
+                .w_full()
+                .center()
+                .gap(12.)
+                .py(10.)
+                .child(
+                    label(code, 20., 660.)
+                        .font(TextStyle::new(20., 660.).mono())
+                        .selectable(true),
+                )
+                .child(secondary("复制设备码").key("copy-device-code").on_press(
+                    move |s: &mut State, tx: &mut Tx| {
+                        tx.copy(value.clone());
+                        s.toast("已复制设备码");
+                    },
+                )),
         );
     }
     flow

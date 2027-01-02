@@ -81,6 +81,24 @@ pub(super) fn scroll(key: &str) -> El {
 pub(super) fn heading(title: impl Into<String>) -> El {
     ui::label(title, 15., 620.).wrap_anywhere().selectable(true)
 }
+pub(super) fn markdown(body: &str) -> El {
+    let style = rune_kit::MarkdownStyle::from_kit(rune_theme_opencode::kit(true));
+    rune_kit::Markdown::new(body.to_owned())
+        .selectable(true)
+        .wrap_anywhere(true)
+        .render(&style)
+}
+pub(super) fn open_source(path: &str) -> El {
+    let path = std::path::PathBuf::from(path);
+    ui::secondary("在编辑器打开")
+        .key("hub-open-source")
+        .disabled(!path.is_absolute())
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            s.menu = None;
+            crate::workbench::reader::open(s, path.clone(), None, tx);
+        })
+}
+
 pub(super) fn note(text: impl Into<String>) -> El {
     ui::label(text, 13., 460.)
         .color(ui::muted())

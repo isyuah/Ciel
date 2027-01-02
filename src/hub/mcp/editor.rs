@@ -1,5 +1,6 @@
 use super::*;
 use rune::TextEdit;
+mod fields;
 
 #[derive(Default)]
 pub(in crate::hub) struct Form {
@@ -8,7 +9,8 @@ pub(in crate::hub) struct Form {
     http: bool,
     enabled: bool,
     endpoint: TextEdit,
-    args: TextEdit,
+    fields: fields::Fields,
+    imported: Option<Value>,
     cwd: TextEdit,
     token_env: TextEdit,
     timeout: TextEdit,
@@ -26,14 +28,27 @@ pub(super) fn edit_current(s: &mut State) {
     let m = &mut s.hub.mcp;
     let name = &m.selected.as_ref().unwrap().name;
     let v = &m.user[name];
+    match form(name, v) {
+        Ok(mut form) => {
+            form.original = Some((name.clone(), v.clone()));
+            m.editor = Some(form);
+        }
+        Err(error) => s.hub.warn(error),
+    }
+}
+fn form(name: &str, v: &Value) -> Result<Form, String> {
     let http = v["url"].is_string();
-    m.editor = Some(Form {
-        original: Some((name.clone(), v.clone())),
+    if http == v["command"].is_string() {
+        return Err("每个服务需要指定一种传输方式".into());
+    }
+    Ok(Form {
+        original: None,
+        imported: None,
         name: TextEdit::new(name),
         http,
         enabled: v["enabled"] != false,
         endpoint: field(&v[if http { "url" } else { "command" }]),
-        args: TextEdit::new(json!(list(&v["args"])).to_string()),
+        fields: fields::Fields::parse(v)?,
         cwd: field(&v["cwd"]),
         token_env: field(&v["bearer_token_env_var"]),
         timeout: TextEdit::new(
@@ -42,6 +57,73 @@ pub(super) fn edit_current(s: &mut State) {
                 .map(ToString::to_string)
                 .unwrap_or_default(),
         ),
+    })
+}
+
+fn import(m: &Servers, text: &str) -> Result<Vec<Form>, String> {
+    let mut root: Value = serde_json::from_str(text).map_err(|_| "剪贴板中没有有效的 JSON")?;
+    let servers = if root["mcpServers"].is_object() {
+        root["mcpServers"].take()
+    } else if root["mcp_servers"].is_object() {
+        root["mcp_servers"].take()
+    } else if root["command"].is_string() || root["url"].is_string() {
+        let name = root
+            .as_object_mut()
+            .unwrap()
+            .remove("name")
+            .unwrap_or_default();
+        json!({(string(&name)):root})
+    } else {
+        root
+    };
+    let entries = servers
+        .as_object()
+        .filter(|o| !o.is_empty())
+        .ok_or("未找到 MCP 服务")?;
+    let mut forms = Vec::new();
+    for (name, v) in entries {
+        let mut config = v.clone();
+        let obj = config.as_object_mut().ok_or("无效的服务配置")?;
+        obj.remove("type");
+        if let Some(headers) = obj.remove("headers") {
+            obj.insert("http_headers".into(), headers);
+        }
+        let mut form = form(name, &config)?;
+        form.imported = Some(config);
+        if !name.is_empty() || entries.len() > 1 {
+            form.edits(m)?;
+        }
+        forms.push(form);
+    }
+    Ok(forms)
+}
+pub(super) fn paste(s: &mut State, tx: &mut Tx) {
+    let revision = s.hub.revision;
+    tx.read_clipboard(move |s: &mut State, clipboard, _| {
+        if !visible(s, Tab::Mcp) || revision != s.hub.revision {
+            return;
+        }
+        match import(&s.hub.mcp, clipboard.text()) {
+            Ok(mut forms) if forms.len() == 1 => s.hub.mcp.editor = forms.pop(),
+            Ok(forms) => {
+                let names = forms
+                    .iter()
+                    .map(|f| f.name.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("、");
+                let edits: Vec<Value> = forms
+                    .iter()
+                    .flat_map(|f| f.edits(&s.hub.mcp).unwrap())
+                    .collect();
+                confirm(
+                    s,
+                    format!("导入并重载以下 MCP 服务？{names}"),
+                    Op::WriteServer,
+                    json!({"edits":edits,"expectedVersion":s.hub.version,"reloadUserConfig":true}),
+                );
+            }
+            Err(error) => s.hub.warn(error),
+        }
     });
 }
 pub(super) fn path(name: &str) -> String {
@@ -62,7 +144,7 @@ impl Form {
             return Err("请填写有效的服务名".into());
         }
         let mut edits = Vec::new();
-        let mut value = json!({});
+        let mut value = self.imported.clone().unwrap_or_else(|| json!({}));
         let mut adding = true;
         if let Some((old, base)) = &self.original {
             if m.user[old] != *base {
@@ -91,16 +173,10 @@ impl Form {
                 return Err("请填写启动命令".into());
             }
             value["command"] = json!(endpoint);
-            let args = self.args.text.trim();
-            let args = if args.is_empty() {
-                vec![]
-            } else {
-                serde_json::from_str::<Vec<String>>(args)
-                    .map_err(|e| format!("参数需为 JSON 字符串数组：{e}"))?
-            };
-            value["args"] = json!(args);
+            value["args"] = json!([]);
             optional(&mut value, "cwd", &self.cwd);
         }
+        self.fields.apply(&mut value, self.http)?;
         let timeout = self.timeout.text.trim();
         if timeout.is_empty() {
             value.as_object_mut().unwrap().remove("tool_timeout_sec");
@@ -125,6 +201,19 @@ fn save(s: &mut State) {
     }
 }
 
+#[test]
+fn imports_transport_lists_preserving_empty_arguments_and_rejects_malformed_pairs() {
+    let m = Servers::default();
+    let forms=import(&m,r#"{"mcpServers":{"local":{"command":"example","args":["a b",""],"env":{"LANG":"en"}},"remote":{"url":"https://example.org","headers":{"Accept":"text/plain"}}}}"#).unwrap();
+    let values = forms
+        .iter()
+        .map(|f| f.edits(&m).unwrap()[0]["value"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(values[0]["args"], json!(["a b", ""]));
+    assert_eq!(values[0]["env"]["LANG"], "en");
+    assert_eq!(values[1]["http_headers"]["Accept"], "text/plain");
+    assert!(import(&m, r#"{"name":"bad","command":"example","env":{"X":42}}"#).is_err());
+}
 #[test]
 fn rename_is_atomic_and_preserves_transport_options_and_concurrent_changes() {
     let mut m = Servers::default();
@@ -161,7 +250,7 @@ fn line(
     )
 }
 pub(super) fn view(s: &State, form: &Form) -> El {
-    let creating = form.original.is_none();
+    let creating = form.original.is_none() && form.imported.is_none();
     let locked = s.hub.busy();
     let mut transport = bar().child(note("传输方式").w(146.));
     for (http, title) in [(false, "本地命令"), (true, "HTTP")] {
@@ -180,7 +269,9 @@ pub(super) fn view(s: &State, form: &Form) -> El {
         }
     }
     let mut fields = card()
-        .child(heading(if creating {
+        .child(heading(if form.imported.is_some() {
+            "导入 MCP 服务"
+        } else if creating {
             "添加 MCP 服务"
         } else {
             "编辑 MCP 服务"
@@ -220,25 +311,18 @@ pub(super) fn view(s: &State, form: &Form) -> El {
             |f| &mut f.token_env,
         ));
     } else {
-        fields = fields
-            .child(line(
-                form,
-                "hub-args",
-                "参数（JSON 数组）",
-                r#"["--port", "3000"]"#,
-                |f| &f.args,
-                |f| &mut f.args,
-            ))
-            .child(line(
-                form,
-                "hub-cwd",
-                "工作目录",
-                "可选",
-                |f| &f.cwd,
-                |f| &mut f.cwd,
-            ));
+        fields = fields.child(line(
+            form,
+            "hub-cwd",
+            "工作目录",
+            "可选",
+            |f| &f.cwd,
+            |f| &mut f.cwd,
+        ));
     }
-    fields = fields
+    fields = form
+        .fields
+        .view(fields, form.http)
         .child(line(
             form,
             "hub-timeout",

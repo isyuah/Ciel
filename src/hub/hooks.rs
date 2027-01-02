@@ -238,7 +238,7 @@ fn detail(s: &State) -> El {
     }
     let source_path = string(&v["sourcePath"]);
     if !source_path.is_empty() {
-        header = header.child(ui::kv_row(
+        header = header.child(open_source(source_path)).child(ui::kv_row(
             "路径",
             ui::label(source_path, 12., 470.)
                 .font(rune::TextStyle::new(12., 470.).mono())
@@ -254,33 +254,28 @@ fn detail(s: &State) -> El {
             ("pluginId", "所属插件"),
             ("server", "MCP 服务"),
             ("tool", "目标工具"),
-            ("statusMessage", "说明"),
         ] {
             if let Some(text) = v[key].as_str().filter(|t| !t.is_empty()) {
                 header = header.child(ui::kv_text(title, text));
             }
+        }
+        if let Some(message) = v["statusMessage"].as_str() {
+            header = header.child(markdown(message));
         }
         if let Some(cmd) = v["command"].as_str().filter(|t| !t.is_empty()) {
             header = header.child(
                 col()
                     .w_full()
                     .gap(4.)
+                    .child(ui::label("执行命令", 12., 500.).color(Color::WHITE.alpha(0.62)))
                     .child(
-                        ui::label("执行命令", 12., 500.)
-                            .color(Color::WHITE.alpha(0.62)),
-                    )
-                    .child(
-                        ui::inset(row())
-                            .w_full()
-                            .px(10.)
-                            .py(8.)
-                            .child(
-                                ui::label(cmd, 12.5, 480.)
-                                    .font(rune::TextStyle::new(12.5, 480.).mono())
-                                    .color(Color::srgba(0xbde9ffff))
-                                    .wrap_anywhere()
-                                    .selectable(true),
-                            ),
+                        ui::inset(row()).w_full().px(10.).py(8.).child(
+                            ui::label(cmd, 12.5, 480.)
+                                .font(rune::TextStyle::new(12.5, 480.).mono())
+                                .color(Color::srgba(0xbde9ffff))
+                                .wrap_anywhere()
+                                .selectable(true),
+                        ),
                     ),
             );
         }
@@ -298,13 +293,13 @@ fn detail(s: &State) -> El {
         }
         let mut exec_card = card().child(exec_header);
         if let Some(message) = run["statusMessage"].as_str() {
-            exec_card = exec_card.child(note(message));
+            exec_card = exec_card.child(markdown(message));
         }
         for entry in list(&run["entries"]) {
             let output = string(&entry["text"]);
             exec_card = exec_card.child(match string(&entry["kind"]) {
                 "error" | "warning" | "stop" => warning(output),
-                _ => note(output),
+                _ => markdown(output),
             });
         }
         body = body.child(exec_card);

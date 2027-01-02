@@ -5,7 +5,7 @@ use rune::{Color, col, el, row};
 use std::collections::{BTreeMap, VecDeque};
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
-struct Id {
+pub(super) struct Id {
     name: String,
     environment: Option<String>,
 }
@@ -80,6 +80,8 @@ pub(super) struct Servers {
     configs: BTreeMap<Id, Config>,
     ids: Vec<Id>,
     selected: Option<Id>,
+    pub(super) discover: Option<(Id, bool)>,
+    logs: Option<Id>,
     user: Value,
     scope: Option<String>,
     events: VecDeque<Value>,
@@ -281,9 +283,42 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     }
     true
 }
+fn discover(s: &mut State, test: bool) {
+    let m = &mut s.hub.mcp;
+    let id = m.selected.clone().unwrap();
+    let mut params = json!({"serverName":id.name,"detail":"full"});
+    if let Some(thread) = &m.scope
+        && (test || id.environment.as_deref().is_some_and(|env| env != "local"))
+    {
+        params["threadId"] = json!(thread);
+        params["environmentId"] = json!(id.environment);
+    }
+    m.discover = Some((id, test));
+    send(s, Op::Discover, params);
+}
+
 pub(super) fn response(s: &mut State, op: Op, r: &Value) {
     let m = &mut s.hub.mcp;
     match op {
+        Op::Discover => {
+            let (id, test) = m.discover.take().unwrap();
+            let Some(status) = list(&r["data"]).iter().find(|v| {
+                let target = Id::parse(v);
+                target == id || target.alternate_default().as_ref() == Some(&id)
+            }) else {
+                s.hub.warn(format!("未发现服务 {}", id.name));
+                return;
+            };
+            let Some(server) = m.records.get_mut(&id) else {
+                return;
+            };
+            server.status = status.clone();
+            server.startup = Value::Null;
+            let state = server.state().to_string();
+            m.update_inventory();
+            let action = if test { "连接测试" } else { "清单重载" };
+            s.toast(format!("{} {action}，{state}", id.name));
+        }
         Op::Servers => {
             for status in list(&r["data"]) {
                 let server = m
@@ -433,7 +468,7 @@ fn server_row(s: &State, i: usize) -> El {
         Some(env) => env,
         None => "会话内共享",
     };
-    item_with_badge(
+    let entry = item_with_badge(
         &id.name,
         subtitle,
         Some((state, tone)),
@@ -442,7 +477,24 @@ fn server_row(s: &State, i: usize) -> El {
     .on_press(move |s: &mut State, tx: &mut Tx| {
         select(s, i);
         tx.scroll_to_y("hub-server-detail", 0.);
-    })
+    });
+    if !m.records[id].config.is_some_and(|c| c.user) || m.records[id].status["pluginId"].is_string()
+    {
+        return entry;
+    }
+    let name = id.name.clone();
+    let enabled = m.user[&name]["enabled"] != false;
+    let locked = s.hub.busy() || s.hub.version.is_none();
+    bar().child(entry.shrink().min_w(0.)).child(
+        ui::toggle(enabled, locked)
+            .key(format!("hub-toggle-mcp-{i}"))
+            .label(format!("启用 {name}"))
+            .on_press(move |s: &mut State| {
+                let mut value = s.hub.mcp.user[&name].clone();
+                value["enabled"] = json!(!enabled);
+                write(s, Op::WriteServer, vec![edit(editor::path(&name), value)]);
+            }),
+    )
 }
 fn state_tone(state: &str) -> ui::Tone {
     if state.contains("已连接") || state.contains("运行") || state.contains("就绪") {
@@ -528,7 +580,43 @@ fn detail(s: &State, id: &Id) -> El {
     {
         header = header.child(warning(error));
     }
-    let mut buttons = bar();
+    let pending =
+        h.busy() || h.pending.contains_key(&Op::Discover) || h.pending.contains_key(&Op::Servers);
+    let mut buttons = bar()
+        .flex_wrap()
+        .child(action("测试连接", pending, |s| discover(s, true)).key("hub-test-server"))
+        .child(
+            action("重载此服务清单", pending, |s| discover(s, false))
+                .key("hub-refresh-server")
+                .help("仅重新发现该服务的工具和资源。应用配置到已连接会话请用重载全部"),
+        )
+        .child(ghost_action("stderr 日志", false, |s| {
+            let m = &mut s.hub.mcp;
+            m.logs = if m.logs == m.selected {
+                None
+            } else {
+                m.selected.clone()
+            };
+        }));
+    if m.logs.as_ref() == Some(id) {
+        let logs = s.rpc.diagnostics.text();
+        let lines = logs
+            .lines()
+            .filter(|line| {
+                line.to_ascii_lowercase().contains("mcp")
+                    && line
+                        .split(|ch: char| !ch.is_alphanumeric() && !matches!(ch, '-' | '_' | '.'))
+                        .any(|part| part == id.name)
+            })
+            .collect::<Vec<_>>();
+        header = header
+            .child(heading("Codex stderr"))
+            .child(note(if lines.is_empty() {
+                "近期没有该服务的日志".to_owned()
+            } else {
+                lines.join("\n")
+            }));
+    }
     if v["authStatus"] == "notLoggedIn"
         || v["authStatus"] == "oAuth"
         || v["runtimeStatus"] == "authenticationRequired"
@@ -583,11 +671,19 @@ pub(super) fn view(s: &State) -> El {
         .selected
         .as_ref()
         .and_then(|id| m.ids.binary_search(id).ok());
-    let mut left = col().w(264.).h_full().gap(8.).child(
+    let mut left = col().w(282.).h_full().gap(8.).child(
         bar()
             .child(
                 primary_action("添加服务", h.busy() || h.version.is_none(), editor::new)
                     .key("hub-add-server"),
+            )
+            .child(
+                ui::ghost("粘贴 JSON")
+                    .h(30.)
+                    .px(5.)
+                    .key("hub-import")
+                    .disabled(h.busy() || h.version.is_none())
+                    .on_press(editor::paste),
             )
             .child(action("重载全部", h.busy(), |s| {
                 send(s, Op::Reload, Value::Null)

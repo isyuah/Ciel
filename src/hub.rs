@@ -33,6 +33,7 @@ enum Op {
     Brands,
     Config,
     Servers,
+    Discover,
     Login,
     Reload,
     WriteServer,
@@ -70,7 +71,7 @@ impl Request {
             Op::Config => "config/read",
             Op::Apps => "app/list",
             Op::Connectors => "app/installed",
-            Op::Brands | Op::Servers => "mcpServerStatus/list",
+            Op::Brands | Op::Servers | Op::Discover => "mcpServerStatus/list",
             Op::Login => "mcpServer/oauth/login",
             Op::Reload => "config/mcpServer/reload",
             Op::WriteServer | Op::TogglePlugin => "config/batchWrite",
@@ -332,7 +333,7 @@ pub fn response(s: &mut State, req: Request, r: &Value) {
                 }
             }
         }
-        Op::Servers | Op::Login | Op::Reload => {
+        Op::Servers | Op::Discover | Op::Login | Op::Reload => {
             if req.op == Op::Servers {
                 s.hub.integrations.update(req.op, r);
             }
@@ -360,7 +361,7 @@ fn op_label(op: Op) -> &'static str {
     match op {
         Op::Config => "读取配置",
         Op::Apps | Op::Connectors => "加载集成应用",
-        Op::Brands | Op::Servers => "加载 MCP 服务",
+        Op::Brands | Op::Servers | Op::Discover => "加载 MCP 服务",
         Op::Login => "MCP 授权登录",
         Op::Reload => "重载 MCP 服务",
         Op::WriteServer => "保存 MCP 配置",
@@ -400,6 +401,7 @@ pub fn failed(s: &mut State, req: Request, error: &Value) {
         s.toast(summary);
     }
     match req.op {
+        Op::Discover => s.hub.mcp.discover = None,
         Op::Login => s.hub.mcp.login = None,
         Op::Roots => s.hub.skills.pending_roots = None,
         Op::Mode(_) => s.hub.memory.changing = None,
@@ -455,7 +457,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         open(s, s.hub.tab);
         return true;
     }
-    integrations::poll(s) | mcp::poll(s, tx)
+    integrations::poll(s) | mcp::poll(s, tx) | memory::poll(s)
 }
 pub fn view(s: &State) -> El {
     controls::panel(s)
