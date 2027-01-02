@@ -49,7 +49,11 @@ pub(super) fn pending(count: crate::drafts::Pending, compact: bool) -> Option<El
     if count.queued != 0 {
         let help = format!("{} 条消息待发送", count.queued);
         let tag = if compact {
-            signal(&count.queued.to_string(), &ic::BULLET_LIST, Tone::Warning)
+            signal(
+                &count.queued.to_string(),
+                icon(&ic::BULLET_LIST, 14.),
+                Tone::Warning,
+            )
         } else {
             badge(format!("待发送 {}", count.queued), Tone::Warning)
                 .px(5.)
@@ -152,29 +156,29 @@ pub(super) fn branch(name: &str) -> El {
         )
 }
 
-fn signal(name: &str, symbol: &'static Icon, tone: Tone) -> El {
+fn signal(name: &str, symbol: El, tone: Tone) -> El {
     row()
         .center_y()
         .gap(3.)
-        .child(icon(symbol, 14.).color(tone.ink()))
+        .child(symbol.color(tone.ink()))
         .child(label(name, 11.5, 530.).color(tone.ink()))
 }
 
 pub(super) fn status(task: Option<&Task>, status: Status, now: i64, updated: i64) -> El {
     if let Some(task) = task {
         if let Disposition::Later(due) = task.item.disposition {
-            return signal(&super::due_label(due), &CLOCK, Tone::Accent);
+            return signal(&super::due_label(due), icon(&CLOCK, 14.), Tone::Accent);
         }
         if task.item.reminded && status < Status::Error {
-            return signal("已到期", &CLOCK, Tone::Warning);
+            return signal("已到期", icon(&CLOCK, 14.), Tone::Warning);
         }
     }
     match status {
         Status::Idle => label(relative(updated, now), 11.5, 460.).color(secondary_ink()),
-        Status::Unread => signal("待查看", &ic::CIRCLE_CHECK, Tone::Success),
+        Status::Unread => signal("待查看", icon(&ic::CIRCLE_CHECK, 14.), Tone::Success),
         _ => {
-            let (name, symbol, tone) = status.style();
-            signal(name, symbol, tone)
+            let (name, tone) = status.style();
+            signal(name, status.icon(14.), tone)
         }
     }
 }

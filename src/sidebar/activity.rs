@@ -6,7 +6,7 @@ use super::{project_name, rows::relative, sync, view::scroll};
 use crate::{ChatId, Menu, State, ui};
 use model::{Agents, Entry, Rows, Snapshot};
 pub(super) use model::{Status, root};
-use rune::{Align, Color, El, Icon, ScrollSpec, Side, Tx, col, el, icon, row};
+use rune::{Align, Color, El, ScrollSpec, Side, Tx, col, el, icon, row};
 use rune_theme_opencode::icons as ic;
 use std::{
     cell::{Cell, RefCell},
@@ -41,24 +41,40 @@ impl Inbox {
 }
 
 impl Status {
-    pub(super) fn style(self) -> (&'static str, &'static Icon, Tone) {
+    pub(super) fn style(self) -> (&'static str, Tone) {
         match self {
-            Self::Approval => ("等待审批", &ic::SHIELD, Tone::Warning),
-            Self::Input => ("等待输入", &ic::HELP, Tone::Warning),
-            Self::Error => ("出错", &ic::WARNING, Tone::Danger),
-            Self::Compacting => ("压缩中", &ic::COLLAPSE, Tone::Accent),
-            Self::Running => ("进行中", &ic::REFRESH, Tone::Accent),
-            Self::Unread => ("未读", &ic::NOTIFICATIONS, Tone::Accent),
-            Self::Completed => ("已完成", &ic::CHECK, Tone::Success),
-            Self::Read => ("已读", &ic::CHECK, Tone::Neutral),
-            Self::Idle => ("暂无活动", &ic::CHECKLIST, Tone::Neutral),
+            Self::Approval => ("等待审批", Tone::Warning),
+            Self::Input => ("等待输入", Tone::Warning),
+            Self::Error => ("出错", Tone::Danger),
+            Self::Compacting => ("压缩中", Tone::Accent),
+            Self::Running => ("进行中", Tone::Accent),
+            Self::Unread => ("未读", Tone::Accent),
+            Self::Completed => ("已完成", Tone::Success),
+            Self::Read => ("已读", Tone::Neutral),
+            Self::Idle => ("暂无活动", Tone::Neutral),
         }
+    }
+
+    pub(super) fn icon(self, size: f32) -> El {
+        let symbol = match self {
+            Self::Approval => &ic::SHIELD,
+            Self::Input => &ic::HELP,
+            Self::Error => &ic::WARNING,
+            Self::Compacting => &ic::COLLAPSE,
+            Self::Running => {
+                return icon(&ic::REFRESH, size).looping(rune::LoopSpec::rotation(1.25));
+            }
+            Self::Unread => &ic::NOTIFICATIONS,
+            Self::Completed | Self::Read => &ic::CHECK,
+            Self::Idle => &ic::CHECKLIST,
+        };
+        icon(symbol, size)
     }
 }
 
 pub(super) fn button(s: &State) -> El {
     let feed = Snapshot::get(s);
-    let (status, symbol, tone) = feed.priority.style();
+    let (status, tone) = feed.priority.style();
     let help = if feed.count == 0 {
         "查看全局活动".to_owned()
     } else {
@@ -80,7 +96,7 @@ pub(super) fn button(s: &State) -> El {
         .label(&help)
         .help(help)
         .hover_fill(Color::WHITE.alpha(0.13))
-        .child(icon(symbol, 16.).color(tone.ink()))
+        .child(feed.priority.icon(16.).color(tone.ink()))
         .child(label(count, 12.5, 590.).color(tone.ink()))
         .on_press(|s: &mut State, tx: &mut Tx| {
             s.tip = None;
@@ -165,7 +181,7 @@ fn context(s: &State, item: &Entry, agents: Agents, now: i64) -> El {
 fn heading(s: &State, item: &Entry, current: Option<&str>, name: &str) -> El {
     let id = item.id;
     let c = &s.sessions[id];
-    let (status, _, tone) = item.status.style();
+    let (status, tone) = item.status.style();
     let mut text = label(name, 13., if c.meta.unread { 650. } else { 520. })
         .grow(1.)
         .shrink()
@@ -257,8 +273,8 @@ fn entry(s: &State, item: &Entry, now: i64) -> El {
                     .on_press(move |s: &mut State| s.nav.inbox.toggle(id)),
             );
         } else {
-            let (_, symbol, tone) = item.status.style();
-            line = line.child(icon(symbol, 16.).key("status-icon").color(tone.ink()));
+            let (_, tone) = item.status.style();
+            line = line.child(item.status.icon(16.).key("status-icon").color(tone.ink()));
         }
         text = text.child(context(s, item, agents, now));
     } else {

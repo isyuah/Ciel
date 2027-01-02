@@ -1,5 +1,6 @@
 use super::{
     Group, ROW,
+    activity::Status,
     browser::{self, Scope},
     catalog,
     listing::*,
@@ -167,7 +168,8 @@ fn status(c: &Chat, detailed: bool) -> Option<El> {
     } else if c.turn_state.failed || c.meta.status == "systemError" {
         ("出错", &ic::WARNING, Color::srgba(0xff989fff))
     } else if c.busy() || c.history.loading || c.meta.status == "active" {
-        ("进行中", &ic::REFRESH, accent())
+        let (title, _) = Status::Running.style();
+        return Some(Status::Running.icon(14.).color(accent()).help(title));
     } else if c.meta.subagent && c.meta.status == "idle" {
         ("已完成", &ic::CHECK, Color::srgba(0x86dfc2ff))
     } else if (!detailed && show_branch(c)) || c.turn_state.has_diff {
@@ -183,12 +185,7 @@ fn status(c: &Chat, detailed: bool) -> Option<El> {
     } else {
         return None;
     };
-    let badge = icon(symbol, 14.).color(ink).help(title.to_owned());
-    Some(if title == "进行中" {
-        badge.looping(rune::LoopSpec::rotation(1.25))
-    } else {
-        badge
-    })
+    Some(icon(symbol, 14.).color(ink).help(title.to_owned()))
 }
 fn show_branch(c: &Chat) -> bool {
     !matches!(

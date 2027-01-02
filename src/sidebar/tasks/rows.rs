@@ -137,9 +137,9 @@ pub(super) fn group(
         && (!task.item.reminded || task.status >= Status::Error)
         && task.lane != Lane::Later
     {
-        let (text, symbol, tone) = task.status.style();
+        let (text, tone) = task.status.style();
         let indicator = if compact {
-            icon(symbol, 15.).color(tone.ink()).help(text)
+            task.status.icon(15.).color(tone.ink()).help(text)
         } else {
             details::status(None, task.status, super::super::now(), task.updated)
         };
@@ -390,7 +390,7 @@ pub(super) fn chat(s: &State, list: &Layout, entry: &ChatRow, index: usize, now:
     let state = if child { Status::of(c) } else { task.status };
     let root = (!child).then_some(task);
     let info = if state >= Status::Input && super::super::width(s) < 250. {
-        let (name, _, tone) = state.style();
+        let (name, tone) = state.style();
         let short = if state == Status::Approval {
             "待审批"
         } else {
