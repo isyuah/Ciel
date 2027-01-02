@@ -36,8 +36,15 @@ impl SessionPolicy {
 }
 
 impl Chat {
-    pub(super) fn resume_params(&mut self, config: Value) -> Value {
+    pub(crate) fn resume_identity(&self) -> Value {
         let mut params = json!({"threadId":self.meta.thread, "excludeTurns":true});
+        if let Some(cwd) = self.resume_directory() {
+            params["cwd"] = json!(cwd);
+        }
+        params
+    }
+    pub(super) fn resume_params(&mut self, config: Value) -> Value {
+        let mut params = self.resume_identity();
         // An explicit empty object clears cached overrides. Keep the applied
         // config until Codex confirms the resume, including across close retries.
         let clearing = self
@@ -91,6 +98,13 @@ impl State {
         if chat.session.subscription != Subscription::Releasing {
             return;
         }
+        if chat.switching_directory() {
+            if !matches!(status, Some("unsubscribed" | "notLoaded" | "notSubscribed")) {
+                self.sessions[id].session.subscription = Subscription::Inactive;
+                return self.rollback_directory(id);
+            }
+            return self.resubscribe(id, false);
+        }
         match status {
             Some(status @ ("unsubscribed" | "notLoaded" | "notSubscribed")) => {
                 if status == "notLoaded" {
@@ -117,16 +131,20 @@ impl State {
     }
 
     pub(super) fn restore_subscription(&mut self, id: ChatId) {
-        if self.sessions[id].session.subscription == Subscription::Released {
+        if !self.sessions[id].switching_directory()
+            && self.sessions[id].session.subscription == Subscription::Released
+        {
             self.resubscribe(id, false);
         }
     }
 
     pub(crate) fn subscribe_for_memory(&mut self, id: ChatId) {
-        if matches!(
-            self.sessions[id].session.subscription,
-            Subscription::Inactive | Subscription::Released
-        ) {
+        if !self.sessions[id].switching_directory()
+            && matches!(
+                self.sessions[id].session.subscription,
+                Subscription::Inactive | Subscription::Released
+            )
+        {
             self.resubscribe(id, false);
         }
     }
@@ -134,12 +152,15 @@ impl State {
     fn resubscribe(&mut self, id: ChatId, retry: bool) {
         let active = self.sessions.active == id;
         let chat = &mut self.sessions[id];
-        if (!active && chat.outbox.queue.is_empty())
+        if (!active && chat.outbox.queue.is_empty() && !chat.switching_directory())
             || chat.meta.archived
             || chat.meta.deleted
             || self.nav.deleting(id)
         {
             chat.session.subscription = Subscription::Released;
+            if chat.switching_directory() {
+                self.cancel_directory(id);
+            }
             return;
         }
         chat.session.subscription = Subscription::Restoring { closed: false };
@@ -153,7 +174,12 @@ impl State {
         if !matches!(chat.session.subscription, Subscription::Restoring { .. }) {
             return;
         }
-        if response["thread"]["id"].as_str() != chat.meta.thread.as_deref() {
+        if chat.switching_directory() {
+            return self.directory_resumed(id, response);
+        }
+        if !chat.matches_resume(response)
+            || response["thread"]["id"].as_str() != chat.meta.thread.as_deref()
+        {
             self.restore_failed(id);
             return;
         }
@@ -187,6 +213,9 @@ impl State {
     }
 
     pub(crate) fn restore_failed(&mut self, id: ChatId) {
+        if self.sessions[id].switching_directory() {
+            return self.rollback_directory(id);
+        }
         tracing::warn!(chat = id.0, "恢复会话订阅失败");
         let chat = &mut self.sessions[id];
         chat.session.pending_config = Value::Null;

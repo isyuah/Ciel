@@ -21,6 +21,7 @@ impl State {
                 c.history.finish_turn(&turn);
                 c.turn_state.plan.finish("interrupted");
             }
+            c.workspace.change = None;
             c.session.subscription = Subscription::Inactive;
             c.session.pending_config = Value::Null;
             c.runtime.usage_loaded = false;

@@ -19,6 +19,9 @@ pub struct ThreadMeta {
 #[derive(Default)]
 pub struct Workspace {
     pub project: PathBuf,
+    pub switched: bool,
+    pub origins: Option<std::collections::HashMap<String, PathBuf>>,
+    pub(super) change: Option<Box<super::directory::Change>>,
     pub loose: bool,
     pub branch: String,
     pub server_project: Option<String>,

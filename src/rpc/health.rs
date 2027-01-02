@@ -10,7 +10,12 @@ impl State {
             .extract_if(|_, (req, start)| {
                 matches!(
                     req,
-                    Request::Chat(ChatRequest::Unsubscribe(_) | ChatRequest::Resubscribe(..))
+                    Request::Chat(
+                        ChatRequest::Unsubscribe(_)
+                            | ChatRequest::Resubscribe(..)
+                            | ChatRequest::DirectoryTurns(_)
+                            | ChatRequest::DirectoryMetadata(_)
+                    )
                 ) && start.elapsed() >= timeout
             })
             .collect();

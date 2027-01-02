@@ -311,6 +311,9 @@ pub(super) fn rename(s: &mut State, id: ChatId, name: String) {
     send(s, Request::Name(id), params);
 }
 pub(super) fn assign(s: &mut State, id: ChatId, project: &str) {
+    if s.sessions[id].switching_directory() {
+        return s.toast("正在切换工作目录");
+    }
     send(
         s,
         Request::Assign(id),
@@ -396,6 +399,9 @@ pub(super) fn archive(s: &mut State, id: ChatId, archived: bool) {
     lifecycle(s, id, action);
 }
 pub(super) fn lifecycle(s: &mut State, id: ChatId, action: Lifecycle) {
+    if s.sessions[id].switching_directory() {
+        return s.toast("正在切换工作目录");
+    }
     if action == Lifecycle::Delete && s.workbench.unsaved(id) {
         s.toast("请先保存或关闭对话中的未保存文件");
         return;
@@ -586,6 +592,7 @@ pub fn notify(s: &mut State, method: &str, p: &Value) {
     }
     match method {
         "turn/started" => super::tasks::started(s, id),
+        "thread/project/updated" if s.sessions[id].switching_directory() => (),
         "thread/project/updated" => assigned(s, id, &p["projectId"]),
         "thread/section/changed" => {
             catalog::set_section(s, id, p["sectionId"].as_str());

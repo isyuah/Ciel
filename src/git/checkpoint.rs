@@ -27,6 +27,7 @@ mod tests;
 
 use aggregates::{Aggregates, Patch};
 use changes::{change, relative};
+#[cfg(test)]
 use preflight::prepare;
 pub use records::{cached_change_paths, history_bytes, move_history, trim_history, turns};
 use records::{clear, updates};
@@ -73,7 +74,7 @@ struct Reading {
     key: String,
     project: PathBuf,
     pages: HashSet<String>,
-    patches: Vec<Source>,
+    patches: Vec<(PathBuf, Source)>,
     started: bool,
 }
 enum Source {
@@ -82,12 +83,18 @@ enum Source {
 }
 #[derive(Clone)]
 pub(super) struct Plan {
+    roots: Vec<RootPlan>,
+    changes: Vec<AffectedFile>,
+}
+
+#[derive(Clone)]
+struct RootPlan {
     root: PathBuf,
     location: repo::Tree,
     patch: Vec<u8>,
     paths: Vec<String>,
-    changes: Vec<AffectedFile>,
     after: String,
+    before: String,
 }
 
 fn status_badge(status: FileStatus) -> (&'static str, Tone) {
@@ -271,35 +278,38 @@ pub fn checkpoint(s: &State, i: usize) -> El {
         && ready.key == key
     {
         let changes = &ready.plan.changes;
-        let mut section = col()
-            .key("git-checkpoint-ready")
-            .w_full()
-            .gap(8.)
-            .child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .flex_wrap()
-                    .gap(6.)
-                    .child(label("待恢复的本地文件", 13., 600.))
-                    .child(badge("已校验无冲突", Tone::Success).h(20.).px(7.))
-                    .child(
-                        badge(
-                            if changes.is_empty() {
-                                "无文件内容差异".into()
-                            } else {
-                                format!("{} 个文件", changes.len())
-                            },
-                            if changes.is_empty() {
-                                Tone::Neutral
-                            } else {
-                                Tone::Warning
-                            },
-                        )
-                        .h(20.)
-                        .px(7.),
-                    ),
+        let mut section = col().key("git-checkpoint-ready").w_full().gap(8.).child(
+            row()
+                .w_full()
+                .center_y()
+                .flex_wrap()
+                .gap(6.)
+                .child(label("待恢复的本地文件", 13., 600.))
+                .child(badge("已校验无冲突", Tone::Success).h(20.).px(7.))
+                .child(
+                    badge(
+                        if changes.is_empty() {
+                            "无文件内容差异".into()
+                        } else {
+                            format!("{} 个文件", changes.len())
+                        },
+                        if changes.is_empty() {
+                            Tone::Neutral
+                        } else {
+                            Tone::Warning
+                        },
+                    )
+                    .h(20.)
+                    .px(7.),
+                ),
+        );
+        for part in &ready.plan.roots {
+            section = section.child(
+                label(part.root.display().to_string(), 12., 500.)
+                    .color(muted())
+                    .wrap_anywhere(),
             );
+        }
         if !changes.is_empty() {
             section = section.child(file_list_view("checkpoint-verified", changes, 160.));
         }
@@ -323,13 +333,11 @@ pub fn checkpoint(s: &State, i: usize) -> El {
                             .key("git-checkpoint-confirm")
                             .on_press(confirm_restore),
                     )
-                    .child(
-                        ghost("取消文件恢复")
-                            .key("git-checkpoint-cancel")
-                            .on_press(|s: &mut State| {
-                                s.git.history.ready = None;
-                            }),
-                    ),
+                    .child(ghost("取消文件恢复").key("git-checkpoint-cancel").on_press(
+                        |s: &mut State| {
+                            s.git.history.ready = None;
+                        },
+                    )),
             );
         return col()
             .key("git-checkpoint-section")
@@ -420,7 +428,7 @@ fn confirm_restore(s: &mut State) {
         s.toast("会话已更新，请重新选择回退位置");
         return;
     }
-    if super::busy(s, &ready.plan.root) {
+    if ready.plan.busy(s) {
         s.notices.report("工作区有运行中的任务，请等任务结束后回退");
         return;
     }
@@ -480,14 +488,20 @@ pub(super) fn page(s: &mut State, token: u64, r: &Value) {
         }) {
             return fail(s, token, "文件变更记录不完整".into());
         }
+        let directory = s.sessions[reading.id].turn_directory(t);
         if let Some(diff) = h.aggregates.get(reading.id, t) {
             if !diff.is_empty() {
-                reading.patches.push(Source::Diff(diff.clone()));
+                reading
+                    .patches
+                    .push((directory.to_owned(), Source::Diff(diff.clone())));
             }
         } else {
-            reading
-                .patches
-                .extend(updates(turn).into_iter().rev().map(Source::Change));
+            reading.patches.extend(
+                updates(turn)
+                    .into_iter()
+                    .rev()
+                    .map(|change| (directory.to_owned(), Source::Change(change))),
+            );
         }
         if reading.turn == t {
             if reading.patches.is_empty() {
@@ -511,7 +525,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         return false;
     }
     if let Some((id, plan)) = s.git.history.restore.take() {
-        if super::busy(s, &plan.root) {
+        if plan.busy(s) {
             s.git.history.retry = Some((id, plan));
             restore_failed(s, id, "工作区有任务运行，请在结束后重试".into());
             return true;
@@ -539,10 +553,9 @@ pub(super) fn poll(s: &mut State) -> bool {
         && reading.started
     {
         reading.started = false;
-        let project = reading.project.clone();
         let patches = std::mem::take(&mut reading.patches);
         spawn(s, Kind::Check(s.git.history.serial), move || {
-            prepare(&project, patches).map(Outcome::Prepared)
+            preflight::prepare_roots(patches).map(Outcome::Prepared)
         });
         return true;
     }
@@ -555,7 +568,7 @@ pub(super) fn prepared(s: &mut State, token: u64, plan: Plan) {
     if let Some(reading) = s.git.history.reading.take()
         && valid(s, &reading)
     {
-        if super::busy(s, &plan.root) {
+        if plan.busy(s) {
             s.notices.report("工作区有运行中的任务，请等任务结束后回退");
             return;
         }

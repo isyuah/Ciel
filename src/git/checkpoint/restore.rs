@@ -34,7 +34,12 @@ pub(in crate::git) fn recovery(s: &State) -> Option<El> {
     {
         return None;
     }
-    let project = plan.root.display().to_string();
+    let project = plan
+        .roots
+        .iter()
+        .map(|part| part.root.display().to_string())
+        .collect::<Vec<_>>()
+        .join("、");
     Some(
         col()
             .gap(6.)
@@ -53,15 +58,17 @@ pub(in crate::git) fn recovery(s: &State) -> Option<El> {
                         s.git.history.restore = s.git.history.retry.take();
                         poll(s);
                     }))
-                    .child(secondary("复制恢复补丁").on_press(
-                        |s: &mut State, tx: &mut rune::Tx| {
-                            let (_, plan) = s.git.history.retry.as_ref().unwrap();
-                            match String::from_utf8(plan.patch.clone()) {
-                                Ok(patch) => crate::git::view::copy(tx, patch),
-                                Err(_) => s.toast("文件补丁含非 UTF-8 字节，请使用重试恢复"),
-                            }
-                        },
-                    ))
+                    .child(
+                        secondary("复制恢复补丁")
+                            .disabled(plan.roots.len() > 1)
+                            .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                                let (_, plan) = s.git.history.retry.as_ref().unwrap();
+                                match String::from_utf8(plan.roots[0].patch.clone()) {
+                                    Ok(patch) => crate::git::view::copy(tx, patch),
+                                    Err(_) => s.toast("文件补丁含非 UTF-8 字节，请使用重试恢复"),
+                                }
+                            }),
+                    )
                     .child(
                         secondary("保留现有文件")
                             .on_press(|s: &mut State| s.git.history.retry = None),
@@ -71,13 +78,43 @@ pub(in crate::git) fn recovery(s: &State) -> Option<El> {
 }
 
 impl Plan {
+    pub(super) fn busy(&self, s: &State) -> bool {
+        self.roots
+            .iter()
+            .any(|part| super::super::busy(s, &part.root))
+    }
+
     pub(super) fn restore(&self) -> Result<()> {
-        let tmp = Scratch::new(&self.root)?;
-        if current(&self.root)? != self.location
-            || capture(&tmp, &self.root, &self.paths)? != self.after
-        {
-            return Err("分支或文件在回退期间发生变化".into());
+        // Validate all worktrees before the first write. On a retry, an already
+        // restored tree matches its before image and must not be applied twice.
+        if self.roots.len() > 1 {
+            for plan in &self.roots {
+                plan.needs_restore()?;
+            }
         }
+        for plan in &self.roots {
+            if plan.needs_restore()? {
+                plan.apply()?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl RootPlan {
+    fn needs_restore(&self) -> Result<bool> {
+        let tmp = Scratch::new(&self.root)?;
+        let tree = capture(&tmp, &self.root, &self.paths)?;
+        if current(&self.root)? != self.location || tree != self.after && tree != self.before {
+            return Err(format!(
+                "分支或文件在回退期间发生变化，{}",
+                self.root.display()
+            ));
+        }
+        Ok(tree != self.before)
+    }
+
+    fn apply(&self) -> Result<()> {
         if !self.patch.is_empty() {
             repo::apply(&self.root, &self.patch, &[], false)?;
         }

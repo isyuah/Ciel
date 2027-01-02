@@ -160,3 +160,97 @@ fn local_remotes_track_sync_and_measure_divergence() {
     sync(Sync::Push);
     assert_eq!(counts(), (0, 0));
 }
+
+#[test]
+fn existing_chat_switches_in_place_and_keeps_turn_paths_after_restart() {
+    use crate::test_support::{connect, settle};
+    let repo = RepoTest::new();
+    let main = &repo.0;
+    let location = Repo::read(main).unwrap().location;
+    let Outcome::Created(linked, _, _) =
+        worktree::create(&location, main, "main", "feature", None).unwrap()
+    else {
+        panic!()
+    };
+    fs::write(main.join("local"), "untouched").unwrap();
+    fs::write(linked.join("local"), "separate").unwrap();
+    let db = main.parent().unwrap().join("local.sqlite3");
+    let mut rt = crate::app().headless_runtime((1180., 820.), rune::Env::new(true, 1.));
+    let rx = connect(&mut rt.state);
+    rt.state
+        .open_store(&db, std::sync::Arc::new(|| {}))
+        .unwrap();
+    let metadata = json!({"id":"thread","cwd":main,"projectId":"p","gitInfo":{"branch":"main"}});
+    rt.state.register(&metadata);
+    let id = rt.state.sessions.threads["thread"];
+    rt.state.sessions.active = id;
+    let c = rt.state.sessions.current_mut();
+    c.history.loaded = true;
+    c.input.options.plan = true;
+    c.input.draft.text.insert("草稿");
+    c.history.prepend(vec![
+        crate::items::Item::parse(
+            "t1",
+            &json!({"id":"m","type":"agentMessage","text":"回答"}),
+            false,
+        )
+        .unwrap(),
+    ]);
+    rt.state.git.scanned = Some(main.clone());
+    rt.state.git.repo = Some(Repo::read(main).unwrap());
+    settle(&mut rt);
+    rt.click("chat-project");
+    settle(&mut rt);
+    assert!(rt.find("workspace-tree-0").is_some());
+    rt.click("workspace-tree-1");
+    assert!(rt.state.current().switching_directory());
+    rt.state
+        .submit(crate::chat::SendMode::Queue, &mut Tx::default());
+    assert_eq!(rt.state.current().input.draft.text.text, "草稿");
+    let reply = |s: &mut State, method: &str, result: Value| {
+        let request = rx
+            .try_iter()
+            .find(|v| v["method"] == method)
+            .unwrap_or_else(|| panic!("missing {method}"));
+        s.receive(json!({"id":request["id"],"result":result}))
+            .unwrap();
+        request["params"].clone()
+    };
+    let s = &mut rt.state;
+    reply(
+        s,
+        "thread/turns/list",
+        json!({"data":[{"id":"t1","status":"completed"}]}),
+    );
+    reply(s, "thread/unsubscribe", json!({"status":"unsubscribed"}));
+    let thread = json!({"id":"thread","cwd":linked,"projectId":"p"});
+    let resume = reply(s, "thread/resume", json!({"thread":thread,"cwd":linked}));
+    assert_eq!(resume["threadId"], "thread");
+    assert!(crate::sidebar::same_path(
+        Path::new(resume["cwd"].as_str().unwrap()),
+        &linked
+    ));
+    assert_eq!(s.current().workspace.project, *main);
+    let update = reply(s, "thread/metadata/update", json!({"thread":thread}));
+    assert_eq!(update["projectId"], "p");
+    assert_eq!(s.sessions.active, id);
+    assert!(s.current().input.options.plan);
+    assert_eq!(s.current().history.items[0].body, "回答");
+    assert_eq!(s.current().workspace.project, linked);
+    assert_eq!(s.current().item_directory(0), main);
+    assert_eq!(s.current().turn_directory("t2"), linked);
+    assert_eq!(s.current().workspace.branch, "feature");
+    assert_eq!(fs::read(main.join("local")).unwrap(), b"untouched");
+    assert_eq!(fs::read(linked.join("local")).unwrap(), b"separate");
+    s.close_drafts();
+    let mut restarted = State::new();
+    restarted
+        .open_store(&db, std::sync::Arc::new(|| {}))
+        .unwrap();
+    restarted.register(&metadata);
+    let id = restarted.sessions.threads["thread"];
+    restarted.load_draft(id).unwrap();
+    assert_eq!(restarted.sessions[id].workspace.project, linked);
+    assert_eq!(restarted.sessions[id].turn_directory("t1"), main);
+    restarted.close_drafts();
+}

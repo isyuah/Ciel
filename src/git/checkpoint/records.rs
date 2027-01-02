@@ -26,6 +26,9 @@ pub(in crate::git) fn rebuild(s: &mut State, id: ChatId) {
             .map(|item| item.turn())
             .or_else(|| history.aggregates.order(id).next_back());
         chat.turn_state.has_diff = latest.is_some_and(|turn| {
+            if chat.turn_directory(turn) != chat.workspace.project {
+                return false;
+            }
             if let Some(diff) = history.aggregates.get(id, turn) {
                 !diff.is_empty()
             } else {
@@ -70,7 +73,7 @@ pub(in crate::git) fn ensure_session(s: &mut State, id: ChatId) {
         .chain(history.aggregates.order(id))
         .chain(current)
     {
-        if !seen.insert(turn) {
+        if !seen.insert(turn) || c.turn_directory(turn) != project {
             continue;
         }
         let start = patch.len();
@@ -131,7 +134,8 @@ pub fn cached_change_paths(s: &State, id: ChatId) -> impl Iterator<Item = &str> 
         .rev()
         .take(if session.is_some() { 0 } else { 256 })
         .filter(move |item| {
-            !item.changes.is_empty()
+            s.sessions[id].turn_directory(item.turn()) == s.sessions[id].workspace.project
+                && !item.changes.is_empty()
                 && item.status == "completed"
                 && history
                     .aggregates

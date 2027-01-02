@@ -162,6 +162,9 @@ impl Outgoing {
             params["expectedTurnId"] = json!(c.turn_state.id);
             return params;
         }
+        if c.workspace.switched {
+            params["cwd"] = json!(c.workspace.project);
+        }
         if let Some(m) = &self.options.model {
             params["model"] = json!(m);
         }

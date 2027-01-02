@@ -641,30 +641,40 @@ fn workspace(s: &State) -> El {
                 .on_edit(|s: &mut State| &mut s.git.drawer.branch),
         )
         .child(
-            ui::primary("创建 Worktree 并新建对话")
-                .w_full()
-                .disabled(s.git.job.is_some())
-                .key("git-create")
-                .on_press(|s: &mut State| {
-                    let d = &s.git.drawer;
-                    let base = d.base.text.trim().to_owned();
-                    let branch = d.branch.text.trim().to_owned();
-                    let project = d.project.clone();
-                    let project_id = crate::sidebar::project_id(s, &project).or_else(|| {
-                        let chat = &s.sessions[d.id];
-                        (chat.workspace.project == project)
-                            .then(|| chat.workspace.project_id.clone())
-                            .flatten()
-                    });
-                    let location = repository(s).unwrap().location.clone();
-                    run(s, Kind::Write(s.git.epoch), move || {
-                        location.verify()?;
-                        worktree::create(&location, &project, &base, &branch, project_id)
-                    });
-                }),
+            ui::primary(if d.switch_after_create {
+                "创建 Worktree 并切换当前对话"
+            } else {
+                "创建 Worktree 并新建对话"
+            })
+            .w_full()
+            .disabled(s.git.job.is_some())
+            .key("git-create")
+            .on_press(|s: &mut State| {
+                let d = &s.git.drawer;
+                if d.switch_after_create
+                    && let Some(reason) = s.directory_blocker(d.id)
+                {
+                    return s.toast(reason);
+                }
+                let base = d.base.text.trim().to_owned();
+                let branch = d.branch.text.trim().to_owned();
+                let project = d.project.clone();
+                let project_id = crate::sidebar::project_id(s, &project).or_else(|| {
+                    let chat = &s.sessions[d.id];
+                    (chat.workspace.project == project)
+                        .then(|| chat.workspace.project_id.clone())
+                        .flatten()
+                });
+                let location = repository(s).unwrap().location.clone();
+                run(s, Kind::Write(s.git.epoch), move || {
+                    location.verify()?;
+                    worktree::create(&location, &project, &base, &branch, project_id)
+                });
+            }),
         );
     let mut panel = panel.child(here).child(create);
-    for path in &repo.linked {
+    for tree in repo.trees.iter().skip(1) {
+        let path = &tree.path;
         if path == &repo.location.current.path {
             continue;
         }

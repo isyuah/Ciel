@@ -161,6 +161,9 @@ impl Update {
             Self::Local(local) => local.write(db)?,
             Self::Bind(old, new) => storage::rekey(db, old, new)?,
             Self::Forget(key) => {
+                if let Some(thread) = key.strip_prefix("thread:") {
+                    db.execute("DELETE FROM thread_directories WHERE thread=?1", [thread])?;
+                }
                 db.execute("DELETE FROM drafts WHERE scope=?1", [key])?;
                 db.execute("DELETE FROM workspaces WHERE scope=?1", [key])?;
                 db.execute("DELETE FROM local_sessions WHERE scope=?1", [key])?;

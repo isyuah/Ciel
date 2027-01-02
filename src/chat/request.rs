@@ -4,6 +4,8 @@ use crate::ChatId;
 #[derive(Clone, Copy)]
 pub enum Request {
     Project(ChatId),
+    DirectoryTurns(ChatId),
+    DirectoryMetadata(ChatId),
     Threads,
     Turns(ChatId, u64),
     Fork(ChatId),
@@ -30,7 +32,8 @@ impl Request {
         match self {
             Self::Project(_) | Self::PlanProject(_) => "config/read",
             Self::Threads => "thread/list",
-            Self::Turns(..) => "thread/turns/list",
+            Self::DirectoryMetadata(_) => "thread/metadata/update",
+            Self::DirectoryTurns(_) | Self::Turns(..) => "thread/turns/list",
             Self::Start(_) | Self::NewPlan(_) => "thread/start",
             Self::Mode(..) => "thread/inject_items",
             Self::Fork(_) => "thread/fork",
@@ -56,6 +59,8 @@ impl State {
     }
     pub fn chat_failed(&mut self, req: Request, error: &Value) {
         match req {
+            Request::DirectoryTurns(id) => return self.cancel_directory(id),
+            Request::DirectoryMetadata(id) => return self.rollback_directory(id),
             Request::Unsubscribe(id) => return self.unsubscribe_finished(id, None),
             Request::Resubscribe(id, retry) => return self.resubscribe_failed(id, retry, error),
             Request::Project(id)

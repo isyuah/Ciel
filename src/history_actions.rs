@@ -54,6 +54,7 @@ impl Chat {
     }
     fn idle_history(&self) -> bool {
         self.meta.thread.is_some()
+            && !self.switching_directory()
             && !self.meta.deleted
             && !self.busy()
             && !self.turn_state.compacting
@@ -195,7 +196,7 @@ impl State {
             }
             HistoryAction::RevertBefore(item) if chat.session.subscribed() => self.revert(id, item),
             HistoryAction::RevertBefore(item) => {
-                let params = json!({"threadId":chat.meta.thread,"excludeTurns":true});
+                let params = chat.resume_identity();
                 self.chat_request(Request::BeforeRevert(id, item), params);
             }
         }

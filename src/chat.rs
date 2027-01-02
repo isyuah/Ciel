@@ -1,4 +1,5 @@
 mod delivery;
+mod directory;
 mod events;
 mod metadata;
 mod recovery;

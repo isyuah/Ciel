@@ -59,7 +59,8 @@ pub(super) fn start(s: &mut State) {
         Err(e) => return s.toast(e),
     };
     let c = &s.sessions[id];
-    if s.git.reviews.contains_key(&id)
+    if c.switching_directory()
+        || s.git.reviews.contains_key(&id)
         || (!separate
             && (c.history.loading
                 || c.session.subscription.changing()
@@ -73,8 +74,7 @@ pub(super) fn start(s: &mut State) {
         s.toast("请等当前任务结束，或选择独立审查会话");
         return;
     }
-    let thread = c.meta.thread.clone();
-    let create = separate || thread.is_none();
+    let create = separate || c.meta.thread.is_none();
     let resumed = c.session.subscribed();
     let project = &s.git.drawer.project;
     let project_id = if other_project {
@@ -98,7 +98,7 @@ pub(super) fn start(s: &mut State) {
     } else if !resumed {
         s.request(
             RpcRequest::Git(Request::Resume(id)),
-            json!({"threadId":thread,"excludeTurns":true}),
+            s.sessions[id].resume_identity(),
         );
     } else {
         send(s, id);
@@ -134,7 +134,9 @@ pub(super) fn response(s: &mut State, req: Request, r: &Value) {
                 return fail(s, req, source, "审查会话缺少 ID".into());
             };
             let id = if matches!(req, Request::Resume(_)) {
-                if s.sessions[source].meta.thread.as_deref() != Some(thread) {
+                if s.sessions[source].meta.thread.as_deref() != Some(thread)
+                    || !s.sessions[source].matches_resume(r)
+                {
                     return fail(s, req, source, "恢复的审查会话不匹配".into());
                 }
                 source

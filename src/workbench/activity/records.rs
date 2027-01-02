@@ -288,7 +288,7 @@ fn command_row(s: &State, chat: ChatId, index: usize) -> El {
     let Detail::Command(info) = &item.detail else {
         unreachable!()
     };
-    let cwd = s.sessions[chat].workspace.project.join(&info.cwd);
+    let cwd = s.sessions[chat].item_directory(index).join(&info.cwd);
     let mut details = row().w_full().center_y().gap(6.);
     if let Some(ms) = item.duration_ms {
         details = details.child(

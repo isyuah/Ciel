@@ -176,7 +176,7 @@ pub(super) fn patch(s: &State, chat: ChatId, item: usize, index: usize, copies: 
             } else {
                 change.moved_to.as_ref().unwrap_or(&change.path)
             };
-            let path = s.sessions[chat].workspace.project.join(name);
+            let path = s.sessions[chat].item_directory(item).join(name);
             match crate::workbench::reader::diff_code(change.state(), range, path) {
                 Ok(code) => crate::workbench::reader::annotate_diff(s, code, tx),
                 Err(error) => s.toast(error),

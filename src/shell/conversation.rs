@@ -47,10 +47,12 @@ pub(super) fn conversation(s: &State, width: f32, height: f32, scale: f32) -> El
         );
     }
     let project = sidebar::project_name(s, s.sessions.active);
-    if c.meta.thread.is_none() && !s.stress {
-        let name = if !project.is_empty() {
+    if !s.stress {
+        let name = if c.switching_directory() {
+            "正在切换目录…".into()
+        } else if !project.is_empty() {
             project
-        } else if c.workspace.loose {
+        } else if c.workspace.loose && c.meta.thread.is_none() {
             "选择项目".into()
         } else {
             c.workspace
@@ -68,7 +70,7 @@ pub(super) fn conversation(s: &State, width: f32, height: f32, scale: f32) -> El
                 .h(28.)
                 .px(8.)
                 .gap(5.)
-                .max_w(185.)
+                .max_w(310.)
                 .center_y()
                 .radius(8.)
                 .role("button")
@@ -92,35 +94,23 @@ pub(super) fn conversation(s: &State, width: f32, height: f32, scale: f32) -> El
                         .shrink()
                         .truncate(),
                 )
-                .child(icon(&ic::CHEVRON_DOWN, 11.).color(muted())),
-        );
-    } else if !project.is_empty() {
-        header = header.child(
-            label(project, 12., 500.)
-                .key("chat-project")
-                .color(muted())
-                .max_w(165.)
-                .shrink()
-                .truncate()
-                .help(c.workspace.project.to_string_lossy().into_owned()),
-        );
-    }
-    if !c.workspace.branch.is_empty() {
-        header = header.child(
-            row()
-                .key("chat-branch")
-                .shrink()
-                .min_w(0.)
-                .gap(4.)
-                .center_y()
-                .child(icon(&ic::BRANCH, 14.).color(muted()))
-                .child(
-                    label(&c.workspace.branch, 12., 500.)
-                        .max_w(125.)
+                .children((!c.workspace.branch.is_empty()).then(|| {
+                    row()
+                        .key("chat-branch")
                         .shrink()
-                        .truncate()
-                        .help(c.workspace.branch.clone()),
-                ),
+                        .min_w(0.)
+                        .gap(4.)
+                        .center_y()
+                        .child(icon(&ic::BRANCH, 14.).color(muted()))
+                        .child(
+                            label(&c.workspace.branch, 12., 500.)
+                                .max_w(125.)
+                                .shrink()
+                                .truncate()
+                                .color(muted()),
+                        )
+                }))
+                .child(icon(&ic::CHEVRON_DOWN, 11.).color(muted())),
         );
     }
     header = header

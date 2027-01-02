@@ -17,6 +17,10 @@ impl State {
     }
     pub fn submit(&mut self, mode: SendMode, tx: &mut Tx) {
         let id = self.sessions.active;
+        if self.sessions[id].switching_directory() {
+            self.toast("正在切换工作目录，请稍后发送");
+            return;
+        }
         if self.nav.deleting(id) {
             return;
         }
@@ -88,7 +92,8 @@ impl State {
     }
     pub fn advance(&mut self, id: ChatId) {
         let c = &self.sessions[id];
-        if c.outbox.state != QueueState::Running
+        if c.switching_directory()
+            || c.outbox.state != QueueState::Running
             || c.session.subscription.changing()
             || c.outbox.delivery.sending().is_some()
             || c.outbox.queue.is_empty()
@@ -155,6 +160,11 @@ impl State {
             let instructions = crate::parts::instructions("", mode);
             let params = json!({"threadId":c.meta.thread,"items":[{"type":"message","role":"developer","content":[{"type":"input_text","text":instructions}]}]});
             self.chat_request(Request::Mode(id, mode), params);
+            return;
+        }
+        if c.workspace.switched && !c.workspace.project.is_dir() {
+            c.fail_send("工作目录已失效，请重新选择目录");
+            self.save_draft(id);
             return;
         }
         let message = c.outbox.delivery.sending().unwrap();

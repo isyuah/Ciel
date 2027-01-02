@@ -9,6 +9,7 @@ struct Batch {
 
 pub struct Store {
     reader: Connection,
+    pub(crate) directories: HashMap<String, PathBuf>,
     pub(super) unloaded: HashMap<String, Pending>,
     pub(super) unloaded_workspaces: HashSet<String>,
     updates: Sender<Batch>,
@@ -31,6 +32,10 @@ fn open_writer(
             PRAGMA auto_vacuum=INCREMENTAL;
             CREATE TABLE IF NOT EXISTS drafts(scope TEXT PRIMARY KEY, body TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS workspaces(scope TEXT PRIMARY KEY, body TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS thread_directories(thread TEXT PRIMARY KEY, cwd TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS turn_directories(
+                thread TEXT NOT NULL REFERENCES thread_directories(thread) ON DELETE CASCADE,
+                turn TEXT NOT NULL, cwd TEXT NOT NULL, PRIMARY KEY(thread,turn)) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS draft_references(
                 scope TEXT NOT NULL REFERENCES drafts(scope) ON DELETE CASCADE,
                 start INTEGER NOT NULL, end INTEGER NOT NULL, reference TEXT NOT NULL,
@@ -125,6 +130,12 @@ impl Store {
             .prepare("SELECT scope FROM workspaces")?
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
+        let directories = reader
+            .prepare("SELECT thread,cwd FROM thread_directories")?
+            .query_map([], |r| {
+                Ok((r.get(0)?, PathBuf::from(r.get::<_, String>(1)?)))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
         let (updates, rx) = mpsc::channel::<Batch>();
         let (report, errors) = mpsc::channel();
         let worker = thread::spawn(move || {
@@ -151,6 +162,7 @@ impl Store {
         Ok((
             Self {
                 reader,
+                directories,
                 unloaded,
                 unloaded_workspaces,
                 updates,
@@ -164,6 +176,45 @@ impl Store {
             locals,
         ))
     }
+    pub(super) fn turn_directories(
+        &self,
+        thread: &str,
+    ) -> rusqlite::Result<HashMap<String, PathBuf>> {
+        self.reader
+            .prepare_cached("SELECT turn,cwd FROM turn_directories WHERE thread=?1")?
+            .query_map([thread], |r| {
+                Ok((r.get(0)?, PathBuf::from(r.get::<_, String>(1)?)))
+            })?
+            .collect()
+    }
+
+    // The RPC state machine can only publish a new cwd after the local commit succeeds.
+    pub(crate) fn save_directory(
+        &mut self,
+        thread: &str,
+        cwd: &Path,
+        previous: &Path,
+        turns: &[String],
+    ) -> rusqlite::Result<()> {
+        let tx = self.reader.transaction()?;
+        tx.execute(
+            "INSERT INTO thread_directories(thread,cwd) VALUES (?1,?2)
+             ON CONFLICT(thread) DO UPDATE SET cwd=excluded.cwd",
+            params![thread,cwd.to_string_lossy()],
+        )?;
+        {
+            let mut insert = tx.prepare_cached(
+                "INSERT OR IGNORE INTO turn_directories(thread,turn,cwd) VALUES (?1,?2,?3)",
+            )?;
+            for turn in turns {
+                insert.execute(params![thread, turn, previous.to_string_lossy()])?;
+            }
+        }
+        tx.commit()?;
+        self.directories.insert(thread.to_owned(), cwd.to_owned());
+        Ok(())
+    }
+
     pub(super) fn read(&mut self, key: &str) -> rusqlite::Result<(Draft, VecDeque<Outgoing>)> {
         let tx = self.reader.transaction()?;
         let (body, quotes) = tx.query_row(

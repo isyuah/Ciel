@@ -50,6 +50,39 @@ struct Panel {
 }
 
 impl Workbench {
+    pub(crate) fn directory_changed(&mut self, chat: ChatId, cwd: &std::path::Path) {
+        self.revoke_browser(chat);
+        let Some(panel) = self.panels.get_mut(&chat) else {
+            return;
+        };
+        panel.files.open = false;
+        panel.files.maximized = false;
+        // Existing shells may have live child processes. Select a shell scoped to the new cwd.
+        if let Some(selected) = panel.term.selected {
+            let next = panel
+                .term
+                .tabs
+                .iter()
+                .copied()
+                .find(|id| {
+                    let term = &self.terminals[id];
+                    term.cwd() == cwd
+                        && matches!(
+                            term.status,
+                            Status::New | Status::Running | Status::Starting
+                        )
+                })
+                .unwrap_or_else(|| {
+                    let profile = self.terminals[&selected].profile;
+                    self.serial += 1;
+                    self.terminals
+                        .insert(self.serial, Terminal::new(cwd.to_owned(), profile));
+                    panel.term.tabs.push(self.serial);
+                    self.serial
+                });
+            panel.term.selected = Some(next);
+        }
+    }
     pub(crate) fn revoke_browser(&mut self, chat: ChatId) {
         self.browser.revoke(chat);
     }

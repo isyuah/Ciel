@@ -74,7 +74,21 @@ impl State {
         if let Some(provider) = string(&t["modelProvider"]).filter(|s| !s.is_empty()) {
             c.runtime.provider = Some(provider);
         }
-        c.workspace.project = PathBuf::from(t["cwd"].as_str().unwrap_or_default());
+        // thread/list may report the creation cwd even after a successful cold resume.
+        if fresh
+            && let Some(saved) = self
+                .drafts
+                .as_ref()
+                .and_then(|db| db.directories.get(&thread))
+        {
+            c.workspace.project = saved.clone();
+            c.workspace.switched = true;
+        } else if !c.workspace.switched
+            && !c.switching_directory()
+            && let Some(cwd) = t["cwd"].as_str()
+        {
+            c.workspace.project = PathBuf::from(cwd);
+        }
         c.workspace.section = t["section"].clone();
         c.meta.thread = Some(thread.clone());
         c.meta.preview = string(&t["preview"]).unwrap_or_default();
@@ -91,7 +105,9 @@ impl State {
             .or_else(|| string(&spawn["agent_role"]))
             .unwrap_or_default();
         c.meta.name = string(&t["name"]).unwrap_or_else(|| c.meta.nickname.clone());
-        c.workspace.branch = string(&t["gitInfo"]["branch"]).unwrap_or_default();
+        if fresh || !c.workspace.switched && !c.switching_directory() {
+            c.workspace.branch = string(&t["gitInfo"]["branch"]).unwrap_or_default();
+        }
         c.meta.updated = t["recencyAt"]
             .as_i64()
             .or_else(|| t["updatedAt"].as_i64())
@@ -103,6 +119,8 @@ impl State {
             c.input.options.effort = string(&t["reasoningEffort"]);
             c.input.options.plan = self.prefs.plan_threads.contains(&thread);
         }
-        crate::sidebar::resolve_project(self, id, string(&t["projectId"]));
+        if !c.switching_directory() {
+            crate::sidebar::resolve_project(self, id, string(&t["projectId"]));
+        }
     }
 }

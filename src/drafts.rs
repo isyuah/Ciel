@@ -106,6 +106,12 @@ impl State {
         let c = &mut self.sessions[id];
         let key = c.scope();
         store.wait_for_bind(&key)?;
+        if let Some(thread) = &c.meta.thread
+            && c.workspace.switched
+            && c.workspace.origins.is_none()
+        {
+            c.workspace.origins = Some(store.turn_directories(thread)?);
+        }
         if store.unloaded.contains_key(&key) {
             let (draft, queue) = store.read(&key)?;
             if c.meta.thread.is_none() {
@@ -372,6 +378,9 @@ impl State {
             }
             store.unloaded.remove(&key);
             store.unloaded_workspaces.remove(&key);
+            if let Some(thread) = key.strip_prefix("thread:") {
+                store.directories.remove(thread);
+            }
             self.persist(vec![
                 Update::Forget(key),
                 Update::Tasks(Box::new(self.prefs.tasks.clone())),

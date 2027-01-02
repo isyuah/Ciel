@@ -37,19 +37,65 @@ pub(super) fn capture(tmp: &Scratch, root: &Path, paths: &[String]) -> Result<St
     }
     tmp.tree(root)
 }
+#[cfg(test)]
 pub(super) fn prepare(project: &Path, sources: Vec<Source>) -> Result<Plan> {
-    let root = repo::root(project)?;
+    prepare_roots(
+        sources
+            .into_iter()
+            .map(|src| (project.to_owned(), src))
+            .collect(),
+    )
+}
+
+pub(super) fn prepare_roots(sources: Vec<(PathBuf, Source)>) -> Result<Plan> {
+    let mut roots = HashMap::new();
+    let mut groups = std::collections::BTreeMap::<PathBuf, Vec<(PathBuf, Source)>>::new();
+    for (path, source) in sources {
+        if !roots.contains_key(&path) {
+            roots.insert(path.clone(), repo::root(&path)?);
+        }
+        groups
+            .entry(roots[&path].clone())
+            .or_default()
+            .push((path, source));
+    }
+    let multiple = groups.len() > 1;
+    let mut plan = Plan {
+        roots: Vec::with_capacity(groups.len()),
+        changes: Vec::new(),
+    };
+    for (root, sources) in groups {
+        let (part, mut changes) = prepare_root(root, sources)?;
+        if multiple {
+            for file in &mut changes {
+                file.path = part.root.join(&file.path).display().to_string();
+                file.moved_from = file
+                    .moved_from
+                    .take()
+                    .map(|path| part.root.join(path).display().to_string());
+            }
+        }
+        plan.changes.extend(changes);
+        plan.roots.push(part);
+    }
+    Ok(plan)
+}
+
+fn prepare_root(
+    root: PathBuf,
+    sources: Vec<(PathBuf, Source)>,
+) -> Result<(RootPlan, Vec<AffectedFile>)> {
     let location = current(&root)?;
     let mut paths = HashSet::new();
     let mut patches = vec![];
-    for source in sources {
+    for (project, source) in sources {
         let patch = match source {
             Source::Diff(diff) => {
                 let mut patch = String::new();
                 diff.append_to(&mut patch)?;
                 patch
             }
-            Source::Change(v) => change(&root, project, &v)?,
+            Source::Change(v) => change(&root, &project, &v)?,
         };
         let files = diff::parse(&patch);
         if files.is_empty() {
@@ -111,12 +157,15 @@ pub(super) fn prepare(project: &Path, sources: Vec<Source>) -> Result<Plan> {
             .collect();
     }
     changes.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(Plan {
-        root,
-        location,
-        patch,
-        paths,
+    Ok((
+        RootPlan {
+            root,
+            location,
+            patch,
+            paths,
+            after,
+            before,
+        },
         changes,
-        after,
-    })
+    ))
 }

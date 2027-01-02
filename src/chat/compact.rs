@@ -5,15 +5,16 @@ impl State {
     pub fn compact(&mut self) {
         self.menu = None;
         let id = self.sessions.active;
-        let Some(thread) = self.sessions[id].meta.thread.clone() else {
+        if self.sessions[id].meta.thread.is_none() {
             self.toast("当前会话还没有可压缩的上下文");
             return;
-        };
+        }
         if self.sessions[id].turn_state.compacting {
             self.toast("正在压缩上下文，请稍候");
             return;
         }
-        if self.sessions[id].busy()
+        if self.sessions[id].switching_directory()
+            || self.sessions[id].busy()
             || self.sessions[id].session.subscription.changing()
             || self.sessions[id].waiting()
             || self.sessions[id].meta.status == "active"
@@ -28,7 +29,7 @@ impl State {
         } else {
             self.chat_request(
                 Request::BeforeCompact(id),
-                json!({"threadId": thread, "excludeTurns": true}),
+                self.sessions[id].resume_identity(),
             );
         }
     }

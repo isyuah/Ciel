@@ -342,3 +342,24 @@ fn active_history_spills_exact_patches_and_reuses_them_for_rollback() {
         .unwrap();
     assert_eq!(fs::read_to_string(path).unwrap(), "base\n");
 }
+
+#[test]
+fn checkpoint_keeps_identical_relative_paths_in_separate_repositories() {
+    let a = RepoTest::new();
+    let b = RepoTest::new();
+    let paths = [a.0.join("主 文件.txt"), b.0.join("主 文件.txt")];
+    fs::write(&paths[0], "first\n").unwrap();
+    fs::write(&paths[1], "second\n").unwrap();
+    let plan = preflight::prepare_roots(vec![(a.0.clone(), diff(&a.0)), (b.0.clone(), diff(&b.0))])
+        .unwrap();
+    assert_eq!(plan.changes.len(), 2);
+    assert_ne!(plan.changes[0].path, plan.changes[1].path);
+    fs::write(&paths[1], "later\n").unwrap();
+    assert!(plan.restore().is_err());
+    assert_eq!(fs::read(&paths[0]).unwrap(), b"first\n");
+    fs::write(&paths[1], "second\n").unwrap();
+    plan.restore().unwrap();
+    for path in paths {
+        assert_eq!(fs::read(path).unwrap(), b"base\n");
+    }
+}

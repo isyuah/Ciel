@@ -47,9 +47,25 @@ fn local_icon(path: &Path) -> Option<&'static rune::Icon> {
     Some(symbol)
 }
 
+// Bind relative links to their original turn before passing them to the shared
+// preview, context menu and open handlers, all of which accept absolute URLs.
+fn scoped_address<'a>(s: &State, index: usize, address: &'a str) -> std::borrow::Cow<'a, str> {
+    let chat = s.current();
+    let project = chat.item_directory(index);
+    if project != chat.workspace.project
+        && let Ok(Target::Local(path)) = Target::resolve(address, project)
+        && let Ok(url) = Url::from_file_path(path)
+    {
+        let raw = address.trim();
+        let suffix = &raw[split_location(raw).0.len()..];
+        return format!("{url}{suffix}").into();
+    }
+    address.into()
+}
+
 pub fn wire(markdown: Markdown, s: &State, index: usize) -> Markdown {
     let cache = s.cache.as_ref().unwrap().clone();
-    let project = s.current().workspace.project.clone();
+    let project = s.current().item_directory(index).to_owned();
     let chat = s.sessions.active;
     let generation = s.current().history.generation();
     let images = s.inline_images.clone();
@@ -58,9 +74,16 @@ pub fn wire(markdown: Markdown, s: &State, index: usize) -> Markdown {
         .link_mark(file_icon)
         .link_mark_key(())
         .link_menu(false)
-        .on_link_tx(open)
-        .on_link_hover(link_preview::hover)
-        .on_link_secondary(LinkMenu::show)
+        .on_link_tx(move |s: &mut State, address, tx| {
+            open(s, &scoped_address(s, index, address), tx)
+        })
+        .on_link_hover(move |s: &mut State, address, rect, tx| {
+            let path = address.map(|a| scoped_address(s, index, a));
+            link_preview::hover(s, path.as_deref(), rect, tx)
+        })
+        .on_link_secondary(move |s: &mut State, address, press, tx| {
+            LinkMenu::show(s, &scoped_address(s, index, address), press, tx)
+        })
         .image_fallback(move |src, alt| {
             let title = if alt.is_empty() { src } else { alt };
             let element = match Target::resolve(src, &project) {
@@ -93,7 +116,10 @@ pub fn wire(markdown: Markdown, s: &State, index: usize) -> Markdown {
                 }
                 _ => ui::action(&ic::OPEN_FILE, title, false),
             };
-            let address = src.to_owned();
+            let address = match Target::resolve(src, &project) {
+                Ok(Target::Local(path)) => path.to_string_lossy().into_owned(),
+                _ => src.to_owned(),
+            };
             let context = address.clone();
             Some(
                 element

@@ -34,6 +34,10 @@ impl Connection {
     }
 }
 impl State {
+    pub(crate) fn directory_request_pending(&self, id: ChatId) -> bool {
+        use crate::sidebar::Request as Sidebar;
+        self.rpc.pending.values().any(|(req,_)|matches!(req,Request::Sidebar(Sidebar::Assign(chat)|Sidebar::Lifecycle(chat,_)) if *chat==id))
+    }
     pub fn fetching_history(&self, id: ChatId) -> bool {
         self.rpc.pending.values().any(|(req, _)| {
             matches!(req, Request::Chat(ChatRequest::Turns(chat, generation))

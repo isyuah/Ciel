@@ -253,7 +253,7 @@ impl Location {
 
 pub(super) struct Repo {
     pub location: Location,
-    pub linked: Vec<PathBuf>,
+    pub trees: Vec<Tree>,
     pub refs: super::operations::Refs,
     pub work: Changes,
     pub staged: Changes,
@@ -269,7 +269,6 @@ impl Repo {
             .find(|tree| tree.path == root)
             .ok_or("找不到当前 Git 工作区")?
             .clone();
-        let linked = trees.into_iter().skip(1).map(|tree| tree.path).collect();
         let refs = super::operations::Refs::read(&current)?;
         let staged = Changes::stat(command(&root).args(DIFF).arg("--cached"))?;
         let tmp = Scratch::with_new_files_if_needed(&root)?;
@@ -294,7 +293,7 @@ impl Repo {
         };
         Ok(Self {
             location: Location { current, main },
-            linked,
+            trees,
             refs,
             work,
             staged,

@@ -41,7 +41,7 @@ pub(super) fn result(s: &State, chat: ChatId, index: usize, copies: &Copies) -> 
         Detail::Command(cmd) if !cmd.cwd.is_empty() => {
             let cwd = std::path::Path::new(&cmd.cwd);
             let relative = cwd
-                .strip_prefix(&s.sessions[chat].workspace.project)
+                .strip_prefix(s.sessions[chat].item_directory(index))
                 .unwrap_or(cwd);
             let dir = if relative.as_os_str().is_empty() {
                 ".".to_owned()

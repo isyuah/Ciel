@@ -37,7 +37,15 @@ impl Chat {
 
 impl State {
     pub fn chat_response(&mut self, req: Request, r: &Value) -> io::Result<()> {
+        if let Request::BeforeCompact(id) | Request::BeforeRevert(id, _) = req
+            && !self.sessions[id].matches_resume(r)
+        {
+            self.chat_failed(req, &json!({"message":"恢复会话的工作目录不匹配"}));
+            return Ok(());
+        }
         match req {
+            Request::DirectoryTurns(id) => self.directory_turns(id, r),
+            Request::DirectoryMetadata(id) => self.directory_saved(id, r),
             Request::Project(id) => self.project_configured(id, r),
             Request::Mode(id, mode) => {
                 self.sessions[id].session.generative = Some(mode);
@@ -206,6 +214,14 @@ impl State {
     }
     fn session_ready(&mut self, id: ChatId, r: &Value, req: Request) -> io::Result<()> {
         let thread = string(&r["thread"]["id"]).ok_or_else(|| io::Error::other("缺少会话 ID"))?;
+        if matches!(req, Request::Resume(_)) && !self.sessions[id].matches_resume(r) {
+            self.sessions[id].session.subscription = Subscription::Inactive;
+            self.chat_failed(
+                req,
+                &json!({"message":"服务端工作目录不匹配，已停止发送，请重新切换目录"}),
+            );
+            return Ok(());
+        }
         if matches!(req, Request::Start(_)) {
             crate::auto_title::created(self, id, &r["thread"]);
             self.bind_thread(id, thread.clone());

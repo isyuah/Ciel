@@ -26,6 +26,7 @@ pub use catalog::{
     server_pins, toggle_pin,
 };
 pub use export::{export, options as export_options};
+pub(crate) use menu::choosing_workspace;
 pub use menu::{clear_menu_filter, context, menu, menu_filter_composing, pick_workspace};
 pub use sync::{
     Request, disconnect, failed, mark_read, notify, ready, receipt, receipts, response, selected,

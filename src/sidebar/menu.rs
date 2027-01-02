@@ -135,7 +135,18 @@ pub(super) fn new_chat_options() -> El {
         })
 }
 
+pub(crate) fn choosing_workspace(s: &State) -> bool {
+    s.menu == Some(Menu::Sidebar) && matches!(s.nav.menu.page, Page::Workspace)
+}
+
 pub fn pick_workspace(s: &mut State, anchor: &str, tx: &mut Tx) {
+    if let Some(reason) = s.directory_blocker(s.sessions.active) {
+        return s.toast(reason);
+    }
+    if !s.current().workspace.loose || s.current().meta.thread.is_some() {
+        s.git.refresh = true;
+        tx.request_poll();
+    }
     s.nav.menu.anchor = anchor.into();
     show(s, Page::Workspace);
     tx.focus(FILTER_KEY, false);
@@ -288,6 +299,11 @@ pub fn menu(s: &State, m: Menu) -> El {
             Align::Start,
             if form_width { 360. } else { 254. },
         ),
+    };
+    let width = if matches!(panel.page, Page::Workspace) {
+        410.
+    } else {
+        width
     };
     let mut pop = popup(&panel.anchor, side, align, width);
     match &panel.page {

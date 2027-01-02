@@ -123,6 +123,7 @@ struct Drawer {
     body: TextEdit,
     split: bool,
     generation: Option<message::Generation>,
+    switch_after_create: bool,
     base: TextEdit,
     branch: TextEdit,
     branch_filter: TypeFilter,
@@ -319,7 +320,9 @@ fn finish(s: &mut State, kind: Kind, result: Result<Outcome>, tx: &mut Tx) {
             if branch_changed {
                 s.nav.invalidate();
             }
-            s.git.linked.extend(repo.linked.iter().cloned());
+            s.git
+                .linked
+                .extend(repo.trees.iter().skip(1).map(|tree| tree.path.clone()));
             if repo.location.linked() {
                 s.git.linked.insert(current.path.clone());
             } else {
@@ -380,6 +383,18 @@ fn finish(s: &mut State, kind: Kind, result: Result<Outcome>, tx: &mut Tx) {
         }
         Outcome::Created(path, branch, project_id) => {
             s.git.linked.insert(path.clone());
+            if active && s.git.drawer.switch_after_create {
+                let id = s.git.drawer.id;
+                close(s);
+                if id == s.sessions.active
+                    && s.sessions[id].workspace.project == s.git.drawer.project
+                {
+                    s.change_directory(id, path, project_id, branch);
+                } else {
+                    s.toast("Worktree 已创建，原会话已变更");
+                }
+                return;
+            }
             if active {
                 s.new_in(path.clone(), crate::chat::WorkspaceKind::Project, tx);
                 if s.current().workspace.project == path {
@@ -451,7 +466,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if s.git.job.is_some() || checkpoint::poll(s) {
         return changed;
     }
-    let open = visible(s) || s.menu == Some(Menu::Tree);
+    let open = visible(s) || s.menu == Some(Menu::Tree) || crate::sidebar::choosing_workspace(s);
     if (rune::is_headless()
         || s.current().workspace.loose && s.current().workspace.branch.is_empty()
         || !tx.window_visible())
@@ -483,6 +498,57 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed
+}
+
+pub(crate) fn workspaces(s: &State) -> impl Iterator<Item = (&Path, &str, bool, bool)> {
+    s.git
+        .repo
+        .iter()
+        .filter(|_| s.git.scanned.as_ref() == Some(&s.current().workspace.project))
+        .flat_map(|repo| {
+            repo.trees.iter().map(|tree| {
+                (
+                    tree.path.as_path(),
+                    tree.name(),
+                    tree.path == repo.location.main.path,
+                    tree.path == repo.location.current.path,
+                )
+            })
+        })
+}
+
+pub(crate) fn create_for_chat(s: &mut State) {
+    let id = s.sessions.active;
+    if let Some(reason) = s.directory_blocker(id) {
+        return s.toast(reason);
+    }
+    s.open_workspace(s.current().workspace.project.clone(), false);
+    s.git.drawer.switch_after_create = s.current().meta.thread.is_some();
+}
+
+pub(crate) fn directory_busy(s: &State, id: ChatId) -> bool {
+    s.git.reviews.contains_key(&id)
+        || s.git.job.as_ref().is_some_and(|job| {
+            matches!(job.kind, Kind::Write(_) | Kind::Restore(_) | Kind::Check(_))
+        })
+}
+
+pub(crate) fn directory_changed(s: &mut State, id: ChatId) {
+    if s.sessions.active == id {
+        s.git.refresh = true;
+        s.git.file_status.clear();
+        s.git.file_revision += 1;
+        if visible(s) && s.git.drawer.id == id {
+            let chat = &s.sessions[id];
+            s.git_drawer(
+                id,
+                chat.workspace.project.clone(),
+                chat.workspace.loose,
+                Page::Work,
+            );
+        }
+    }
+    checkpoint::rebuild(s, id);
 }
 
 pub fn is_worktree(s: &State, id: ChatId) -> bool {

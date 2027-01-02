@@ -81,6 +81,7 @@ struct DraftOrigin {
     id: ChatId,
     project: PathBuf,
     loose: bool,
+    thread: Option<String>,
 }
 
 impl OpenProject {
@@ -91,6 +92,7 @@ impl OpenProject {
                 id,
                 project: workspace.project.clone(),
                 loose: workspace.loose,
+                thread: s.sessions[id].meta.thread.clone(),
             }
         });
         Self { dir, draft }
@@ -104,11 +106,20 @@ impl OpenProject {
         // A later workspace choice takes precedence over a delayed project/create reply.
         let chat = &s.sessions[origin.id];
         if chat.meta.deleted
-            || chat.meta.thread.is_some()
+            || chat.meta.thread != origin.thread
             || chat.workspace.loose != origin.loose
             || chat.workspace.project != origin.project
         {
             s.toast("项目已添加，原会话已变更");
+            return;
+        }
+        if origin.thread.is_some() {
+            if origin.id == s.sessions.active {
+                let project = project_id(s, &self.dir);
+                s.change_directory(origin.id, self.dir, project, String::new());
+            } else {
+                s.toast("项目已添加，当前会话已变更");
+            }
             return;
         }
         let kind = crate::chat::WorkspaceKind::Project;
@@ -246,7 +257,7 @@ impl Catalog {
                 }
             });
         if c.meta.thread.is_some() {
-            c.workspace.loose = c.workspace.project_id.is_none();
+            c.workspace.loose = c.workspace.project_id.is_none() && !c.workspace.switched;
         }
     }
 }
@@ -365,15 +376,21 @@ fn migrate(s: &mut State) {
     }
 }
 pub fn reveal_project(s: &mut State, dir: &Path) {
+    let project = project_id(s, dir).or_else(|| {
+        let workspace = &s.current().workspace;
+        (workspace.project == dir)
+            .then(|| workspace.project_id.clone())
+            .flatten()
+    });
     if s.prefs.tasks.enabled {
         if s.nav.tasks.project.is_some() {
-            s.nav.tasks.project = project_id(s, dir);
+            s.nav.tasks.project = project;
         }
         s.nav.tasks.invalidate();
         return;
     }
     s.nav.invalidate();
-    if let Some(project) = project_id(s, dir) {
+    if let Some(project) = project {
         let group = Group::Project(project);
         s.nav.closed.remove(&group);
         s.nav.folds.remove(&group);
