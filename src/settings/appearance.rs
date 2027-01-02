@@ -168,7 +168,7 @@ fn surface_controls(a: &Appearance, sidebar: bool) -> El {
     panel
 }
 
-pub(super) fn rows(s: &State, matches: &impl Fn(&str) -> bool, query: &str, rows: &mut Vec<El>) {
+pub(super) fn rows(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec<El>) {
     let a = &s.wallpaper.appearance;
     let use_wallpaper = a.background == Background::Wallpaper;
     if matches("背景 纯色 深色 壁纸 图片 视频 动态 最近使用的壁纸") {
@@ -330,6 +330,10 @@ pub(super) fn rows(s: &State, matches: &impl Fn(&str) -> bool, query: &str, rows
             .key("appearance-reading-width"),
         );
     }
+    preferences::appearance(s, matches, rows);
+}
+
+pub(crate) fn tools(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec<El>) {
     if matches("外部编辑器 VS Code Cursor Zed") {
         rows.push(
             field(
@@ -352,8 +356,5 @@ pub(super) fn rows(s: &State, matches: &impl Fn(&str) -> bool, query: &str, rows
             )
             .key("appearance-file-editor"),
         );
-    }
-    if let Some(preferences) = preferences::preference_rows(s, query) {
-        rows.push(preferences.key("appearance-preferences"));
     }
 }

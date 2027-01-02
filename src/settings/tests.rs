@@ -34,6 +34,9 @@ fn every_settings_tab_can_be_opened() {
         rune::Env::new(true, 1.),
     );
     for tab in TABS.into_iter().rev() {
+        rt.update(|_, tx| tx.scroll_into_view(format!("tab-{tab:?}")));
+        rt.frame(0.05);
+        rt.settle_all();
         rt.click(&format!("tab-{tab:?}"));
         assert_eq!(rt.state.panel.tab, tab);
     }
@@ -83,4 +86,45 @@ fn resetting_a_segment_removes_the_local_override() {
         req["params"]["edits"][0],
         json!({"keyPath":"model_verbosity","value":null,"mergeStrategy":"replace"})
     );
+}
+
+#[test]
+fn settings_search_excludes_unrelated_scopes_and_previous_diagnostics() {
+    let mut s = State::new();
+    s.config.diagnostics.result = Some(json!({}));
+    for (query, expected) in [
+        ("界面缩放", Tab::Appearance),
+        ("提示音", Tab::Notifications),
+        ("外部编辑器", Tab::Tools),
+        ("侧边栏模式", Tab::Sessions),
+        ("回答详细度", Tab::Models),
+    ] {
+        let found: Vec<_> = TABS
+            .into_iter()
+            .filter(|&tab| group(&s, tab, query).is_some())
+            .collect();
+        assert_eq!(found, [expected]);
+    }
+    assert!(
+        TABS.into_iter()
+            .all(|tab| group(&s, tab, "xyzxyz").is_none())
+    );
+}
+
+#[test]
+fn render_scenario_enters_diagnostics_and_starts_streaming() {
+    let mut rt = crate::app().headless_runtime((1180., 820.), rune::Env::new(true, 1.));
+    let _requests = crate::test_support::connect(&mut rt.state);
+    let script: Value = serde_json::from_str(include_str!("../../tests/render.json")).unwrap();
+    rt.frame(0.);
+    for step in script
+        .as_array()
+        .unwrap()
+        .iter()
+        .take_while(|step| step["type"] == "tap")
+    {
+        rt.click(step["key"].as_str().unwrap());
+        rt.frame(0.12);
+    }
+    assert!(rt.state.stress && !rt.state.settings);
 }

@@ -39,15 +39,25 @@ fn export(tx: &mut rune::Tx, text: String, options: FileDialogOptions) {
         },
     );
 }
-pub fn diagnostics(s: &State, query: &str) -> Option<El> {
-    let c = &s.config;
-    if !query.is_empty()
-        && !"诊断与维护 重启服务 运行日志 日志导出 清理草稿 版本 server stderr feedback jsonl rpc"
-            .contains(query)
-        && c.diagnostics.result.is_none()
-    {
-        return None;
+pub(super) fn rows(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec<El>) {
+    if matches("诊断 维护 重启 Codex 服务 重启服务 版本 server 运行诊断") {
+        rows.push(service(s));
     }
+    if matches("运行日志 日志导出 日志级别 jsonl rpc") {
+        rows.push(crate::ui::section_card().child(journal::view(s)));
+    }
+    if matches("服务日志 stderr 日志导出") {
+        rows.push(log_panel(s, crate::ui::section_card()));
+    }
+    if matches("清理草稿 本地数据库") {
+        rows.push(drafts_panel(s, crate::ui::section_card()));
+    }
+    if matches("反馈 上传 feedback") {
+        rows.push(feedback_panel(s, crate::ui::section_card()));
+    }
+}
+fn service(s: &State) -> El {
+    let c = &s.config;
     let state = &c.diagnostics;
     let mut panel = crate::ui::section_card().child(
         bar()
@@ -118,15 +128,12 @@ pub fn diagnostics(s: &State, query: &str) -> Option<El> {
         }
         panel = panel.child(metrics);
     }
-    panel = panel.child(crate::ui::divider()).child(journal::view(s));
-    panel = log_panel(s, panel);
-    panel = drafts_panel(s, panel);
-    Some(feedback_panel(s, panel))
+    panel
 }
 fn log_panel(s: &State, mut panel: El) -> El {
     let text = logs(s);
     let count = text.lines().count();
-    panel = panel.child(crate::ui::divider()).child(
+    panel = panel.child(
         bar()
             .child(crate::ui::label("app-server stderr", 13., 560.))
             .child(crate::ui::badge(
@@ -196,7 +203,7 @@ fn log_panel(s: &State, mut panel: El) -> El {
 fn drafts_panel(s: &State, mut panel: El) -> El {
     let state = &s.config.diagnostics;
     let has_drafts = s.drafts.is_some();
-    panel = panel.child(crate::ui::divider()).child(
+    panel = panel.child(
         bar()
             .child(
                 rune::col()
@@ -254,7 +261,7 @@ fn drafts_panel(s: &State, mut panel: El) -> El {
 fn feedback_panel(s: &State, mut panel: El) -> El {
     let c = &s.config;
     let state = &c.diagnostics;
-    panel = panel.child(crate::ui::divider()).child(title("反馈"));
+    panel = panel.child(title("反馈"));
     if let Some(status) = &state.feedback_status {
         panel = panel.child(crate::ui::badge(status, crate::ui::Tone::Success));
     }

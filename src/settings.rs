@@ -56,10 +56,27 @@ use fonts::font_picker;
 use navigation::tab_list;
 pub use navigation::{TABS, tabs};
 fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
-    let matches = |name: &str| tab.title().contains(query) || name.to_lowercase().contains(query);
+    let searching = !query.is_empty();
+    let query = if tab.title().contains(query) {
+        ""
+    } else {
+        query
+    };
+    let matches = |name: &str| name.to_lowercase().contains(query);
     let mut rows = vec![];
     match tab {
-        Tab::Appearance => appearance::rows(s, &matches, query, &mut rows),
+        Tab::General => crate::desktop::general(s, &matches, &mut rows),
+        Tab::Notifications => crate::desktop::notifications(s, &matches, &mut rows),
+        Tab::Sessions => preferences::sessions(s, &matches, &mut rows),
+        Tab::Browser => {
+            if matches(
+                "内置浏览器 网页链接 本地开发服务器 终端 地址 AI 操作 验证 browser localhost",
+            ) {
+                rows.push(crate::workbench::browser::settings(s));
+            }
+        }
+        Tab::Tools => appearance::tools(s, &matches, &mut rows),
+        Tab::Appearance => appearance::rows(s, &matches, &mut rows),
         Tab::Fonts => fonts::rows(s, &matches, &mut rows),
         Tab::Input => input::rows(s, &matches, &mut rows),
         Tab::Profile => profile::rows(s, &matches, &mut rows),
@@ -77,18 +94,36 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
             }
         }
         Tab::Diagnostics => {
+            if matches("渲染测试 性能 stress") {
+                rows.push(field(
+                    "渲染测试",
+                    secondary(if s.stress {
+                        "结束测试"
+                    } else {
+                        "开始测试"
+                    })
+                    .key("stress")
+                    .on_press(|s: &mut State, tx: &mut Tx| {
+                        s.toggle_settings();
+                        s.menu = None;
+                        s.stress = !s.stress;
+                        tx.scroll_to_bottom_instant("timeline");
+                    }),
+                ));
+            }
             if matches("更新 下载 代理 github 预发布 稳定版 update proxy") {
                 rows.push(crate::update::settings(s));
             }
-            if let Some(panel) = diagnostics::diagnostics(s, query) {
-                rows.push(panel);
-            }
+            diagnostics::rows(s, &matches, &mut rows);
         }
         Tab::Permissions | Tab::Models | Tab::Agent => {
-            rows.push(layers::scope_bar(s));
             match tab {
                 Tab::Models => models::rows(s, &matches, &mut rows),
-                Tab::Permissions => rows.push(permissions::sandbox(s)),
+                Tab::Permissions => {
+                    if matches("Windows 沙箱 隔离 sandbox") {
+                        rows.push(permissions::sandbox(s));
+                    }
+                }
                 Tab::Agent => migration::agent_rows(s, &matches, query, &mut rows),
                 _ => unreachable!(),
             }
@@ -103,13 +138,16 @@ fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
                     rows.push(fields::shared(s, i));
                 }
             }
+            if !rows.is_empty() {
+                rows.insert(0, layers::scope_bar(s));
+            }
         }
     }
     if rows.is_empty() {
         return None;
     }
     let mut card = settings_card();
-    if !query.is_empty() {
+    if searching {
         card = card.child(label(tab.title(), 17., 610.).color(accent()));
     }
     for entry in rows {
@@ -154,7 +192,7 @@ pub fn view(s: &State) -> El {
         .h(HEADER_HEIGHT)
         .gap(8.)
         .child(
-            button(format!("{title}  ▾"))
+            secondary(&format!("{title}  ▾"))
                 .key("settings-title")
                 .on_press(|s: &mut State| s.menu = Some(Menu::Tab)),
         )

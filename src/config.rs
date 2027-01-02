@@ -30,6 +30,11 @@ pub(crate) use windows::{allowed, refresh as refresh_sandbox, start};
 pub enum Tab {
     #[default]
     Appearance,
+    General,
+    Notifications,
+    Sessions,
+    Browser,
+    Tools,
     Fonts,
     Input,
     Models,
@@ -44,6 +49,11 @@ impl Tab {
     pub fn title(self) -> &'static str {
         match self {
             Self::Appearance => "外观",
+            Self::General => "通用",
+            Self::Notifications => "通知",
+            Self::Sessions => "会话与任务",
+            Self::Browser => "浏览器",
+            Self::Tools => "开发工具",
             Self::Fonts => "字体",
             Self::Input => "输入与上下文",
             Self::Models => "模型与推理",
@@ -111,7 +121,7 @@ pub const FIELDS: &[Setting] = &[
     },
     Setting {
         tab: Tab::Models,
-        label: "回答详细程度",
+        label: "回答详细度",
         key: "model_verbosity",
         control: Segments {
             options: &[("low", "简洁"), ("medium", "适中"), ("high", "详细")],

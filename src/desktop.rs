@@ -11,7 +11,8 @@ use rune::{App, Tx, WindowHandle, WindowPlacement};
 use rune_notify::Identity;
 use serde_json::Value;
 
-pub use preferences::{Preferences, settings};
+pub use preferences::Preferences;
+pub(crate) use preferences::{general, notifications};
 
 pub const APP_ID: &str = "dev.ciel.desktop";
 #[cfg(windows)]

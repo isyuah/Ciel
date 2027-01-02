@@ -1,6 +1,6 @@
 use super::placement::Frame;
 use crate::{State, ui};
-use rune::{El, col, row};
+use rune::{El, row};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -61,16 +61,15 @@ impl super::Desktop {
         self.feedback.chime.setup(wake);
     }
 }
-pub fn settings(s: &State) -> El {
+pub(crate) fn general(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec<El>) {
     let p = s.prefs.desktop;
-    col()
-        .w_full()
-        .gap(8.)
-        .child(ui::label("桌面通知与任务栏", 15., 590.))
-        .child(toggle(p, "desktop-tray", "启用系统托盘图标", |p| {
+    if matches("启用系统托盘图标 tray") {
+        rows.push(toggle(p, "desktop-tray", "启用系统托盘图标", |p| {
             &mut p.tray
-        }))
-        .child(
+        }));
+    }
+    if matches("关闭主窗口时 最小化到托盘 直接退出应用 exit_on_close") {
+        rows.push(
             row()
                 .w_full()
                 .center_y()
@@ -92,23 +91,45 @@ pub fn settings(s: &State) -> El {
                     })
                     .build(&ui::segment_theme()),
                 ),
-        )
-        .child(toggle(p, "desktop-reminder", "事项到期提醒", |p| {
+        );
+    }
+    if matches("任务栏显示运行进度 taskbar_progress") {
+        rows.push(toggle(
+            p,
+            "desktop-progress",
+            "任务栏显示运行进度",
+            |p| &mut p.taskbar_progress,
+        ));
+    }
+}
+
+pub(crate) fn notifications(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec<El>) {
+    let p = s.prefs.desktop;
+    if matches("桌面通知 事项到期提醒 notify_reminder") {
+        rows.push(toggle(p, "desktop-reminder", "事项到期提醒", |p| {
             &mut p.notify_reminder
-        }))
-        .child(toggle(p, "desktop-complete", "任务完成", |p| {
+        }));
+    }
+    if matches("任务完成 notify_complete") {
+        rows.push(toggle(p, "desktop-complete", "任务完成", |p| {
             &mut p.notify_complete
-        }))
-        .child(toggle(
+        }));
+    }
+    if matches("等待审批或回答 notify_approval") {
+        rows.push(toggle(
             p,
             "desktop-approval",
             "等待审批或回答",
             |p| &mut p.notify_approval,
-        ))
-        .child(toggle(p, "desktop-error", "运行出错", |p| {
+        ));
+    }
+    if matches("运行出错 notify_error") {
+        rows.push(toggle(p, "desktop-error", "运行出错", |p| {
             &mut p.notify_error
-        }))
-        .child(
+        }));
+    }
+    if matches("通知提示音 试听 sound") {
+        rows.push(
             toggle(p, "desktop-sound", "通知提示音", |p| &mut p.sound).child(
                 ui::secondary("试听").key("preview-notification").on_press(
                     |s: &mut State, tx: &mut rune::Tx| {
@@ -117,13 +138,8 @@ pub fn settings(s: &State) -> El {
                     },
                 ),
             ),
-        )
-        .child(toggle(
-            p,
-            "desktop-progress",
-            "任务栏显示运行进度",
-            |p| &mut p.taskbar_progress,
-        ))
+        );
+    }
 }
 
 #[cfg(test)]

@@ -384,6 +384,11 @@ impl Palette {
                 tab.title(),
                 "设置",
                 match tab {
+                    Tab::General => "托盘 关闭窗口 任务栏 tray",
+                    Tab::Sessions => "侧边栏模式 最近排序 任务 待办 sidebar",
+                    Tab::Notifications => "提示音 事项到期提醒 notification sound",
+                    Tab::Browser => "内置浏览器 网页链接 browser localhost",
+                    Tab::Tools => "外部编辑器 VS Code Cursor Zed editor",
                     Tab::Appearance => "壁纸 背景 玻璃 wallpaper appearance",
                     Tab::Fonts => "font",
                     Tab::Input => "快捷键 输入框 composer",

@@ -1,9 +1,14 @@
 use super::*;
 
-pub const TABS: [Tab; 10] = [
+pub const TABS: [Tab; 15] = [
+    Tab::General,
     Tab::Appearance,
     Tab::Fonts,
+    Tab::Sessions,
+    Tab::Notifications,
     Tab::Input,
+    Tab::Browser,
+    Tab::Tools,
     Tab::Models,
     Tab::Permissions,
     Tab::Agent,
@@ -23,6 +28,11 @@ impl State {
 impl Tab {
     pub fn icon(self) -> &'static rune::Icon {
         match self {
+            Self::General => &ic::SLIDERS,
+            Self::Notifications => &ic::NOTIFICATIONS,
+            Self::Browser => &ic::WINDOW_CURSOR,
+            Self::Tools => &ic::TERMINAL,
+            Self::Sessions => &ic::CHECKLIST,
             Self::Appearance => &ic::APPEARANCE,
             Self::Fonts => &ic::OUTLINE_TEXT,
             Self::Input => &ic::KEYBOARD,
@@ -52,8 +62,7 @@ pub(super) fn tab_list(s: &State, mut list: El) -> El {
     list
 }
 pub fn tabs(s: &State) -> El {
-    sidebar::frame(s).child(tab_list(
-        s,
+    sidebar::frame(s).child(
         col()
             .w(SIDEBAR_WIDTH)
             .h_full()
@@ -68,6 +77,16 @@ pub fn tabs(s: &State) -> El {
                 search(&s.panel.search, "settings-search", "搜索设置或配置键")
                     .on_edit(|s: &mut State| &mut s.panel.search)
                     .on_input_change(|_: &mut State, tx| tx.scroll_to_y("settings-body", 0.)),
-            ),
-    ))
+            )
+            .child(tab_list(
+                s,
+                col()
+                    .key("settings-navigation")
+                    .min_h(0.)
+                    .shrink()
+                    .grow(1.)
+                    .gap(3.)
+                    .scroll(ScrollSpec::default()),
+            )),
+    )
 }

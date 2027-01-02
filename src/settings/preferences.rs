@@ -1,4 +1,3 @@
-use super::column;
 use super::field;
 use crate::{State, preferences::DEFAULT_CODE_SIZE, ui};
 use rune::El;
@@ -47,13 +46,7 @@ fn scale(s: &State, title: &'static str, value: f32, limit: f32, key: &'static s
                 .w_full(),
         )
 }
-pub fn preference_rows(s: &State, query: &str) -> Option<El> {
-    if !query.is_empty()
-        && !"外观颜色强调色界面字号正文代码紧凑舒适消息密度侧边栏模式经典任务待办稍后提醒侧栏会话列表单行双行最近排序按更新按访问"
-            .contains(query)
-    {
-        return None;
-    }
+pub(crate) fn appearance(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec<El>) {
     let p = &s.prefs;
     let densities = ["舒适", "紧凑"];
     let density = ui::segmented(
@@ -68,8 +61,8 @@ pub fn preference_rows(s: &State, query: &str) -> Option<El> {
             save(s, tx);
         }),
     );
-    let panel = column()
-        .child(field(
+    if matches("强调色 颜色 accent") {
+        rows.push(field(
             "强调色",
             rune::row()
                 .center_y()
@@ -103,18 +96,32 @@ pub fn preference_rows(s: &State, query: &str) -> Option<El> {
                             }
                         }),
                 ),
-        ))
-        .child(scale(s, "全局界面缩放", p.ui_size, 160., "ui"))
-        .child(scale(s, "正文字号", p.font_size * 100. / 15., 173., "body"))
-        .child(scale(
+        ));
+    }
+    if matches("全局界面缩放 ui_size 界面大小") {
+        rows.push(scale(s, "全局界面缩放", p.ui_size, 160., "ui"));
+    }
+    if matches("正文字号 font_size") {
+        rows.push(scale(s, "正文字号", p.font_size * 100. / 15., 173., "body"));
+    }
+    if matches("代码字号 code_size") {
+        rows.push(scale(
             s,
             "代码字号",
             p.code_size * 100. / DEFAULT_CODE_SIZE,
             200.,
             "code",
-        ))
-        .child(field("消息密度", density))
-        .child(field(
+        ));
+    }
+    if matches("消息密度 舒适 紧凑 compact") {
+        rows.push(field("消息密度", density));
+    }
+}
+
+pub(crate) fn sessions(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec<El>) {
+    let p = &s.prefs;
+    if matches("侧边栏模式 侧栏模式 经典 任务 待办 稍后提醒") {
+        rows.push(field(
             "侧边栏模式",
             ui::segmented(
                 ui::segments(
@@ -131,11 +138,12 @@ pub fn preference_rows(s: &State, query: &str) -> Option<El> {
                 "首次启用时，空闲的历史会话会归入「已完成」。可随时重新打开，或直接发送消息继续。",
             ),
         ));
-    if p.tasks.enabled {
-        return Some(panel);
     }
-    let panel = panel
-        .child(field(
+    if p.tasks.enabled {
+        return;
+    }
+    if matches("侧栏会话列表 单行 双行 detailed_sessions") {
+        rows.push(field(
             "侧栏会话列表",
             ui::segmented(
                 ui::segments(
@@ -150,8 +158,10 @@ pub fn preference_rows(s: &State, query: &str) -> Option<El> {
                     s.save_prefs();
                 }),
             ),
-        ))
-        .child(field(
+        ));
+    }
+    if matches("侧栏最近排序 按更新 按访问 recent_by_visit") {
+        rows.push(field(
             "侧栏「最近」排序",
             ui::segmented(
                 ui::segments(
@@ -168,8 +178,9 @@ pub fn preference_rows(s: &State, query: &str) -> Option<El> {
             )
             .help("按更新时，发送消息或收到回复会让对话前移。按访问时，打开对话就会前移。"),
         ));
-    Some(panel)
+    }
 }
+
 fn parse_color(input: &str) -> Option<u32> {
     let raw = input
         .trim()

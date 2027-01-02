@@ -1,7 +1,9 @@
 [
-  { "t": 0.05, "type": "tap", "key": "top-View" },
-  { "t": 0.19, "type": "tap", "key": "stress" },
-  { "t": 0.34, "type": "tap", "key": "stream" },
+  { "t": 0.05, "type": "tap", "key": "top-File" },
+  { "t": 0.17, "type": "tap", "key": "file-settings" },
+  { "t": 0.29, "type": "tap", "key": "tab-Diagnostics" },
+  { "t": 0.41, "type": "tap", "key": "stress" },
+  { "t": 0.53, "type": "tap", "key": "stream" },
   { "t": 0.70, "type": "scroll", "key": "timeline", "dy": 2400, "dur": 1.25 },
   { "t": 2.05, "type": "scroll", "key": "timeline", "dy": -2750, "dur": 1.30 },
   { "t": 3.60, "type": "tap", "key": "last" }

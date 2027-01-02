@@ -89,14 +89,14 @@ fn top_menu(s: &State, m: Menu) -> El {
                         .on_press(crate::desktop::tray::restart),
                 )
                 .child(
-                    action(&ic::SETTINGS_GEAR, "设置     Ctrl+,", false).on_press(
-                        |s: &mut State| {
+                    action(&ic::SETTINGS_GEAR, "设置     Ctrl+,", false)
+                        .key("file-settings")
+                        .on_press(|s: &mut State| {
                             s.menu = None;
                             if !s.settings {
                                 s.toggle_settings();
                             }
-                        },
-                    ),
+                        }),
                 )
                 .child(action(&ic::CLOSE, "关闭窗口", false).on_press(crate::desktop::tray::close));
         }
@@ -149,18 +149,6 @@ fn top_menu(s: &State, m: Menu) -> El {
                             if !s.settings {
                                 s.toggle_settings();
                             }
-                        }),
-                )
-                .child(
-                    action(&ic::FLASK, "渲染测试", s.stress)
-                        .key("stress")
-                        .on_press(|s: &mut State, tx: &mut Tx| {
-                            if s.settings {
-                                s.toggle_settings();
-                            }
-                            s.menu = None;
-                            s.stress = !s.stress;
-                            tx.scroll_to_bottom_instant("timeline");
                         }),
                 )
         }
