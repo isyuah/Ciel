@@ -1,5 +1,6 @@
 mod changes;
 mod message;
+mod operations;
 pub(crate) use message::{generated, generating};
 mod checkpoint;
 mod repo;
@@ -107,6 +108,7 @@ enum Page {
     Session,
     Remote,
     Branches,
+    Log,
     Review,
     Workspace,
     Compare,
@@ -124,7 +126,14 @@ struct Drawer {
     base: TextEdit,
     branch: TextEdit,
     branch_filter: TypeFilter,
-    sha: TextEdit,
+    sha: String,
+    branch_action: Option<operations::Branch>,
+    branch_name: TextEdit,
+    log: Option<operations::Log>,
+    log_offset: usize,
+    amend: Option<(String, TextEdit)>,
+    stash_name: TextEdit,
+    drop_stash: Option<String>,
     review: review::Draft,
     remote: Option<(String, Changes)>,
     comparison: Option<worktree::Comparison>,
@@ -133,12 +142,17 @@ struct Drawer {
     error: Option<String>,
     error_expanded: bool,
 }
+#[derive(Clone, Copy)]
+enum Discard {
+    File,
+    Hunk(usize),
+}
 struct Detail {
     file: File,
     patch: String,
     diff: DiffState,
     note: Option<(crate::references::Code, TextEdit)>,
-    confirming: bool,
+    confirming: Option<Discard>,
     more_open: bool,
 }
 impl Drawer {
@@ -152,7 +166,7 @@ impl Drawer {
             patch,
             diff,
             note: None,
-            confirming: false,
+            confirming: None,
             more_open: false,
         });
     }
@@ -160,6 +174,11 @@ impl Drawer {
         self.generation = None;
         self.page = page;
         self.branch_filter.reset();
+        self.branch_action = None;
+        self.log = None;
+        self.log_offset = 0;
+        self.amend = None;
+        self.drop_stash = None;
         self.detail = None;
         self.confirm = None;
         self.error = None;
@@ -210,6 +229,7 @@ enum Kind {
 enum Outcome {
     Scan(Box<Repo>),
     Detail(File, String),
+    Log(operations::Log),
     Copy(String),
     Prompt(String),
     Done(String),
@@ -321,6 +341,7 @@ fn finish(s: &mut State, kind: Kind, result: Result<Outcome>, tx: &mut Tx) {
                 }
                 s.git.file_status.insert(path, file.status);
             }
+            s.git.drawer.log = None;
             s.git.repo = Some(*repo);
             message::accept(s);
             s.git.scan_error = None;
@@ -331,7 +352,9 @@ fn finish(s: &mut State, kind: Kind, result: Result<Outcome>, tx: &mut Tx) {
         Outcome::Prompt(prompt) => message::send(s, prompt),
         Outcome::Copy(patch) => view::copy(tx, patch),
         Outcome::Detail(file, patch) => s.git.drawer.show(file, patch),
+        Outcome::Log(log) => s.git.drawer.log = Some(log),
         Outcome::Compare(comparison) => {
+            s.git.drawer.sha.clear();
             s.git.drawer.select(Page::Compare);
             s.git.drawer.comparison = Some(comparison);
         }
@@ -445,6 +468,18 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
             Repo::read(&project).map(Box::new).map(Outcome::Scan)
         });
         changed |= open;
+    } else if visible(s)
+        && s.git.drawer.page == Page::Log
+        && s.git.drawer.log.is_none()
+        && s.git.drawer.error.is_none()
+        && let Some(repo) = repository(s)
+    {
+        let tree = repo.location.current.clone();
+        let offset = s.git.drawer.log_offset;
+        run(s, Kind::Read(s.git.epoch), move || {
+            operations::Log::read(&tree, offset).map(Outcome::Log)
+        });
+        changed = true;
     }
     changed
 }

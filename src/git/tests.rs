@@ -289,14 +289,14 @@ fn commit_switch_and_discard_check_the_exact_staged_content() {
     let expected = Repo::read(root).unwrap().staged;
     fs::write(root.join(name), "edited twice\n").unwrap();
     stage(root, &paths).unwrap();
-    assert!(repo::commit(root, "stale", &expected).is_err());
+    assert!(repo::commit(root, "stale", &expected, false).is_err());
     let patch = local_patch(root, true, &paths).unwrap();
     fs::write(root.join(name), "newer\n").unwrap();
     assert!(discard(root, true, &paths, &patch).is_err());
     assert_eq!(fs::read_to_string(root.join(name)).unwrap(), "newer\n");
     let expected = Repo::read(root).unwrap().staged;
     let subject = expected.subject();
-    repo::commit(root, &subject, &expected).unwrap();
+    repo::commit(root, &subject, &expected, false).unwrap();
     assert_eq!(
         git(root, &["log", "-1", "--format=%s"]).unwrap().trim_end(),
         subject
@@ -455,7 +455,7 @@ fn inline_review_resumes_then_accepts_completion_before_response() {
     s.sessions[ChatId(0)].meta.thread = Some("existing".into());
     s.open_review();
     s.git.drawer.review.target = review::Target::Base;
-    s.git.drawer.review.base = TextEdit::new("main");
+    s.git.drawer.review.base = "main".into();
     review::start(&mut s);
     assert_eq!(rx.try_recv().unwrap()["method"], "thread/resume");
     response(
@@ -557,19 +557,19 @@ fn stage_and_unstage_one_hunk_and_commit_with_body() {
         .replace("line 30", "end");
     fs::write(&path, &changed).unwrap();
     let patch = repo::text(local_patch(root, false, &paths).unwrap()).unwrap();
-    repo::stage_hunk(root, false, &paths, &patch, 1).unwrap();
-    assert!(repo::stage_hunk(root, false, &paths, &patch, 0).is_err());
+    repo::apply_hunk(root, repo::HunkAction::Stage, &paths, &patch, 1).unwrap();
+    assert!(repo::apply_hunk(root, repo::HunkAction::Stage, &paths, &patch, 0).is_err());
     assert_eq!(
         git(root, &["show", ":主 文件.txt"]).unwrap(),
         base.replace("line 30", "end")
     );
     let staged = repo::text(local_patch(root, true, &paths).unwrap()).unwrap();
-    repo::stage_hunk(root, true, &paths, &staged, 0).unwrap();
+    repo::apply_hunk(root, repo::HunkAction::Unstage, &paths, &staged, 0).unwrap();
     assert_eq!(git(root, &["show", ":主 文件.txt"]).unwrap(), base);
     assert_eq!(fs::read_to_string(&path).unwrap(), changed);
-    repo::stage_hunk(root, false, &paths, &patch, 0).unwrap();
+    repo::apply_hunk(root, repo::HunkAction::Stage, &paths, &patch, 0).unwrap();
     let message = "补充文件开头\n\n保留最后一行，方便后续复核。";
-    repo::commit(root, message, &Repo::read(root).unwrap().staged).unwrap();
+    repo::commit(root, message, &Repo::read(root).unwrap().staged, false).unwrap();
     assert_eq!(
         git(root, &["log", "-1", "--format=%B"]).unwrap().trim(),
         message
@@ -690,4 +690,207 @@ fn narrow_docked_git_detail_keeps_header_and_secondary_toolbar_separate() {
     rt.frame(0.05);
     assert!(rt.find("git-file-actions").is_none());
     assert!(rt.find("git-source").is_some());
+}
+
+#[test]
+fn local_remotes_track_sync_and_measure_divergence() {
+    use operations::{Branch, Sync};
+    let test = RepoTest::new();
+    let root = &test.0;
+    let dir = root.parent().unwrap();
+    git(dir, &["init", "--bare", "-b", "main", "remote.git"]).unwrap();
+    git(root, &["remote", "add", "origin", "../remote.git"]).unwrap();
+    let sync = |action: Sync| {
+        let repo = Repo::read(root).unwrap();
+        action
+            .run(
+                &repo.location.current,
+                repo.refs.upstream.as_ref(),
+                repo.refs.push_remote.as_deref(),
+            )
+            .unwrap();
+    };
+    sync(Sync::Push);
+    let counts = || {
+        let up = Repo::read(root).unwrap().refs.upstream.unwrap();
+        (up.ahead, up.behind)
+    };
+    assert_eq!(counts(), (0, 0));
+    git(dir, &["clone", "remote.git", "peer"]).unwrap();
+    let peer = dir.join("peer");
+    git(
+        &peer,
+        &[
+            "-c",
+            "user.name=Peer",
+            "-c",
+            "user.email=peer@example.org",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "remote change",
+        ],
+    )
+    .unwrap();
+    git(
+        &peer,
+        &["push", "origin", "main", "HEAD:refs/heads/feature/peer"],
+    )
+    .unwrap();
+    sync(Sync::Fetch);
+    assert_eq!(counts(), (0, 1));
+    sync(Sync::Pull);
+    assert_eq!(counts(), (0, 0));
+    Branch::Track("origin/feature/peer".into())
+        .run(root, "")
+        .unwrap();
+    assert_eq!(
+        Repo::read(root).unwrap().location.current.branch,
+        "feature/peer"
+    );
+    Branch::Create.run(root, "test").unwrap();
+    Branch::Rename("test".into()).run(root, "renamed").unwrap();
+    repo::switch(root, "main").unwrap();
+    Branch::Delete("renamed".into()).run(root, "").unwrap();
+    assert!(
+        !Repo::read(root)
+            .unwrap()
+            .refs
+            .local
+            .contains(&"renamed".to_owned())
+    );
+    git(root, &["commit", "--allow-empty", "-m", "local change"]).unwrap();
+    assert_eq!(counts(), (1, 0));
+    sync(Sync::Push);
+    assert_eq!(counts(), (0, 0));
+}
+
+#[test]
+fn stash_identity_and_amended_history() {
+    use operations::{Log, StashAction, stash};
+    let test = RepoTest::new();
+    let root = &test.0;
+    let history = || Log::read(&Repo::read(root).unwrap().location.current, 0).unwrap();
+    let before = history().entries.remove(0);
+    repo::commit(root, "edited\n\nextra", &Changes::default(), true).unwrap();
+    let after = history().entries.remove(0);
+    assert_ne!(before.id, after.id);
+    assert_eq!(after.subject, "edited");
+    assert_eq!(after.body.trim(), "extra");
+    fs::write(root.join("untracked"), "new").unwrap();
+    stash(root, "one").unwrap();
+    let first = history().stashes.remove(0);
+    assert!(!root.join("untracked").exists());
+    fs::write(root.join("主 文件.txt"), "second").unwrap();
+    stash(root, "two").unwrap();
+    assert!(StashAction::Drop.run(root, &first).is_err());
+    let second = history().stashes.remove(0);
+    StashAction::Apply.run(root, &second).unwrap();
+    StashAction::Drop.run(root, &second).unwrap();
+    StashAction::Pop.run(root, &first).unwrap();
+    assert!(history().stashes.is_empty());
+    assert_eq!(fs::read_to_string(root.join("untracked")).unwrap(), "new");
+    assert_eq!(
+        fs::read_to_string(root.join("主 文件.txt")).unwrap(),
+        "second"
+    );
+}
+
+#[test]
+fn drawer_stages_one_hunk_commits_pushes_and_discards_the_other() {
+    let test = RepoTest::new();
+    let root = &test.0;
+    let dir = root.parent().unwrap();
+    git(dir, &["init", "--bare", "-b", "main", "origin.git"]).unwrap();
+    git(root, &["remote", "add", "origin", "../origin.git"]).unwrap();
+    let original = (1..=25).map(|i| format!("line {i}\n")).collect::<String>();
+    let path = root.join("sample.txt");
+    fs::write(&path, &original).unwrap();
+    stage(root, &[]).unwrap();
+    git(root, &["commit", "-m", "sample"]).unwrap();
+    let first = original.replace("line 1\n", "first\n");
+    let edited = first.replace("line 25\n", "last\n");
+    let mut rt = crate::app().headless_runtime((1380., 950.), rune::Env::new(true, 1.));
+    let _requests = crate::test_support::connect(&mut rt.state);
+    let chat = rt.state.sessions.active;
+    rt.state.sessions[chat].workspace.project = root.clone();
+    rt.state.sessions[chat].workspace.loose = false;
+    rt.frame(0.);
+    if rt.find("close-notification").is_some() {
+        rt.click("close-notification");
+    }
+    let wait = |rt: &mut rune::Runtime<State>, key: &str| {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            rt.update_if(crate::workbench::poll);
+            rt.update_if(poll);
+            rt.frame(0.05);
+            rt.settle_all();
+            assert_eq!(rt.state.git.drawer.error, None);
+            assert_eq!(rt.state.git.scan_error, None);
+            if !rt.state.git.refresh && rt.state.git.job.is_none() && rt.find(key).is_some() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "waiting for {key} on {:?}",
+                rt.state.git.drawer.page
+            );
+            std::thread::yield_now();
+        }
+    };
+    rt.click("project-tree");
+    wait(&mut rt, "tree-entry-1");
+    rt.click_by_role("button", "sample.txt");
+    wait(&mut rt, "file-edit");
+    rt.click("file-edit");
+    rt.frame(0.05);
+    rt.key(rune::Key::Command('a').into());
+    rt.paste(&edited);
+    rt.frame(0.05);
+    rt.key(rune::Key::Command('s').into());
+    wait(&mut rt, "file-save");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while rt.state.workbench.unsaved(chat) {
+        rt.update_if(crate::workbench::poll);
+        assert!(std::time::Instant::now() < until);
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+    rt.click("git-changes");
+    wait(&mut rt, "git-files");
+    rt.click_by_role("button", "sample.txt");
+    wait(&mut rt, "git-detail");
+    assert!(rt.find("hunk-stage-0").is_some());
+    assert!(rt.find("hunk-discard-1").is_some());
+    rt.click("hunk-stage-0");
+    wait(&mut rt, "git-subject");
+    assert_eq!(git(root, &["show", ":sample.txt"]).unwrap(), first);
+    rt.click("git-subject");
+    rt.paste("stage first");
+    rt.frame(0.05);
+    rt.click("git-commit-submit");
+    wait(&mut rt, "git-Push");
+    rt.click("git-Push");
+    wait(&mut rt, "git-files");
+    assert_eq!(
+        git(&dir.join("origin.git"), &["show", "main:sample.txt"]).unwrap(),
+        first
+    );
+    rt.click_by_role("button", "sample.txt");
+    wait(&mut rt, "git-detail");
+    rt.click("hunk-discard-0");
+    rt.frame(0.05);
+    rt.click_by_role("button", "确认丢弃");
+    wait(&mut rt, "git-empty");
+    assert_eq!(fs::read_to_string(&path).unwrap(), first);
+    rt.click("git-Log");
+    wait(&mut rt, "git-amend");
+    assert_eq!(
+        rt.state.git.drawer.log.as_ref().unwrap().entries[0].subject,
+        "stage first"
+    );
+    rt.click("git-Branches");
+    wait(&mut rt, "git-new-branch");
 }

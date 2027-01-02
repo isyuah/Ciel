@@ -1,4 +1,5 @@
 use super::{body, heading, icon_button, note, scroll, search, stats, subdued, transfer};
+use crate::git::{Discard, repo::HunkAction};
 use crate::workbench::reader;
 use crate::{
     State,
@@ -130,7 +131,7 @@ fn more_actions(s: &State) -> El {
                 .on_press(|s: &mut State| {
                     let detail = s.git.drawer.detail.as_mut().unwrap();
                     detail.more_open = false;
-                    detail.confirming = true;
+                    detail.confirming = Some(crate::git::Discard::File);
                 }),
         );
     }
@@ -227,6 +228,7 @@ fn commit(s: &State) -> El {
                 .child(crate::git::message::button(s))
                 .child(
                     ui::primary("提交暂存更改")
+                        .key("git-commit-submit")
                         .disabled(s.git.job.is_some() || s.git.drawer.generation.is_some())
                         .on_press(|s: &mut State| {
                             let mut message = s.git.drawer.commit.text.trim().to_owned();
@@ -241,7 +243,7 @@ fn commit(s: &State) -> El {
                             }
                             let expected = repository(s).unwrap().staged.clone();
                             write(s, move |location| {
-                                repo::commit(&location.current.path, &message, &expected)?;
+                                repo::commit(&location.current.path, &message, &expected, false)?;
                                 Ok(Outcome::Committed)
                             });
                         }),
@@ -511,6 +513,70 @@ fn selected_hunk(detail: &crate::git::Detail, range: LineRange) -> Option<usize>
         .position(|h| contains(h, range.start) && contains(h, range.end))
 }
 
+fn hunk_action(s: &mut State, hunk: usize, discard: bool) {
+    let staged = s.git.drawer.page == Page::Staged;
+    let detail = s.git.drawer.detail.as_ref().unwrap();
+    let paths = detail.file.paths();
+    let expected = detail.patch.clone();
+    let (action, message) = match (staged, discard) {
+        (false, false) => (HunkAction::Stage, "已暂存变更块"),
+        (true, false) => (HunkAction::Unstage, "已取消暂存变更块"),
+        (false, true) => (HunkAction::Discard, "已丢弃变更块"),
+        (true, true) => (HunkAction::DiscardStaged, "已从暂存区和工作区丢弃变更块"),
+    };
+    write(s, move |location| {
+        repo::apply_hunk(&location.current.path, action, &paths, &expected, hunk)?;
+        Ok(Outcome::Done(message.into()))
+    });
+}
+fn hunk_header(s: &State, index: usize) -> El {
+    let d = &s.git.drawer;
+    let hunk = &d.detail.as_ref().unwrap().diff.files()[0].hunks[index];
+    let title = format!(
+        "@@ -{} +{} @@",
+        hunk.first_u64(Side::Old),
+        hunk.first_u64(Side::New)
+    );
+    row()
+        .key(format!("hunk-{index}"))
+        .w_full()
+        .h_full()
+        .center_y()
+        .gap(5.)
+        .px(6.)
+        .sticky_left(0.)
+        .child(
+            label(title, 12., 530.)
+                .color(subdued())
+                .grow(1.)
+                .shrink()
+                .min_w(0.)
+                .truncate(),
+        )
+        .child(
+            ui::secondary(if d.page == Page::Staged {
+                "取消暂存"
+            } else {
+                "暂存"
+            })
+            .key(format!("hunk-stage-{index}"))
+            .h(22.)
+            .px(6.)
+            .disabled(s.git.job.is_some())
+            .on_press(move |s: &mut State| hunk_action(s, index, false)),
+        )
+        .child(
+            ui::ghost("丢弃")
+                .key(format!("hunk-discard-{index}"))
+                .h(22.)
+                .px(6.)
+                .disabled(s.git.job.is_some())
+                .on_press(move |s: &mut State| {
+                    s.git.drawer.detail.as_mut().unwrap().confirming = Some(Discard::Hunk(index));
+                }),
+        )
+}
+
 pub(super) fn detail(s: &State, paired: bool) -> El {
     let d = &s.git.drawer;
     let detail = d.detail.as_ref().unwrap();
@@ -625,22 +691,7 @@ pub(super) fn detail(s: &State, paired: bool) -> El {
                 .h(27.)
                 .disabled(s.git.job.is_some())
                 .help("应用选区所在的完整变更块")
-                .on_press(move |s: &mut State| {
-                    let detail = s.git.drawer.detail.as_ref().unwrap();
-                    let paths = detail.file.paths();
-                    let expected = detail.patch.clone();
-                    write(s, move |location| {
-                        repo::stage_hunk(&location.current.path, staged, &paths, &expected, hunk)?;
-                        Ok(Outcome::Done(
-                            if staged {
-                                "已取消暂存变更块"
-                            } else {
-                                "已暂存变更块"
-                            }
-                            .into(),
-                        ))
-                    });
-                }),
+                .on_press(move |s: &mut State| hunk_action(s, hunk, false)),
             );
         }
         actions
@@ -650,9 +701,15 @@ pub(super) fn detail(s: &State, paired: bool) -> El {
         .child(bar)
         .child(tools)
         .children(actions);
-    if detail.confirming {
+    if let Some(discard) = detail.confirming {
         let staged = d.page == Page::Staged;
-        let action = if staged {
+        let action = if matches!(discard, Discard::Hunk(_)) {
+            if staged {
+                "从暂存区和工作区丢弃选中变更块"
+            } else {
+                "丢弃选中变更块"
+            }
+        } else if staged {
             "从暂存区和工作区移除这份更改"
         } else if detail.file.status == 'A' {
             "删除此新增文件"
@@ -684,12 +741,16 @@ pub(super) fn detail(s: &State, paired: bool) -> El {
                         .justify_end()
                         .gap(6.)
                         .child(ui::ghost("取消").h(26.).on_press(|s: &mut State| {
-                            s.git.drawer.detail.as_mut().unwrap().confirming = false
+                            s.git.drawer.detail.as_mut().unwrap().confirming = None
                         }))
                         .child(
                             ui::danger("确认丢弃")
                                 .h(26.)
                                 .on_press(move |s: &mut State| {
+                                    if let Discard::Hunk(index) = discard {
+                                        hunk_action(s, index, true);
+                                        return;
+                                    }
                                     let detail = s.git.drawer.detail.as_ref().unwrap();
                                     let paths = detail.file.paths();
                                     let expected = detail.patch.clone();
@@ -707,13 +768,41 @@ pub(super) fn detail(s: &State, paired: bool) -> El {
                 ),
         );
     }
+    let interactive = matches!(d.page, Page::Work | Page::Staged)
+        && detail.file.status == 'M'
+        && detail.diff.files().len() == 1
+        && !detail.diff.files()[0].hunks.is_empty();
+    // Rune emits gap rows before hunks with preceding unchanged lines. At line
+    // one the file header takes the place of the missing initial gap.
+    let first_header = interactive && detail.diff.files()[0].hunks[0].first_u64(Side::Old) <= 1;
     let view = DiffView::new(
         |s: &State| &s.git.drawer.detail.as_ref().unwrap().diff,
         |s: &mut State| &mut s.git.drawer.detail.as_mut().unwrap().diff,
     )
     .key(format!("git-patch-{}", detail.file.path))
     .look(DiffLook::from_kit(kit(true)).code_font(TextStyle::new(13., 450.).mono().lh(22.)))
-    .header_height(0.)
+    .header_height(if first_header { 28. } else { 0. })
+    .sticky_headers(false)
+    .file_header(move |s, _, _| {
+        if first_header {
+            hunk_header(s, 0)
+        } else {
+            el()
+        }
+    })
+    .decorate_row(move |s, meta, original| {
+        if interactive
+            && let rune_kit::diff::DiffRowKind::Gap(index) = meta.kind
+            && index
+                < s.git.drawer.detail.as_ref().unwrap().diff.files()[0]
+                    .hunks
+                    .len()
+        {
+            hunk_header(s, index)
+        } else {
+            original
+        }
+    })
     .scroll_bar(true)
     .focusable(true)
     .on_comment(annotate)

@@ -1,3 +1,4 @@
+mod collaboration;
 mod files;
 
 use super::{
@@ -300,17 +301,28 @@ fn navigation(s: &State, width: f32) -> El {
     let active = match current {
         Page::Review => 1,
         Page::Workspace | Page::Compare => 2,
-        Page::Branches => 3,
+        Page::Log => 3,
+        Page::Branches => 4,
         _ => 0,
     };
-    let main = ui::segments("git-nav", &["变更", "审查", "工作区"], active, width)
-        .as_tabs()
-        .segment_key(0, "git-Changes")
-        .segment_key(1, "git-Review")
-        .segment_key(2, "git-Workspace")
-        .on_pick(|s: &mut State, index, _| {
-            page(s, [Page::Work, Page::Review, Page::Workspace][index]);
-        });
+    let main = ui::segments(
+        "git-nav",
+        &["变更", "审查", "工作区", "历史"],
+        active,
+        width,
+    )
+    .as_tabs()
+    .segment_key(0, "git-Changes")
+    .segment_key(1, "git-Review")
+    .segment_key(2, "git-Workspace")
+    .segment_key(3, "git-Log")
+    .on_pick(|s: &mut State, index, tx| {
+        page(
+            s,
+            [Page::Work, Page::Review, Page::Workspace, Page::Log][index],
+        );
+        tx.request_poll();
+    });
     let mut nav = col()
         .key("git-navigation")
         .w_full()
@@ -363,7 +375,8 @@ fn filtered_branches(s: &State) -> Vec<String> {
         return Vec::new();
     };
     let filter = &s.git.drawer.branch_filter;
-    repo.branches
+    repo.refs
+        .local
         .iter()
         .filter(|name| filter.matches(&[name.as_str()]))
         .cloned()
@@ -407,8 +420,8 @@ fn branches(s: &State) -> El {
     let active = filter.active();
     let matches = filtered_branches(s);
     let highlighted = filter.highlighted(matches.len());
-    let mut panel = card("本地分支");
-    if repo.branches.is_empty() {
+    let mut panel = card("本地分支").child(collaboration::branch_form(s));
+    if repo.refs.local.is_empty() {
         panel = panel.child(note("首次提交后可切换分支。"));
     } else if matches.is_empty() && active {
         panel = panel.child(type_filter::empty("没有匹配的本地分支"));
@@ -436,13 +449,19 @@ fn branches(s: &State) -> El {
             if selected {
                 entry = entry.child(ui::badge("当前", ui::Tone::Accent));
             }
-            panel = panel.child(entry.disabled(selected).on_press(move |s: &mut State| {
-                let branch = branch.clone();
-                write(s, move |location| {
-                    repo::switch(&location.current.path, &branch)?;
-                    Ok(Outcome::Done(format!("已切换至 {branch}")))
+            let switch = entry
+                .grow(1.)
+                .shrink()
+                .min_w(0.)
+                .disabled(selected)
+                .on_press(move |s: &mut State| {
+                    let branch = branch.clone();
+                    write(s, move |location| {
+                        repo::switch(&location.current.path, &branch)?;
+                        Ok(Outcome::Done(format!("已切换至 {branch}")))
+                    });
                 });
-            }));
+            panel = panel.child(collaboration::branch_row(s, name, pos, selected, switch));
         }
     }
     let bar = type_filter::bar(
@@ -450,7 +469,7 @@ fn branches(s: &State) -> El {
         BRANCH_FILTER_KEY,
         "筛选本地分支",
         matches.len(),
-        repo.branches.len(),
+        repo.refs.local.len(),
         |s| &mut s.git.drawer.branch_filter.query,
         branch_filter_changed,
         branch_filter_key,
@@ -463,7 +482,11 @@ fn branches(s: &State) -> El {
         .min_h(0.)
         .gap(8.)
         .child(bar)
-        .child(scroll("git-branches").child(panel))
+        .child(
+            scroll("git-branches")
+                .child(panel)
+                .child(collaboration::remotes(s)),
+        )
 }
 
 fn review(s: &State, width: f32) -> El {
@@ -491,10 +514,7 @@ fn review(s: &State, width: f32) -> El {
         Target::Uncommitted => {
             form.child(note("审查本地已暂存和未暂存的更改。").key("review-uncommitted"))
         }
-        Target::Base => form.child(
-            search(&draft.base, "review-base", "基准分支，如 main")
-                .on_edit(|s: &mut State| &mut s.git.drawer.review.base),
-        ),
+        Target::Base => form.child(collaboration::base_branches(s)),
         Target::Commit => form.child(
             search(&draft.commit, "review-sha", "提交 SHA")
                 .on_edit(|s: &mut State| &mut s.git.drawer.review.commit),
@@ -667,11 +687,7 @@ fn confirm(s: &State, action: Action) -> El {
             location.current.name(),
             location.main.name()
         ),
-        Action::Pick => format!(
-            "将 {} 拣选到 {}？",
-            s.git.drawer.sha.text,
-            location.main.name()
-        ),
+        Action::Pick => format!("将 {} 拣选到 {}？", s.git.drawer.sha, location.main.name()),
     };
     let title = format!("确认{}", action.name());
     let confirm = if action == Action::Remove {
@@ -690,7 +706,7 @@ fn confirm(s: &State, action: Action) -> El {
                     return;
                 }
                 let d = &s.git.drawer;
-                let sha = d.sha.text.trim().to_owned();
+                let sha = d.sha.clone();
                 let mut expected = String::new();
                 if action != Action::Remove {
                     let comparison = d.comparison.as_ref().unwrap();
@@ -718,6 +734,7 @@ fn transfer(s: &State) -> El {
     for action in [Action::Apply, Action::Merge, Action::Pick] {
         bar = bar.child(
             ui::secondary(action.name())
+                .disabled(action == Action::Pick && d.sha.is_empty())
                 .on_press(move |s: &mut State| s.git.drawer.confirm = Some(action)),
         );
     }
@@ -748,18 +765,44 @@ fn transfer(s: &State) -> El {
                 )),
         )
         .child(bar);
-    if let Some((sha, title)) = comparison.commits.first() {
-        let sha = sha.clone();
+    if !comparison.commits.is_empty() {
+        let rows = col().w_full().virtual_rows(
+            comparison.commits.len(),
+            32.,
+            |_: &State, i| format!("worktree-commit-{i}").into(),
+            |s: &State, i| {
+                let d = &s.git.drawer;
+                let (sha, title) = &d.comparison.as_ref().unwrap().commits[i];
+                let selected = sha == &d.sha;
+                let sha = sha.clone();
+                ui::option_card(selected)
+                    .h(30.)
+                    .w_full()
+                    .center_y()
+                    .gap(6.)
+                    .child(ui::badge(&sha[..8], ui::Tone::Neutral))
+                    .child(
+                        label(title, 12., 500.)
+                            .grow(1.)
+                            .shrink()
+                            .min_w(0.)
+                            .truncate()
+                            .help(title.clone()),
+                    )
+                    .children(selected.then(|| icon(&ic::CHECK, 13.).color(ui::accent())))
+                    .on_press(move |s: &mut State| s.git.drawer.sha = sha.clone())
+            },
+        );
         panel = panel.child(
-            ui::secondary(&format!("选用最近提交（{}）{title}", &sha[..8]))
-                .help(title.clone())
+            col()
+                .key("git-pick")
                 .w_full()
-                .on_press(move |s: &mut State| s.git.drawer.sha = TextEdit::new(sha.clone())),
+                .h((comparison.commits.len().min(4) * 32) as f32)
+                .scroll(ScrollSpec::default())
+                .child(rows),
         );
     }
-    panel.child(
-        search(&d.sha, "git-pick", "拣选提交 SHA").on_edit(|s: &mut State| &mut s.git.drawer.sha),
-    )
+    panel
 }
 fn titlebar(s: &State) -> El {
     let d = &s.git.drawer;
@@ -854,6 +897,14 @@ pub fn view(s: &State, window_width: f32) -> El {
         .hit()
         .child(titlebar(s).key("git-titlebar"))
         .child(navigation(s, inner));
+    if matches!(
+        d.page,
+        Page::Work | Page::Staged | Page::Log | Page::Branches | Page::Remote
+    ) && d.detail.is_none()
+        && let Some(repo) = repo
+    {
+        panel = panel.child(collaboration::sync_bar(s, repo));
+    }
     if let Some(recovery) = checkpoint::recovery(s) {
         panel = panel.child(recovery.key("git-recovery"));
     }
@@ -872,7 +923,7 @@ pub fn view(s: &State, window_width: f32) -> El {
         && repo.is_none()
         && matches!(
             d.page,
-            Page::Work | Page::Staged | Page::Compare | Page::Branches
+            Page::Work | Page::Staged | Page::Compare | Page::Branches | Page::Log
         );
     let active_error = d.error.as_deref().map(|e| (e, true)).or_else(|| {
         s.git
@@ -888,7 +939,9 @@ pub fn view(s: &State, window_width: f32) -> El {
     let content = match d.page {
         Page::Review => review(s, inner),
         Page::Workspace => workspace(s),
-        Page::Work | Page::Staged | Page::Compare | Page::Branches if repo.is_none() => {
+        Page::Work | Page::Staged | Page::Compare | Page::Branches | Page::Log
+            if repo.is_none() =>
+        {
             if scanning {
                 el()
             } else {
@@ -896,6 +949,7 @@ pub fn view(s: &State, window_width: f32) -> El {
             }
         }
         Page::Branches => branches(s),
+        Page::Log => collaboration::history(s),
         _ if d.detail.is_some() && inner >= 790. => {
             let rail = (inner * 0.35).clamp(310., 360.);
             row()

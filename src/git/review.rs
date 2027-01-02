@@ -21,13 +21,13 @@ pub(super) enum Target {
 pub(super) struct Draft {
     pub target: Target,
     pub separate: bool,
-    pub base: TextEdit,
+    pub base: String,
     pub commit: TextEdit,
     pub instructions: TextEdit,
 }
 impl Draft {
     fn value(&self) -> Result<Value, &'static str> {
-        let base = self.base.text.trim();
+        let base = self.base.trim();
         let sha = self.commit.text.trim();
         let instructions = self.instructions.text.trim();
         Ok(match self.target {
@@ -35,7 +35,7 @@ impl Draft {
             Target::Base if !base.is_empty() && !base.starts_with('-') => {
                 json!({"type":"baseBranch","branch":base})
             }
-            Target::Base => return Err("请填写基准分支"),
+            Target::Base => return Err("请选择基准分支"),
             Target::Commit
                 if (4..=64).contains(&sha.len()) && sha.bytes().all(|c| c.is_ascii_hexdigit()) =>
             {

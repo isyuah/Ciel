@@ -254,7 +254,7 @@ impl Location {
 pub(super) struct Repo {
     pub location: Location,
     pub linked: Vec<PathBuf>,
-    pub branches: Vec<String>,
+    pub refs: super::operations::Refs,
     pub work: Changes,
     pub staged: Changes,
     pub total: (usize, usize, usize),
@@ -270,13 +270,7 @@ impl Repo {
             .ok_or("找不到当前 Git 工作区")?
             .clone();
         let linked = trees.into_iter().skip(1).map(|tree| tree.path).collect();
-        let branches = git(
-            &root,
-            &["for-each-ref", "--format=%(refname:strip=2)", "refs/heads/"],
-        )?
-        .lines()
-        .map(String::from)
-        .collect();
+        let refs = super::operations::Refs::read(&current)?;
         let staged = Changes::stat(command(&root).args(DIFF).arg("--cached"))?;
         let tmp = Scratch::with_new_files_if_needed(&root)?;
         let diff_cmd = |tmp: &Option<Scratch>| match tmp {
@@ -301,7 +295,7 @@ impl Repo {
         Ok(Self {
             location: Location { current, main },
             linked,
-            branches,
+            refs,
             work,
             staged,
             total,
@@ -377,13 +371,31 @@ pub(super) fn local_patch(root: &Path, staged: bool, paths: &[String]) -> Result
 
 // Apply just the selected text hunk. Keep the raw path headers and line endings,
 // excluding unrelated file mode changes and full-file object IDs.
-pub(super) fn stage_hunk(
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum HunkAction {
+    Stage,
+    Unstage,
+    Discard,
+    DiscardStaged,
+}
+impl HunkAction {
+    fn options(self) -> &'static [&'static str] {
+        match self {
+            Self::Stage => &["--cached"],
+            Self::Unstage => &["--cached", "--reverse"],
+            Self::Discard => &["--reverse"],
+            Self::DiscardStaged => &["--reverse", "--index"],
+        }
+    }
+}
+pub(super) fn apply_hunk(
     root: &Path,
-    staged: bool,
+    action: HunkAction,
     paths: &[String],
     expected: &str,
     hunk: usize,
 ) -> Result<()> {
+    let staged = matches!(action, HunkAction::Unstage | HunkAction::DiscardStaged);
     if local_patch(root, staged, paths)? != expected.as_bytes() {
         return Err("文件内容已变化，请刷新后重新选择变更块".into());
     }
@@ -396,12 +408,7 @@ pub(super) fn stage_hunk(
     let start = starts.nth(hunk).ok_or("请选择有效的变更块")?;
     let end = starts.next().unwrap_or(expected.len());
     let patch = format!("{}{}", &expected[header..first], &expected[start..end]);
-    let options: &[&str] = if staged {
-        &["--cached", "--reverse"]
-    } else {
-        &["--cached"]
-    };
-    apply(root, patch.as_bytes(), options, false)
+    apply(root, patch.as_bytes(), action.options(), false)
 }
 
 pub(super) fn discard(root: &Path, staged: bool, paths: &[String], expected: &[u8]) -> Result<()> {
@@ -416,15 +423,17 @@ pub(super) fn discard(root: &Path, staged: bool, paths: &[String], expected: &[u
     apply(root, expected, options, false)
 }
 
-pub(super) fn commit(root: &Path, message: &str, expected: &Changes) -> Result<()> {
+pub(super) fn commit(root: &Path, message: &str, expected: &Changes, amend: bool) -> Result<()> {
     let staged = Changes::stat(command(root).args(DIFF).arg("--cached"))?;
-    if staged.files.is_empty() || &staged != expected {
+    if (!amend && staged.files.is_empty()) || &staged != expected {
         return Err("暂存区为空或已变化，请刷新后确认".into());
     }
-    run(
-        command(root).args(["commit", "-F", "-"]),
-        Some(message.as_bytes()),
-    )?;
+    let mut cmd = command(root);
+    cmd.arg("commit");
+    if amend {
+        cmd.arg("--amend");
+    }
+    run(cmd.args(["-F", "-"]), Some(message.as_bytes()))?;
     Ok(())
 }
 
