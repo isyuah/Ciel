@@ -96,7 +96,7 @@ impl Search {
             pending.push((
                 item.key.clone(),
                 item.revision(),
-                super::title(item).to_owned(),
+                item.title.clone(),
                 item.body.clone(),
                 item.live(),
             ));

@@ -29,7 +29,7 @@ pub(super) fn terminal(s: &State, chat: ChatId, index: usize, cmd: &Command) -> 
     let size = s.prefs.code_size;
     let font = TextStyle::new(size, 450.).mono().lh(size + 8.);
     body = body.child(
-        text(item.title.trim_start_matches("运行  ").to_owned())
+        text(item.title.clone())
             .font(font)
             .wrap_anywhere()
             .selectable(true)

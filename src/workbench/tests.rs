@@ -197,6 +197,56 @@ fn command_records_find_decoded_output_and_follow_live_status() {
 }
 
 #[test]
+fn rerun_preserves_the_original_command_and_directory_until_spawn_completes() {
+    let mut rt = crate::app().headless_runtime((1120., 780.), Env::new(true, 1.));
+    let requests = test_support::connect(&mut rt.state);
+    let dir = tempfile::tempdir().unwrap();
+    let command = "运行  demo --flag ";
+    let chat = rt.state.sessions.active;
+    let history = &mut rt.state.sessions[chat].history;
+    history.event(
+        "item/started",
+        &json!({"turnId":"t","item":{
+            "type":"commandExecution","id":"cmd","command":command,"cwd":dir.path()
+        }}),
+        false,
+    );
+    history.event(
+        "item/completed",
+        &json!({"turnId":"t","item":{
+            "type":"commandExecution","id":"cmd","status":"completed","exitCode":0
+        }}),
+        false,
+    );
+    rt.update(show_commands);
+    rt.frame(0.);
+    rt.settle_all();
+    rt.click("rerun-t/cmd");
+    rt.frame(0.);
+    rt.settle_all();
+    let spawn = requests
+        .try_iter()
+        .find(|r| r["method"] == "process/spawn")
+        .unwrap();
+    assert_eq!(spawn["params"]["cwd"], json!(dir.path()));
+    rt.state
+        .receive(json!({"id":spawn["id"],"result":{}}))
+        .unwrap();
+    let input = requests
+        .try_iter()
+        .find(|r| r["method"] == "process/writeStdin")
+        .unwrap();
+    assert_eq!(
+        input["params"]["processHandle"],
+        spawn["params"]["processHandle"]
+    );
+    assert_eq!(
+        input["params"]["deltaBase64"],
+        STANDARD.encode(format!("{command}\r"))
+    );
+}
+
+#[test]
 fn command_card_opens_workspace_and_quotes_only_selected_lines() {
     let mut rt = crate::app().headless_runtime((1120., 780.), Env::new(true, 1.));
     let _requests = test_support::connect(&mut rt.state);

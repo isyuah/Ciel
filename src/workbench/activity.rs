@@ -487,7 +487,7 @@ fn output(s: &State, item: &Item, jobs: &Jobs) -> El {
     let log_key = key.clone();
     let copy_key = key.clone();
     let size = s.prefs.code_size;
-    let title = item.title.trim_start_matches("运行  ");
+    let title = item.title.as_str();
     let mut header = row()
         .w_full()
         .gap(4.)

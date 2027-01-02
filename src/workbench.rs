@@ -227,16 +227,17 @@ pub fn new_terminal(s: &mut State, tx: &mut Tx) {
     new_terminal_in(s, s.current().workspace.project.clone(), tx);
 }
 
-pub(crate) fn new_terminal_in(s: &mut State, cwd: std::path::PathBuf, tx: &mut Tx) {
+pub(crate) fn new_terminal_in(s: &mut State, cwd: std::path::PathBuf, tx: &mut Tx) -> Option<u64> {
     let profiles = crate::terminal::profiles();
     if let Some(profile) = profiles
         .iter()
         .find(|p| Some(p.shell) == s.prefs.workbench.shell)
         .or_else(|| profiles.first())
     {
-        launch_in(s, profile, cwd, tx);
+        launch_in(s, profile, cwd, tx)
     } else {
         s.toast("未找到可用的终端程序");
+        None
     }
 }
 
@@ -249,19 +250,19 @@ fn launch_in(
     profile: &'static crate::terminal::Profile,
     cwd: std::path::PathBuf,
     tx: &mut Tx,
-) {
+) -> Option<u64> {
     if s.settings {
         s.toggle_settings();
     }
     s.menu = None;
     if !cwd.is_absolute() {
         s.toast("请先选择项目目录");
-        return;
+        return None;
     }
-    insert_terminal(s, Terminal::new(cwd, profile), tx);
+    Some(insert_terminal(s, Terminal::new(cwd, profile), tx))
 }
 
-fn insert_terminal(s: &mut State, term: Terminal, tx: &mut Tx) {
+fn insert_terminal(s: &mut State, term: Terminal, tx: &mut Tx) -> u64 {
     let bench = &mut s.workbench;
     bench.serial += 1;
     let id = bench.serial;
@@ -274,6 +275,7 @@ fn insert_terminal(s: &mut State, term: Terminal, tx: &mut Tx) {
         .tabs
         .push(id);
     select(s, id, tx);
+    id
 }
 
 pub(crate) fn close(s: &mut State, id: u64, tx: &mut Tx) {

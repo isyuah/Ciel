@@ -30,7 +30,7 @@ impl Item {
             "reasoning" => item.parse_reasoning(v),
             "commandExecution" => {
                 item.kind = Kind::Work(Activity::command(v));
-                item.title = format!("运行  {}", get("command"));
+                item.title = get("command").into();
                 item.body = get("aggregatedOutput").into();
                 item.exit_code = v["exitCode"].as_i64();
                 item.detail = Detail::Command(Command {

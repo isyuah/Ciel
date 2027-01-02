@@ -130,6 +130,14 @@ pub(super) fn work(s: &State, id: ChatId, r: Row, width: f32) -> El {
         }
     }
 }
+fn activity_title(item: &Item) -> String {
+    if matches!(item.detail, Detail::Command(_)) {
+        format!("运行  {}", item.title)
+    } else {
+        item.activity_text().to_owned()
+    }
+}
+
 fn section(s: &State, id: ChatId, r: Row, i: usize) -> El {
     let h = &s.sessions[id].history;
     let item = &h.items[i];
@@ -154,8 +162,9 @@ fn section(s: &State, id: ChatId, r: Row, i: usize) -> El {
         } else if let Some(step) = current
             && let Kind::Work(kind) = step.kind
         {
-            let title = step.activity_text();
-            (title.to_owned(), progress(kind, title))
+            let title = activity_title(step);
+            let content = progress(kind, &title);
+            (title, content)
         } else if end == h.items.len()
             && s.sessions[id].turn_state.id.as_deref() == Some(item.turn())
         {
@@ -168,14 +177,12 @@ fn section(s: &State, id: ChatId, r: Row, i: usize) -> El {
             summary(s, steps)
         }
     } else {
-        let title = item.activity_text();
-        (
-            title.to_owned(),
-            ui::label(title, 13., 470.)
-                .color(Color::srgba(0xcacacaff))
-                .shrink()
-                .truncate(),
-        )
+        let title = activity_title(item);
+        let content = ui::label(&title, 13., 470.)
+            .color(Color::srgba(0xcacacaff))
+            .shrink()
+            .truncate();
+        (title, content)
     };
     let symbol = if open {
         &ic::CHEVRON_DOWN

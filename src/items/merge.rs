@@ -54,6 +54,9 @@ impl Item {
                 }
             }
             (Detail::Command(next), Detail::Command(previous)) => {
+                if self.title.is_empty() {
+                    self.title = std::mem::take(&mut old.title);
+                }
                 next.interactions = std::mem::take(&mut previous.interactions);
                 next.show_all = previous.show_all;
                 if next.cwd.is_empty() {

@@ -281,14 +281,10 @@ pub(super) fn view(s: &State, records: &Filter, mut list: El) -> El {
         .child(list)
 }
 
-fn title(item: &Item) -> &str {
-    item.title.trim_start_matches("运行  ")
-}
-
 fn command_row(s: &State, chat: ChatId, index: usize) -> El {
     let item = &s.sessions[chat].history.items[index];
     let key = &item.key;
-    let command = title(item);
+    let command = item.title.as_str();
     let Detail::Command(info) = &item.detail else {
         unreachable!()
     };
@@ -364,7 +360,7 @@ fn command_row(s: &State, chat: ChatId, index: usize) -> El {
                 .on_press(State::stop),
         );
     }
-    if !item.live() && !command.is_empty() {
+    if !item.live() && !command.trim().is_empty() {
         let text = command.to_owned();
         entry = entry.child(
             icon_button(&ic::TERMINAL, "在终端重跑")
@@ -376,11 +372,9 @@ fn command_row(s: &State, chat: ChatId, index: usize) -> El {
                         s.toast("原工作目录不存在");
                         return;
                     }
-                    let previous = s.workbench.serial;
-                    new_terminal_in(s, cwd.clone(), tx);
-                    if s.workbench.serial != previous {
-                        let id = s.workbench.serial;
-                        write(s, id, format!("{}\r", text.trim_end()));
+                    if let Some(id) = new_terminal_in(s, cwd.clone(), tx) {
+                        let command = text.trim_end_matches(['\r', '\n']);
+                        write(s, id, format!("{command}\r"));
                     }
                 }),
         );
