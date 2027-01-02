@@ -6,7 +6,7 @@ use super::{project_name, rows::relative, sync, view::scroll};
 use crate::{ChatId, Menu, State, ui};
 use model::{Agents, Entry, Rows, Snapshot};
 pub(super) use model::{Status, root};
-use rune::{Align, Color, El, ScrollSpec, Side, Tx, col, el, icon, row};
+use rune::{Align, El, ScrollSpec, Side, Tx, col, el, icon, row};
 use rune_theme_opencode::icons as ic;
 use std::{
     cell::{Cell, RefCell},
@@ -95,7 +95,7 @@ pub(super) fn button(s: &State) -> El {
         .focusable(true)
         .label(&help)
         .help(help)
-        .hover_fill(Color::WHITE.alpha(0.13))
+        .hover_fill(ui::hover())
         .child(feed.priority.icon(16.).color(tone.ink()))
         .child(label(count, 12.5, 590.).color(tone.ink()))
         .on_press(|s: &mut State, tx: &mut Tx| {
@@ -107,7 +107,7 @@ pub(super) fn button(s: &State) -> El {
             }
         });
     if s.menu == Some(Menu::Activity) {
-        trigger = trigger.fill(Color::WHITE.alpha(0.15));
+        trigger = trigger.fill(ui::selected_fill());
     }
     trigger
 }
@@ -120,7 +120,7 @@ fn read_toggle(id: ChatId, unread: bool) -> El {
             .label("标为已读")
             .help("标为已读")
             .focusable(true)
-            .hover_fill(Color::WHITE.alpha(0.16))
+            .hover_fill(ui::tint(0.16))
     } else {
         ui::icon_button(&ic::OUTLINE_EYE_SLASH, "标为未读")
             .size(24., 24.)
@@ -174,7 +174,7 @@ fn context(s: &State, item: &Entry, agents: Agents, now: i64) -> El {
     details.child(el().key("spacer").grow(1.)).child(
         label(relative(item.updated, now), 11.5, 450.)
             .key("time")
-            .color(muted().alpha(0.72)),
+            .color(ui::faint()),
     )
 }
 
@@ -213,7 +213,7 @@ fn heading(s: &State, item: &Entry, current: Option<&str>, name: &str) -> El {
                 .label(&action)
                 .help(action)
                 .focusable(true)
-                .hover_fill(Color::WHITE.alpha(0.16))
+                .hover_fill(ui::tint(0.16))
                 .child(icon(&ic::ARROW_UP_RIGHT, 12.).color(tone.ink()))
                 .on_press(move |s: &mut State, tx: &mut Tx| s.select(target, tx)),
         );
@@ -249,10 +249,10 @@ fn entry(s: &State, item: &Entry, now: i64) -> El {
         .focusable(true)
         .label(&name)
         .hover_group()
-        .hover_fill(Color::WHITE.alpha(0.1))
+        .hover_fill(ui::hover())
         .on_press(move |s: &mut State, tx: &mut Tx| s.select(id, tx));
     if current.is_some() {
-        line = line.fill(Color::WHITE.alpha(0.09));
+        line = line.fill(ui::tint(0.09));
     }
     let mut text = col()
         .grow(1.)

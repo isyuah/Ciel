@@ -122,11 +122,7 @@ fn headline(notices: &Notifications, offline: bool) -> El {
             )
             .child(
                 label(message, 13., 520.)
-                    .color(if is_error {
-                        Tone::Danger.ink()
-                    } else {
-                        Color::WHITE
-                    })
+                    .color(if is_error { Tone::Danger.ink() } else { ink() })
                     .grow(1.)
                     .shrink()
                     .wrap_anywhere()

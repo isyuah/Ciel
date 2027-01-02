@@ -5,7 +5,7 @@ use crate::{
     items::Kind,
     ui::*,
 };
-use rune::{Color, El, Tx, el, row};
+use rune::{El, Tx, el, row};
 use rune_theme_opencode::icons as ic;
 
 pub fn message_actions(s: &State, i: usize, copies: &Copies) -> El {
@@ -17,11 +17,10 @@ pub fn message_actions(s: &State, i: usize, copies: &Copies) -> El {
         .group_opacity(0., 1.)
         .motion(rune::tok::motion::SNAPPY);
     let mut bar = if is_solid() {
-        bar.fill(Color::srgba(0x212121ff))
-            .border(1., Color::WHITE.alpha(0.12))
+        bar.fill(elevated()).border(1., tint(0.12))
     } else {
-        bar.fill(Color::srgba(0x101010cc))
-            .border(0.8, Color::WHITE.alpha(0.14))
+        bar.fill(pair(0x101010cc, 0xffffffe6))
+            .border(0.8, tint(0.14))
     };
     let history = &s.current().history;
     let item = &history.items[i];

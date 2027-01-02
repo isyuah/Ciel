@@ -207,9 +207,9 @@ pub(super) fn view(s: &State, width: f32, height: f32) -> El {
             .focusable(true)
             .label("切换项目目录")
             .help(format!("点击切换项目目录（{cwd}）"))
-            .fill(Color::WHITE.alpha(0.06))
-            .border_gradient(1., Color::WHITE.alpha(0.14), Color::WHITE.alpha(0.05))
-            .hover_fill(Color::WHITE.alpha(0.12))
+            .fill(ui::tint(0.06))
+            .border_gradient(1., ui::tint(0.14), ui::tint(0.05))
+            .hover_fill(ui::hover())
             .press_scale(0.98)
             .motion(rune::tok::motion::SNAPPY)
             .on_press(|s: &mut State, tx: &mut Tx| {

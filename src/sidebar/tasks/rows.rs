@@ -7,7 +7,7 @@ use crate::sidebar::{
     rename,
 };
 use crate::{State, tooltip::Tip, ui::*};
-use rune::{Color, El, Phase, Tx, col, el, icon, row, tok::motion};
+use rune::{El, Phase, Tx, col, el, icon, row, tok::motion};
 use rune_theme_opencode::icons as ic;
 
 // Keep the trailing edge fixed as hover controls replace the timestamp or status.
@@ -236,7 +236,7 @@ fn surface(height: f32) -> El {
         .pr(10.)
         .radius(10.)
         .hover_group()
-        .hover_fill(Color::WHITE.alpha(0.065))
+        .hover_fill(hover())
         .motion(motion::SNAPPY)
 }
 
@@ -244,7 +244,7 @@ fn base(s: &State, key: &str, task: &Task, index: usize, height: f32) -> El {
     let board = &s.nav.tasks;
     let mut line = surface(height);
     if task.group.is_some() && task.group == s.active_task() {
-        line = line.fill(Color::WHITE.alpha(0.11));
+        line = line.fill(tint(0.11));
     }
     if board.choosing {
         let selected = board.selection.contains(key);
@@ -322,7 +322,7 @@ fn nested(list: &Layout, entry: &ChatRow, index: usize) -> El {
         Some(Row::Chat(next)) if next.key == entry.key => next.depth,
         _ => 0,
     };
-    let ink = Color::WHITE.alpha(0.19);
+    let ink = tint(0.19);
     for level in 1..=entry.depth {
         let x = 20. + f32::from(level - 1) * 18.;
         let height = if level > next_depth {
@@ -363,7 +363,7 @@ pub(super) fn chat(s: &State, list: &Layout, entry: &ChatRow, index: usize, now:
     };
     let active = id == s.sessions.active && !s.stress && s.active_task().is_none();
     if active {
-        line = line.fill(Color::WHITE.alpha(0.11));
+        line = line.fill(tint(0.11));
     }
     if s.nav.query.text.trim().is_empty()
         && let Some(ids) = list.agents.get(&id)
@@ -474,9 +474,9 @@ pub(super) fn chat(s: &State, list: &Layout, entry: &ChatRow, index: usize, now:
                     )
                     .key("title")
                     .color(if active || state >= Status::Unread {
-                        Color::WHITE
+                        crate::ui::ink()
                     } else {
-                        Color::WHITE.alpha(0.92)
+                        crate::ui::ink().alpha(0.92)
                     })
                     .min_w(0.)
                     .grow(1.)

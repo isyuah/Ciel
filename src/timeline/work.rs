@@ -110,7 +110,7 @@ pub(super) fn work(s: &State, id: ChatId, r: Row, width: f32) -> El {
                         detail_flag,
                         s.prefs.font_size.to_bits(),
                         s.prefs.code_size.to_bits(),
-                        ui::is_solid(),
+                        ui::theme_key(s),
                         s.search.local.highlight_key(),
                         &copies,
                     ),
@@ -179,7 +179,7 @@ fn section(s: &State, id: ChatId, r: Row, i: usize) -> El {
     } else {
         let title = activity_title(item);
         let content = ui::label(&title, 13., 470.)
-            .color(Color::srgba(0xcacacaff))
+            .color(ui::pair(0xcacacaff, 0x545454ff))
             .shrink()
             .truncate();
         (title, content)
@@ -192,7 +192,7 @@ fn section(s: &State, id: ChatId, r: Row, i: usize) -> El {
     let color = if group {
         ui::muted()
     } else {
-        Color::srgba(0xcacacaff)
+        ui::pair(0xcacacaff, 0x545454ff)
     };
     let mut caption = row()
         .w_full()

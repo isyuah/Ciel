@@ -1,6 +1,6 @@
 use crate::ChatId;
 use crate::{State, items::Row, tooltip::Tip, ui};
-use rune::{Color, El, ScrollSpec, Tx, col, el, tok::motion};
+use rune::{El, ScrollSpec, Tx, col, el, tok::motion};
 use std::ops::Range;
 
 const STEP: f32 = 7.;
@@ -50,7 +50,7 @@ fn mark(s: &State, id: ChatId, i: usize) -> El {
     let color = if active {
         ui::accent()
     } else {
-        Color::WHITE.alpha(0.38 + 0.54 * weight)
+        ui::tint(0.38 + 0.54 * weight)
     };
     let line = el()
         .key(format!("tick-{id}-{i}"))

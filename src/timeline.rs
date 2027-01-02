@@ -18,7 +18,7 @@ use rune_kit::{
     markdown::{Block, StreamSourceKey},
     math,
 };
-use rune_theme_opencode::{icons as ic, kit};
+use rune_theme_opencode::icons as ic;
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -56,7 +56,7 @@ pub fn view(s: &State, width: f32, height: f32, scale: f32) -> El {
     let has_optimistic = !s.stress && c.has_optimistic_message();
     let opt_ver = optimistic_version(c);
     let rows = if s.stress {
-        scenes::stress_rows(width)
+        scenes::stress_rows(s, width)
     } else if h.rows.is_empty() && !has_optimistic {
         return welcome::view(s, width, height);
     } else {
@@ -119,7 +119,7 @@ pub fn view(s: &State, width: f32, height: f32, scale: f32) -> El {
                 let refresh = s.timeline.viewport.observe(Page::Chat(id), end);
                 crate::rail::Rail::observe(s, id, start..end) || refresh
             })
-            .virtual_rows_version((h.layout_version(), opt_ver))
+            .virtual_rows_version((h.layout_version(), opt_ver, ui::theme_key(s)))
             .virtual_sticky_header_levels(h.headers.iter().copied())
     };
     col()
@@ -147,9 +147,9 @@ fn scroller(s: &State, rows: El) -> El {
         pane = pane.on_scroll_offset_state(scrolled);
     }
     pane.scroll_bar_styled(
-        ScrollBarStyle::from_kit(kit(true))
-            .thumb(Color::WHITE.alpha(0.24))
-            .thumb_hover(Color::WHITE.alpha(0.42))
+        ScrollBarStyle::from_kit(ui::kit())
+            .thumb(ui::tint(0.24))
+            .thumb_hover(ui::tint(0.42))
             .inside(),
     )
 }

@@ -4,7 +4,7 @@ pub(super) fn titlebar(s: &State, cx: &mut Cx<State>) -> El {
     let insets = cx.chrome_insets();
     // Reserve room for the native caption buttons even at maximum UI zoom.
     let compact = cx.window_size().0 - insets.leading - insets.trailing < 540.;
-    cx.caption_color(Color::WHITE);
+    cx.caption_color(ink());
     let mut bar = row()
         .key("titlebar")
         .w_full()
@@ -63,7 +63,7 @@ pub(super) fn titlebar(s: &State, cx: &mut Cx<State>) -> El {
             .radius(13.)
             .fill(conn_bg)
             .border(0.8, conn_stroke)
-            .hover_fill(Color::WHITE.alpha(0.12))
+            .hover_fill(hover())
             .role("button")
             .focusable(true)
             .label(format!("Codex {conn_text}"))

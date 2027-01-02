@@ -11,7 +11,7 @@ fn resize_handle(id: ChatId, limit: f32) -> El {
         .child(
             el().size(32., 3.)
                 .radius(1.5)
-                .fill(Color::WHITE.alpha(0.32))
+                .fill(tint(0.32))
                 .group_opacity(0.45, 1.)
                 .motion(rune::tok::motion::SNAPPY),
         )
@@ -42,8 +42,8 @@ fn quotes(s: &State) -> El {
             .radius(10.)
             .px(9.)
             .py(6.)
-            .fill(Color::WHITE.alpha(0.055))
-            .border(1., Color::WHITE.alpha(0.08))
+            .fill(tint(0.055))
+            .border(1., tint(0.08))
             .child(el().size(3., 31.).radius(2.).fill(accent()))
             .child(icon(&ic::OUTLINE_QUOTE, 15.).color(muted()))
             .child(
@@ -236,7 +236,7 @@ fn editor(s: &State, limit: f32) -> El {
         .w_full()
         .wrap_anywhere()
         .animate_edit_layout()
-        .color(Color::WHITE)
+        .color(ink())
         .placeholder(
             if c.busy() {
                 "补充说明或排队发送…"

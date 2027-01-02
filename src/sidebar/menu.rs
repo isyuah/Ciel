@@ -7,8 +7,7 @@ use crate::{
     ui::*,
 };
 use rune::{
-    Align, Color, El, FileDialogOptions, Icon, KeyEvent, ScrollSpec, Side, TextEdit, Tx, col, icon,
-    row,
+    Align, El, FileDialogOptions, Icon, KeyEvent, ScrollSpec, Side, TextEdit, Tx, col, icon, row,
 };
 use rune_theme_opencode::icons as ic;
 use serde_json::json;

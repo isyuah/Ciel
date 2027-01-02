@@ -7,9 +7,9 @@ fn meter(s: &State) -> El {
         return bar;
     };
     let ink = if ratio >= 0.95 {
-        Color::srgba(0xff968aff)
+        Tone::Danger.ink()
     } else if ratio >= 0.8 {
-        Color::srgba(0xffcc7aff)
+        Tone::Warning.ink()
     } else {
         muted()
     };
@@ -32,17 +32,17 @@ fn send_button(key: &'static str, title: &'static str, active: bool) -> El {
         .motion(rune::tok::motion::SNAPPY);
     if active {
         button
-            .fill(Color::WHITE)
+            .fill(crate::ui::ink())
             .press_scale(0.92)
             .focusable(true)
-            .child(icon(&ic::ARROW_UP, 18.).color(Color::BLACK))
+            .child(icon(&ic::ARROW_UP, 18.).color(inverse()))
             .on_press(|s: &mut State, tx: &mut Tx| {
                 s.submit_prompt(crate::chat::SendMode::Queue, tx)
             })
     } else {
         button
-            .fill(Color::WHITE.alpha(0.12))
-            .child(icon(&ic::ARROW_UP, 18.).color(Color::WHITE.alpha(0.48)))
+            .fill(tint(0.12))
+            .child(icon(&ic::ARROW_UP, 18.).color(ink().alpha(0.48)))
     }
 }
 
@@ -114,11 +114,11 @@ pub(super) fn controls(s: &State) -> El {
             .center()
             .radius(16.)
             .motion(rune::tok::motion::SNAPPY)
-            .fill(Color::WHITE.alpha(if active { 0.94 } else { 0.12 }))
-            .child(icon(&ic::CHECK, 17.).color(if active { Color::BLACK } else { muted() }));
+            .fill(ink().alpha(if active { 0.94 } else { 0.12 }))
+            .child(icon(&ic::CHECK, 17.).color(if active { inverse() } else { muted() }));
         if active {
             save = save
-                .hover_fill(Color::WHITE)
+                .hover_fill(crate::ui::ink())
                 .press_scale(0.92)
                 .focusable(true)
                 .on_press(|s: &mut State, tx: &mut Tx| {
@@ -138,7 +138,7 @@ pub(super) fn controls(s: &State) -> El {
             icon_button(&ic::STOP, "中断")
                 .key("stop")
                 .radius(16.)
-                .fill(Color::WHITE.alpha(0.18))
+                .fill(tint(0.18))
                 .on_press(State::stop),
         );
     }

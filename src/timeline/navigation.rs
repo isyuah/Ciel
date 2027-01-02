@@ -169,12 +169,12 @@ pub(super) fn navigation(s: &State) -> El {
             .size(36., 36.)
             .radius(18.)
             .fill(if ui::is_solid() {
-                Color::srgba(0x262626ff)
+                ui::pair(0x262626ff, 0xffffffff)
             } else {
-                Color::srgba(0x1c1c1ce8)
+                ui::pair(0x1c1c1ce8, 0xffffffee)
             })
-            .border(1., Color::WHITE.alpha(0.14))
-            .shadow(6., 16., Color::BLACK.alpha(0.48))
+            .border(1., ui::tint(0.14))
+            .shadow(6., 16., ui::shadow(0.48))
             .on_press(|s: &mut State, tx: &mut Tx| {
                 s.timeline.reveal_epoch += 1;
                 tx.scroll_to_bottom("timeline");

@@ -436,8 +436,8 @@ pub fn global(s: &State) -> El {
                     .radius(9.)
                     .padding(7.)
                     .gap(3.)
-                    .fill(Color::WHITE.alpha(if selected == id { 0.13 } else { 0. }))
-                    .hover_fill(Color::WHITE.alpha(0.12))
+                    .fill(tint(if selected == id { 0.13 } else { 0. }))
+                    .hover_fill(hover())
                     .child(label(s.sessions[id].title(), 14., 560.).truncate())
                     .child(
                         row()

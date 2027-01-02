@@ -26,14 +26,14 @@ pub(super) fn optimistic_bubble(s: &State) -> El {
     let body = draft.display_text();
     let font = s.prefs.font_size;
     let code = s.prefs.code_size;
-    let kit = kit(true);
+    let kit = ui::kit();
     let style = MarkdownStyle::from_kit(kit)
         .body_font(TextStyle::new(font, 450.0).lh(font * 1.64))
         .code_block_font(TextStyle::new(code, 450.).mono().lh(code + 8.))
         .inline_code_font(code / font, 480.)
-        .text(Color::WHITE)
+        .text(ui::ink())
         .muted(ui::muted())
-        .inline_code_bg(Color::WHITE.alpha(0.12))
+        .inline_code_bg(ui::tint(0.12))
         .code_block(Color::TRANSPARENT, Color::TRANSPARENT);
     let mut stack = col()
         .key(format!("optimistic-send-{id}"))
@@ -41,18 +41,14 @@ pub(super) fn optimistic_bubble(s: &State) -> El {
         .py(if s.prefs.compact { 6. } else { 12. })
         .gap(5.);
     if !user_parts.is_empty() {
-        stack = stack.child(
-            row()
-                .key("optimistic-parts")
-                .w_full()
-                .justify_end()
-                .child(col().w_full().max_w(550.).child(crate::media::parts(
-                    s,
-                    &user_parts,
-                    &format!("pending-{id}"),
-                    true,
-                ))),
-        );
+        stack = stack.child(row().key("optimistic-parts").w_full().justify_end().child(
+            col().w_full().max_w(550.).child(crate::media::parts(
+                s,
+                &user_parts,
+                &format!("pending-{id}"),
+                true,
+            )),
+        ));
     }
     let indicator = sending.then(|| {
         el().key("sending-spinner")

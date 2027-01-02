@@ -5,7 +5,7 @@ use crate::{
     items::{Detail, Item, Kind},
     ui,
 };
-use rune::{Color, El, LiveText, Tx, col, el, row};
+use rune::{El, LiveText, Tx, col, el, row};
 use std::collections::{HashMap, HashSet};
 
 // Only mounted, running cards publish ticks. LiveText keeps Markdown and row heights cached.
@@ -294,7 +294,7 @@ pub fn panel(s: &State, steps: &[Item]) -> El {
             .role("button")
             .label(a.name.to_owned())
             .focusable(true)
-            .hover_fill(Color::WHITE.alpha(0.085))
+            .hover_fill(ui::hover())
             .press_scale(0.99)
             .motion(rune::tok::motion::SNAPPY)
             .child(line)

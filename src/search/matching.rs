@@ -60,7 +60,7 @@ pub fn excerpt(body: &str, term: &str) -> El {
         .highlight_texts(|_| {
             spans
                 .iter()
-                .map(|r| rune::text::TextHighlight::new(r.clone(), Color::srgba(0xf3cc5066)))
+                .map(|r| kit().find_highlight(r.clone(), false))
                 .collect::<Vec<_>>()
         })
 }

@@ -83,7 +83,7 @@ pub(super) fn formulas(body: &str) -> Vec<String> {
 pub(super) fn style(s: &State) -> MarkdownStyle {
     let font = s.prefs.font_size;
     let code = s.prefs.code_size;
-    let kit = kit(true);
+    let kit = ui::kit();
     let solid = ui::is_solid();
     MarkdownStyle::from_kit(kit)
         .body_font(TextStyle::new(font, 450.0).lh(font * 1.64))

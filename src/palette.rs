@@ -2,7 +2,7 @@ use crate::ChatId;
 use crate::{Menu, hub, shell::open_folder, workbench};
 use crate::{State, config::Tab, settings::all_tabs, ui::*};
 use rune::{
-    Color, El, Icon, Key, KeyEvent, ScrollSpec, Side, TextEdit, TextStyle, Tx, col, el, icon, row,
+    El, Icon, Key, KeyEvent, ScrollSpec, Side, TextEdit, TextStyle, Tx, col, el, icon, row,
     tok::motion,
 };
 use rune_theme_opencode::icons as ic;

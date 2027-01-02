@@ -5,7 +5,7 @@ use super::{
     rows, view,
 };
 use crate::{ChatId, Menu, State, tooltip, ui::*};
-use rune::{Align, Color, El, Key, KeyEvent, ScrollSpec, Side, TextEdit, Tx, col, el, row};
+use rune::{Align, El, Key, KeyEvent, ScrollSpec, Side, TextEdit, Tx, col, el, row};
 use rune_theme_opencode::icons as ic;
 use std::cell::{Cell, OnceCell};
 
@@ -387,7 +387,7 @@ pub fn flyout(s: &State, window: (f32, f32)) -> El {
                 el().key("preview-rule")
                     .w(1.)
                     .h_full()
-                    .border_sides([0., 0., 0., 0.5], Color::WHITE.alpha(0.08)),
+                    .border_sides([0., 0., 0., 0.5], tint(0.08)),
             );
             preview = preview.w((width - 40.) * 0.47).h_full();
         } else {

@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn result(s: &State, chat: ChatId, index: usize, copies: &Copies) -> El {
     let item = &s.sessions[chat].history.items[index];
-    let style = MarkdownStyle::from_kit(kit(true))
+    let style = MarkdownStyle::from_kit(ui::kit())
         .body_font(TextStyle::new(s.prefs.font_size - 1., 450.).lh(s.prefs.font_size + 8.))
         .code_block_font(
             TextStyle::new(s.prefs.code_size, 450.)
@@ -128,7 +128,7 @@ pub(super) fn result(s: &State, chat: ChatId, index: usize, copies: &Copies) -> 
                 .role("button")
                 .focusable(true)
                 .label("输入参数")
-                .hover_fill(Color::WHITE.alpha(0.08))
+                .hover_fill(ui::hover())
                 .press_scale(0.97)
                 .motion(rune::tok::motion::SNAPPY)
                 .child(rune::icon(symbol, 13.).color(ui::muted()))

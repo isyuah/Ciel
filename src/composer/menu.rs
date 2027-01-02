@@ -105,7 +105,7 @@ fn suggestions_view(s: &State, menu: Menu) -> El {
                 .role("button")
                 .label(&name)
                 .help(help_text)
-                .hover_fill(Color::WHITE.alpha(0.09))
+                .hover_fill(hover())
                 .motion(rune::tok::motion::SNAPPY)
                 .child(icon(symbol, 16.).color(muted()))
                 .child(label(name, 14., 570.).max_w(199.).truncate())
@@ -132,7 +132,7 @@ fn suggestions_view(s: &State, menu: Menu) -> El {
                 });
             if picked {
                 entry = entry
-                    .fill(Color::WHITE.alpha(0.15))
+                    .fill(selected_fill())
                     .child(icon(&ic::ENTER, 14.).color(muted()));
             }
             col().w_full().h(37.).center_y().child(entry)

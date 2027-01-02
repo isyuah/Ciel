@@ -10,7 +10,7 @@ use crate::sidebar::{
     view::{filter_input, mode_toggle, palette_button, scroll},
 };
 use crate::{State, ui::*};
-use rune::{Color, El, ScrollSpec, Tx, col, el, icon, row};
+use rune::{El, ScrollSpec, Tx, col, el, icon, row};
 use rune_theme_opencode::icons as ic;
 
 pub(in crate::sidebar) fn content(s: &State, pane: El) -> El {
@@ -183,7 +183,7 @@ fn intro_banner() -> El {
                 )
                 .child(
                     label("历史空闲会话已整理到下方「已完成」分组", 12.5, 490.)
-                        .color(Color::WHITE.alpha(0.88))
+                        .color(ink().alpha(0.88))
                         .grow(1.)
                         .shrink()
                         .min_w(0.)
@@ -289,14 +289,14 @@ fn heading(s: &State, lane: Lane, count: usize, pending: crate::drafts::Pending)
             pending,
             super::super::width(s) < 250. || pending.queued > 99 || pending.drafts > 9,
         ))
-        .child(label(count.to_string(), 12.5, 490.).color(Color::WHITE.alpha(0.62)));
+        .child(label(count.to_string(), 12.5, 490.).color(faint()));
     if lane.foldable() && s.nav.query.text.trim().is_empty() {
         let expanded = s.prefs.tasks.expanded.contains(&lane);
         line = line
             .role("button")
             .label(lane.label())
             .focusable(true)
-            .hover_fill(Color::WHITE.alpha(0.09))
+            .hover_fill(hover())
             .child(
                 icon(
                     if expanded {

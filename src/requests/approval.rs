@@ -293,7 +293,7 @@ pub(super) fn permissions(p: &Value) -> El {
                 .child(
                     ui::label(value, 12.5, 480.)
                         .font(TextStyle::new(12.5, 480.).mono())
-                        .color(Color::WHITE.alpha(0.86))
+                        .color(ui::ink().alpha(0.86))
                         .grow(1.)
                         .shrink()
                         .wrap_anywhere()
@@ -310,7 +310,7 @@ fn command(p: &Value) -> El {
         let cmd = cmd.as_str().map(str::to_owned).unwrap_or_else(|| argv(cmd));
         let code = rune::text(cmd.clone())
             .font(TextStyle::new(13.5, 530.).mono().lh(21.))
-            .color(Color::srgba(0xbde9ffff))
+            .color(ui::Tone::Accent.ink())
             .grow(1.)
             .shrink()
             .wrap_anywhere()
@@ -352,7 +352,7 @@ fn command(p: &Value) -> El {
                 .child(
                     ui::label(host, 12.5, 520.)
                         .font(TextStyle::new(12.5, 520.).mono())
-                        .color(Color::WHITE.alpha(0.9))
+                        .color(ui::ink().alpha(0.9))
                         .shrink()
                         .wrap_anywhere()
                         .selectable(true),
@@ -488,7 +488,7 @@ pub(super) fn view(s: &State, entry: &Pending) -> El {
                     ui::Tone::Warning,
                     prefix.as_str(),
                     false,
-                    Color::srgba(0xbde9ffff),
+                    ui::Tone::Accent.ink(),
                 ),
                 Rule::Network { allow, host } => (
                     if *allow { "网络允许规则" } else { "网络拒绝规则" },
@@ -499,7 +499,7 @@ pub(super) fn view(s: &State, entry: &Pending) -> El {
                     },
                     host.as_str(),
                     !*allow,
-                    Color::WHITE.alpha(0.92),
+                    ui::ink().alpha(0.92),
                 ),
             };
             let btn = if is_danger {
@@ -552,7 +552,7 @@ pub(super) fn view(s: &State, entry: &Pending) -> El {
             if let Some(letter) = decision.shortcut {
                 let cap = ui::keycap(if letter == 'y' { "Y" } else { "N" });
                 action = action.child(if letter == 'y' {
-                    cap.fill(Color::srgba(0x181818cc))
+                    cap.fill(ui::pair(0x181818cc, 0xffffffe6))
                 } else {
                     cap
                 });

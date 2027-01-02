@@ -1,6 +1,6 @@
 use crate::ChatId;
 use crate::{Menu, State, rpc, ui::*};
-use rune::{Color, El, Key, ScrollSpec, TextEdit, Tx, col, row};
+use rune::{El, Key, ScrollSpec, TextEdit, Tx, col, row};
 use rune_theme_opencode::icons as ic;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};

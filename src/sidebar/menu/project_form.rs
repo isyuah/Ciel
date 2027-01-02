@@ -129,7 +129,7 @@ pub(super) fn project_form(s: &State) -> El {
         footer = footer.child(
             label("至少保留 1 个目录", 11.5, 480.)
                 .key("project-form-hint")
-                .color(Color::srgba(0xffd896ff)),
+                .color(Tone::Warning.ink()),
         );
     }
     footer = footer

@@ -30,6 +30,11 @@ pub fn is_dark() -> bool {
     BACKDROP.get().dark
 }
 
+// Memoized rows must respond to the resolved system theme as well as explicit changes.
+pub fn theme_key(s: &State) -> (bool, bool, u32) {
+    (is_dark(), is_solid(), s.prefs.accent)
+}
+
 pub fn kit() -> &'static rune_kit::Kit {
     rune_theme_opencode::kit(is_dark())
 }

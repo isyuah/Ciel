@@ -4,15 +4,12 @@ use super::{
 };
 use crate::{Menu, shell::open_folder};
 use crate::{State, ui::*};
-use rune::{Color, Cursor, El, Phase, SurfaceFit, TextEdit, Tx, col, el, icon, row, tok::motion};
+use rune::{Cursor, El, Phase, SurfaceFit, TextEdit, Tx, col, el, icon, row, tok::motion};
 use rune_kit::{ScrollBar, ScrollBarStyle};
 use rune_theme_opencode::icons as ic;
 
 pub(super) fn scroll(viewport: El) -> El {
-    viewport.scroll_bar_styled(ScrollBarStyle::menu_scroll(
-        Color::WHITE.alpha(0.24),
-        Color::WHITE.alpha(0.46),
-    ))
+    viewport.scroll_bar_styled(ScrollBarStyle::menu_scroll(tint(0.24), faint()))
 }
 
 pub fn width(s: &State) -> f32 {
@@ -50,7 +47,7 @@ fn resize_handle() -> El {
         .w(6.)
         .cursor(Cursor::ResizeColumn)
         .radius(3.)
-        .hover_fill(Color::WHITE.alpha(0.18))
+        .hover_fill(tint(0.18))
         .on_drag(|s: &mut State, drag, _| {
             if drag.phase == Phase::Down {
                 drag.data = width(s);
@@ -154,7 +151,7 @@ pub(super) fn palette_button() -> El {
         .role("button")
         .focusable(true)
         .label("综合搜索")
-        .hover_fill(Color::WHITE.alpha(0.08))
+        .hover_fill(hover())
         .press_scale(0.96)
         .motion(motion::SNAPPY)
         .help(format!(
@@ -348,7 +345,7 @@ fn user_menu(s: &State) -> El {
         .size(27., 27.)
         .radius(14.)
         .clip_rounded(14.)
-        .fill(Color::WHITE.alpha(0.17))
+        .fill(tint(0.17))
         .center();
     if s.prefs.avatar.is_empty() {
         avatar = avatar.child(label(
@@ -379,7 +376,7 @@ fn user_menu(s: &State) -> El {
         .gap(9.)
         .px(8.)
         .radius(11.)
-        .hover_fill(Color::WHITE.alpha(0.13))
+        .hover_fill(hover())
         .motion(motion::SNAPPY)
         .child(avatar)
         .on_press(|s: &mut State| s.menu = Some(Menu::User))

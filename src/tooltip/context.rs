@@ -48,13 +48,13 @@ impl Context {
     }
     fn colors(&self) -> [(Color, &'static str, u64); 3] {
         [
-            (Color::srgba(0x72dbceff), "缓存输入", self.cached),
+            (pair(0x72dbceff, 0x006358ff), "缓存输入", self.cached),
             (
-                Color::srgba(0xa6e5ffff),
+                pair(0xa6e5ffff, 0x135692ff),
                 "新增输入",
                 self.input.saturating_sub(self.cached),
             ),
-            (Color::srgba(0xccafffff), "输出", self.output),
+            (pair(0xccafffff, 0x623b99ff), "输出", self.output),
         ]
     }
     fn bar(&self, count: u64) -> El {
@@ -64,7 +64,7 @@ impl Context {
         for i in 0..count {
             let at = (u128::from(max) * u128::from(i) / u128::from(count)) as u64;
             let color = if max == 0 || at >= self.used.unwrap_or_default() {
-                Color::WHITE.alpha(0.21)
+                tint(0.21)
             } else if at < self.cached {
                 colors[0].0
             } else if at < self.input {
@@ -167,7 +167,8 @@ impl Context {
                         .w_full()
                         .child(label("累计缓存命中率", 12., 480.).color(muted()).grow(1.))
                         .child(
-                            label(format!("{rate:.1}%"), 12., 560.).color(Color::srgba(0x72dbceff)),
+                            label(format!("{rate:.1}%"), 12., 560.)
+                                .color(pair(0x72dbceff, 0x006358ff)),
                         ),
                 );
             }

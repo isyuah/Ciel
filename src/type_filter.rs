@@ -98,7 +98,7 @@ pub fn bar(
         )
         .single_line()
         .color(if active {
-            Color::WHITE
+            ui::ink()
         } else {
             Color::TRANSPARENT
         })
@@ -124,13 +124,11 @@ pub fn bar(
         .center_y()
         .radius(9.);
     let container = if ui::is_solid() {
-        container
-            .fill(Color::srgba(0x121212ff))
-            .border(1., Color::WHITE.alpha(0.11))
+        container.fill(ui::recessed()).border(1., ui::tint(0.11))
     } else {
         container
-            .fill(Color::BLACK.alpha(0.24))
-            .border(0.8, Color::WHITE.alpha(0.10))
+            .fill(ui::glass_fill(0.24))
+            .border(0.8, ui::border())
     };
     container
         .child(
@@ -153,7 +151,7 @@ pub fn bar(
                 .role("button")
                 .label("清空筛选")
                 .focusable(false)
-                .hover_fill(Color::WHITE.alpha(0.14))
+                .hover_fill(ui::hover())
                 .press_scale(0.92)
                 .motion(motion::SNAPPY)
                 .child(icon(&ic::CLOSE_SMALL, 12.).color(ui::muted()))

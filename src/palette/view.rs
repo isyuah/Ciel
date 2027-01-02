@@ -41,7 +41,7 @@ fn entry(s: &State, index: usize) -> El {
         } else {
             header = header.child(
                 label(hint, 12., 470.)
-                    .color(Color::WHITE.alpha(0.56))
+                    .color(crate::ui::faint())
                     .max_w(155.)
                     .truncate(),
             );
@@ -71,7 +71,7 @@ fn entry(s: &State, index: usize) -> El {
         .role("button")
         .label(&item.title)
         .motion(motion::SNAPPY)
-        .hover_fill(Color::WHITE.alpha(if selected { 0.18 } else { 0.075 }))
+        .hover_fill(crate::ui::tint(if selected { 0.18 } else { 0.075 }))
         .child(icon(item.icon, 17.).color(if selected { accent() } else { muted() }))
         .child(text)
         .on_pointer_move_local(move |s: &mut State, e, tx| {
@@ -90,7 +90,7 @@ fn entry(s: &State, index: usize) -> El {
         .on_press(move |s: &mut State, tx: &mut Tx| s.run_action(action, tx));
     if selected {
         line = line
-            .fill(Color::WHITE.alpha(0.16))
+            .fill(crate::ui::tint(0.16))
             .border(1., accent().alpha(0.38))
             .child(icon(&ic::ENTER, 14.).color(accent()));
     }
@@ -146,12 +146,12 @@ fn preview_slot(s: &State, item: &Entry, height: f32) -> El {
             if notes.trim().is_empty() {
                 card = card.child(
                     label("按 Enter 打开该事项详情与关联会话", 12.5, 450.)
-                        .color(Color::WHITE.alpha(0.58)),
+                        .color(crate::ui::faint()),
                 );
             } else {
                 card = card.child(
                     label(notes.trim(), 12.5, 460.)
-                        .color(Color::WHITE.alpha(0.76))
+                        .color(crate::ui::ink().alpha(0.76))
                         .wrap_anywhere(),
                 );
             }
@@ -178,10 +178,7 @@ fn preview_slot(s: &State, item: &Entry, height: f32) -> El {
                 .padding(12.)
                 .gap(6.)
                 .child(top)
-                .child(
-                    label("按 Enter 执行当前选中的命令", 12.5, 450.)
-                        .color(Color::WHITE.alpha(0.58)),
-                )
+                .child(label("按 Enter 执行当前选中的命令", 12.5, 450.).color(crate::ui::faint()))
         }
     }
 }
@@ -260,7 +257,7 @@ fn commands(s: &State, window_height: f32) -> El {
         .py(11.)
         .grow(1.)
         .shrink()
-        .color(Color::WHITE)
+        .color(crate::ui::ink())
         .placeholder(format!("{scope}，@项目 筛选，> 查找命令"), muted())
         .on_edit(|s: &mut State| &mut s.palette.query)
         .on_input_change(State::filter_palette)

@@ -33,7 +33,7 @@ pub(super) fn terminal(s: &State, chat: ChatId, index: usize, cmd: &Command) -> 
             .font(font)
             .wrap_anywhere()
             .selectable(true)
-            .color(Color::WHITE),
+            .color(ui::ink()),
     );
     for (process, input) in &cmd.interactions {
         let input = if input.is_empty() {
@@ -90,12 +90,12 @@ pub(super) fn terminal(s: &State, chat: ChatId, index: usize, cmd: &Command) -> 
                 .wrap_anywhere(true)
                 .selectable(true)
                 .stick_bottom(item.live())
-                .build(s, kit(true));
+                .build(s, ui::kit());
             return body.child(view).child(toggle);
         }
         let from = log.line_count().saturating_sub(PREVIEW);
         let mut preview = col().w_full().selection_group(true);
-        let palette = rune_kit::AnsiPalette::from_kit(kit(true));
+        let palette = rune_kit::AnsiPalette::from_kit(ui::kit());
         for line in log.lines().skip(from) {
             let row = rune::rich(line.text().to_owned(), line.resolve_spans(&palette))
                 .font(font)
@@ -119,6 +119,6 @@ pub(super) fn terminal(s: &State, chat: ChatId, index: usize, cmd: &Command) -> 
             .plain()
             .selectable(true)
             .internal_scroll(false)
-            .build(kit(true)),
+            .build(ui::kit()),
     )
 }

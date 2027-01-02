@@ -182,7 +182,7 @@ pub(super) fn gallery(s: &State, start: usize, end: usize) -> El {
                 .role("button")
                 .focusable(true)
                 .label(text.clone())
-                .hover_fill(Color::WHITE.alpha(0.08))
+                .hover_fill(ui::hover())
                 .press_scale(0.97)
                 .motion(rune::tok::motion::SNAPPY)
                 .child(rune::icon(symbol, 13.).color(ui::muted()))
@@ -236,7 +236,7 @@ pub(super) fn gallery(s: &State, start: usize, end: usize) -> El {
 fn notice(s: &State, i: usize) -> El {
     let item = &s.current().history.items[i];
     if matches!(item.detail, Detail::Compaction) {
-        let line = || el().grow(1.).h(1.).fill(Color::WHITE.alpha(0.15));
+        let line = || el().grow(1.).h(1.).fill(ui::selected_fill());
         return row()
             .w_full()
             .center_y()
@@ -313,8 +313,7 @@ pub(super) fn message_row(s: &State, id: ChatId, i: usize, width: f32) -> El {
             s.prefs.code_size.to_bits(),
             (
                 s.prefs.compact,
-                s.prefs.accent,
-                ui::is_solid(),
+                ui::theme_key(s),
                 (item.kind == Kind::User).then(ui::today),
             ),
             c.can_change_history(),

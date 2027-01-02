@@ -222,7 +222,7 @@ impl Ask {
             if !description.is_empty() {
                 content = content.child(
                     ui::label(description, 12., 460.)
-                        .color(Color::WHITE.alpha(0.66))
+                        .color(ui::faint())
                         .wrap_anywhere(),
                 );
             }
@@ -336,12 +336,12 @@ fn marker(i: usize, selected: bool) -> El {
     if selected {
         badge
             .radius(11.)
-            .fill(Color::WHITE.alpha(0.93))
-            .child(rune::icon(&ic::CHECK, 14.).color(Color::BLACK))
+            .fill(ui::ink().alpha(0.93))
+            .child(rune::icon(&ic::CHECK, 14.).color(ui::inverse()))
     } else {
         badge
             .radius(6.)
-            .fill(Color::WHITE.alpha(0.08))
+            .fill(ui::tint(0.08))
             .child(ui::label((i + 1).to_string(), 11.5, 530.).color(ui::muted()))
     }
 }

@@ -116,7 +116,7 @@ pub fn replay(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 .needs_redraw(Page::Stress, STRESS_ROWS - 1, previous))
 }
 
-pub(super) fn stress_rows(width: f32) -> El {
+pub(super) fn stress_rows(s: &State, width: f32) -> El {
     col()
         .key("stress-rows")
         .w_full()
@@ -133,7 +133,7 @@ pub(super) fn stress_rows(width: f32) -> El {
                     format!("stress-msg-{i}"),
                     (
                         &copies,
-                        ui::is_solid(),
+                        ui::theme_key(s),
                         if i + 1 == STRESS_ROWS {
                             s.timeline
                                 .viewport
@@ -149,7 +149,7 @@ pub(super) fn stress_rows(width: f32) -> El {
         .on_visible_rows(|s: &mut State, range| {
             s.timeline.viewport.observe(Page::Stress, range.end)
         })
-        .virtual_rows_version(STRESS_ROWS)
+        .virtual_rows_version((STRESS_ROWS, ui::theme_key(s)))
 }
 pub fn demo(s: &mut State) {
     use serde_json::json;

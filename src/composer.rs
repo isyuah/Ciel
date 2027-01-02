@@ -12,8 +12,8 @@ pub use suggestions::{Request, disconnect, failed, notify, ready, response};
 use crate::references::{self, Reference};
 use crate::{State, attachments, preferences::Shortcut, ui::*};
 use rune::{
-    Align, Color, El, Key, KeyEvent, ScrollSpec, Side, TextEdit, TextStyle, Tx, auto_grow, col, el,
-    icon, row,
+    Align, El, Key, KeyEvent, ScrollSpec, Side, TextEdit, TextStyle, Tx, auto_grow, col, el, icon,
+    row,
 };
 use rune_theme_opencode::icons as ic;
 

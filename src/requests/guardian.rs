@@ -475,7 +475,7 @@ fn confirm_action_view(token: u64, action: &Value, raw_open: bool) -> El {
                 .child(
                     ui::label(cmd, 12.5, 500.)
                         .font(TextStyle::new(12.5, 500.).mono().lh(19.))
-                        .color(Color::srgba(0xbde9ffff))
+                        .color(ui::Tone::Accent.ink())
                         .wrap_anywhere()
                         .selectable(true),
                 ),
@@ -487,7 +487,7 @@ fn confirm_action_view(token: u64, action: &Value, raw_open: bool) -> El {
                 field.key,
                 ui::label(&field.value, 12.5, 500.)
                     .font(TextStyle::new(12.5, 500.).mono())
-                    .color(Color::WHITE.alpha(0.92))
+                    .color(ui::ink().alpha(0.92))
                     .shrink()
                     .wrap_anywhere()
                     .selectable(true),
@@ -518,7 +518,7 @@ fn confirm_action_view(token: u64, action: &Value, raw_open: bool) -> El {
                 ui::label(path, 12., 480.)
                     .key(format!("guardian-file-{token}-{idx}"))
                     .font(TextStyle::new(12., 480.).mono())
-                    .color(Color::WHITE.alpha(0.88))
+                    .color(ui::ink().alpha(0.88))
                     .wrap_anywhere()
                     .selectable(true),
             );
@@ -580,7 +580,7 @@ fn confirm_action_view(token: u64, action: &Value, raw_open: bool) -> El {
                 .child(
                     ui::label(format!("{action:#}"), 12., 460.)
                         .font(TextStyle::new(12., 460.).mono())
-                        .color(Color::srgba(0xbde9ffff))
+                        .color(ui::Tone::Accent.ink())
                         .wrap_anywhere()
                         .selectable(true),
                 ),
@@ -685,7 +685,7 @@ impl Review {
             body = body.child(
                 detail(error)
                     .key(format!("guardian-error-{token}"))
-                    .color(Color::srgba(0xffb0aaff)),
+                    .color(ui::Tone::Danger.ink()),
             );
         }
         if self.state == Status::Confirm {

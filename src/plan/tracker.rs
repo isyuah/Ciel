@@ -78,16 +78,12 @@ pub fn tracker(s: &State) -> Option<El> {
         .map(|st| st.step.as_str())
         .unwrap_or("任务进度");
     let progress = done as f32 / p.steps.len() as f32;
-    let bar = row()
-        .size(58., 5.)
-        .radius(3.)
-        .fill(Color::WHITE.alpha(0.12))
-        .child(
-            rune::el()
-                .size(58. * progress, 5.)
-                .radius(3.)
-                .fill(Color::srgba(0xa8bfffff)),
-        );
+    let bar = row().size(58., 5.).radius(3.).fill(tint(0.12)).child(
+        rune::el()
+            .size(58. * progress, 5.)
+            .radius(3.)
+            .fill(Tone::Accent.ink()),
+    );
     let mut head = row()
         .key("plan-progress")
         .role("button")
@@ -101,7 +97,7 @@ pub fn tracker(s: &State) -> Option<El> {
         .child(
             rune::text(format!("{done} / {}", p.steps.len()))
                 .font(rune::TextStyle::new(12., 540.).mono())
-                .color(Color::WHITE),
+                .color(ink()),
         )
         .child(label(label_text, 13., 520.).truncate().shrink().grow(1.));
     if let Some(outcome) = p.outcome {
@@ -166,7 +162,7 @@ pub fn tracker(s: &State) -> Option<El> {
         for (index, st) in p.steps.iter().enumerate() {
             let active = st.status == Status::InProgress;
             let marker = match st.status {
-                Status::Completed => rune::icon(&ic::CHECK, 14.).color(Color::srgba(0x9de4baff)),
+                Status::Completed => rune::icon(&ic::CHECK, 14.).color(Tone::Success.ink()),
                 Status::InProgress => rune::icon(&ic::ARROW_RIGHT, 14.).color(accent()),
                 Status::Pending => rune::icon(&ic::DASH, 14.).color(muted()),
             };
@@ -185,7 +181,7 @@ pub fn tracker(s: &State) -> Option<El> {
                     .child(rune::el().size(16., 18.).center().child(marker))
                     .child(
                         label(&st.step, 13., if active { 590. } else { 480. })
-                            .color(if active { Color::WHITE } else { muted() })
+                            .color(if active { ink() } else { muted() })
                             .shrink()
                             .wrap_anywhere(),
                     ),

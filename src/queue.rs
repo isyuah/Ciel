@@ -6,7 +6,7 @@ use crate::{
     chat::{Chat, Draft, Options},
     ui::*,
 };
-use rune::{Color, El, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, tok::motion};
+use rune::{El, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, tok::motion};
 use rune_theme_opencode::icons as ic;
 
 mod edit;

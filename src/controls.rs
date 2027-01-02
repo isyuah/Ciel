@@ -172,9 +172,9 @@ fn mode(s: &State) -> Option<&str> {
 }
 fn ink(value: &str) -> Color {
     if value == "danger-full-access" {
-        Color::srgba(0xffc586ff)
+        Tone::Warning.ink()
     } else {
-        Color::WHITE.alpha(0.9)
+        crate::ui::ink().alpha(0.9)
     }
 }
 pub fn trigger(s: &State) -> El {
@@ -205,7 +205,7 @@ pub fn trigger(s: &State) -> El {
         .center_y()
         .gap(5.)
         .radius(9.)
-        .hover_fill(Color::WHITE.alpha(0.08))
+        .hover_fill(hover())
         .child(icon(symbol, 15.).color(ink(value)))
         .child(
             label(name, 12.5, 540.)
@@ -239,9 +239,7 @@ fn add_root(s: &mut State, tx: &mut Tx) {
     );
 }
 fn heading(title: &str) -> El {
-    label(title, 11., 570.)
-        .color(Color::WHITE.alpha(0.62))
-        .py(3.)
+    label(title, 11., 570.).color(faint()).py(3.)
 }
 fn segment(
     s: &State,
@@ -412,7 +410,7 @@ pub fn menu(s: &State) -> El {
             row()
                 .center_y()
                 .radius(8.)
-                .fill(Color::WHITE.alpha(0.06))
+                .fill(tint(0.06))
                 .px(7.)
                 .child(
                     label(path, 12., 490.)

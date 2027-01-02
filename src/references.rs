@@ -1,4 +1,4 @@
-use rune::{Color, PillStyle, TextEdit};
+use rune::{PillStyle, TextEdit};
 use rune_theme_opencode::icons as ic;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -319,15 +319,18 @@ pub fn input(edit: &TextEdit, quotes: &[String]) -> (String, Vec<Value>, Vec<Val
 
 pub fn style(id: &str) -> PillStyle {
     let (ink, symbol) = match Inline::decode(id) {
-        Some(Inline::Text(_)) => (Color::srgba(0xa6d8ffff), &ic::OUTLINE_TEXT),
-        Some(Inline::Image(_)) => (Color::srgba(0x89dcd4ff), &ic::OUTLINE_PHOTO),
-        Some(Inline::Audio(_)) => (Color::srgba(0x89dcd4ff), &ic::OUTLINE_WAVE_AUDIO),
-        Some(Inline::Terminal(_)) => (Color::srgba(0xb4c7e7ff), &ic::TERMINAL),
-        Some(Inline::Web(_)) => (Color::srgba(0x89dcd4ff), &ic::GLOBE),
-        None if id.starts_with("code:") => (Color::srgba(0xf1ca87ff), &ic::CODE),
+        Some(Inline::Text(_)) => (crate::ui::pair(0xa6d8ffff, 0x114985ff), &ic::OUTLINE_TEXT),
+        Some(Inline::Image(_)) => (crate::ui::pair(0x89dcd4ff, 0x00584fff), &ic::OUTLINE_PHOTO),
+        Some(Inline::Audio(_)) => (
+            crate::ui::pair(0x89dcd4ff, 0x00584fff),
+            &ic::OUTLINE_WAVE_AUDIO,
+        ),
+        Some(Inline::Terminal(_)) => (crate::ui::pair(0xb4c7e7ff, 0x2e476aff), &ic::TERMINAL),
+        Some(Inline::Web(_)) => (crate::ui::pair(0x89dcd4ff, 0x00584fff), &ic::GLOBE),
+        None if id.starts_with("code:") => (crate::ui::pair(0xf1ca87ff, 0x754200ff), &ic::CODE),
         None => match Reference::decode(id).unwrap().kind {
-            Kind::Mention => (Color::srgba(0x89dcd4ff), &ic::FILE_DOCUMENT),
-            Kind::Skill => (Color::srgba(0xd3b6ffff), &ic::POST_SKILL),
+            Kind::Mention => (crate::ui::pair(0x89dcd4ff, 0x00584fff), &ic::FILE_DOCUMENT),
+            Kind::Skill => (crate::ui::pair(0xd3b6ffff, 0x59328aff), &ic::POST_SKILL),
         },
     };
     PillStyle::new()

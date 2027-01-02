@@ -60,11 +60,11 @@ impl Patch {
     fn line(&self, i: usize) -> El {
         let (kind, text) = &self.rows[i];
         let (bg, fg) = match kind {
-            Line::File => (0x2b2b2bff, 0xffffffff),
-            Line::Hunk => (0x222c36ff, 0xa9cdffff),
-            Line::Add => (0x15372cff, 0xacf2c8ff),
-            Line::Delete => (0x42242aff, 0xffb8b8ff),
-            Line::Context => (0x1a1a1aff, 0xd7dae1ff),
+            Line::File => (ui::pair(0x2b2b2bff, 0xeeeeeeff), ui::ink()),
+            Line::Hunk => (ui::pair(0x222c36ff, 0xeaf3ffff), ui::Tone::Accent.ink()),
+            Line::Add => (ui::pair(0x15372cff, 0xe6f4eaff), ui::Tone::Success.ink()),
+            Line::Delete => (ui::pair(0x42242aff, 0xfdececff), ui::Tone::Danger.ink()),
+            Line::Context => (ui::recessed(), ui::muted()),
         };
         rune::text(text.clone())
             .font(TextStyle::new(12.5, 490.).mono().lh(20.))
@@ -73,8 +73,8 @@ impl Patch {
             .min_h(20.)
             .selectable(true)
             .wrap_anywhere()
-            .color(Color::srgba(fg))
-            .fill(Color::srgba(bg))
+            .color(fg)
+            .fill(bg)
     }
 }
 fn stats(files: usize, added: usize, removed: usize) -> El {

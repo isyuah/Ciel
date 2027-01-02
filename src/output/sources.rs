@@ -33,8 +33,8 @@ pub(super) fn sources(search: &crate::items::Search, item: &Item) -> El {
             .radius(8.)
             .padding(9.)
             .gap(3.)
-            .fill(Color::WHITE.alpha(0.05))
-            .border(0.8, Color::WHITE.alpha(0.08));
+            .fill(ui::tint(0.05))
+            .border(0.8, ui::tint(0.08));
         let mut has_content = false;
         if !title.is_empty() {
             card = card.child(ui::label(title, 13., 550.).truncate());

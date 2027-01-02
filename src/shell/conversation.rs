@@ -75,7 +75,7 @@ pub(super) fn conversation(s: &State, width: f32, height: f32, scale: f32) -> El
                 .focusable(true)
                 .label("切换项目目录")
                 .help(c.workspace.project.to_string_lossy().into_owned())
-                .hover_fill(Color::WHITE.alpha(0.11))
+                .hover_fill(hover())
                 .press_scale(0.97)
                 .motion(motion::SNAPPY)
                 .on_press(|s: &mut State, tx: &mut Tx| {
@@ -88,11 +88,7 @@ pub(super) fn conversation(s: &State, width: f32, height: f32, scale: f32) -> El
                 }))
                 .child(
                     label(name, 12.5, 520.)
-                        .color(if c.workspace.loose {
-                            muted()
-                        } else {
-                            Color::WHITE
-                        })
+                        .color(if c.workspace.loose { muted() } else { ink() })
                         .shrink()
                         .truncate(),
                 )

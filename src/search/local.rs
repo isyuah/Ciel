@@ -161,11 +161,9 @@ pub fn source_match(s: &State) -> El {
                 .selectable(true)
                 .highlight_texts(|_| {
                     vec![
-                        rune::text::TextHighlight::new(
-                            start - from..span.end - from,
-                            Color::srgba(0xfc9635cb),
-                        )
-                        .key(&key),
+                        kit()
+                            .find_highlight(start - from..span.end - from, true)
+                            .key(&key),
                     ]
                 }),
         )
@@ -209,15 +207,9 @@ pub fn highlight(s: &State, i: usize, body: &str) -> Option<El> {
                 spans
                     .iter()
                     .map(|r| {
-                        let hit = rune::text::TextHighlight::new(
-                            r.clone(),
-                            Color::srgba(if active == Some((i, r.start)) {
-                                0xfc9635cb
-                            } else {
-                                0xf3cc5066
-                            }),
-                        );
-                        if active == Some((i, r.start)) {
+                        let current = active == Some((i, r.start));
+                        let hit = kit().find_highlight(r.clone(), current);
+                        if current {
                             hit.key(mark(i, r.start))
                         } else {
                             hit

@@ -1,6 +1,6 @@
 use super::editing;
 use crate::{State, attachments::Attachment, references::Inline, ui::*};
-use rune::{Color, El, Tx, col, icon};
+use rune::{El, Tx, col, icon};
 use rune_theme_opencode::icons as ic;
 use rune_url::Url;
 use std::path::PathBuf;
@@ -137,7 +137,7 @@ pub fn drop_target(s: &State, mut root: El, sidebar_width: f32, open: OpenProjec
                             },
                             29.,
                         )
-                        .color(Color::WHITE),
+                        .color(ink()),
                     )
                     .child(label(caption, 16., 580.))
                     .child(

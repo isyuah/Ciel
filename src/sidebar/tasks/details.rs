@@ -18,7 +18,7 @@ pub(super) static UNCHECKED: Icon = Icon {
 };
 
 fn secondary_ink() -> Color {
-    Color::WHITE.alpha(if is_solid() { 0.6 } else { 0.78 })
+    faint()
 }
 
 pub(super) fn pending(count: crate::drafts::Pending, compact: bool) -> Option<El> {
@@ -78,9 +78,15 @@ fn monogram(name: &str) -> El {
             initials.push(c.to_ascii_uppercase());
         }
     }
-    let colors = [
-        0x81dacaff, 0xf3b695ff, 0xb9a7f9ff, 0x94c4ffff, 0xe7cd84ff, 0xf4a7c7ff, 0xb0de91ff,
-    ];
+    let colors = if is_dark() {
+        [
+            0x81dacaff, 0xf3b695ff, 0xb9a7f9ff, 0x94c4ffff, 0xe7cd84ff, 0xf4a7c7ff, 0xb0de91ff,
+        ]
+    } else {
+        [
+            0x07544aff, 0x823515ff, 0x4b3185ff, 0x15487dff, 0x6a4a08ff, 0x852653ff, 0x28581aff,
+        ]
+    };
     let mut hash = DefaultHasher::new();
     name.hash(&mut hash);
     let ink = Color::srgba(colors[hash.finish() as usize % colors.len()]);

@@ -401,7 +401,7 @@ impl Elicitation {
             }
             Self::Url { opened } => {
                 body = body.child(
-                    detail(p["url"].as_str().unwrap_or_default()).color(Color::srgba(0xbde9ffff)),
+                    detail(p["url"].as_str().unwrap_or_default()).color(ui::Tone::Accent.ink()),
                 );
                 Some(if *opened {
                     "已完成，确认"

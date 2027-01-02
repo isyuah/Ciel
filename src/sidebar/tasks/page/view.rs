@@ -5,7 +5,7 @@ use crate::sidebar::{
     tasks::{Disposition, Lane, Status, details, list::Task},
 };
 use crate::ui::*;
-use rune::{Color, El, ScrollSpec, TextStyle, col, el, icon, row};
+use rune::{El, ScrollSpec, TextStyle, col, el, icon, row};
 use rune_theme_opencode::icons as ic;
 
 pub(crate) fn task_link(s: &State) -> Option<El> {
@@ -98,7 +98,7 @@ pub(crate) fn task_page(s: &State) -> Option<El> {
                     .shrink()
                     .radius(8.)
                     .hover_group()
-                    .hover_fill(Color::WHITE.alpha(0.08))
+                    .hover_fill(hover())
                     .motion(rune::tok::motion::SNAPPY)
                     .role("button")
                     .focusable(true)
@@ -170,9 +170,9 @@ pub(crate) fn task_page(s: &State) -> Option<El> {
                 .gap(8.)
                 .center_y()
                 .radius(10.)
-                .fill(Color::WHITE.alpha(0.04))
-                .border(1., Color::WHITE.alpha(0.08))
-                .hover_fill(Color::WHITE.alpha(0.09))
+                .fill(tint(0.04))
+                .border(1., tint(0.08))
+                .hover_fill(hover())
                 .press_scale(0.99)
                 .motion(rune::tok::motion::SNAPPY)
                 .role("button")
@@ -183,7 +183,7 @@ pub(crate) fn task_page(s: &State) -> Option<El> {
                 .child(label("所属项目", 12.5, 480.).color(muted()))
                 .child(
                     label(project_name, 13., 540.)
-                        .color(Color::WHITE)
+                        .color(ink())
                         .min_w(0.)
                         .shrink()
                         .truncate(),
@@ -242,7 +242,7 @@ fn prose(edit: &TextEdit, key: &'static str, hint: &'static str) -> El {
         .key(key)
         .label(hint)
         .w_full()
-        .color(Color::WHITE)
+        .color(ink())
         .placeholder(hint, muted())
         .wrap_anywhere()
         .on_input_change(text_changed)
@@ -339,11 +339,7 @@ fn checklist(page: &Page, brief: &Brief) -> El {
                         .grow(1.)
                         .shrink()
                         .wrap_anywhere()
-                        .color(if todo.done {
-                            Color::WHITE.alpha(0.55)
-                        } else {
-                            Color::WHITE
-                        }),
+                        .color(if todo.done { faint() } else { ink() }),
                 )
                 .child(
                     icon_button(&ic::PENCIL_LINE, "编辑待办")
@@ -478,7 +474,7 @@ fn member(s: &State, id: ChatId, agent: bool) -> El {
             .pr(if agent { 0. } else { 4. })
             .radius(9.)
             .hover_group()
-            .hover_fill(Color::WHITE.alpha(0.08))
+            .hover_fill(hover())
             .child(main)
             .children((!agent).then(|| {
                 icon_button(&ic::MINUS, "移出事项")

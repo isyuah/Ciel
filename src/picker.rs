@@ -3,8 +3,7 @@ mod effort;
 use crate::chat::Options;
 use crate::{State, timeline, ui::*};
 use rune::{
-    Align, Color, El, Key, KeyEvent, ScrollSpec, Side, TextEdit, Tx, col, el, icon, row,
-    tok::motion,
+    Align, El, Key, KeyEvent, ScrollSpec, Side, TextEdit, Tx, col, el, icon, row, tok::motion,
 };
 use rune_theme_opencode::icons as ic;
 use serde_json::{Value, json};
@@ -204,7 +203,7 @@ pub fn trigger(s: &State) -> El {
         .px(7.)
         .gap(5.)
         .radius(9.)
-        .hover_fill(Color::WHITE.alpha(0.12))
+        .hover_fill(hover())
         .press_scale(0.97)
         .motion(motion::SNAPPY);
     if model_differs && let Some(actual) = actual_display {
@@ -416,7 +415,7 @@ fn choices(s: &State) -> El {
                 .gap(9.)
                 .radius(9.)
                 .motion(motion::SNAPPY)
-                .hover_fill(Color::WHITE.alpha(0.12))
+                .hover_fill(hover())
                 .press_scale(0.98)
                 .help(id.clone())
                 .child(
@@ -479,7 +478,7 @@ pub fn view(s: &State, reduce: bool) -> El {
     let levels = s.config.efforts(model_name(s));
     if !levels.is_empty() {
         panel = panel
-            .child(el().w_full().h(1.).fill(Color::WHITE.alpha(0.09)))
+            .child(el().w_full().h(1.).fill(tint(0.09)))
             .child(effort::view(s, levels, reduce));
     }
     if let Some(tiers) = model["serviceTiers"].as_array()

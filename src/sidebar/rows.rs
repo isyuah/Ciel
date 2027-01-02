@@ -11,7 +11,7 @@ use super::{
 };
 use crate::ChatId;
 use crate::{State, chat::Chat, tooltip::Tip, ui::*};
-use rune::{Color, El, ScrollSpec, Tx, col, el, icon, row, tok::motion};
+use rune::{El, ScrollSpec, Tx, col, el, icon, row, tok::motion};
 use rune_theme_opencode::icons as ic;
 use std::rc::Rc;
 
@@ -86,11 +86,11 @@ fn group(s: &State, key: &Group, name: &str, count: usize) -> El {
                     .key("qualifier")
                     .shrink()
                     .truncate()
-                    .color(muted().alpha(0.72))
+                    .color(faint())
             }),
             Group::Section(_) => None,
         })
-        .child(label(count.to_string(), 11., 500.).color(muted().alpha(0.72)))
+        .child(label(count.to_string(), 11., 500.).color(faint()))
         .on_press(move |s: &mut State, tx: &mut Tx| {
             s.tip = None;
             if flyout {
@@ -109,7 +109,7 @@ fn group(s: &State, key: &Group, name: &str, count: usize) -> El {
         .pl(4.)
         .gap(2.)
         .radius(9.)
-        .hover_fill(Color::WHITE.alpha(0.10))
+        .hover_fill(hover())
         .hover_group()
         .on_secondary_press(move |s: &mut State, _, _| menu::group(s, target.clone()));
     if s.nav
@@ -117,7 +117,7 @@ fn group(s: &State, key: &Group, name: &str, count: usize) -> El {
         .as_ref()
         .is_some_and(|b| matches!(&b.scope, Scope::Group(active) if active == key))
     {
-        line = line.fill(Color::WHITE.alpha(0.13));
+        line = line.fill(selected_fill());
     }
     let dir = match key {
         Group::Project(id) => s
@@ -189,7 +189,7 @@ fn status(c: &Chat, detailed: bool) -> Option<El> {
                 "存在工作区变更"
             },
             &ic::BRANCH,
-            Color::srgba(0xc5a6ffff),
+            pair(0xc5a6ffff, 0x673b9bff),
         )
     } else {
         return None;
@@ -240,7 +240,7 @@ fn details(s: &State, id: ChatId, title: &str) -> El {
             .grow(1.)
             .min_w(0.)
             .truncate()
-            .color(muted().alpha(0.8)),
+            .color(faint()),
     )
 }
 
@@ -287,7 +287,7 @@ fn chat(
         c.title()
     };
     let mut slot = el().w_full().h(height).clip_rounded(0.);
-    let ink = Color::WHITE.alpha(0.17);
+    let ink = tint(0.17);
     for level in base..visible_depth {
         let x = indent(level) + 9.;
         slot = slot.child(el().absolute(x, 0.).size(1., height).fill(ink));
@@ -309,7 +309,7 @@ fn chat(
         .radius(9.)
         .absolute(0., 1.);
     if selected {
-        line = line.fill(Color::WHITE.alpha(0.15));
+        line = line.fill(selected_fill());
     }
     if s.nav.deleting(id) {
         return slot.child(
@@ -326,7 +326,7 @@ fn chat(
         );
     }
     line = line
-        .hover_fill(Color::WHITE.alpha(0.12))
+        .hover_fill(hover())
         .hover_group()
         .motion(motion::SNAPPY)
         .press_scale(0.98)
@@ -398,9 +398,9 @@ fn chat(
                 },
             )
             .color(if child && !selected && !c.meta.unread {
-                Color::WHITE.alpha(0.76)
+                crate::ui::ink().alpha(0.76)
             } else {
-                Color::WHITE
+                crate::ui::ink()
             })
             .shrink()
             .truncate(),
@@ -468,7 +468,7 @@ fn chat(
                 .key("project-tag")
                 .max_w((super::width(s) * 0.24).min(86.))
                 .truncate()
-                .color(muted().alpha(0.8)),
+                .color(faint()),
         );
     }
     let time = if by_visit {
@@ -483,7 +483,7 @@ fn chat(
             .center()
             .children(show_time.then(|| {
                 label(relative(time, now_secs), 11., 460.)
-                    .color(muted().alpha(0.80))
+                    .color(faint())
                     .group_opacity(1., 0.)
             }))
             .child(

@@ -3,9 +3,9 @@ use rune_theme_opencode::icons as ic;
 
 fn badge(entry: &Pending) -> El {
     let (symbol, tint) = match entry.kind {
-        Kind::Command(_) => (&ic::TERMINAL, Color::srgba(0xffcb80ff)),
-        Kind::Files(..) => (&ic::OUTLINE_LIST_CHANGELOG, Color::srgba(0xa5baffff)),
-        Kind::Permissions(_) => (&ic::SHIELD, Color::srgba(0xf4ce94ff)),
+        Kind::Command(_) => (&ic::TERMINAL, ui::Tone::Warning.ink()),
+        Kind::Files(..) => (&ic::OUTLINE_LIST_CHANGELOG, ui::Tone::Accent.ink()),
+        Kind::Permissions(_) => (&ic::SHIELD, ui::Tone::Warning.ink()),
         _ => (&ic::HELP, ui::muted()),
     };
     el().size(28., 28.)
@@ -91,7 +91,7 @@ pub(super) fn choice(label: &str, selected: bool) -> El {
             if selected {
                 ui::accent().alpha(0.75)
             } else {
-                Color::WHITE.alpha(0.24)
+                ui::tint(0.24)
             },
         )
         .fill(if selected {
@@ -114,13 +114,13 @@ pub(super) fn detail(value: impl Into<String>) -> El {
         .selectable(true)
 }
 pub(super) fn input(edit: &TextEdit, key: String, label: &str) -> El {
-    crate::ui::editor(edit, TextStyle::new(14., 470.))
+    ui::editor(edit, TextStyle::new(14., 470.))
         .single_line()
         .key(key)
         .label(label.to_owned())
         .placeholder(label.to_owned(), ui::muted())
-        .color(Color::WHITE)
-        .fill(Color::WHITE.alpha(0.09))
+        .color(ui::ink())
+        .fill(ui::tint(0.09))
         .radius(8.)
         .px(9.)
         .h(34.)
@@ -169,8 +169,8 @@ pub fn view(s: &State) -> El {
                 .gap(2.)
                 .px(3.)
                 .radius(14.)
-                .fill(Color::WHITE.alpha(0.065))
-                .border(0.8, Color::WHITE.alpha(0.10))
+                .fill(ui::tint(0.065))
+                .border(0.8, ui::border())
                 .child(
                     ui::icon_button(&ic::CHEVRON_LEFT, "上一个请求 (Page Up)")
                         .size(26., 26.)

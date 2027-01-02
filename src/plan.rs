@@ -10,7 +10,7 @@ use crate::{
     preferences::Generative,
     ui::*,
 };
-use rune::{Color, El, TextEdit, Tx, row};
+use rune::{El, TextEdit, Tx, row};
 use rune_theme_opencode::icons as ic;
 use serde_json::{Value, json};
 
@@ -142,9 +142,9 @@ impl State {
 pub fn toggle(s: &State) -> El {
     let on = s.current().input.options.plan;
     let tint = if on {
-        Color::srgba(0xc2d8ffff)
+        Tone::Accent.ink()
     } else {
-        Color::WHITE.alpha(0.70)
+        ink().alpha(0.70)
     };
     let pill = row()
         .key("plan-mode")
@@ -155,7 +155,7 @@ pub fn toggle(s: &State) -> El {
         .radius(14.)
         .role("button")
         .label("Plan")
-        .hover_fill(Color::WHITE.alpha(0.10))
+        .hover_fill(hover())
         .help("切换 Plan 规划模式（Shift+Tab）")
         .child(rune::icon(&ic::CHECKLIST, 16.).color(tint))
         .child(label("Plan", 12.5, 560.).color(tint))

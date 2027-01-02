@@ -32,7 +32,7 @@ pub fn header(s: &State, id: ChatId, i: usize) -> El {
                 .radius(9.)
                 .center()
                 .fill(Color::srgba(0x7899f52d))
-                .child(rune::icon(&ic::CHECKLIST, 17.).color(Color::srgba(0xb9ccffff))),
+                .child(rune::icon(&ic::CHECKLIST, 17.).color(Tone::Accent.ink())),
         )
         .child(label("实施计划", 15., 600.).grow(1.))
         .child(

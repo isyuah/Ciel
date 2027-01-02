@@ -215,7 +215,7 @@ fn description(value: &str, limit: usize) -> El {
         .selectable(true)
 }
 fn rule() -> El {
-    el().w_full().h(1.).fill(Color::WHITE.alpha(0.11))
+    el().w_full().h(1.).fill(tint(0.11))
 }
 
 mod context;

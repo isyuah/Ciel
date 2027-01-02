@@ -33,10 +33,11 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4f {
     let elapsed = rune_param(2u);
     let white = vec3f(255.0);
     let grid = matrix(p - vec2f(6.0), vec2f(10.0), 0.65);
-    var rgb = mix(vec3f(22.0, 22.0, 22.0), white, grid * 0.03);
+    let dark = rune_param(4u) > 0.5;
+    var rgb = select(vec3f(241.0 - grid * 14.0), mix(vec3f(22.0), white, grid * 0.03), dark);
     if (p.x < end) {
         if (level < 1.0) {
-            rgb = mix(vec3f(37.0, 48.0, 69.0), vec3f(148.0, 163.0, 184.0), grid * 0.22);
+            rgb = select(vec3f(182.0 - grid * 23.0), mix(vec3f(37.0, 48.0, 69.0), vec3f(148.0, 163.0, 184.0), grid * 0.22), dark);
         } else if (level < 2.0) {
             rgb = ramp(x, 0.6, vec3f(3, 105, 161), vec3f(2, 132, 199), vec3f(56, 189, 248));
             let dots = matrix(p - vec2f(t * 16.0, 7.0), vec2f(12, 11), 0.8);

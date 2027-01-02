@@ -117,7 +117,7 @@ pub(super) fn model_panel(s: &State) -> El {
             panel = panel.child(stat_row(
                 "上轮缓存命中率",
                 format!("{rate:.1}%"),
-                Some(Color::srgba(0x72dbceff)),
+                Some(pair(0x72dbceff, 0x006358ff)),
             ));
         }
         if let Some(ms) = duration_ms {

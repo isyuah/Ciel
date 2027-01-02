@@ -1,7 +1,7 @@
 use super::{effort, effort_name, model_name};
 use crate::{
     State,
-    ui::{appear, label, muted},
+    ui::{self, appear, label},
 };
 use rune::{Color, El, ElementShader, Tx, WheelEvent, col, el, row, tok::motion};
 use rune_kit::headless::Slider;
@@ -82,13 +82,13 @@ fn select(s: &mut State, levels: &[String], value: f32, done: bool, reduce: bool
 }
 pub(super) fn palette(level: &str) -> (f32, Color) {
     match level {
-        "none" | "minimal" | "low" => (0., Color::srgba(0xcbd5e1ff)),
-        "medium" => (1., Color::srgba(0x7dd3fcff)),
-        "high" => (2., Color::srgba(0xa5b4fcff)),
-        "max" => (4., Color::srgba(0xf0b9ffff)),
-        "ultra" => (5., Color::srgba(0xffb387ff)),
-        "persistent" | "persistence" => (6., Color::srgba(0xceb7ffff)),
-        _ => (3., Color::srgba(0xfde68aff)),
+        "none" | "minimal" | "low" => (0., ui::pair(0xcbd5e1ff, 0x424852ff)),
+        "medium" => (1., ui::pair(0x7dd3fcff, 0x00547aff)),
+        "high" => (2., ui::pair(0xa5b4fcff, 0x343e96ff)),
+        "max" => (4., ui::pair(0xf0b9ffff, 0x7f237eff)),
+        "ultra" => (5., ui::pair(0xffb387ff, 0x87390aff)),
+        "persistent" | "persistence" => (6., ui::pair(0xceb7ffff, 0x552387ff)),
+        _ => (3., ui::pair(0xfde68aff, 0x714401ff)),
     }
 }
 fn track(s: &State, at: usize, count: usize, reduce: bool) -> El {
@@ -109,10 +109,11 @@ fn track(s: &State, at: usize, count: usize, reduce: bool) -> El {
             if reduce { 1. } else { elapsed },
             if reduce { 0. } else { 1. },
         ])
+        .uniform_f32(if ui::is_dark() { 1. } else { 0. })
         .clock(style > 0. && !reduce);
     let surface = el()
         .size(WIDTH, HEIGHT)
-        .fill(Color::srgba(0x151515ff))
+        .fill(ui::recessed())
         .child(el().size(end, HEIGHT).fill(tint.alpha(0.55)))
         .shader(shader);
     let mut rail = el()
@@ -125,7 +126,7 @@ fn track(s: &State, at: usize, count: usize, reduce: bool) -> El {
         rail = rail.child(
             el().absolute(WIDTH * i as f32 / count as f32 - 0.5, 10.)
                 .size(1., 32.)
-                .fill(Color::WHITE.alpha(0.12)),
+                .fill(ui::tint(0.12)),
         );
     }
     let height = if m.dragging.is_some() { 30. } else { 24. };
@@ -143,11 +144,8 @@ fn track(s: &State, at: usize, count: usize, reduce: bool) -> El {
                     .child(el().size(4., height).radius(2.).fill(Color::WHITE)),
             ),
     )
-    .border(
-        1.,
-        Color::WHITE.alpha(if m.dragging.is_some() { 0.24 } else { 0.08 }),
-    )
-    .hover_border(Color::WHITE.alpha(0.18))
+    .border(1., ui::tint(if m.dragging.is_some() { 0.24 } else { 0.08 }))
+    .hover_border(ui::tint(0.18))
 }
 pub fn view(s: &State, levels: Vec<String>, reduce: bool) -> El {
     let current = effort(s);
@@ -206,14 +204,10 @@ pub fn view(s: &State, levels: Vec<String>, reduce: bool) -> El {
                 .label(caption.to_owned())
                 .focusable(true)
                 .help(detail.to_owned())
-                .hover_fill(Color::WHITE.alpha(0.06))
+                .hover_fill(ui::hover())
                 .child(
                     label(caption, 12., if i == at { 640. } else { 500. })
-                        .color(if i == at {
-                            Color::WHITE
-                        } else {
-                            muted().alpha(0.65)
-                        })
+                        .color(if i == at { ui::ink() } else { ui::faint() })
                         .motion(motion::SNAPPY),
                 )
                 .on_press(move |s: &mut State, tx: &mut Tx| {

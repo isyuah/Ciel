@@ -12,7 +12,7 @@ fn thumbnail(s: &State, file: &Attachment) -> El {
         .radius(6.)
         .clip_rounded(6.)
         .center()
-        .fill(Color::WHITE.alpha(0.09))
+        .fill(tint(0.09))
         .help(file.name());
     if let Some(image) = file.preview(s.cache.as_ref().unwrap(), 64.) {
         let source = file.clone();
@@ -71,12 +71,12 @@ fn pending(s: &State, index: usize) -> El {
         .on_payload_drop_as(move |s: &mut State, source: &Drag, _, tx| {
             s.move_pending(source.message, id, tx);
         })
-        .fill(Color::WHITE.alpha(if s.suggest.queue_target == Some(id) {
+        .fill(tint(if s.suggest.queue_target == Some(id) {
             0.16
         } else {
             0.
         }))
-        .hover_fill(Color::WHITE.alpha(0.075))
+        .hover_fill(hover())
         .motion(motion::SNAPPY)
         .child(
             icon(
@@ -114,7 +114,7 @@ fn pending(s: &State, index: usize) -> El {
     );
     if editing {
         return line
-            .fill(Color::WHITE.alpha(0.08))
+            .fill(tint(0.08))
             .child(badge("编辑中", Tone::Accent).h(19.).px(6.).mr(4.));
     }
     for (target, symbol, name, key) in [
@@ -180,7 +180,10 @@ pub(super) fn pause_reason(chat: &Chat) -> (String, Tone) {
         (text, Tone::Danger)
     } else if chat.meta.archived {
         ("会话已归档，队列已暂停".into(), Tone::Warning)
-    } else if matches!(chat.session.subscription, crate::chat::Subscription::Released) {
+    } else if matches!(
+        chat.session.subscription,
+        crate::chat::Subscription::Released
+    ) {
         ("会话连接已释放，确认后可继续发送".into(), Tone::Warning)
     } else {
         ("队列已暂停（上次已中断或恢复草稿）".into(), Tone::Warning)
