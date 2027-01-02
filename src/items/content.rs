@@ -8,30 +8,6 @@ pub(super) fn strings(value: &Value) -> impl Iterator<Item = &str> {
         .filter_map(Value::as_str)
 }
 
-pub(super) fn heading(text: &str) -> Option<&str> {
-    let line = text.trim_start().lines().next()?;
-    let line = line.trim_start_matches(['#', ' ', '*', '_']);
-    let title = line
-        .split_once("**")
-        .map_or(line, |(title, _)| title)
-        .trim_end_matches(['*', '_', ' ']);
-    (!title.is_empty()).then_some(title)
-}
-
-pub(super) fn without_heading<'a>(text: &'a str, title: &str) -> &'a str {
-    let first = text.trim_start();
-    let (line, rest) = first.split_once('\n').unwrap_or((first, ""));
-    let plain = line
-        .trim()
-        .trim_start_matches(['#', ' ', '*', '_'])
-        .trim_end_matches(['*', '_', ' ']);
-    if plain == title {
-        rest.trim_start_matches(['\r', '\n'])
-    } else {
-        text
-    }
-}
-
 pub fn image_part(src: &str) -> Option<UserPart> {
     if let Some(data) = src.strip_prefix("data:image/") {
         let (meta, encoded) = data.split_once(',')?;

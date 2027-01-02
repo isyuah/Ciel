@@ -35,20 +35,11 @@ impl Item {
         }
         match (&mut self.detail, &mut old.detail) {
             (
+                Detail::Reasoning { content, .. },
                 Detail::Reasoning {
-                    summary_start,
-                    content,
-                    ..
-                },
-                Detail::Reasoning {
-                    summary_start: previous_start,
-                    content: previous,
-                    ..
+                    content: previous, ..
                 },
             ) => {
-                if reuse_body {
-                    *summary_start = *previous_start;
-                }
                 if content.is_empty() {
                     *content = std::mem::take(previous);
                 }

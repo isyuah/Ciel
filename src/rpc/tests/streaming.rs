@@ -81,10 +81,7 @@ fn live_summary_advances_across_sections_and_interrupted_tools_stop() {
         event["summaryIndex"] = json!(part);
         event["delta"] = json!(delta);
         if part == 1 {
-            assert_eq!(
-                state.current().history.items[0].activity_text(),
-                "Designing image fallback"
-            );
+            assert_eq!(state.current().history.items[0].activity_text(), "Details");
             state.notification(
                 ChatId(0),
                 "item/reasoning/summaryPartAdded",
@@ -94,12 +91,13 @@ fn live_summary_advances_across_sections_and_interrupted_tools_stop() {
         state.notification(ChatId(0), "item/reasoning/summaryTextDelta", &event);
     }
     let step = &state.current().history.items[0];
-    assert_eq!(step.activity_text(), "检查预览");
+    assert_eq!(step.activity_text(), "Details");
     assert_eq!(
         step.body,
         "**Designing image fallback**\n\nDetails\n\n**检查预览**"
     );
     state.notification(ChatId(0), "item/completed", &event);
+    assert_eq!(state.current().history.items[0].activity_text(), "检查预览");
     state.notification(
         ChatId(0),
         "item/started",

@@ -38,6 +38,13 @@ impl State {
         changed |= self.poll_viewer(tx);
         changed |= self.link_menu.as_mut().is_some_and(links::LinkMenu::poll);
         changed |= self.poll_server(tx);
+        let active = self.sessions.active;
+        let chat = &mut self.sessions[active];
+        if let Some(turn) = &chat.turn_state.id {
+            changed |= chat
+                .history
+                .poll_thoughts(turn, std::time::Instant::now(), tx);
+        }
         changed |= sidebar::poll_tasks(self, tx);
         changed |= crate::workbench::poll(self, tx);
         changed |= magpie::poll(self, now, tx);

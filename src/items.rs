@@ -8,6 +8,7 @@ mod memory;
 mod merge;
 mod model;
 mod parse;
+mod reasoning;
 #[cfg(test)]
 mod tests;
 mod user;
@@ -15,7 +16,7 @@ mod user;
 use base64::{Engine, engine::general_purpose::STANDARD};
 pub use change::Change;
 pub use content::image_part;
-use content::{heading, output_parts, strings, text_list, without_heading};
+use content::{output_parts, strings, text_list};
 pub use layout::Row;
 use model::Progress;
 pub use model::*;

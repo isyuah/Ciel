@@ -91,7 +91,7 @@ pub struct Command {
 pub enum Detail {
     Message,
     Reasoning {
-        summary_start: usize,
+        sample: Option<super::reasoning::Sample>,
         content: String,
         last_index: Option<u64>,
     },
@@ -145,7 +145,7 @@ pub struct Item {
 }
 pub(super) enum Progress {
     Started,
-    Summary { index: u64, start: usize },
+    Summary(u64),
     Tool(String),
 }
 impl Item {
@@ -164,37 +164,6 @@ impl Item {
         } else {
             &self.title
         })
-    }
-    pub fn thought_title(&self) -> Option<&str> {
-        let Detail::Reasoning {
-            summary_start,
-            content,
-            ..
-        } = &self.detail
-        else {
-            return None;
-        };
-        heading(&self.body[*summary_start..]).or_else(|| heading(content))
-    }
-    pub fn reasoning_sections(&self) -> impl Iterator<Item = &str> {
-        let Detail::Reasoning {
-            summary_start,
-            content,
-            ..
-        } = &self.detail
-        else {
-            unreachable!()
-        };
-        let (earlier, current) = self.body.split_at(*summary_start);
-        let title = self.activity_text();
-        let content = if *content == self.body { "" } else { content };
-        [
-            earlier,
-            without_heading(current, title),
-            without_heading(content, title),
-        ]
-        .into_iter()
-        .filter(|text| !text.trim().is_empty())
     }
     pub fn turn(&self) -> &str {
         self.key.split_once('/').unwrap().0

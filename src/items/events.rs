@@ -50,7 +50,7 @@ impl History {
             *progress = Progress::Tool(message.to_owned());
         } else if let Some(index) = event["summaryIndex"].as_u64() {
             let current = match progress {
-                Progress::Summary { index, .. } => Some(*index),
+                Progress::Summary(index) => Some(*index),
                 _ => None,
             };
             if current.is_some_and(|previous| index < previous) {
@@ -60,21 +60,11 @@ impl History {
                 if !item.body.is_empty() && index > 0 {
                     item.body.push_str("\n\n");
                 }
-                *progress = Progress::Summary {
-                    index,
-                    start: if index == 0 { 0 } else { item.body.len() },
-                };
+                *progress = Progress::Summary(index);
             }
             if let Some(delta) = event["delta"].as_str() {
                 item.body.push_str(delta);
-                // Keep the previous section's title until the new one has visible text.
-                if let Progress::Summary { start, .. } = progress
-                    && let Detail::Reasoning { summary_start, .. } = &mut item.detail
-                    && *summary_start != *start
-                    && heading(&item.body[*start..]).is_some()
-                {
-                    *summary_start = *start;
-                }
+                item.sample_thought(std::time::Instant::now());
             }
         }
     }
@@ -225,6 +215,7 @@ impl History {
                         }
                         content.push_str(text);
                         *last_index = Some(index);
+                        item.sample_thought(std::time::Instant::now());
                     }
                     _ => return,
                 }

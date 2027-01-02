@@ -126,10 +126,10 @@ fn reasoning_titles_survive_empty_sections_and_sparse_completion() {
         &json!({"turnId":"t","itemId":"r","contentIndex":0,"delta":"# 检查请求\n原始内容"}),
         false,
     );
-    assert_eq!(h.items[0].activity_text(), "检查请求");
+    assert_eq!(h.items[0].activity_text(), "原始内容");
     assert_eq!(
         h.items[0].reasoning_sections().collect::<Vec<_>>(),
-        ["原始内容"]
+        ["# 检查请求\n原始内容"]
     );
     h.progress(
         "t",
@@ -137,24 +137,23 @@ fn reasoning_titles_survive_empty_sections_and_sparse_completion() {
         &json!({"summaryIndex":0,"delta":"**分析请求**\n\n第一段正文"}),
     );
     h.progress("t", "r", &json!({"summaryIndex":1}));
-    assert_eq!(h.items[0].activity_text(), "分析请求");
+    assert_eq!(h.items[0].activity_text(), "原始内容");
     h.progress("t", "r", &json!({"summaryIndex":1,"delta":"**"}));
-    assert_eq!(h.items[0].activity_text(), "分析请求");
+    assert_eq!(h.items[0].activity_text(), "原始内容");
     h.progress(
         "t",
         "r",
         &json!({"summaryIndex":1,"delta":"验证结果**\n第二段正文"}),
     );
     h.snapshot(Item::parse("t", &data, false).unwrap());
-    assert_eq!(h.items[0].activity_text(), "验证结果");
+    assert_eq!(h.items[0].activity_text(), "第二段正文");
     assert_eq!(
         h.items[0]
             .reasoning_sections()
             .map(str::trim)
             .collect::<Vec<_>>(),
         [
-            "**分析请求**\n\n第一段正文",
-            "第二段正文",
+            "**分析请求**\n\n第一段正文\n\n**验证结果**\n第二段正文",
             "# 检查请求\n原始内容"
         ]
     );
@@ -251,4 +250,27 @@ fn patch_title_survives_sparse_completion() {
     );
     h.snapshot(Item::parse("t", &p, false).unwrap());
     assert_eq!(h.items[0].activity_text(), "修改 app.rs 等 2 个文件 +2 −1");
+}
+
+#[test]
+fn thought_line_streams_then_samples_the_latest_visible_line() {
+    use serde_json::json;
+    let mut h = History::default();
+    h.snapshot(Item::parse("t", &json!({"id":"r","type":"reasoning"}), true).unwrap());
+    for (text, title) in [
+        ("正在", "正在"),
+        ("检查", "正在检查"),
+        ("\n下一行\n**验证**\n**未完成", "正在检查"),
+    ] {
+        h.progress("t", "r", &json!({"summaryIndex":0,"delta":text}));
+        assert_eq!(h.items[0].activity_text(), title);
+    }
+    let now = std::time::Instant::now();
+    let mut tx = rune::Tx::default();
+    assert!(!h.poll_thoughts("t", now, &mut tx));
+    assert!(h.poll_thoughts("t", now + std::time::Duration::from_millis(3500), &mut tx));
+    assert_eq!(h.items[0].activity_text(), "验证");
+    h.progress("t", "r", &json!({"summaryIndex":0,"delta":"**"}));
+    h.finish_turn("t");
+    assert_eq!(h.items[0].activity_text(), "未完成");
 }

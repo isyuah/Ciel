@@ -87,24 +87,16 @@ impl Item {
     fn parse_reasoning(&mut self, v: &Value) {
         self.kind = Kind::Work(Activity::Think);
         self.title = "思考摘要".into();
-        let mut summary_start = 0;
-        for (index, part) in strings(&v["summary"]).enumerate() {
-            if index > 0 {
-                self.body.push_str("\n\n");
-            }
-            if heading(part).is_some() {
-                summary_start = self.body.len();
-            }
-            self.body.push_str(part);
-        }
+        self.body = strings(&v["summary"]).collect::<Vec<_>>().join("\n\n");
         self.detail = Detail::Reasoning {
-            summary_start,
+            sample: None,
             content: strings(&v["content"]).collect::<Vec<_>>().join("\n\n"),
             last_index: v["content"]
                 .as_array()
                 .and_then(|a| a.len().checked_sub(1))
                 .map(|n| n as u64),
         };
+        self.sample_thought(std::time::Instant::now());
     }
     fn parse_tool_call(&mut self, v: &Value) {
         let get = |k: &str| v[k].as_str().unwrap_or_default();
