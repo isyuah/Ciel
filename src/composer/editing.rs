@@ -35,8 +35,16 @@ pub(super) fn recall(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         .as_ref()
         .filter(|recall| recall.chat == s.sessions.active && recall.editing == editing);
     let (a, b) = edit.range();
-    if a != b || (old.is_none() && edit.text[..a].contains('\n')) {
+    if a != b {
         return false;
+    }
+    if event.key == Key::Up && a != 0 {
+        if tx.input_at_visual_edge("prompt", true) != Some(true) {
+            return false;
+        }
+        s.sessions.current_mut().input.draft.text.set_caret(0);
+        tx.follow_edge();
+        return true;
     }
     let history = &c.history;
     let prompts = &history.prompts;

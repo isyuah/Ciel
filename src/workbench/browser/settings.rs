@@ -96,7 +96,7 @@ fn revoke_disabled(s: &mut State) {
 }
 pub(crate) fn trigger(s: &State) -> El {
     let current = mode(s, s.sessions.active);
-    let mut button = icon_button(&ic::GLOBE, "AI 浏览器操作")
+    let mut button = icon_button(&ic::WINDOW_CURSOR, "AI 浏览器操作")
         .key("browser-mode")
         .help(format!("AI 浏览器操作　{}", current.label()))
         .on_press(|s: &mut State| {

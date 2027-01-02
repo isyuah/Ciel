@@ -141,3 +141,33 @@ fn blank_space_and_picker_actions_return_focus_to_the_prompt() {
         Some("gpt-6.2")
     );
 }
+
+#[test]
+fn up_moves_through_visual_lines_then_to_start_before_recalling() {
+    let mut rt = crate::app().headless_runtime((900., 700.), rune::Env::new(true, 1.));
+    let item = serde_json::json!({"type":"userMessage","id":"q","content":[{"type":"text","text":"上一条"}]});
+    rt.state
+        .sessions
+        .current_mut()
+        .history
+        .snapshot(crate::items::Item::parse("t", &item, false).unwrap());
+    rt.frame(0.);
+    rt.click("prompt");
+    let draft = "编辑中文草稿".repeat(9);
+    rt.paste(&draft);
+    rt.frame(0.05);
+    rt.key(Key::Up.into());
+    rt.frame(0.05);
+    let pos = rt.state.current().input.draft.text.focus;
+    assert!(pos > 0 && pos < draft.len());
+    rt.key(Key::Up.into());
+    rt.frame(0.05);
+    assert_eq!(rt.state.current().input.draft.text.focus, 0);
+    assert_eq!(rt.state.current().input.draft.text.text, draft);
+    rt.key(Key::Up.into());
+    rt.frame(0.05);
+    assert_eq!(rt.state.current().input.draft.text.text, "上一条");
+    rt.key(Key::Down.into());
+    rt.frame(0.05);
+    assert_eq!(rt.state.current().input.draft.text.text, draft);
+}

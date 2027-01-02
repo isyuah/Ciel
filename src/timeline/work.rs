@@ -192,6 +192,11 @@ fn section(s: &State, id: ChatId, r: Row, i: usize) -> El {
         .gap(7.)
         .pl(if group { 6. } else { 25. })
         .child(rune::icon(symbol, 14.).color(color))
+        .children(
+            (!group)
+                .then(|| crate::hub::integrations::call_icon(s, item))
+                .flatten(),
+        )
         .child(content);
     if let Row::Group(_, end) = r {
         let steps = &h.items[i..end];

@@ -239,6 +239,39 @@ pub fn call(item: &Item) -> Option<&Call> {
         _ => None,
     }
 }
+fn brand_icon(s: &State, name: &str, src: Option<&str>) -> El {
+    let image = src.and_then(|src| {
+        s.hub
+            .integrations
+            .icons
+            .borrow_mut()
+            .get(src, s.cache.as_ref()?, s.waker.as_ref()?)
+    });
+    let mark = if let Some(img) = image
+        && img.size().is_some()
+    {
+        el().pixels_fit(img.pixels(), SurfaceFit::Fit)
+    } else {
+        el().center()
+            .fill(rune::Color::srgba(0x657ebacc))
+            .child(crate::ui::label(
+                name.chars()
+                    .next()
+                    .unwrap_or('M')
+                    .to_uppercase()
+                    .to_string(),
+                11.,
+                640.,
+            ))
+    };
+    mark.size(17., 17.).radius(5.).help(name.to_owned())
+}
+
+pub fn call_icon(s: &State, item: &Item) -> Option<El> {
+    let (name, src) = s.hub.integrations.brand(call(item)?);
+    Some(brand_icon(s, name, src))
+}
+
 pub fn badges(s: &State, items: &[Item], labels: &mut Vec<String>, mut line: El) -> El {
     let mut shown = HashSet::new();
     for call in items.iter().filter_map(call) {
@@ -246,36 +279,12 @@ pub fn badges(s: &State, items: &[Item], labels: &mut Vec<String>, mut line: El)
         if !shown.insert(name) {
             continue;
         }
-        let image = src.and_then(|src| {
-            s.hub
-                .integrations
-                .icons
-                .borrow_mut()
-                .get(src, s.cache.as_ref()?, s.waker.as_ref()?)
-        });
-        let mark = if let Some(img) = image
-            && img.size().is_some()
-        {
-            el().pixels_fit(img.pixels(), SurfaceFit::Fit)
-        } else {
-            el().center()
-                .fill(rune::Color::srgba(0x657ebacc))
-                .child(crate::ui::label(
-                    name.chars()
-                        .next()
-                        .unwrap_or('M')
-                        .to_uppercase()
-                        .to_string(),
-                    11.,
-                    640.,
-                ))
-        };
         labels.push(format!("已使用 {name} 集成"));
         line = line.child(
             row()
                 .center_y()
                 .gap(5.)
-                .child(mark.size(17., 17.).radius(5.))
+                .child(brand_icon(s, name, src))
                 .child(crate::ui::label(name, 13., 550.)),
         );
     }
