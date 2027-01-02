@@ -1,25 +1,31 @@
 ---
 import { ArrowUpRight, Check, ChevronDown, Copy, PanelsTopLeft, SquareTerminal } from '@lucide/astro';
-import { codex, download } from '../project';
+import { codex, download, linuxDownload } from '../project';
 import Download from './Download.astro';
 
 const questions = [
-  ['支持哪些系统？', '目前提供 Windows x64 安装包。Ciel 的目标是跨平台，macOS 和 Linux 版本的发布时间待定。'],
+  ['支持哪些系统？', 'Windows x64 和 Linux amd64。Linux 提供 .deb 安装包，适用于 Ubuntu 24.04、Debian 13，支持 Wayland 和 X11。'],
   ['需要先在终端登录 Codex 吗？', '无需提前登录。Ciel 会读取本机已有的 Codex 配置。首次使用可以在「设置 → 账户」里选择 ChatGPT 登录、设备码登录，或填写 OpenAI API Key。'],
   ['使用 Ciel 需要付费吗？', 'Ciel 是独立开发的开源客户端，采用 MIT 许可证，可免费下载使用。模型服务由你选择的账户或供应商提供，额度和费用按对应的订阅或 API 规则计算。'],
   ['代码和对话会发送到哪里？', 'Ciel 通过本机的 codex app-server --stdio 与 Codex 通信。草稿和客户端配置保存在本机。发送消息时，Codex 会按照你的配置把请求和所需上下文交给所选模型服务。'],
-  ['网页预览需要额外安装什么？', '内置网页预览使用本机的 Microsoft Edge 或 Google Chrome，安装其中一个即可。'],
-  ['如何更新 Ciel？', '安装版默认在启动时及之后每 6 小时检查更新。也可以打开「帮助 → 检查更新」，查看版本说明并下载更新。'],
+  ['网页预览需要额外安装什么？', 'Windows 使用 Microsoft Edge 或 Google Chrome，Linux 使用 Chromium 或 Google Chrome。'],
+  ['如何更新 Ciel？', '默认在启动时及之后每 6 小时检查更新。也可以打开「帮助 → 检查更新」下载更新。Windows 重启后应用更新，Linux 请用系统软件包管理器安装下载的 .deb 文件。'],
 ];
 ---
 
 <section class="section split" id="install" aria-labelledby="start-title">
   <div class="install-cta">
     <h2 id="start-title">开始使用 Ciel</h2>
-    <p>目前提供 Windows x64 安装包</p>
-    <Download />
-    <button type="button" class="button copy"><Copy size={18} /><Check size={18} /><span aria-live="polite">复制下载链接</span></button>
-    <input aria-label="Windows 安装包下载链接" readonly value={download} hidden />
+    <p>Windows x64 和 Linux amd64</p>
+    <div class="downloads">
+      <Download />
+      {Object.entries({ Windows: download, Linux: linuxDownload }).map(([platform, url]) => (
+        <div class="mobile-link">
+          <button type="button" class="button copy"><Copy size={18} /><Check size={18} /><span aria-live="polite">复制 {platform} 下载链接</span></button>
+          <input aria-label={platform + ' 安装包下载链接'} readonly value={url} hidden />
+        </div>
+      ))}
+    </div>
   </div>
   <ol>
     <li>
@@ -29,7 +35,7 @@ const questions = [
     </li>
     <li>
       <PanelsTopLeft /><h3>安装并打开 Ciel</h3>
-      <p>运行安装包，沿用已有的 Codex 配置。首次使用可以在「设置 → 账户」里登录。打开项目文件夹，就能开始对话。</p>
+      <p>Windows 直接运行安装包。Linux 在下载目录执行 <code>sudo apt install ./ciel_amd64.deb</code>。打开 Ciel 后会沿用已有的 Codex 配置，首次使用可以在「设置 → 账户」里登录。</p>
     </li>
   </ol>
 </section>
@@ -47,33 +53,37 @@ const questions = [
 </section>
 
 <script>
-  const copy = document.querySelector<HTMLButtonElement>('.copy')!;
-  const label = copy.querySelector('span')!;
-  const link = document.querySelector<HTMLInputElement>('.install-cta input')!;
-  let restore: number;
-  copy.addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(link.value);
-      copy.classList.add('copied');
-      label.textContent = '已复制链接';
-      clearTimeout(restore);
-      restore = window.setTimeout(() => {
-        label.textContent = '复制下载链接';
-        copy.classList.remove('copied');
-      }, 2400);
-    } catch {
-      link.hidden = false;
-      link.select();
-      label.textContent = '长按链接复制';
-    }
-  });
+  for (const item of document.querySelectorAll('.mobile-link')) {
+    const copy = item.querySelector('button')!;
+    const label = copy.querySelector('span')!;
+    const original = label.textContent;
+    const link = item.querySelector('input')!;
+    let restore: number;
+    copy.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(link.value);
+        copy.classList.add('copied');
+        label.textContent = '已复制链接';
+        clearTimeout(restore);
+        restore = window.setTimeout(() => {
+          label.textContent = original;
+          copy.classList.remove('copied');
+        }, 2400);
+      } catch {
+        link.hidden = false;
+        link.select();
+        label.textContent = '长按链接复制';
+      }
+    });
+  }
 </script>
 
 <style>
   .install-cta p { margin: 18px 0 30px; }
-  .install-cta .copy { display: none; }
+  .downloads { display: flex; flex-wrap: wrap; gap: 12px; }
+  .mobile-link { display: none; }
   .copy:not(.copied) :global(svg:nth-child(2)), .copied :global(svg:first-child) { display: none; }
-  input { display: block; margin: 15px auto 0; width: 100%; padding: 10px; border-radius: 8px; }
+  input:not([hidden]) { display: block; margin: 15px auto 0; width: 100%; padding: 10px; border-radius: 8px; }
   ol { margin: 0; padding: 0; list-style: none; }
   li { display: grid; grid-template-columns: 28px 1fr auto; column-gap: 16px; align-items: center; }
   li + li { border-top: 1px solid var(--line); margin-top: 32px; padding-top: 32px; }
@@ -90,7 +100,8 @@ const questions = [
   @media (max-width: 760px) {
     .install-cta { text-align: center; }
     .install-cta :global(a.button) { display: none; }
-    .install-cta .copy { display: inline-flex; }
+    .downloads { justify-content: center; }
+    .mobile-link { display: block; }
     .install-cta p { margin: 12px 0 18px; }
     h3 { font-size: 18px; }
     li { column-gap: 9px; }
