@@ -36,7 +36,14 @@ pub(super) fn group_name<'a>(s: &'a State, key: &Group) -> Option<&'a str> {
 
 pub(super) fn group_menu(s: &State, key: &Group) -> El {
     let Some(name) = group_name(s, key) else {
-        return button("分组已移除").on_press(close);
+        return row()
+            .w_full()
+            .center_y()
+            .gap(8.)
+            .padding(8.)
+            .child(badge("分组已移除", Tone::Neutral))
+            .child(rune::el().grow(1.))
+            .child(ghost("关闭").on_press(close));
     };
     let mut list = col().key("group-actions");
     let (rename, delete) = match key {
@@ -79,11 +86,7 @@ pub(super) fn group_menu(s: &State, key: &Group) -> El {
                 let index = ids.iter().position(|key| *key == id).unwrap();
                 let id = id.clone();
                 list = reorder(list, &ids, index, move |s, before| {
-                    send(
-                        s,
-                        Request::MoveProject,
-                        json!({"projectId":id,"beforeProjectId":before}),
-                    );
+                    catalog::move_project(s, &id, before);
                 });
             }
             let manage_id = id.clone();

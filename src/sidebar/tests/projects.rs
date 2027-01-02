@@ -385,3 +385,69 @@ fn adding_an_unknown_folder_keeps_the_selected_draft_through_the_server_response
     assert_eq!(s.current().workspace.project_id.as_deref(), Some("new"));
     assert_eq!(s.current().input.draft.text.text, "未发内容");
 }
+
+#[test]
+fn classic_drag_inserts_before_project_and_appends_within_section() {
+    use serde_json::json;
+    let mut rt = crate::app().headless_runtime((960., 720.), rune::Env::new(true, 1.));
+    let requests = crate::test_support::connect(&mut rt.state);
+    let s = &mut rt.state;
+    s.prefs.project_view = true;
+    s.prefs.project_flyout = true;
+    catalog::response(
+        s,
+        Request::Projects(0),
+        &json!({"data":[
+            {"id":"one","name":"One","roots":[{"path":"D:/One"}]},
+            {"id":"two","name":"Two","roots":[{"path":"D:/Two"}]}
+        ]}),
+    )
+    .unwrap();
+    rt.frame(0.05);
+    rt.settle_all();
+    let (x, y) = rt.find("folder-two").unwrap();
+    let (_, target) = rt.find("folder-one").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_move(x, target - 6.);
+    rt.frame(0.05);
+    assert!(rt.find("drag-indicator-top").is_some());
+    rt.pointer_up(x, target - 6.);
+    rt.frame(0.05);
+    assert!(rt.find("drag-indicator-top").is_none());
+    let req = requests
+        .try_iter()
+        .find(|r| r["method"] == "project/move")
+        .unwrap();
+    assert_eq!(
+        req["params"],
+        json!({"projectId":"two","beforeProjectId":"one"})
+    );
+
+    let s = &mut rt.state;
+    s.prefs.project_flyout = false;
+    s.nav.catalog.sections = serde_json::from_value(json!([{"id":"g","name":"工作"}])).unwrap();
+    for (pos, key) in ["first", "last"].into_iter().enumerate() {
+        s.register(&json!({"id":key,"name":key}));
+        catalog::set_section(s, s.sessions.threads[key], Some("g"));
+        s.nav.catalog.positions.insert(key.into(), pos);
+    }
+    s.nav.invalidate();
+    rt.frame(0.05);
+    rt.settle_all();
+    let (x, y) = rt.find("chat-1").unwrap();
+    let (_, target) = rt.find("chat-2").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_move(x, target + 6.);
+    rt.frame(0.05);
+    assert!(rt.find("drag-indicator-bottom").is_some());
+    rt.pointer_up(x, target + 6.);
+    rt.frame(0.05);
+    let req = requests
+        .try_iter()
+        .find(|r| r["method"] == "thread/section/move")
+        .unwrap();
+    assert_eq!(
+        req["params"],
+        json!({"threadId":"first","sectionId":"g","beforeThreadId":null})
+    );
+}

@@ -40,7 +40,14 @@ pub(super) fn confirm(s: &State, target: &Removal) -> El {
         Removal::Draft(_) => "清除这份草稿和附件？".into(),
         Removal::Group(key) => {
             let Some(name) = group_name(s, key) else {
-                return button("分组已移除").on_press(close);
+                return row()
+                    .w_full()
+                    .center_y()
+                    .gap(8.)
+                    .padding(8.)
+                    .child(badge("分组已移除", Tone::Neutral))
+                    .child(rune::el().grow(1.))
+                    .child(ghost("关闭").on_press(close));
             };
             match key {
                 Group::Project(_) => format!("移除项目“{name}”？保留本地文件和会话。"),

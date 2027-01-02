@@ -179,6 +179,9 @@ impl Catalog {
             }
         }
     }
+    pub(super) fn project_position(&self, id: &str) -> Option<usize> {
+        self.project_indices.get(id).copied()
+    }
     pub fn project(&self, id: &str) -> Option<&Project> {
         self.project_indices.get(id).map(|&i| &self.projects[i])
     }
@@ -566,6 +569,27 @@ fn members_loaded(s: &mut State, epoch: u64, index: usize, r: &Value) -> Result<
     members(s, epoch, next, &r["nextCursor"]);
     Ok(())
 }
+pub(super) fn move_project(s: &mut State, id: &str, before: Option<String>) {
+    send(
+        s,
+        Request::MoveProject,
+        json!({"projectId":id,"beforeProjectId":before}),
+    );
+}
+
+pub(super) fn section_members<'a>(s: &'a State, section: &str) -> Vec<&'a String> {
+    let positions = &s.nav.catalog.positions;
+    let mut members: Vec<_> = s
+        .sessions
+        .iter()
+        .filter(|c| !c.meta.archived && !c.meta.deleted && c.workspace.section["id"] == section)
+        .filter_map(|c| c.meta.thread.as_ref())
+        .filter(|key| positions.contains_key(*key))
+        .collect();
+    members.sort_unstable_by_key(|key| positions[*key]);
+    members
+}
+
 pub(super) fn move_thread(
     s: &mut State,
     id: ChatId,

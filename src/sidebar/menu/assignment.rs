@@ -96,15 +96,7 @@ pub(super) fn sections(s: &State, id: ChatId) -> El {
         list = list.child(command(&ic::MINUS, "移出分组", move |s, _| {
             catalog::move_thread(s, id, None, None)
         }));
-        let positions = &s.nav.catalog.positions;
-        let mut members: Vec<_> = s
-            .sessions
-            .iter()
-            .filter(|c| !c.meta.archived && !c.meta.deleted && c.workspace.section["id"] == section)
-            .filter_map(|c| c.meta.thread.as_ref())
-            .filter(|key| positions.contains_key(*key))
-            .collect();
-        members.sort_unstable_by_key(|key| positions[*key]);
+        let members = catalog::section_members(s, section);
         if let Some(index) = members
             .iter()
             .position(|key| Some(*key) == s.sessions[id].meta.thread.as_ref())

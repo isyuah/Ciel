@@ -1,6 +1,7 @@
 mod activity;
 mod browser;
 mod catalog;
+mod drag;
 mod export;
 mod listing;
 mod menu;
@@ -59,6 +60,7 @@ pub struct Navigation {
     local_day: Option<chrono::NaiveDate>,
     archived: bool,
     sort: Sort,
+    insertion: Option<(drag::Item, bool)>,
     closed: HashSet<Group>,
     expanded: HashSet<ChatId>,
     filter_collapsed: HashSet<ChatId>,

@@ -5,12 +5,6 @@ use rune::{Color, El, Icon, el, icon, row};
 use rune_theme_opencode::icons as ic;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-pub(in crate::sidebar) static PIN: Icon = Icon {
-    name: "ciel-task-pin",
-    view: 16.,
-    body: r#"<path d="M9 1.5 14.5 7l-2 .5-3 3-.5 3-6.5-6.5 3-.5 3-3Z" fill="currentColor"/><path d="m6 10-4.5 4.5" stroke="currentColor" stroke-linecap="round" stroke-width="1.4"/>"#,
-};
-
 pub(in crate::sidebar) static CLOCK: Icon = Icon {
     name: "ciel-task-clock",
     view: 16.,

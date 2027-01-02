@@ -183,12 +183,15 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
 }
 
 pub(super) fn back(s: &mut State, tx: &mut Tx) {
+    let floating = s.nav.flyout_open();
     s.nav.browser = None;
     s.nav.filter_collapsed.clear();
     s.nav.invalidate();
     s.tip = None;
     s.menu = None;
-    tx.scroll_to_instant("history", 0., s.nav.directory_scroll);
+    if !floating {
+        tx.scroll_to_instant("history", 0., s.nav.directory_scroll);
+    }
 }
 
 pub(super) fn dock(s: &mut State, tx: &mut Tx) {
@@ -301,7 +304,13 @@ pub(super) fn header(s: &State, browser: &Browser) -> El {
                 .on_press(move |s: &mut State, tx: &mut Tx| catalog::new_chat(s, dir.clone(), tx)),
         );
     }
-    if !browser.floating {
+    if browser.floating {
+        title = title.child(
+            icon_button(&ic::CLOSE, "关闭")
+                .key("close-project-flyout")
+                .on_press(back),
+        );
+    } else {
         title = title.child(super::activity::button(s));
     }
     let placeholder = match browser.scope {
@@ -377,7 +386,7 @@ pub fn flyout(s: &State, window: (f32, f32)) -> El {
                 el().key("preview-rule")
                     .w(1.)
                     .h_full()
-                    .fill(Color::WHITE.alpha(0.10)),
+                    .border_sides([0., 0., 0., 0.5], Color::WHITE.alpha(0.08)),
             );
             preview = preview.w((width - 40.) * 0.47).h_full();
         } else {

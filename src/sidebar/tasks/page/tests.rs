@@ -70,8 +70,8 @@ fn completing_a_written_brief_and_quitting_during_autosave_preserves_it() {
     s.task_editor().todo.insert("检查");
     save_todo(&mut s, &mut tx);
     edit_todo(&mut s, 0, &mut tx);
-    s.task_editor().todo.insert("复查");
-    save_todo(&mut s, &mut tx);
+    s.task_editor().editing.as_mut().unwrap().1.insert("复查");
+    save_todo_edit(&mut s, &mut tx);
     apply(&mut s, &[group_key(1)], Disposition::Settled(10), &mut tx);
     s.task_editor().description.insert("退出前的最后一次输入");
     text_changed(&mut s, &mut tx);

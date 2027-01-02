@@ -4,9 +4,10 @@ use super::{
     rows,
 };
 use crate::sidebar::{
+    activity,
     menu::tasks as actions,
     paging,
-    view::{filter_input, palette_button, scroll},
+    view::{filter_input, mode_toggle, palette_button, scroll},
 };
 use crate::{State, ui::*};
 use rune::{Color, El, ScrollSpec, Tx, col, el, icon, row};
@@ -33,13 +34,21 @@ pub(in crate::sidebar) fn content(s: &State, pane: El) -> El {
     if s.sessions.more_threads() {
         history = history.child(paging::more_threads(s).key("task-more").h(35.).w_full());
     }
+    let show_intro = s.prefs.tasks.first_enabled_at.is_some()
+        && !s.prefs.tasks.intro_dismissed
+        && !s.nav.tasks.choosing
+        && !rows.filtered
+        && !s.prefs.tasks.expanded.contains(&Lane::Settled)
+        && rows.tasks.values().any(|task| task.lane == Lane::Settled);
     let mut pane = pane
         .child(if s.nav.tasks.choosing {
             selection(s)
         } else {
             header(s)
         })
+        .child(filter(s))
         .child(toolbar(s))
+        .children(show_intro.then(intro_banner))
         .child(scroll(history));
     if let Some(completion) = &s.nav.tasks.completion {
         pane = pane.child(
@@ -97,63 +106,118 @@ fn header(s: &State) -> El {
             .key("task-brand")
             .center_y()
             .gap(6.)
-            .pl(8.)
-            .child(brand(s, 21.))
-            .child(label("Ciel", 16., 620.)),
+            .pl(5.)
+            .child(brand(s, 27.))
+            .child(label("Ciel", 20., 670.).shrink().truncate()),
     };
     row()
         .key("task-header")
-        .h(34.)
+        .h(39.)
         .center_y()
         .gap(2.)
         .child(title.grow(1.).shrink().min_w(0.))
-        .child(palette_button())
+        .child(mode_toggle(s))
         .child(
-            icon_button(&ic::BULLET_LIST, "批量处理")
-                .key("task-batch")
-                .on_press(|s: &mut State| s.nav.tasks.choosing = true),
-        )
-}
-
-fn toolbar(s: &State) -> El {
-    let field = search(&s.nav.query, "search-threads", "搜索")
-        .pl(32.)
-        .fill(Color::TRANSPARENT)
-        .border(0., Color::TRANSPARENT)
-        .hover_fill(Color::WHITE.alpha(0.06));
-    row()
-        .key("task-toolbar")
-        .center_y()
-        .gap(2.)
-        .child(
-            filter_input(s, field, 8.)
-                .key("sidebar-filter")
-                .grow(1.)
-                .min_w(0.)
-                .shrink()
-                .child(
-                    icon(&ic::MAGNIFYING_GLASS, 17.)
-                        .key("task-search-icon")
-                        .absolute(9., 9.)
-                        .color(muted()),
-                ),
-        )
-        .child(
-            icon_button(&ic::CHECKLIST, "新建事项")
-                .key("task-create")
-                .on_press(actions::new_task),
-        )
-        .child(
-            icon_button(&ic::SLIDERS, "筛选或打开项目")
-                .key("task-projects")
-                .on_press(actions::projects),
-        )
-        .child(
-            icon_button(&ic::NEW_SESSION, "新聊天  Ctrl+N")
+            icon_button(&ic::NEW_SESSION, "新聊天")
                 .key("new-chat")
+                .size(28., 28.)
+                .help(shortcut_help("新聊天", "Ctrl+N"))
                 .on_press(State::new_here),
         )
         .child(crate::sidebar::menu::new_chat_options())
+}
+
+fn filter(s: &State) -> El {
+    filter_input(
+        s,
+        search(&s.nav.query, "search-threads", "搜索事项或会话"),
+        64.,
+    )
+    .key("sidebar-filter")
+    .mt(5.)
+    .child(palette_button().pin(None, Some(5.), Some(5.), None))
+}
+
+fn toolbar(s: &State) -> El {
+    row()
+        .key("task-toolbar")
+        .w_full()
+        .center_y()
+        .gap(2.)
+        .mt(4.)
+        .child(
+            icon_button(&ic::CHECKLIST, "新建事项")
+                .key("task-create")
+                .size(28., 28.)
+                .on_press(actions::new_task),
+        )
+        .child(
+            icon_button(&ic::SLIDERS, "筛选或管理项目")
+                .key("task-projects")
+                .size(28., 28.)
+                .on_press(actions::projects),
+        )
+        .child(
+            icon_button(&ic::BULLET_LIST, "批量处理")
+                .key("task-batch")
+                .size(28., 28.)
+                .on_press(|s: &mut State| s.nav.tasks.choosing = true),
+        )
+        .child(el().key("task-toolbar-space").grow(1.))
+        .child(activity::button(s))
+}
+
+fn intro_banner() -> El {
+    section_card()
+        .key("task-intro-banner")
+        .padding(10.)
+        .gap(8.)
+        .child(
+            row()
+                .w_full()
+                .gap(7.)
+                .child(
+                    icon(&ic::SPEECH_BUBBLE, 14.)
+                        .color(Tone::Accent.ink())
+                        .mt(2.),
+                )
+                .child(
+                    label("历史空闲会话已整理到下方「已完成」分组", 12.5, 490.)
+                        .color(Color::WHITE.alpha(0.88))
+                        .grow(1.)
+                        .shrink()
+                        .min_w(0.)
+                        .wrap_anywhere(),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(6.)
+                .child(el().grow(1.))
+                .child(
+                    ghost("知道了")
+                        .key("task-intro-dismiss")
+                        .h(26.)
+                        .px(8.)
+                        .on_press(|s: &mut State| {
+                            s.prefs.tasks.intro_dismissed = true;
+                            super::changed(s);
+                        }),
+                )
+                .child(
+                    secondary("展开查看")
+                        .key("task-intro-expand")
+                        .h(26.)
+                        .px(10.)
+                        .on_press(|s: &mut State| {
+                            s.prefs.tasks.expanded.insert(Lane::Settled);
+                            s.prefs.tasks.intro_dismissed = true;
+                            super::changed(s);
+                        }),
+                ),
+        )
 }
 
 fn selection(s: &State) -> El {
@@ -273,7 +337,8 @@ fn entry(s: &State, layout: &Layout, index: usize, now: i64) -> El {
         ),
     };
     if s.nav.tasks.cursor.index() == Some(index) {
-        line.fill(accent().alpha(0.16))
+        line.radius(10.)
+            .fill(accent().alpha(0.16))
             .border(1., accent().alpha(0.6))
     } else {
         line

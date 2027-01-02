@@ -2,7 +2,7 @@ use super::{
     Group, ROW,
     activity::Status,
     browser::{self, Scope},
-    catalog,
+    catalog, drag,
     listing::*,
     menu, now, paging,
     rename::{begin_rename, rename},
@@ -132,6 +132,15 @@ fn group(s: &State, key: &Group, name: &str, count: usize) -> El {
         label_area =
             Tip::Project(dir.clone()).bind(label_area.key(format!("nav-{}", dir.display())));
     }
+    if let Group::Project(id) = key
+        && s.nav.sort == super::Sort::Position
+        && s.rpc.ready
+        && !s.nav.filtering()
+    {
+        let item = drag::Item::Project(id.clone());
+        label_area = item.source(label_area, name);
+        line = item.target(s, line);
+    }
     line = line.child(label_area);
     if matches!(key, Group::Section(id) if id == catalog::PINNED) {
         return line;
@@ -162,16 +171,16 @@ fn status(c: &Chat, detailed: bool) -> Option<El> {
         .is_some_and(|a| a.is_question())
         || c.meta.status == "waitingOnUserInput"
     {
-        ("等待输入", &ic::HELP, Color::srgba(0x95d6ffff))
+        ("等待输入", &ic::HELP, Tone::Warning.ink())
     } else if c.waiting() {
-        ("等待审批", &ic::SHIELD, Color::srgba(0xffcc83ff))
+        ("等待审批", &ic::SHIELD, Tone::Warning.ink())
     } else if c.turn_state.failed || c.meta.status == "systemError" {
-        ("出错", &ic::WARNING, Color::srgba(0xff989fff))
+        ("出错", &ic::WARNING, Tone::Danger.ink())
     } else if c.busy() || c.history.loading || c.meta.status == "active" {
         let (title, _) = Status::Running.style();
         return Some(Status::Running.icon(14.).color(accent()).help(title));
     } else if c.meta.subagent && c.meta.status == "idle" {
-        ("已完成", &ic::CHECK, Color::srgba(0x86dfc2ff))
+        ("已完成", &ic::CHECK, Tone::Success.ink())
     } else if (!detailed && show_branch(c)) || c.turn_state.has_diff {
         (
             if !c.turn_state.has_diff {
@@ -388,6 +397,16 @@ fn chat(
         title_area =
             title_area.on_double_press(move |s: &mut State, tx: &mut Tx| begin_rename(s, id, tx));
     }
+    if !child
+        && !s.nav.archived
+        && !s.nav.filtering()
+        && s.rpc.ready
+        && drag::in_ordered_section(s, id)
+    {
+        let item = drag::Item::Thread(id);
+        title_area = item.source(title_area, &c.title());
+        line = item.target(s, line);
+    }
     line = line.child(title_area);
     if child && !c.meta.agent_role.is_empty() {
         line = line.child(
@@ -403,8 +422,10 @@ fn chat(
     }
     if crate::git::is_worktree(s, id) {
         line = line.child(
-            label("WT", 11., 600.)
+            badge("WT", Tone::Neutral)
                 .key("worktree")
+                .h(19.)
+                .px(5.)
                 .help("独立 Git 工作区"),
         );
     }

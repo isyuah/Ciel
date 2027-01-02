@@ -21,10 +21,11 @@ use std::{cell::OnceCell, rc::Rc};
 
 use completion::{Completion, undo_completion};
 pub(super) use completion::{apply, apply_checked};
-pub(super) use details::{CLOCK, PIN};
+pub(super) use details::CLOCK;
 pub(super) use groups::{assign, combine, create, create_empty, delete_group, new_member};
 pub(crate) use list::visit_tasks;
 pub(super) use list::{Lane, layout, reveal};
+pub(super) use page::cancel_inline_edit;
 pub(crate) use page::{open_task, task_link, task_page};
 pub(super) use reminders::{custom_time, due_label, presets};
 pub(crate) use reminders::{open_draft_reminder, poll};
@@ -38,6 +39,7 @@ pub(super) use view::content;
 pub(crate) struct TaskPreferences {
     pub enabled: bool,
     first_enabled_at: Option<i64>,
+    pub(super) intro_dismissed: bool,
     pub(super) groups: BTreeMap<u64, String>,
     briefs: BTreeMap<u64, page::Brief>,
     members: HashMap<String, u64>,
@@ -64,6 +66,12 @@ pub(super) struct Item {
     reminded: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct DragTarget {
+    pub to: String,
+    pub after: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Board {
     page: Option<page::Page>,
@@ -78,7 +86,7 @@ pub(super) struct Board {
     pub selection: HashSet<String>,
     pub choosing: bool,
     pub agents: HashSet<ChatId>,
-    pub drag: Option<(String, String)>,
+    pub drag: Option<DragTarget>,
     other_query: TextEdit,
 }
 

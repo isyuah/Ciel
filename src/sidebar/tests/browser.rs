@@ -406,3 +406,16 @@ fn returning_from_a_project_restores_the_directory_scroll_position() {
     rt.frame(0.3);
     assert_eq!(rt.scroll_offset_f64("history").unwrap().1, offset);
 }
+
+#[test]
+fn flyout_header_close_button_dismisses_the_flyout() {
+    let mut rt = projects((1160., 800.), true);
+    rt.click("folder-ciel");
+    rt.frame(0.1);
+    assert_eq!(rt.state.menu, Some(Menu::ProjectBrowser));
+    assert!(rt.find("close-project-flyout").is_some());
+    rt.click("close-project-flyout");
+    rt.frame(0.1);
+    assert_eq!(rt.state.menu, None);
+    assert!(rt.state.nav.browser.is_none());
+}

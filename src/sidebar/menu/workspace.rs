@@ -75,16 +75,16 @@ pub(super) fn workspaces(s: &State) -> El {
     let mut list = col().key("workspace-list");
     if creating && !active {
         list = list
-            .child(command(
-                &ic::NEW_SESSION,
-                "新聊天    Ctrl+N",
-                State::new_here,
-            ))
-            .child(command(
-                &ic::NEW_SESSION,
-                "无项目聊天    Ctrl+Shift+N",
-                State::new_loose,
-            ))
+            .child(
+                command(&ic::NEW_SESSION, "新聊天", State::new_here)
+                    .child(rune::el().grow(1.))
+                    .child(keycap("Ctrl+N")),
+            )
+            .child(
+                command(&ic::NEW_SESSION, "无项目聊天", State::new_loose)
+                    .child(rune::el().grow(1.))
+                    .child(keycap("Ctrl+Shift+N")),
+            )
             .child(command(
                 &ic::FOLDER_ADD_LEFT,
                 "选择其他文件夹…",

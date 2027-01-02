@@ -69,10 +69,11 @@ impl Brief {
 
 pub(super) struct Page {
     group: u64,
+    title: Option<TextEdit>,
     description: TextEdit,
     notes: TextEdit,
     todo: TextEdit,
-    editing: Option<usize>,
+    editing: Option<(usize, TextEdit)>,
 }
 
 impl State {
@@ -86,13 +87,36 @@ impl State {
 
     pub(crate) fn task_composing(&self) -> bool {
         self.nav.tasks.page.as_ref().is_some_and(|page| {
-            page.description.is_composing() || page.notes.is_composing() || page.todo.is_composing()
+            page.title.as_ref().is_some_and(TextEdit::is_composing)
+                || page.description.is_composing()
+                || page.notes.is_composing()
+                || page.todo.is_composing()
+                || page
+                    .editing
+                    .as_ref()
+                    .is_some_and(|(_, edit)| edit.is_composing())
         })
     }
 
     fn task_editor(&mut self) -> &mut Page {
         self.nav.tasks.page.as_mut().unwrap()
     }
+}
+
+pub(in crate::sidebar) fn cancel_inline_edit(s: &mut State, tx: &mut Tx) -> bool {
+    let Some(page) = s.nav.tasks.page.as_mut() else {
+        return false;
+    };
+    if page.title.is_some() && (page.editing.is_none() || tx.focused() != Some("task-todo-edit")) {
+        page.title = None;
+        tx.focus("task-back", false);
+        return true;
+    }
+    if page.editing.take().is_some() {
+        tx.focus("task-todo", false);
+        return true;
+    }
+    false
 }
 
 pub(crate) fn open_task(s: &mut State, group: u64, tx: &mut Tx) {
@@ -125,6 +149,7 @@ pub(crate) fn open_task(s: &mut State, group: u64, tx: &mut Tx) {
         let brief = s.prefs.tasks.briefs.entry(group).or_default();
         s.nav.tasks.page = Some(Page {
             group,
+            title: None,
             description: TextEdit::new(&brief.description),
             notes: TextEdit::new(&brief.notes),
             todo: TextEdit::default(),
@@ -153,17 +178,62 @@ fn update_todos(s: &mut State, update: impl FnOnce(&mut Vec<Todo>)) {
     super::changed(s);
 }
 
+fn begin_title_edit(s: &mut State, tx: &mut Tx) {
+    let group = s.task_editor().group;
+    let Some(current) = s.prefs.tasks.groups.get(&group) else {
+        return;
+    };
+    let mut edit = TextEdit::new(current);
+    edit.set_selection(0, edit.text.len());
+    s.task_editor().title = Some(edit);
+    tx.focus("task-title-input", false);
+}
+
+fn save_title(s: &mut State, tx: &mut Tx) {
+    let Some(page) = s.nav.tasks.page.as_mut() else {
+        return;
+    };
+    let Some(edit) = &page.title else {
+        return;
+    };
+    if edit.is_composing() {
+        return;
+    }
+    let value = edit.text.trim().to_owned();
+    if value.is_empty() {
+        s.toast("请输入事项名称");
+        return;
+    }
+    let group = page.group;
+    page.title = None;
+    if s.prefs
+        .tasks
+        .groups
+        .get(&group)
+        .is_some_and(|old| *old != value)
+    {
+        s.prefs.tasks.rename(group, value);
+        super::changed(s);
+    }
+    tx.focus("task-back", false);
+}
+
+fn cancel_title_edit(s: &mut State, tx: &mut Tx) {
+    if let Some(page) = s.nav.tasks.page.as_mut() {
+        page.title = None;
+    }
+    tx.focus("task-back", false);
+}
+
 fn save_todo(s: &mut State, tx: &mut Tx) {
     let page = s.task_editor();
     let text = page.todo.text.trim().to_owned();
     if text.is_empty() || page.todo.is_composing() {
         return;
     }
-    let editing = page.editing.take();
     page.todo = TextEdit::default();
-    update_todos(s, |todos| match editing {
-        Some(i) => todos[i].text = text,
-        None => todos.push(Todo { text, done: false }),
+    update_todos(s, |todos| {
+        todos.push(Todo { text, done: false });
     });
     tx.focus("task-todo", false);
     tx.scroll_into_view("task-todo");
@@ -174,21 +244,45 @@ fn edit_todo(s: &mut State, index: usize, tx: &mut Tx) {
     let text = &s.prefs.tasks.briefs[&group].todos[index].text;
     let mut edit = TextEdit::new(text);
     edit.set_selection(0, text.len());
-    let page = s.task_editor();
-    page.todo = edit;
-    page.editing = Some(index);
+    s.task_editor().editing = Some((index, edit));
+    tx.focus("task-todo-edit", false);
+    tx.scroll_into_view("task-todo-edit");
+}
+
+fn save_todo_edit(s: &mut State, tx: &mut Tx) {
+    let Some(page) = s.nav.tasks.page.as_mut() else {
+        return;
+    };
+    let Some((index, edit)) = &page.editing else {
+        return;
+    };
+    if edit.is_composing() {
+        return;
+    }
+    let text = edit.text.trim().to_owned();
+    if text.is_empty() {
+        return;
+    }
+    let index = *index;
+    page.editing = None;
+    update_todos(s, |todos| todos[index].text = text);
     tx.focus("task-todo", false);
-    tx.scroll_into_view("task-todo");
+}
+
+fn cancel_todo_edit(s: &mut State, tx: &mut Tx) {
+    if let Some(page) = s.nav.tasks.page.as_mut() {
+        page.editing = None;
+    }
+    tx.focus("task-todo", false);
 }
 
 fn remove_todo(s: &mut State, index: usize) {
     let page = s.task_editor();
-    if let Some(i) = page.editing {
+    if let Some((i, _)) = page.editing {
         if index == i {
             page.editing = None;
-            page.todo = TextEdit::default();
         } else if index < i {
-            page.editing = Some(i - 1);
+            page.editing.as_mut().unwrap().0 = i - 1;
         }
     }
     update_todos(s, |todos| {

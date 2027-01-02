@@ -34,6 +34,85 @@ pub(crate) fn task_page(s: &State) -> Option<El> {
     let task = entries.tasks.get(&group_key(group))?;
     let page = s.nav.tasks.page.as_ref().unwrap();
     let brief = &s.prefs.tasks.briefs[&group];
+    let name = &s.prefs.tasks.groups[&group];
+    let title = if let Some(edit) = &page.title {
+        row()
+            .key("task-title-editor")
+            .min_w(0.)
+            .grow(1.)
+            .shrink()
+            .center_y()
+            .gap(6.)
+            .child(
+                search(edit, "task-title-input", "事项名称")
+                    .h(32.)
+                    .py(6.)
+                    .min_w(0.)
+                    .grow(1.)
+                    .shrink()
+                    .on_edit(|s: &mut State| s.task_editor().title.as_mut().unwrap())
+                    .on_submit(save_title)
+                    .on_input_key(|s: &mut State, key, tx| {
+                        if !s
+                            .task_editor()
+                            .title
+                            .as_ref()
+                            .is_some_and(TextEdit::is_composing)
+                            && key.key == rune::Key::Escape
+                        {
+                            cancel_title_edit(s, tx);
+                            true
+                        } else {
+                            false
+                        }
+                    }),
+            )
+            .child(
+                ghost("取消")
+                    .key("task-title-cancel")
+                    .h(28.)
+                    .on_press(cancel_title_edit),
+            )
+            .child(
+                primary("保存")
+                    .key("task-title-save")
+                    .h(28.)
+                    .disabled(edit.text.trim().is_empty())
+                    .on_press(save_title),
+            )
+    } else {
+        row()
+            .key("task-title")
+            .min_w(0.)
+            .grow(1.)
+            .shrink()
+            .center_y()
+            .child(
+                row()
+                    .key("task-title-edit")
+                    .h(32.)
+                    .px(6.)
+                    .gap(6.)
+                    .center_y()
+                    .min_w(0.)
+                    .shrink()
+                    .radius(8.)
+                    .hover_group()
+                    .hover_fill(Color::WHITE.alpha(0.08))
+                    .motion(rune::tok::motion::SNAPPY)
+                    .role("button")
+                    .focusable(true)
+                    .label(format!("编辑事项标题：{name}"))
+                    .help("点击编辑事项标题")
+                    .child(label(name, 16., 620.).min_w(0.).shrink().truncate())
+                    .child(
+                        icon(&ic::PENCIL_LINE, 14.)
+                            .color(muted())
+                            .group_opacity(0.45, 1.),
+                    )
+                    .on_press(begin_title_edit),
+            )
+    };
     let header = row()
         .key("task-header-bar")
         .h(48.)
@@ -49,22 +128,18 @@ pub(crate) fn task_page(s: &State) -> Option<El> {
                     tx.focus("prompt", false);
                 }),
         )
+        .child(title)
         .child(
-            label(&s.prefs.tasks.groups[&group], 16., 620.)
-                .min_w(0.)
-                .grow(1.)
-                .shrink()
-                .truncate()
-                .help_when_truncated(s.prefs.tasks.groups[&group].clone()),
+            badge(
+                task.lane.label(),
+                match task.lane {
+                    Lane::Working | Lane::Pinned => Tone::Accent,
+                    Lane::Settled => Tone::Success,
+                    _ => Tone::Neutral,
+                },
+            )
+            .key("task-lane-badge"),
         )
-        .child(badge(
-            task.lane.label(),
-            match task.lane {
-                Lane::Working | Lane::Pinned => Tone::Accent,
-                Lane::Settled => Tone::Success,
-                _ => Tone::Neutral,
-            },
-        ))
         .child(
             icon_button(&ic::OUTLINE_DOTS, "事项操作")
                 .key("task-page-menu")
@@ -80,6 +155,7 @@ pub(crate) fn task_page(s: &State) -> Option<El> {
     .on_edit(|s: &mut State| &mut s.task_editor().description);
     let notes = prose(&page.notes, "task-notes", "记录决定和后续想法")
         .on_edit(|s: &mut State| &mut s.task_editor().notes);
+    let project_name = task.project(s).unwrap_or("无项目");
     let mut body = col()
         .key(format!("task-page-{group}"))
         .w_full()
@@ -87,13 +163,33 @@ pub(crate) fn task_page(s: &State) -> Option<El> {
         .padding(16.)
         .gap(14.)
         .child(
-            ghost(&format!(
-                "所属项目    {}",
-                task.project(s).unwrap_or("无项目")
-            ))
-            .key("task-owner")
-            .help("更改所属项目")
-            .on_press(move |s: &mut State| actions::owner(s, group)),
+            row()
+                .key("task-owner")
+                .h(34.)
+                .px(10.)
+                .gap(8.)
+                .center_y()
+                .radius(10.)
+                .fill(Color::WHITE.alpha(0.04))
+                .border(1., Color::WHITE.alpha(0.08))
+                .hover_fill(Color::WHITE.alpha(0.09))
+                .press_scale(0.99)
+                .motion(rune::tok::motion::SNAPPY)
+                .role("button")
+                .focusable(true)
+                .label(format!("所属项目：{project_name}"))
+                .help("更改所属项目")
+                .child(icon(&ic::FOLDER, 15.).color(muted()))
+                .child(label("所属项目", 12.5, 480.).color(muted()))
+                .child(
+                    label(project_name, 13., 540.)
+                        .color(Color::WHITE)
+                        .min_w(0.)
+                        .shrink()
+                        .truncate(),
+                )
+                .child(icon(&ic::CHEVRON_DOWN, 13.).color(muted()))
+                .on_press(move |s: &mut State| actions::owner(s, group)),
         )
         .child(
             section_card()
@@ -180,44 +276,88 @@ fn checklist(page: &Page, brief: &Brief) -> El {
         } else {
             (&details::UNCHECKED, "完成待办")
         };
-        let line = row()
-            .key(format!("todo-{i}"))
-            .w_full()
-            .center_y()
-            .gap(4.)
-            .child(
-                icon_button(symbol, hint)
-                    .key(format!("todo-check-{i}"))
-                    .on_press(move |s: &mut State| {
-                        update_todos(s, |todos| todos[i].done = !todos[i].done)
-                    }),
-            )
-            .child(
-                label(&todo.text, 14., 480.)
-                    .min_w(0.)
-                    .grow(1.)
-                    .shrink()
-                    .wrap_anywhere()
-                    .color(if todo.done {
-                        Color::WHITE.alpha(0.55)
-                    } else {
-                        Color::WHITE
-                    }),
-            )
-            .child(
-                icon_button(&ic::PENCIL_LINE, "编辑待办")
-                    .key(format!("todo-edit-{i}"))
-                    .disabled(page.editing.is_some() || !page.todo.text.is_empty())
-                    .on_press(move |s: &mut State, tx: &mut Tx| edit_todo(s, i, tx)),
-            )
-            .child(
-                icon_button(&ic::CLOSE_SMALL, "删除待办")
-                    .key(format!("todo-remove-{i}"))
-                    .on_press(move |s: &mut State| remove_todo(s, i)),
-            );
+        let check = icon_button(symbol, hint)
+            .key(format!("todo-check-{i}"))
+            .on_press(move |s: &mut State| update_todos(s, |todos| todos[i].done = !todos[i].done));
+        let line = if let Some((idx, edit)) = &page.editing
+            && *idx == i
+        {
+            row()
+                .key(format!("todo-{i}"))
+                .w_full()
+                .center_y()
+                .gap(6.)
+                .child(check)
+                .child(
+                    search(edit, "task-todo-edit", "编辑待办")
+                        .h(32.)
+                        .py(6.)
+                        .min_w(0.)
+                        .grow(1.)
+                        .shrink()
+                        .on_edit(|s: &mut State| &mut s.task_editor().editing.as_mut().unwrap().1)
+                        .on_submit(save_todo_edit)
+                        .on_input_key(|s: &mut State, key, tx| {
+                            if !s
+                                .task_editor()
+                                .editing
+                                .as_ref()
+                                .is_some_and(|(_, e)| e.is_composing())
+                                && key.key == rune::Key::Escape
+                            {
+                                cancel_todo_edit(s, tx);
+                                true
+                            } else {
+                                false
+                            }
+                        }),
+                )
+                .child(
+                    ghost("取消")
+                        .key("todo-edit-cancel")
+                        .h(28.)
+                        .on_press(cancel_todo_edit),
+                )
+                .child(
+                    secondary("保存")
+                        .key("todo-edit-save")
+                        .h(28.)
+                        .disabled(edit.text.trim().is_empty())
+                        .on_press(save_todo_edit),
+                )
+        } else {
+            row()
+                .key(format!("todo-{i}"))
+                .w_full()
+                .center_y()
+                .gap(4.)
+                .child(check)
+                .child(
+                    label(&todo.text, 14., 480.)
+                        .key("todo-text")
+                        .min_w(0.)
+                        .grow(1.)
+                        .shrink()
+                        .wrap_anywhere()
+                        .color(if todo.done {
+                            Color::WHITE.alpha(0.55)
+                        } else {
+                            Color::WHITE
+                        }),
+                )
+                .child(
+                    icon_button(&ic::PENCIL_LINE, "编辑待办")
+                        .key(format!("todo-edit-{i}"))
+                        .on_press(move |s: &mut State, tx: &mut Tx| edit_todo(s, i, tx)),
+                )
+                .child(
+                    icon_button(&ic::CLOSE_SMALL, "删除待办")
+                        .key(format!("todo-remove-{i}"))
+                        .on_press(move |s: &mut State| remove_todo(s, i)),
+                )
+        };
         list = list.child(line);
     }
-    let editing = page.editing.is_some();
     list.child(
         row()
             .key("todo-form")
@@ -225,30 +365,15 @@ fn checklist(page: &Page, brief: &Brief) -> El {
             .center_y()
             .gap(6.)
             .child(
-                search(
-                    &page.todo,
-                    "task-todo",
-                    if editing {
-                        "编辑待办"
-                    } else {
-                        "添加待办"
-                    },
-                )
-                .min_w(0.)
-                .grow(1.)
-                .shrink()
-                .on_edit(|s: &mut State| &mut s.task_editor().todo)
-                .on_submit(save_todo),
+                search(&page.todo, "task-todo", "添加待办")
+                    .min_w(0.)
+                    .grow(1.)
+                    .shrink()
+                    .on_edit(|s: &mut State| &mut s.task_editor().todo)
+                    .on_submit(save_todo),
             )
-            .children(editing.then(|| {
-                ghost("取消").key("todo-cancel").on_press(|s: &mut State| {
-                    let page = s.task_editor();
-                    page.todo = TextEdit::default();
-                    page.editing = None;
-                })
-            }))
             .child(
-                secondary(if editing { "保存" } else { "添加" })
+                secondary("添加")
                     .key("todo-save")
                     .disabled(page.todo.text.trim().is_empty())
                     .on_press(save_todo),
@@ -326,25 +451,42 @@ fn member(s: &State, id: ChatId, agent: bool) -> El {
                 .truncate(),
         );
     }
+    let main = row()
+        .key(format!("task-member-{id}"))
+        .min_w(0.)
+        .grow(1.)
+        .shrink()
+        .center_y()
+        .gap(10.)
+        .pl(if agent { 28. } else { 8. })
+        .pr(8.)
+        .py(9.)
+        .role("button")
+        .focusable(true)
+        .label(title)
+        .child(icon(if agent { &ic::FORK } else { &ic::SPEECH_BUBBLE }, 16.).color(muted()))
+        .child(text)
+        .children(details::pending(s.pending_content(chat), true))
+        .child(details::status(None, status, now(), chat.meta.updated).key("status"))
+        .on_press(move |s: &mut State, tx: &mut Tx| s.select(id, tx));
     crate::tooltip::Tip::Thread(id).bind(
         row()
-            .key(format!("task-member-{id}"))
+            .key(format!("task-member-row-{id}"))
             .w_full()
             .center_y()
-            .gap(10.)
-            .pl(if agent { 28. } else { 8. })
-            .pr(8.)
-            .py(9.)
+            .gap(4.)
+            .pr(if agent { 0. } else { 4. })
             .radius(9.)
+            .hover_group()
             .hover_fill(Color::WHITE.alpha(0.08))
-            .role("button")
-            .focusable(true)
-            .label(title)
-            .child(icon(if agent { &ic::FORK } else { &ic::SPEECH_BUBBLE }, 16.).color(muted()))
-            .child(text)
-            .children(details::pending(s.pending_content(chat), true))
-            .child(details::status(None, status, now(), chat.meta.updated).key("status"))
-            .on_press(move |s: &mut State, tx: &mut Tx| s.select(id, tx)),
+            .child(main)
+            .children((!agent).then(|| {
+                icon_button(&ic::MINUS, "移出事项")
+                    .key(format!("task-unlink-{id}"))
+                    .size(26., 26.)
+                    .group_opacity(0.45, 1.)
+                    .on_press(move |s: &mut State| super::super::assign(s, id, None))
+            })),
     )
 }
 

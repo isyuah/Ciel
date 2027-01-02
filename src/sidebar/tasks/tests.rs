@@ -1088,3 +1088,224 @@ fn multiple_new_members_keep_separate_drafts_in_the_same_project_after_restart()
     }
     s.close_drafts();
 }
+
+#[test]
+fn mode_toggle_aligns_activity_footer_and_project_management() {
+    let mut rt = crate::app().headless_runtime((1180., 820.), rune::Env::new(true, 1.));
+    let _requests = crate::test_support::connect(&mut rt.state);
+    rt.update(|s, _| {
+        super::super::catalog::response(
+            s,
+            super::super::Request::Projects(0),
+            &json!({"data":[{"id":"p1","name":"Alpha","roots":[{"path":"D:/Alpha"}]}]}),
+        )
+        .unwrap();
+    });
+    rt.frame(0.05);
+    assert!(!rt.state.prefs.tasks.enabled);
+    assert!(rt.find("sidebar-mode-toggle").is_some());
+    assert!(rt.find("activity").is_some());
+
+    // Toggle Classic -> Task from header button.
+    rt.click("sidebar-mode-toggle");
+    rt.frame(0.05);
+    assert!(rt.state.prefs.tasks.enabled);
+    assert!(rt.find("sidebar-mode-toggle").is_some());
+    assert!(rt.find("activity").is_some());
+    assert!(rt.find("user").is_some());
+    assert!(rt.find("plugins").is_some());
+    assert!(rt.find("archives").is_some());
+    assert!(rt.find("task-settings").is_none());
+
+    // Global Activity works directly in Task mode.
+    rt.click("activity");
+    rt.frame(0.05);
+    assert_eq!(rt.state.menu, Some(crate::Menu::Activity));
+    rt.key(rune::Key::Escape.into());
+    rt.frame(0.05);
+    assert_eq!(rt.state.menu, None);
+
+    // Project menu in Task mode supports creating & managing multi-root projects.
+    rt.click("task-projects");
+    rt.frame(0.05);
+    assert!(rt.find("task-new-multi-project").is_some());
+    assert!(rt.find("task-manage-project-p1").is_some());
+    rt.click("task-new-multi-project");
+    rt.frame(0.05);
+    assert!(rt.find("project-form-name").is_some());
+    rt.key(rune::Key::Escape.into());
+    rt.frame(0.05);
+
+    rt.click("task-projects");
+    rt.frame(0.05);
+    rt.click("task-manage-project-p1");
+    rt.frame(0.05);
+    assert_eq!(rt.state.nav.menu.project.project_id.as_deref(), Some("p1"));
+    assert_eq!(rt.state.nav.menu.project.name.text, "Alpha");
+    rt.key(rune::Key::Escape.into());
+    rt.frame(0.05);
+
+    // Toggle Task -> Classic from header button.
+    rt.click("sidebar-mode-toggle");
+    rt.frame(0.05);
+    assert!(!rt.state.prefs.tasks.enabled);
+    assert!(rt.find("nav-recent").is_some());
+}
+
+#[test]
+fn first_enable_intro_banner_can_expand_settled_or_dismiss() {
+    let mut rt = crate::app().headless_runtime((1180., 820.), rune::Env::new(true, 1.));
+    let _requests = crate::test_support::connect(&mut rt.state);
+    rt.update(|s, _| {
+        session(s, "old-chat");
+    });
+    rt.frame(0.05);
+    rt.click("sidebar-mode-toggle");
+    rt.frame(0.05);
+    assert!(rt.find("task-intro-banner").is_some());
+    assert!(rt.find("task-intro-expand").is_some());
+    assert!(rt.find("task-intro-dismiss").is_some());
+
+    // One-click expand reveals settled chats and dismisses the banner.
+    rt.click("task-intro-expand");
+    rt.frame(0.05);
+    assert!(rt.state.prefs.tasks.expanded.contains(&Lane::Settled));
+    assert!(rt.state.prefs.tasks.intro_dismissed);
+    assert!(rt.find("task-intro-banner").is_none());
+
+    // Dismissing without expanding keeps Settled collapsed.
+    let mut rt2 = crate::app().headless_runtime((1180., 820.), rune::Env::new(true, 1.));
+    let _requests2 = crate::test_support::connect(&mut rt2.state);
+    rt2.update(|s, _| {
+        session(s, "old-chat");
+    });
+    rt2.frame(0.05);
+    rt2.click("sidebar-mode-toggle");
+    rt2.frame(0.05);
+    assert!(rt2.find("task-intro-banner").is_some());
+    rt2.click("task-intro-dismiss");
+    rt2.frame(0.05);
+    assert!(!rt2.state.prefs.tasks.expanded.contains(&Lane::Settled));
+    assert!(rt2.state.prefs.tasks.intro_dismissed);
+    assert!(rt2.find("task-intro-banner").is_none());
+}
+
+#[test]
+fn task_detail_inline_title_edit_non_blocking_todos_and_single_step_unlink() {
+    use rune::Key;
+    let mut rt = crate::app().headless_runtime((1180., 900.), rune::Env::new(true, 1.));
+    let _requests = crate::test_support::connect(&mut rt.state);
+    rt.update(|s, tx| {
+        set_task_mode(s, 1, tx);
+        let parent = new_session(s, "parent");
+        s.register(&json!({"id":"child","parentThreadId":"parent","name":"子任务","updatedAt":s.prefs.tasks.first_enabled_at.unwrap() + 2}));
+        create(s, parent, "原标题".into());
+    });
+    let parent = rt.state.sessions.threads["parent"];
+    let child = rt.state.sessions.threads["child"];
+    rt.frame(0.05);
+    rt.click("group-open-1");
+    rt.frame(0.05);
+    assert_eq!(rt.state.active_task(), Some(1));
+
+    // Inline title edit: Esc cancels without closing task page.
+    rt.click("task-title-edit");
+    rt.frame(0.05);
+    assert!(rt.find("task-title-input").is_some());
+    rt.paste("临时标题");
+    rt.frame(0.05);
+    rt.key(Key::Escape.into());
+    rt.frame(0.05);
+    assert_eq!(rt.state.active_task(), Some(1));
+    assert_eq!(rt.state.prefs.tasks.groups[&1], "原标题");
+    assert!(rt.find("task-title-input").is_none());
+
+    // Inline title edit: Enter saves.
+    rt.click("task-title-edit");
+    rt.frame(0.05);
+    rt.paste("新标题");
+    rt.frame(0.05);
+    rt.key(Key::Enter.into());
+    rt.frame(0.05);
+    assert_eq!(rt.state.prefs.tasks.groups[&1], "新标题");
+    assert!(rt.find("task-title-input").is_none());
+
+    // Add two todos, then leave draft text in bottom add box.
+    rt.click("task-todo");
+    for item in ["第一项", "第二项"] {
+        rt.paste(item);
+        rt.frame(0.05);
+        rt.key(Key::Enter.into());
+        rt.frame(0.05);
+    }
+    rt.paste("草稿待办");
+    rt.frame(0.05);
+
+    // Editing an existing todo stays enabled even with text in the add box, and can switch rows.
+    rt.click("todo-edit-0");
+    rt.frame(0.05);
+    assert!(rt.find("task-todo-edit").is_some());
+    rt.click("todo-edit-1");
+    rt.frame(0.05);
+    rt.paste("第二项已修改");
+    rt.frame(0.05);
+    rt.key(Key::Enter.into());
+    rt.frame(0.05);
+    assert!(rt.state.prefs.tasks.task_text(1).contains("第二项已修改"));
+    // Cancel inline edit with Esc does not close the task page.
+    rt.click("todo-edit-0");
+    rt.frame(0.05);
+    rt.key(Key::Escape.into());
+    rt.frame(0.05);
+    assert_eq!(rt.state.active_task(), Some(1));
+    assert!(rt.find("task-todo-edit").is_none());
+    // Bottom add-todo box kept its draft text untouched!
+    rt.click("todo-save");
+    rt.frame(0.05);
+    assert!(rt.state.prefs.tasks.task_text(1).contains("草稿待办"));
+
+    // Single-step unlink removes direct member without closing page; subagent has no unlink button.
+    assert!(rt.find(&format!("task-unlink-{parent}")).is_some());
+    assert!(rt.find(&format!("task-unlink-{child}")).is_none());
+    rt.click(&format!("task-unlink-{parent}"));
+    rt.frame(0.05);
+    assert_eq!(rt.state.active_task(), Some(1));
+    assert!(layout(&rt.state).tasks["group:1"].members.is_empty());
+    assert!(!rt.state.sessions[parent].meta.deleted);
+}
+
+#[test]
+fn drag_reorder_shows_directional_edge_indicator() {
+    let mut rt = crate::app().headless_runtime((1180., 820.), rune::Env::new(true, 1.));
+    let _requests = crate::test_support::connect(&mut rt.state);
+    rt.update(|s, tx| {
+        set_task_mode(s, 1, tx);
+        new_session(s, "a");
+        new_session(s, "b");
+    });
+    rt.frame(0.05);
+    let (bx, by) = rt.find("drag-thread:b").unwrap();
+    let (ax, ay) = rt.find("drag-thread:a").unwrap();
+
+    // Drag upward (b -> a) shows top edge indicator.
+    rt.pointer_down(bx, by);
+    rt.pointer_move(bx, ay);
+    rt.frame(0.05);
+    assert!(rt.find("drag-indicator-top").is_some());
+    assert!(rt.find("drag-indicator-bottom").is_none());
+    rt.pointer_up(bx, ay);
+    rt.frame(0.05);
+    assert!(rt.find("drag-indicator-top").is_none());
+
+    // Now b is above a; drag downward (b -> a) shows bottom edge indicator.
+    let (bx, by) = rt.find("drag-thread:b").unwrap();
+    let (_, ay) = rt.find("drag-thread:a").unwrap();
+    rt.pointer_down(bx, by);
+    rt.pointer_move(ax, ay);
+    rt.frame(0.05);
+    assert!(rt.find("drag-indicator-bottom").is_some());
+    assert!(rt.find("drag-indicator-top").is_none());
+    rt.pointer_up(ax, ay);
+    rt.frame(0.05);
+    assert!(rt.find("drag-indicator-bottom").is_none());
+}

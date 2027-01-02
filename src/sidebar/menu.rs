@@ -100,6 +100,9 @@ pub fn menu_filter_composing(s: &State) -> bool {
 }
 
 pub fn clear_menu_filter(s: &mut State, tx: &mut Tx) -> bool {
+    if s.menu.is_none() && !s.settings && super::tasks::cancel_inline_edit(s, tx) {
+        return true;
+    }
     if s.menu.is_none() && !s.settings && s.nav.tasks.choosing {
         super::tasks::finish_selection(s);
         return true;
@@ -229,7 +232,7 @@ fn user(s: &State) -> El {
         )
         .child(
             action(&ic::EDIT_SMALL_2, "编辑个人资料", false).on_press(|s: &mut State| {
-                s.panel.tab = crate::config::Tab::Profile;
+                s.panel.tab = crate::config::Tab::Account;
                 s.toggle_settings();
             }),
         )

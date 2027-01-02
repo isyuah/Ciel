@@ -115,12 +115,11 @@ pub(super) fn group(
             })
         }))
         .child(icon(&ic::CHECKLIST, 16.).key("task-icon").color(accent()))
-        .children(task.item.pinned.then(|| {
-            icon(&details::PIN, 12.)
-                .key("pinned")
-                .color(muted())
-                .help("已置顶")
-        }))
+        .children(
+            task.item
+                .pinned
+                .then(|| icon(&PIN, 12.).key("pinned").color(muted()).help("已置顶")),
+        )
         .child(
             label(name, 14., 610.)
                 .key("group-name")
@@ -295,20 +294,23 @@ fn base(s: &State, key: &str, task: &Task, index: usize, height: f32) -> El {
                             if dest != target {
                                 list.reorder(s, &target, dest);
                             }
+                        } else if dest != target {
+                            s.nav.tasks.drag = Some(super::DragTarget {
+                                to: dest.to_owned(),
+                                after: d.dy > 0.,
+                            });
                         } else {
-                            s.nav.tasks.drag = Some((target.clone(), dest.to_owned()));
+                            s.nav.tasks.drag = None;
                         }
                     } else {
                         s.nav.tasks.drag = None;
                     }
                 }),
         );
-        if board
-            .drag
-            .as_ref()
-            .is_some_and(|(from, to)| from != to && to == key)
+        if let Some(drag) = board.drag.as_ref()
+            && drag.to == key
         {
-            line = line.border(1., accent());
+            line = line.child(crate::sidebar::drag::indicator(drag.after));
         }
     }
     line

@@ -153,13 +153,25 @@ fn project_menu(s: &State) -> El {
         .child(
             command(&ic::FOLDER_ADD_LEFT, "打开项目…", crate::shell::open_folder)
                 .key("task-open-folder"),
+        )
+        .child(
+            action(&ic::GRID_PLUS, "新建多目录项目…", false)
+                .key("task-new-multi-project")
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    let anchor = s.nav.menu.anchor.clone();
+                    super::new_project(s, &anchor, tx);
+                }),
         );
+    if !s.nav.catalog.projects.is_empty() {
+        list = list.child(divider());
+    }
     for project in &s.nav.catalog.projects {
         let id = project.id.clone();
+        let manage_id = project.id.clone();
         let mut line = row()
             .key(format!("task-project-{id}"))
             .center_y()
-            .gap(3.)
+            .gap(2.)
             .child(
                 action(&ic::FOLDER, &project.name, current == Some(&id))
                     .grow(1.)
@@ -169,6 +181,14 @@ fn project_menu(s: &State) -> El {
                         close(s);
                         select_project(s, Some(id.clone()), tx);
                     }),
+            )
+            .child(
+                icon_button(&ic::SETTINGS_GEAR, "管理工作区目录")
+                    .key(format!("task-manage-project-{manage_id}"))
+                    .size(26., 28.)
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        super::edit_project_roots(s, &manage_id, tx);
+                    }),
             );
         if let Some(root) = project.roots.first() {
             let path = root.path.clone();
@@ -176,6 +196,7 @@ fn project_menu(s: &State) -> El {
             line = line.child(
                 icon_button(&ic::PLUS_SMALL, "在项目中新建会话")
                     .key("add")
+                    .size(26., 28.)
                     .on_press(move |s: &mut State, tx: &mut Tx| {
                         close(s);
                         select_project(s, Some(project_id.clone()), tx);
@@ -298,7 +319,7 @@ fn confirm_delete(s: &State, group: u64) -> El {
             row()
                 .gap(6.)
                 .justify_end()
-                .child(secondary("取消").on_press(close))
+                .child(ghost("取消").on_press(close))
                 .child(danger("删除事项").key("task-delete-confirm").on_press(
                     move |s: &mut State| {
                         close(s);
@@ -516,7 +537,7 @@ fn actions(s: &State, key: &str, mut list: El) -> El {
     let target = key.to_owned();
     list = list.child(
         command(
-            &tasks::PIN,
+            &PIN,
             if task.item.pinned {
                 "取消置顶"
             } else {
@@ -544,7 +565,7 @@ fn actions(s: &State, key: &str, mut list: El) -> El {
                 .key("task-rename"),
             )
             .child(
-                command(&ic::MINUS, "删除事项…", move |s, _| {
+                command(&ic::TRASH, "删除事项…", move |s, _| {
                     page(s, Page::Delete(group))
                 })
                 .key("task-delete"),

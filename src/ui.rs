@@ -15,6 +15,12 @@ pub const TITLEBAR_HEIGHT: f32 = 39.0;
 pub const SIDEBAR_WIDTH: f32 = 268.0;
 pub const LOGO: &[u8] = include_bytes!("../assets/ciel.png");
 
+pub static PIN: Icon = Icon {
+    name: "ciel-pin",
+    view: 16.,
+    body: r#"<path d="M9 1.5 14.5 7l-2 .5-3 3-.5 3-6.5-6.5 3-.5 3-3Z" fill="currentColor"/><path d="m6 10-4.5 4.5" stroke="currentColor" stroke-linecap="round" stroke-width="1.4"/>"#,
+};
+
 pub static SPINNER: Icon = Icon {
     name: "ciel-spinner",
     view: 20.,

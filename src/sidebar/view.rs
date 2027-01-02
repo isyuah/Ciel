@@ -41,13 +41,7 @@ pub fn frame(s: &State) -> El {
     )
 }
 pub(super) fn draft_tag() -> El {
-    el().key("draft")
-        .h(19.)
-        .px(6.)
-        .center()
-        .radius(7.)
-        .fill(accent().alpha(0.13))
-        .child(label("草稿", 11., 560.).color(accent()))
+    badge("草稿", Tone::Accent).key("draft").h(19.).px(6.)
 }
 
 fn resize_handle() -> El {
@@ -140,19 +134,53 @@ pub(super) fn filter_input(s: &State, field: El, trailing: f32) -> El {
 }
 
 pub(super) fn palette_button() -> El {
-    ghost("Ctrl K")
+    let open_palette = shortcut_text("Ctrl+K");
+    let open_commands = shortcut_text("Ctrl+Shift+P");
+    row()
         .key("search")
         .h(26.)
-        .px(7.)
-        .help("综合搜索  Ctrl+K    查找命令  Ctrl+Shift+P")
+        .px(4.)
+        .center()
+        .radius(7.)
+        .role("button")
+        .focusable(true)
+        .label("综合搜索")
+        .hover_fill(Color::WHITE.alpha(0.08))
+        .press_scale(0.96)
+        .motion(motion::SNAPPY)
+        .help(format!(
+            "综合搜索（{open_palette}），查找命令（{open_commands}）"
+        ))
+        .child(keycap("Ctrl+K"))
         .on_press(|s: &mut State, tx: &mut Tx| s.toggle_palette(false, tx))
+}
+
+pub(super) fn mode_toggle(s: &State) -> El {
+    let task_mode = s.prefs.tasks.enabled;
+    icon_button(
+        if task_mode {
+            &ic::SPEECH_BUBBLE
+        } else {
+            &ic::CHECKLIST
+        },
+        if task_mode {
+            "切换为经典视图"
+        } else {
+            "切换为任务视图"
+        },
+    )
+    .key("sidebar-mode-toggle")
+    .size(28., 28.)
+    .on_press(|s: &mut State, tx: &mut Tx| {
+        tasks::set_task_mode(s, usize::from(!s.prefs.tasks.enabled), tx);
+    })
 }
 
 fn filter(s: &State) -> El {
     filter_input(
         s,
         search(&s.nav.query, "search-threads", "搜索会话或项目"),
-        60.,
+        64.,
     )
     .mt(5.)
     .child(palette_button().pin(None, Some(5.), Some(5.), None))
@@ -164,13 +192,24 @@ fn header(s: &State) -> El {
         .key("sidebar-header")
         .h(39.)
         .center_y()
+        .gap(2.)
         .pl(5.)
-        .child(brand(s, 27.))
-        .child(label(" Ciel", 20., 670.).grow(1.).shrink().truncate())
+        .child(
+            row()
+                .key("sidebar-brand")
+                .center_y()
+                .gap(6.)
+                .grow(1.)
+                .shrink()
+                .min_w(0.)
+                .child(brand(s, 27.))
+                .child(label("Ciel", 20., 670.).shrink().truncate()),
+        )
+        .child(mode_toggle(s))
         .child(
             new_chat
                 .key("new-chat")
-                .help("新聊天  Ctrl+N")
+                .help(shortcut_help("新聊天", "Ctrl+N"))
                 .on_press(State::new_here),
         )
         .child(menu::new_chat_options())
@@ -281,7 +320,7 @@ fn project_actions(s: &State) -> El {
         )
 }
 
-fn user_menu(s: &State, compact: bool) -> El {
+fn user_menu(s: &State) -> El {
     let mut avatar = el()
         .size(27., 27.)
         .radius(14.)
@@ -310,7 +349,7 @@ fn user_menu(s: &State, compact: bool) -> El {
             SurfaceFit::Fill,
         );
     }
-    let trigger = row()
+    row()
         .key("user")
         .h(39.)
         .center_y()
@@ -320,15 +359,7 @@ fn user_menu(s: &State, compact: bool) -> El {
         .hover_fill(Color::WHITE.alpha(0.13))
         .motion(motion::SNAPPY)
         .child(avatar)
-        .on_press(|s: &mut State| s.menu = Some(Menu::User));
-    if compact {
-        return trigger
-            .role("button")
-            .focusable(true)
-            .label(s.prefs.name())
-            .help(s.prefs.name().to_owned());
-    }
-    trigger
+        .on_press(|s: &mut State| s.menu = Some(Menu::User))
         .grow(1.)
         .shrink()
         .min_w(0.)
@@ -386,8 +417,7 @@ pub fn view(s: &State) -> El {
                     .w_full()
                     .gap(3.)
                     .center_y()
-                    .child(user_menu(s, task_mode))
-                    .children(task_mode.then(|| el().key("footer-space").grow(1.)))
+                    .child(user_menu(s))
                     .child(
                         icon_button(&ic::EXTENSIONS, "插件")
                             .key("plugins")
@@ -397,12 +427,7 @@ pub fn view(s: &State) -> El {
                         icon_button(&ic::ARCHIVE, "已归档")
                             .key("archives")
                             .on_press(sync::toggle_archives),
-                    )
-                    .children(task_mode.then(|| {
-                        icon_button(&ic::SETTINGS_GEAR, "设置")
-                            .key("task-settings")
-                            .on_press(State::toggle_settings)
-                    })),
+                    ),
             ),
         )
         .child(resize_handle())
