@@ -138,6 +138,7 @@ pub struct Account {
     login: Login,
     quota: Option<Quota>,
     usage: Option<Usage>,
+    local: view::local::Local,
     messages: Option<Messages>,
     now: i64,
     next_refresh: Option<Instant>,
@@ -367,10 +368,11 @@ pub fn notify(s: &mut State, method: &str, p: &Value) {
 }
 
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    let local = view::local::poll(s);
     if !s.rpc.ready {
-        return false;
+        return local;
     }
-    let mut changed = login::poll(s, tx);
+    let mut changed = login::poll(s, tx) | local;
     let visible = s.settings && s.panel.tab == crate::config::Tab::Account && tx.window_visible();
     if !visible && matches!(s.account.login, Login::Key(_)) {
         s.account.login.close_editor();

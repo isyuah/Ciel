@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 mod auth;
 mod header;
 mod identity;
+pub(super) mod local;
 mod messages;
 mod quota;
 mod sessions;
@@ -107,7 +108,8 @@ pub fn view(s: &State) -> El {
             .gap(11.)
             .child(header_bar)
             .children(provider(s))
-            .child(hero);
+            .child(hero)
+            .child(local::view(s));
     }
     hero = hero.children(fail(s, Op::Read));
     if s.account.profile.is_some()
@@ -126,7 +128,8 @@ pub fn view(s: &State) -> El {
         .gap(11.)
         .child(header_bar)
         .children(provider(s))
-        .child(hero);
+        .child(hero)
+        .child(local::view(s));
 
     if s.account.has_chatgpt() {
         root = root
@@ -137,9 +140,7 @@ pub fn view(s: &State) -> El {
     } else {
         root = root.child(sessions(s));
         if logged(s) {
-            root = root.child(detail(
-                "登录 ChatGPT 账户后可查看套餐配额与近期 Token 用量。",
-            ));
+            root = root.child(detail("登录 ChatGPT 账户后可查看套餐配额。"));
         }
     }
     root

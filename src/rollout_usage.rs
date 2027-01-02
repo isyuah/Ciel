@@ -1,4 +1,5 @@
 use crate::chat::TokenUsage;
+pub(crate) mod report;
 use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;

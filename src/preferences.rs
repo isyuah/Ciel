@@ -42,6 +42,8 @@ pub struct Preferences {
     pub updates: crate::update::Preferences,
     pub auto_title: crate::auto_title::Preferences,
     pub generative: Generative,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub token_prices: HashMap<String, [f64; 3]>,
     pub nickname: String,
     pub codex: String,
     #[serde(skip)]
@@ -102,6 +104,7 @@ impl Default for Preferences {
             updates: Default::default(),
             auto_title: Default::default(),
             generative: Generative::Ciel,
+            token_prices: Default::default(),
             nickname: String::new(),
             codex: "codex".into(),
             codex_input: rune::TextEdit::new("codex"),
