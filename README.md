@@ -4,15 +4,27 @@ Ciel 是一款用 Rust 和 Rune 构建的轻量原生 Codex 桌面客户端，�
 
 ## 安装与更新
 
-目前提供 [Windows x64 安装包](https://github.com/isyuah/Ciel/releases/latest/download/CielApp-win-Setup.exe)。运行 Ciel 需要安装 [Codex CLI](https://github.com/openai/codex)。Ciel 会沿用本机的 Codex 配置，也可以在「设置 → 账户」中选择 ChatGPT 登录、设备码登录或填写 API Key。程序安装在 `%LOCALAPPDATA%\CielApp`，配置和草稿存放在 `%LOCALAPPDATA%\Ciel`。
+运行 Ciel 需要安装 [Codex CLI](https://github.com/openai/codex)。Ciel 会沿用本机的 Codex 配置，也可以在「设置 → 账户」中选择 ChatGPT 登录、设备码登录或填写 API Key。
 
-安装版启动时及每 6 小时检查一次稳定版。点击顶栏的“更新”可阅读更新日志和下载更新。任务结束后点击“重启并更新”完成安装。也可以从“帮助 → 检查更新”手动检查。
+- [Windows x64 安装包](https://github.com/isyuah/Ciel/releases/latest/download/CielApp-win-Setup.exe) 安装到 `%LOCALAPPDATA%\CielApp`，配置和草稿存放在 `%LOCALAPPDATA%\Ciel`。
+- [Linux amd64 安装包](https://github.com/isyuah/Ciel/releases/latest/download/ciel_amd64.deb) 面向 Ubuntu 24.04 和 Debian 13。在下载目录运行 `sudo apt install ./ciel_amd64.deb`，从应用菜单或终端执行 `ciel`。配置和草稿存放在 `$XDG_CONFIG_HOME/Ciel`，默认是 `~/.config/Ciel`。
+
+Linux 支持 Wayland 和 X11。建议保留 apt 推荐依赖，中文显示使用 Noto CJK，音频和视频壁纸使用 GStreamer。网页预览需要 Chromium 或 Google Chrome。如果从应用菜单启动时找不到 Codex，在「设置 → 通用 → Codex CLI 路径」填写 `command -v codex` 输出的完整路径，然后重启 Codex 服务。
+
+安装版启动时及每 6 小时检查一次稳定版。点击顶栏的“更新”可阅读更新日志和下载更新，也可以从“帮助 → 检查更新”手动检查。Windows 可在任务结束后重启更新。Linux 点击“打开所在文件夹”，用系统软件包管理器安装已校验的 .deb 文件，再重新打开 Ciel。
 
 在“设置 → 诊断与维护”中可以切换自动检查、自动下载、预发布和 GitHub 下载代理。默认只开启自动检查。代理模板示例为 `https://gh-proxy.com/{url}`。客户端先用内置 Ed25519 公钥验签，再按清单校验更新包大小和 SHA-256。验证失败时可通过弹窗中的官方发布页手动下载安装。
 
 ## 从源码运行
 
-在 Windows x64 上安装 Visual Studio 的“使用 C++ 的桌面开发”工作负载、Windows SDK、Git 和 Rustup。安装 [Codex CLI](https://github.com/openai/codex)，确保终端能运行 `codex`。Ciel 通过 `codex app-server --stdio` 连接本地服务。
+安装 Git 和 Rustup，确保终端能运行 `codex`。Ciel 通过 `codex app-server --stdio` 连接本地服务。Windows x64 还需要 Visual Studio 的“使用 C++ 的桌面开发”工作负载和 Windows SDK。Ubuntu 24.04 或 Debian 13 可用以下命令准备构建、测试和打包环境。
+
+```bash
+sudo apt update
+sudo apt install build-essential cmake pkg-config libssl-dev dpkg-dev jq desktop-file-utils \
+  libwayland-client0 libx11-6 libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers fonts-noto-cjk \
+  gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
+```
 
 ```powershell
 git clone https://github.com/isyuah/Ciel.git
@@ -25,7 +37,11 @@ Cargo 会从 [Ciel 使用的 Rune Fork](https://github.com/isyuah/rune) 获取�
 
 ## 构建与发布
 
-[Windows 工作流](.github/workflows/windows.yml) 在推送到 main、提交 PR 或手动触发时运行测试，并生成可下载的安装包。需要在本地打包时，用 PowerShell 7.3+ 和 .NET SDK 执行以下命令，输出目录为 `target/distribution`。再次打包时可通过 `-Destination` 指定新目录。
+[构建工作流](.github/workflows/windows.yml) 在推送到 main、提交 PR 或手动触发时运行测试并生成两个平台的安装包。Linux 在 Ubuntu 24.04 上构建，再用同一个包在 Ubuntu 24.04 和 Debian 13 中安装并渲染示例会话。
+
+本地构建 Linux amd64 包时，运行 `bash tools/pack-linux.sh`，默认输出到 Cargo 目标目录的 `distribution/ciel_amd64.deb`。脚本使用 `dpkg-shlibdeps` 按构建机生成依赖版本，面向上述两个系统分发时请在 Ubuntu 24.04 上构建。
+
+本地构建 Windows x64 包时，用 PowerShell 7.3+ 和 .NET SDK 执行以下命令，输出目录为 `target/distribution`。再次打包时可通过 `-Destination` 指定新目录。
 
 ```powershell
 cargo +nightly build --release --locked
@@ -35,6 +51,6 @@ dotnet tool install vpk --tool-path target/vpk --version 1.2.161
 
 发布者将与 [更新公钥](assets/update-public.pem) 配对的完整 PKCS#8 PEM 放入 Actions Secret `CIEL_UPDATE_PRIVATE_KEY`。更新 Cargo.toml 版本和 Cargo.lock 后，推送与版本一致的标签（如 `v0.1.0`），工作流自动签署清单并创建 Release。附注标签的内容用作 Markdown 更新日志，轻量标签使用提交摘要。带预发布版本号的标签（如 `v0.2.0-beta.1`）发布到预发布通道。
 
-稳定版使用 `releases/latest/download/latest.json` 和 `latest.json.sig`，预发布通道另读 `releases/download/preview/` 下的同名附件。清单有效期为 365 天。工作流用上一稳定版生成并复验增量包，客户端在增量不可用时下载完整包。更新清单签名与 Windows Authenticode 代码签名相互独立。
+稳定版从 `releases/latest/download/` 获取清单及同名的 `.sig` 签名，Windows 使用 `latest.json`，Linux 使用 `latest-linux-amd64.json`。预发布通道另读 `releases/download/preview/` 下的同名附件。清单有效期为 365 天。Windows 用上一稳定版生成并复验增量包，增量不可用时下载完整包。Linux 下载完整 .deb 包。更新清单签名与 Windows Authenticode 代码签名相互独立。
 
 更换电脑时，已有 Secret 可继续用于发布。若私钥及其备份全部丢失且 Secret 也不可用，使用 [密钥生成脚本](tools/new-update-key.ps1) 在新目录生成密钥对，替换公钥和 Secret 后发布新版本。旧客户端需从官方发布页手动覆盖安装一次，以信任新公钥。

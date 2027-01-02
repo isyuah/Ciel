@@ -1,0 +1,2 @@
+tools/pack-linux.sh text eol=lf
+tools/linux/** text eol=lf

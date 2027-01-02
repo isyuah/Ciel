@@ -1,0 +1,15 @@
+Source: ciel
+Section: devel
+Priority: optional
+Maintainer: isyuah <isyuah@users.noreply.github.com>
+Homepage: https://github.com/isyuah/Ciel
+Standards-Version: 4.7.0
+
+Package: ciel
+Architecture: amd64
+Depends: ${shlibs:Depends}, ca-certificates, libfontconfig1, libwayland-client0, libx11-6, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libvulkan1, xdg-utils
+Recommends: git, fonts-noto-cjk, xdg-desktop-portal, libpulse0, libasound2t64, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-libav
+Suggests: chromium | google-chrome-stable
+Description: Native desktop client for Codex
+ Manage Codex conversations, terminals, Git changes and web previews across
+ projects. Install the Codex CLI separately to connect to the local app-server.

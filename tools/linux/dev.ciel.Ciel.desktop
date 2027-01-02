@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Ciel
+Comment=Native desktop client for Codex
+Comment[zh_CN]=原生 Codex 桌面客户端
+Exec=/usr/bin/ciel
+Icon=dev.ciel.Ciel
+StartupWMClass=dev.ciel.Ciel
+Terminal=false
+Categories=Development;
+Keywords=Codex;Git;Terminal;
