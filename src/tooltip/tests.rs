@@ -78,3 +78,102 @@ fn magpie_route_displays_arrow_without_mutating_user_selection_and_clears_on_pic
     assert!(rt.find("model-route-arrow").is_none());
     assert!(rt.find("model-selected").is_some());
 }
+
+#[test]
+fn tooltip_card_hover_keeps_card_alive_for_scrolling_and_closes_after_leave() {
+    let mut rt = crate::app().headless_runtime((1180., 800.), rune::Env::new(true, 1.));
+    rt.window_focus(true);
+    rt.frame(0.);
+    rt.settle_all();
+
+    let (mx, my) = rt.find("model").expect("model trigger mounted");
+    rt.pointer_move(mx, my);
+    rt.frame(0.20);
+    rt.settle_all();
+    assert_eq!(rt.state.tip, Some(Tip::Model));
+    let (cx, cy) = rt.find("model-info-card").expect("model tooltip card mounted");
+
+    // Move pointer onto the tooltip card and wait well past LEAVE_DELAY_MS.
+    rt.pointer_move(cx, cy);
+    rt.frame(0.05);
+    rt.frame(0.30);
+    rt.frame(0.30);
+    assert_eq!(rt.state.tip, Some(Tip::Model));
+    assert!(rt.find("model-info-card").is_some());
+
+    // Wheel scrolling on the tooltip card keeps it open.
+    rt.wheel(cx, cy, -60.);
+    rt.frame(0.10);
+    assert_eq!(rt.state.tip, Some(Tip::Model));
+
+    // Leaving both card and trigger closes the tooltip after the leave grace period.
+    rt.pointer_move(10., 10.);
+    rt.frame(0.05);
+    assert_eq!(rt.state.tip, Some(Tip::Model));
+    rt.frame(0.20);
+    assert_eq!(rt.state.tip, None);
+}
+
+#[test]
+fn project_tooltip_counts_multi_root_and_project_id_sessions_matching_sidebar() {
+    let mut s = State::new();
+    let mut tx = rune::Tx::default();
+    crate::sidebar::response(
+        &mut s,
+        crate::sidebar::Request::Projects(0),
+        &json!({
+            "data": [
+                {
+                    "id": "proj-multi",
+                    "name": "MultiRoot",
+                    "roots": [
+                        {"path": "D:/MultiRoot/api"},
+                        {"path": "D:/MultiRoot/web"}
+                    ]
+                },
+                {
+                    "id": "proj-other",
+                    "name": "Other",
+                    "roots": [{"path": "D:/Other"}]
+                }
+            ]
+        }),
+    );
+
+    // 1. Primary root thread
+    s.register(&json!({"id": "t-root1", "cwd": "D:/MultiRoot/api"}));
+    // 2. Second root thread
+    s.register(&json!({"id": "t-root2", "cwd": "D:/MultiRoot/web"}));
+    // 3. Session associated via explicit projectId even though cwd is elsewhere
+    s.register(&json!({"id": "t-explicit", "cwd": "D:/Scratch", "projectId": "proj-multi"}));
+    // 4. Local draft session in second root (counted by sidebar when it has local draft content)
+    s.new_in(
+        PathBuf::from("D:/MultiRoot/web"),
+        crate::chat::WorkspaceKind::Project,
+        &mut tx,
+    );
+    let draft_id = s.sessions.active;
+    s.sessions[draft_id].input.draft.text = rune::TextEdit::new("待发送草稿");
+    s.sessions[draft_id].workspace.project_id = Some("proj-multi".into());
+    // Excluded: archived, deleted, subagent, and other project
+    s.register(&json!({"id": "t-archived", "cwd": "D:/MultiRoot/api", "archived": true}));
+    let archived = s.sessions.threads["t-archived"];
+    s.sessions[archived].meta.archived = true;
+    s.register(&json!({"id": "t-deleted", "cwd": "D:/MultiRoot/api"}));
+    let deleted = s.sessions.threads["t-deleted"];
+    s.sessions[deleted].meta.deleted = true;
+    s.register(&json!({"id": "t-sub", "cwd": "D:/MultiRoot/api", "parentThreadId": "t-root1"}));
+    let sub = s.sessions.threads["t-sub"];
+    s.sessions[sub].meta.subagent = true;
+    s.register(&json!({"id": "t-other", "cwd": "D:/Other"}));
+
+    assert_eq!(
+        project_session_count(&s, Path::new("D:/MultiRoot/api")),
+        4
+    );
+    assert_eq!(
+        project_session_count(&s, Path::new("D:/MultiRoot/web")),
+        4
+    );
+    assert_eq!(project_session_count(&s, Path::new("D:/Other")), 1);
+}

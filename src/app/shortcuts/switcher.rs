@@ -1,5 +1,5 @@
 use crate::{ChatId, State, sidebar, ui};
-use rune::{El, Key, KeyEvent, Mods, Tx, icon, row};
+use rune::{El, Key, KeyEvent, Mods, Tx, el, icon, row};
 use rune_theme_opencode::icons as ic;
 use std::cmp::Reverse;
 
@@ -55,14 +55,37 @@ pub(super) fn start(s: &mut State, mods: Mods) {
     });
 }
 
+fn commit(s: &mut State, target: ChatId, tx: &mut Tx) {
+    let Some(switcher) = s.sessions.switcher.take() else {
+        return;
+    };
+    let origin = switcher.ids[0];
+    if target != origin && available(s, target) {
+        s.select(target, tx);
+    }
+}
+
 pub(super) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) {
     let switcher = s.sessions.switcher.as_mut().unwrap();
+    let len = switcher.ids.len();
     match event.key {
         Key::Escape => s.sessions.switcher = None,
         Key::Tab => {
-            let len = switcher.ids.len();
             let step = if event.mods.shift { len - 1 } else { 1 };
             switcher.selected = (switcher.selected + step) % len;
+        }
+        Key::Down => {
+            switcher.selected = (switcher.selected + 1) % len;
+        }
+        Key::Up => {
+            switcher.selected = (switcher.selected + len - 1) % len;
+        }
+        Key::Enter => {
+            if !poll_switcher(s, tx) {
+                let target = s.sessions.switcher.as_ref().unwrap();
+                let target = target.ids[target.selected];
+                commit(s, target, tx);
+            }
         }
         _ => tx.live_only(),
     }
@@ -152,6 +175,7 @@ pub(crate) fn switcher(s: &State) -> Option<El> {
             .label(&title)
             .a11y_selected(i == selected)
             .h(40.)
+            .on_press(move |s: &mut State, tx: &mut Tx| commit(s, id, tx))
             .child(icon(symbol, 16.).color(tint))
             .child(ui::label(title, 14., 530.).grow(1.).shrink().truncate());
         if !project.is_empty() {
@@ -185,7 +209,12 @@ pub(crate) fn switcher(s: &State) -> Option<El> {
     Some(
         ui::dialog_layer()
             .key("chat-switcher")
-            .on_press(|s: &mut State| s.sessions.switcher = None)
+            .child(
+                el().key("chat-switcher-scrim")
+                    .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+                    .hit()
+                    .on_press(|s: &mut State| s.sessions.switcher = None),
+            )
             .child(panel.child(footer)),
     )
 }

@@ -1,4 +1,4 @@
-use super::{Content, Fetched, Source, local};
+use super::{Content, Failure, Fetched, Source, local};
 use encoding_rs::{Encoding, UTF_8};
 use html5gum::{DefaultEmitter, IoReader, Token, Tokenizer};
 use rune_url::{Host, Url, percent_decode_str};
@@ -22,6 +22,7 @@ const HEAD_LIMIT: u64 = 128 * 1024;
 const IMAGE_LIMIT: u64 = 5 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(5);
 const REDIRECTS: usize = 3;
+const BLOCKED_PRIVATE_MSG: &str = "private address blocked";
 
 fn public(ip: IpAddr) -> bool {
     match ip {
@@ -71,7 +72,12 @@ fn allowed(url: &Url) -> bool {
         None => false,
     }
 }
-// Filter the actual socket candidates, so the connector cannot perform a second DNS lookup.
+pub(super) fn is_allowed(url: &Url) -> bool {
+    allowed(url)
+}
+// Filter direct socket candidates, so the connector cannot perform a second DNS lookup.
+// When an explicit environment proxy is configured, allow resolving the proxy's own address
+// while keeping `allowed(&url)` and direct (`NO_PROXY`) target checks intact.
 #[derive(Debug)]
 struct PublicResolver;
 impl Resolver for PublicResolver {
@@ -82,47 +88,88 @@ impl Resolver for PublicResolver {
         timeout: NextTimeout,
     ) -> Result<ResolvedSocketAddrs, ureq::Error> {
         let addresses = DefaultResolver::default().resolve(uri, config, timeout)?;
+        if config.proxy().is_some_and(|proxy| proxy.uri() == uri) {
+            return Ok(addresses);
+        }
         if addresses.iter().any(|addr| !public(addr.ip())) {
-            return Err(ureq::Error::HostNotFound);
+            return Err(ureq::Error::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                BLOCKED_PRIVATE_MSG,
+            )));
         }
         Ok(addresses)
     }
 }
-fn redirect(base: &Url, location: &str, followed: usize) -> Option<Url> {
+fn next_redirect(base: &Url, location: &str, followed: usize) -> Result<Url, Failure> {
     if followed >= REDIRECTS {
-        return None;
+        return Err(Failure::TooManyRedirects);
     }
-    let next = base.join(location).ok()?;
-    allowed(&next).then_some(next)
+    let next = base.join(location).map_err(|_| Failure::Unavailable)?;
+    if !allowed(&next) {
+        return Err(Failure::BlockedPrivate);
+    }
+    Ok(next)
+}
+#[cfg(test)]
+fn redirect(base: &Url, location: &str, followed: usize) -> Option<Url> {
+    next_redirect(base, location, followed).ok()
 }
 fn header<'a>(response: &'a Response<Body>, name: &str) -> Option<&'a str> {
     response.headers().get(name)?.to_str().ok()
 }
+fn build_agent(proxy: Option<ureq::Proxy>) -> Agent {
+    let config = Agent::config_builder()
+        .tls_config(
+            TlsConfig::builder()
+                .provider(TlsProvider::NativeTls)
+                .build(),
+        )
+        .proxy(proxy)
+        .max_redirects(0)
+        .timeout_resolve(Some(Duration::from_secs(3)))
+        .timeout_connect(Some(Duration::from_secs(3)))
+        .build();
+    Agent::with_parts(config, DefaultConnector::default(), PublicResolver)
+}
 fn shared_agent() -> &'static Agent {
     static AGENT: std::sync::OnceLock<Agent> = std::sync::OnceLock::new();
-    AGENT.get_or_init(|| {
-        let config = Agent::config_builder()
-            .tls_config(
-                TlsConfig::builder()
-                    .provider(TlsProvider::NativeTls)
-                    .build(),
-            )
-            .proxy(None)
-            .max_redirects(0)
-            .timeout_resolve(Some(Duration::from_secs(3)))
-            .timeout_connect(Some(Duration::from_secs(3)))
-            .build();
-        Agent::with_parts(config, DefaultConnector::default(), PublicResolver)
-    })
+    AGENT.get_or_init(|| build_agent(ureq::Proxy::try_from_env()))
+}
+fn classify_error(err: ureq::Error) -> Failure {
+    match err {
+        ureq::Error::StatusCode(code) => Failure::HttpStatus(code),
+        ureq::Error::Timeout(_) => Failure::Timeout,
+        ureq::Error::TooManyRedirects | ureq::Error::RedirectFailed => Failure::TooManyRedirects,
+        ureq::Error::Tls(_) | ureq::Error::NativeTls(_) | ureq::Error::Der(_) => Failure::Tls,
+        ureq::Error::Io(io_err)
+            if io_err.kind() == std::io::ErrorKind::PermissionDenied
+                && io_err.to_string() == BLOCKED_PRIVATE_MSG =>
+        {
+            Failure::BlockedPrivate
+        }
+        ureq::Error::Io(io_err) if io_err.kind() == std::io::ErrorKind::TimedOut => {
+            Failure::Timeout
+        }
+        ureq::Error::BodyExceedsLimit(_) | ureq::Error::LargeResponseHeader(..) => {
+            Failure::UnsupportedContent
+        }
+        _ => Failure::Network,
+    }
 }
 
-fn get(mut url: Url, accept: &str, deadline: Instant) -> Option<(Url, Response<Body>)> {
+fn get_with(
+    agent: &Agent,
+    mut url: Url,
+    accept: &str,
+    deadline: Instant,
+) -> Result<(Url, Response<Body>), Failure> {
     if !allowed(&url) {
-        return None;
+        return Err(Failure::BlockedPrivate);
     }
-    let agent = shared_agent();
     for followed in 0..=REDIRECTS {
-        let remaining = deadline.checked_duration_since(Instant::now())?;
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .ok_or(Failure::Timeout)?;
         url.set_fragment(None);
         let response = agent
             .get(url.as_str())
@@ -136,16 +183,17 @@ fn get(mut url: Url, accept: &str, deadline: Instant) -> Option<(Url, Response<B
             .header("Accept", accept)
             .header("Accept-Encoding", "identity")
             .call()
-            .ok()?;
+            .map_err(classify_error)?;
         if response.status().is_success() {
-            return Some((url, response));
+            return Ok((url, response));
         }
         if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
-            return None;
+            return Err(Failure::HttpStatus(response.status().as_u16()));
         }
-        url = redirect(&url, header(&response, "location")?, followed)?;
+        let location = header(&response, "location").ok_or(Failure::Unavailable)?;
+        url = next_redirect(&url, location, followed)?;
     }
-    None
+    Err(Failure::TooManyRedirects)
 }
 fn length(response: &Response<Body>) -> Option<u64> {
     header(response, "content-length")?.parse().ok()
@@ -168,7 +216,7 @@ fn bounded(reader: impl Read, length: Option<u64>, limit: u64) -> Option<Vec<u8>
     (bytes.len() as u64 <= limit && !bytes.is_empty()).then_some(bytes)
 }
 pub(super) fn api(url: Url, accept: &str, limit: u64) -> Option<Vec<u8>> {
-    let (_, response) = get(url, accept, Instant::now() + TIMEOUT)?;
+    let (_, response) = get_with(shared_agent(), url, accept, Instant::now() + TIMEOUT).ok()?;
     let len = length(&response);
     bounded(response.into_body().into_reader(), len, limit)
 }
@@ -448,9 +496,10 @@ fn clean_display_url(url: &Url) -> String {
     clean.to_string()
 }
 
-pub(super) fn fetch(original: &Url) -> Option<Fetched> {
+fn fetch_with(agent: &Agent, original: &Url) -> Result<Fetched, Failure> {
     let deadline = Instant::now() + TIMEOUT;
-    let (resolved, response) = get(
+    let (resolved, response) = get_with(
+        agent,
         original.clone(),
         "text/html,application/xhtml+xml,image/*;q=0.9,*/*;q=0.5",
         deadline,
@@ -458,9 +507,15 @@ pub(super) fn fetch(original: &Url) -> Option<Fetched> {
     let kind = mime(&response);
     let mut picture = None;
     if matches!(kind.as_str(), "text/html" | "application/xhtml+xml") {
-        let mut site = resolved.host_str()?.to_owned();
-        let content_type = header(&response, "content-type")?.to_owned();
-        let head = head(response.into_body().into_reader(), &content_type)?;
+        let mut site = resolved
+            .host_str()
+            .ok_or(Failure::UnsupportedContent)?
+            .to_owned();
+        let content_type = header(&response, "content-type")
+            .unwrap_or("text/html")
+            .to_owned();
+        let head = head(response.into_body().into_reader(), &content_type)
+            .ok_or(Failure::UnsupportedContent)?;
         let title = first(head.titles, 150);
         let description = first(head.descriptions, 200);
         if !head.site.is_empty() {
@@ -468,11 +523,11 @@ pub(super) fn fetch(original: &Url) -> Option<Fetched> {
         }
         if !head.cover.is_empty()
             && let Ok(cover) = resolved.join(&head.cover)
-            && let Some((_, response)) = get(cover, "image/*", deadline)
+            && let Ok((_, response)) = get_with(agent, cover, "image/*", deadline)
         {
             picture = image(response);
         }
-        return Some(Fetched {
+        return Ok(Fetched {
             content: Content::Web(Page {
                 site,
                 title,
@@ -494,10 +549,11 @@ pub(super) fn fetch(original: &Url) -> Option<Fetched> {
     }
     let site = original
         .host_str()
-        .or_else(|| resolved.host_str())?
+        .or_else(|| resolved.host_str())
+        .ok_or(Failure::UnsupportedContent)?
         .to_owned();
     let kind_label = friendly_file_kind(&kind, &filename);
-    Some(Fetched {
+    Ok(Fetched {
         content: Content::Web(Page {
             site,
             title: filename,
@@ -511,6 +567,14 @@ pub(super) fn fetch(original: &Url) -> Option<Fetched> {
         }),
         image: picture.map(Source::Bytes),
     })
+}
+
+pub(super) fn fetch_result(original: &Url) -> Result<Fetched, Failure> {
+    fetch_with(shared_agent(), original)
+}
+
+pub(super) fn fetch(original: &Url) -> Option<Fetched> {
+    fetch_result(original).ok()
 }
 
 #[cfg(test)]
@@ -682,6 +746,120 @@ mod tests {
         assert_eq!(
             friendly_file_kind("application/octet-stream", "noext"),
             "二进制文件"
+        );
+    }
+
+    #[test]
+    fn proxy_allows_public_targets_while_blocking_private_urls_and_direct_private_dns() {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+            sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering},
+            },
+            thread,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_thread = hits.clone();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            hits_thread.fetch_add(1, Ordering::SeqCst);
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() > 0 {
+                if line == "\r\n" || line == "\n" {
+                    break;
+                }
+                line.clear();
+            }
+            let body = "<html><head><title>Proxy Page</title><meta name=\"description\" content=\"Via proxy\"></head></html>";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+
+        let proxy = ureq::Proxy::new(&format!("http://{addr}")).unwrap();
+        let proxied_agent = build_agent(Some(proxy));
+
+        // Private targets are still blocked before ever touching the configured proxy.
+        let blocked = fetch_with(
+            &proxied_agent,
+            &Url::parse("http://127.0.0.1:8080/secret").unwrap(),
+        );
+        assert!(matches!(blocked, Err(Failure::BlockedPrivate)));
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+        // Public targets succeed through the local proxy.
+        let fetched = fetch_with(
+            &proxied_agent,
+            &Url::parse("http://example.com/proxied").unwrap(),
+        )
+        .expect("public url should succeed via configured proxy");
+        server.join().unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        match fetched.content {
+            Content::Web(page) => {
+                assert_eq!(page.title, "Proxy Page");
+                assert_eq!(page.description, "Via proxy");
+                assert_eq!(page.site, "example.com");
+            }
+            _ => panic!("expected web page"),
+        }
+
+        // Without a proxy, PublicResolver still blocks direct resolution to private IPs.
+        let direct_config = Agent::config_builder().proxy(None).build();
+        let uri: Uri = "http://127.0.0.1:80/".parse().unwrap();
+        let err = PublicResolver
+            .resolve(&uri, &direct_config, NextTimeout::default())
+            .unwrap_err();
+        assert_eq!(classify_error(err), Failure::BlockedPrivate);
+    }
+
+    #[test]
+    fn classifies_http_timeout_tls_and_redirect_failures() {
+        assert_eq!(
+            classify_error(ureq::Error::StatusCode(401)),
+            Failure::HttpStatus(401)
+        );
+        assert_eq!(
+            classify_error(ureq::Error::StatusCode(404)),
+            Failure::HttpStatus(404)
+        );
+        assert_eq!(
+            classify_error(ureq::Error::StatusCode(502)),
+            Failure::HttpStatus(502)
+        );
+        assert_eq!(
+            classify_error(ureq::Error::Timeout(ureq::Timeout::Global)),
+            Failure::Timeout
+        );
+        assert_eq!(
+            classify_error(ureq::Error::Tls("cert")),
+            Failure::Tls
+        );
+        assert_eq!(
+            classify_error(ureq::Error::TooManyRedirects),
+            Failure::TooManyRedirects
+        );
+        assert_eq!(
+            classify_error(ureq::Error::HostNotFound),
+            Failure::Network
+        );
+        let base = Url::parse("https://example.com/a").unwrap();
+        assert_eq!(
+            next_redirect(&base, "/loop", REDIRECTS),
+            Err(Failure::TooManyRedirects)
+        );
+        assert_eq!(
+            next_redirect(&base, "http://127.0.0.1/admin", 0),
+            Err(Failure::BlockedPrivate)
         );
     }
 }

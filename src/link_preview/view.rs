@@ -1,4 +1,4 @@
-use super::{Content, Hover, Phase, Route, github, local, web::PageKind};
+use super::{Content, Failure, Hover, Phase, Route, github, local, web::PageKind};
 use crate::{State, links, tooltip, ui};
 use rune::{Align, Color, El, ScrollSpec, Side, TextStyle, Tx, col, el, icon, row};
 use rune_kit::syntax::SyntaxTheme;
@@ -290,6 +290,99 @@ fn file_body(mut panel: El, file: &local::FileInfo, has_image: bool) -> El {
     panel
 }
 
+fn failure_summary(route: &Route, failure: &Failure) -> (&'static rune::Icon, String, ui::Tone, String) {
+    match failure {
+        Failure::BlockedPrivate => (
+            &ic::SHIELD,
+            "已拦截".into(),
+            ui::Tone::Warning,
+            "出于安全限制，不自动预览本地或内网地址".into(),
+        ),
+        Failure::Timeout => (
+            &ic::WARNING,
+            "连接超时".into(),
+            ui::Tone::Warning,
+            "加载预览超时，请检查网络连接或代理设置".into(),
+        ),
+        Failure::Tls => (
+            &ic::WARNING,
+            "证书异常".into(),
+            ui::Tone::Danger,
+            "TLS 安全连接失败，无法验证目标站点证书".into(),
+        ),
+        Failure::HttpStatus(code @ (401 | 403)) => (
+            &ic::LOCK,
+            format!("HTTP {code}"),
+            ui::Tone::Warning,
+            "目标页面需要登录或权限验证，无法自动预览".into(),
+        ),
+        Failure::HttpStatus(code @ (404 | 410)) => (
+            &ic::WARNING,
+            format!("HTTP {code}"),
+            ui::Tone::Neutral,
+            "目标页面不存在或已被移除".into(),
+        ),
+        Failure::HttpStatus(429) => (
+            &ic::WARNING,
+            "HTTP 429".into(),
+            ui::Tone::Warning,
+            "请求过于频繁，目标站点暂时限制访问".into(),
+        ),
+        Failure::HttpStatus(code @ 500..=599) => (
+            &ic::WARNING,
+            format!("HTTP {code}"),
+            ui::Tone::Danger,
+            "目标服务器返回错误，请稍后重试".into(),
+        ),
+        Failure::HttpStatus(code) => (
+            &ic::WARNING,
+            format!("HTTP {code}"),
+            ui::Tone::Warning,
+            format!("目标站点返回异常状态（HTTP {code}）"),
+        ),
+        Failure::TooManyRedirects => (
+            &ic::WARNING,
+            "重定向过多".into(),
+            ui::Tone::Warning,
+            "链接重定向次数过多或指向受限地址".into(),
+        ),
+        Failure::Network => (
+            &ic::WARNING,
+            "网络错误".into(),
+            ui::Tone::Danger,
+            "无法连接到目标站点，请检查网络或系统代理".into(),
+        ),
+        Failure::UnsupportedContent => (
+            &ic::WARNING,
+            "无法解析".into(),
+            ui::Tone::Neutral,
+            "页面内容过大或格式无法解析".into(),
+        ),
+        Failure::NotFound => (
+            &ic::WARNING,
+            "文件不存在".into(),
+            ui::Tone::Warning,
+            "未找到对应的本地文件或目录".into(),
+        ),
+        Failure::PermissionDenied => (
+            &ic::LOCK,
+            "无权限".into(),
+            ui::Tone::Danger,
+            "没有读取该本地文件或目录的权限".into(),
+        ),
+        Failure::Unavailable => (
+            &ic::WARNING,
+            "预览不可用".into(),
+            ui::Tone::Neutral,
+            if matches!(route, Route::Github(..)) {
+                "无法获取 GitHub 预览，可能需要登录或检查网络".into()
+            } else {
+                "暂时无法获取该链接的预览内容".into()
+            },
+        ),
+    }
+}
+
 pub(super) fn card(s: &State, h: &Hover) -> Option<El> {
     let token = h.token;
     let frame = ui::floating_panel()
@@ -336,31 +429,43 @@ pub(super) fn card(s: &State, h: &Hover) -> Option<El> {
                 )
                 .child(ui::label("正在加载预览…", 13., 500.).color(ui::muted())),
         ),
-        Phase::Ready(None) => {
+        Phase::Ready(Err(failure)) => {
+            let (symbol, badge_text, tone, reason) = failure_summary(&h.route, failure);
             panel = panel.key("unavailable");
             if let Route::Github(_, link) = &h.route {
-                panel = panel.child(github_header(link, None));
+                panel = panel.child(
+                    github_header(link, None).child(ui::badge(badge_text, tone).h(20.).px(7.)),
+                );
                 if matches!(link.kind, github::Kind::Blob { .. }) {
                     panel = panel.child(detail(link.suffix()));
                 }
-                panel.child(detail(&h.address))
             } else {
-                panel.child(
+                panel = panel.child(
                     row()
                         .w_full()
-                        .gap(8.)
+                        .gap(6.)
                         .center_y()
-                        .child(icon(&ic::LINK, 15.).color(ui::accent()))
+                        .child(icon(symbol, 15.).color(tone.ink()))
                         .child(
-                            ui::label(&h.address, 13., 520.)
+                            ui::label("无法加载预览", 13.5, 600.)
                                 .grow(1.)
                                 .shrink()
                                 .truncate(),
-                        ),
-                )
+                        )
+                        .child(ui::badge(badge_text, tone).h(20.).px(7.)),
+                );
             }
+            panel
+                .child(
+                    ui::label(reason, 12.5, 470.)
+                        .key("preview-failure-reason")
+                        .color(ui::muted())
+                        .w_full()
+                        .wrap_anywhere(),
+                )
+                .child(detail(&h.address))
         }
-        Phase::Ready(Some(card)) => {
+        Phase::Ready(Ok(card)) => {
             match &card.content {
                 Content::Github(info) => {
                     let Route::Github(_, link) = &h.route else {
@@ -383,6 +488,40 @@ pub(super) fn card(s: &State, h: &Hover) -> Option<El> {
     };
     let open = h.address.clone();
     let copy = h.address.clone();
+    let failed = matches!(h.phase, Phase::Ready(Err(_)));
+    let mut actions = row()
+        .key("actions")
+        .w_full()
+        .center_y()
+        .justify_end()
+        .gap(8.);
+    if failed {
+        actions = actions.child(
+            ui::secondary("重试")
+                .h(28.)
+                .px(10.)
+                .key("preview-retry")
+                .on_press(move |s: &mut State, tx: &mut Tx| s.link_preview.retry(token, tx)),
+        );
+    }
+    actions = actions
+        .child(
+            ui::ghost("复制链接")
+                .h(28.)
+                .px(10.)
+                .key("preview-copy")
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    tx.copy(copy.clone());
+                    s.link_preview.dismiss();
+                }),
+        )
+        .child(
+            ui::primary("打开")
+                .h(28.)
+                .px(12.)
+                .key("preview-open")
+                .on_press(move |s: &mut State, tx: &mut Tx| links::open(s, &open, tx)),
+        );
     Some(
         frame
             .child(
@@ -396,30 +535,6 @@ pub(super) fn card(s: &State, h: &Hover) -> Option<El> {
                     .child(body),
             )
             .child(ui::divider().key("rule"))
-            .child(
-                row()
-                    .key("actions")
-                    .w_full()
-                    .center_y()
-                    .justify_end()
-                    .gap(8.)
-                    .child(
-                        ui::ghost("复制链接")
-                            .h(28.)
-                            .px(10.)
-                            .key("preview-copy")
-                            .on_press(move |s: &mut State, tx: &mut Tx| {
-                                tx.copy(copy.clone());
-                                s.link_preview.dismiss();
-                            }),
-                    )
-                    .child(
-                        ui::primary("打开")
-                            .h(28.)
-                            .px(12.)
-                            .key("preview-open")
-                            .on_press(move |s: &mut State, tx: &mut Tx| links::open(s, &open, tx)),
-                    ),
-            ),
+            .child(actions),
     )
 }

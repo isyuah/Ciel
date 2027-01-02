@@ -21,7 +21,8 @@ pub fn thread_panel(s: &State, id: ChatId, panel: El) -> El {
                     .grow(1.)
                     .min_w(0.)
                     .shrink()
-                    .wrap_anywhere(),
+                    .wrap_anywhere()
+                    .selectable(true),
             )
             .child(badge(status, tone)),
     );
@@ -159,7 +160,8 @@ fn detail(symbol: &'static Icon, caption: &str) -> El {
                 .min_w(0.)
                 .shrink()
                 .wrap_anywhere()
-                .max_lines(2),
+                .max_lines(2)
+                .selectable(true),
         )
 }
 

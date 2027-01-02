@@ -609,6 +609,8 @@ fn background_commands_survive_turn_end_and_are_scoped_to_the_original_chat() {
     assert!(rt.find("job-42").is_some());
     rt.click("terminate-42");
     rt.frame(0.21);
+    rt.click("confirm-terminate-42");
+    rt.frame(0.22);
     let stop = requests
         .try_iter()
         .find(|e| e["method"] == "thread/backgroundTerminals/terminate")
@@ -841,4 +843,47 @@ fn closing_a_batch_confirms_only_the_selected_live_terminals() {
             .tabs,
         [1]
     );
+}
+
+#[test]
+fn narrow_window_keeps_both_terminal_and_file_panels_visible() {
+    let path = std::env::current_dir().unwrap().join("Cargo.toml");
+    for (width, expected_side_by_side) in [(760., true), (520., false)] {
+        let mut rt = crate::app().headless_runtime((width, 720.), Env::new(true, 1.));
+        let _requests = test_support::connect(&mut rt.state);
+        rt.frame(0.);
+        rt.update(new_terminal);
+        rt.update(|s, tx| reader::open(s, path.clone(), None, tx));
+        rt.frame(0.02);
+        rt.settle_all();
+
+        let layout = Layout::new(&rt.state, (width, 720.));
+        assert_eq!(
+            layout.visible_kinds(),
+            vec![tabs::Kind::Terminal, tabs::Kind::File]
+        );
+        assert_eq!(layout.bottom_side_by_side(), Some(expected_side_by_side));
+
+        // Flipping dock preference keeps both panels visible and swaps their bottom order.
+        rt.state.prefs.workbench.right = true;
+        let flipped = Layout::new(&rt.state, (width, 720.));
+        assert_eq!(
+            flipped.visible_kinds(),
+            vec![tabs::Kind::File, tabs::Kind::Terminal]
+        );
+        assert_eq!(flipped.bottom_side_by_side(), Some(expected_side_by_side));
+        rt.state.prefs.workbench.right = false;
+
+        let term_rect = rt.presented("workbench").expect("terminal panel mounted").0;
+        let file_rect = rt.presented("reader").expect("file panel mounted").0;
+        assert!(
+            term_rect[2] > 0. && term_rect[3] > 0.,
+            "terminal panel collapsed at width {width}: {term_rect:?}"
+        );
+        assert!(
+            file_rect[2] > 0. && file_rect[3] > 0.,
+            "file panel collapsed at width {width}: {file_rect:?}"
+        );
+        assert!(rt.find("prompt").is_some());
+    }
 }

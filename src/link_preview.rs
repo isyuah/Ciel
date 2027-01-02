@@ -19,6 +19,20 @@ const IMAGE_CAPACITY: usize = 16;
 const WORKERS: usize = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Failure {
+    BlockedPrivate,
+    Timeout,
+    Tls,
+    HttpStatus(u16),
+    TooManyRedirects,
+    Network,
+    UnsupportedContent,
+    NotFound,
+    PermissionDenied,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Route {
     Thread(String),
     Web(rune_url::Url),
@@ -44,11 +58,25 @@ impl Route {
             _ => None,
         }
     }
-    fn fetch(&self) -> Option<Fetched> {
+    fn fetch(&self) -> Result<Fetched, Failure> {
         match self {
-            Self::Web(url) => web::fetch(url),
-            Self::Github(url, link) => github::fetch(link, url),
-            Self::File(path, loc) => local::fetch(path, *loc),
+            Self::Web(url) => web::fetch_result(url),
+            Self::Github(url, link) => github::fetch(link, url).ok_or_else(|| {
+                if !web::is_allowed(url) {
+                    Failure::BlockedPrivate
+                } else {
+                    Failure::Unavailable
+                }
+            }),
+            Self::File(path, loc) => {
+                local::fetch(path, *loc).ok_or_else(|| match std::fs::metadata(path) {
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => Failure::NotFound,
+                    Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+                        Failure::PermissionDenied
+                    }
+                    _ => Failure::Unavailable,
+                })
+            }
             Self::Thread(_) => unreachable!("thread previews use the session RPC"),
         }
     }
@@ -82,7 +110,7 @@ impl Fetched {
         })
     }
 }
-type ResultCard = Option<Rc<Card>>;
+type ResultCard = Result<Rc<Card>, Failure>;
 struct Entry {
     route: Route,
     expires: f64,
@@ -107,7 +135,7 @@ impl Cache {
         if self.0.len() == CAPACITY {
             self.0.pop_front();
         }
-        let expires = now + if card.is_some() { 900. } else { 90. };
+        let expires = now + if card.is_ok() { 900. } else { 90. };
         self.0.push_back(Entry {
             route,
             card,
@@ -116,12 +144,17 @@ impl Cache {
         let mut images = self
             .0
             .iter()
-            .filter(|e| e.card.as_ref().is_some_and(|c| c.image.is_some()))
+            .filter(|e| e.card.as_ref().ok().is_some_and(|c| c.image.is_some()))
             .count();
         if images > IMAGE_CAPACITY {
             let mut i = 0;
             while i < self.0.len() && images > IMAGE_CAPACITY {
-                if self.0[i].card.as_ref().is_some_and(|c| c.image.is_some()) {
+                if self.0[i]
+                    .card
+                    .as_ref()
+                    .ok()
+                    .is_some_and(|c| c.image.is_some())
+                {
                     self.0.remove(i);
                     images -= 1;
                 } else {
@@ -129,6 +162,9 @@ impl Cache {
                 }
             }
         }
+    }
+    fn remove(&mut self, route: &Route) {
+        self.0.retain(|item| &item.route != route);
     }
     fn trim(&mut self, now: f64, visible: bool) {
         if !visible {
@@ -161,6 +197,7 @@ impl Hover {
     fn display(&mut self, card: ResultCard) {
         self.decoding = card
             .as_ref()
+            .ok()
             .and_then(|c| c.image.clone())
             .map(ImageLoad::new);
         self.phase = Phase::Ready(card);
@@ -178,7 +215,7 @@ impl Hover {
 struct Job {
     token: u64,
     route: Route,
-    result: mpsc::Receiver<Option<Fetched>>,
+    result: mpsc::Receiver<Result<Fetched, Failure>>,
 }
 #[derive(Default)]
 pub struct Previews {
@@ -205,6 +242,20 @@ impl Previews {
             h.keep_alive(tx);
         }
     }
+    fn retry(&mut self, token: u64, tx: &mut Tx) {
+        let Some(h) = &mut self.active else {
+            return;
+        };
+        if h.token != token || !matches!(h.phase, Phase::Ready(Err(_))) {
+            return;
+        }
+        self.cache.remove(&h.route);
+        self.running.retain(|job| job.route != h.route);
+        h.phase = Phase::Loading;
+        h.decoding = None;
+        h.close_at = None;
+        tx.request_poll();
+    }
     fn finish(&mut self, token: u64, route: Route, card: ResultCard, now: f64) -> bool {
         self.cache.put(route.clone(), card.clone(), now);
         if let Some(h) = &mut self.active
@@ -220,9 +271,10 @@ impl Previews {
         let mut changed = false;
         for i in (0..self.running.len()).rev() {
             let card = match self.running[i].result.try_recv() {
-                Ok(value) => value.map(|data| data.decode(cache)),
+                Ok(Ok(data)) => Ok(data.decode(cache)),
+                Ok(Err(failure)) => Err(failure),
                 Err(mpsc::TryRecvError::Empty) => continue,
-                Err(mpsc::TryRecvError::Disconnected) => None,
+                Err(mpsc::TryRecvError::Disconnected) => Err(Failure::Unavailable),
             };
             let job = self.running.swap_remove(i);
             changed |= self.finish(job.token, job.route, card, now);
@@ -424,25 +476,32 @@ mod tests {
         let token = s.link_preview.serial;
         enter(&mut s, "Cargo.toml");
         let p = &mut s.link_preview;
-        assert!(!p.finish(token, key.clone(), None, 0.));
+        assert!(!p.finish(token, key.clone(), Err(Failure::Unavailable), 0.));
         assert!(matches!(
             p.active.as_ref().unwrap().phase,
             Phase::Waiting(_)
         ));
-        assert!(matches!(p.cache.get(&key, 89.), Some(None)));
+        assert!(matches!(
+            p.cache.get(&key, 89.),
+            Some(Err(Failure::Unavailable))
+        ));
         assert!(p.cache.get(&key, 90.).is_none());
         let file = local::fetch(std::path::Path::new("Cargo.toml"), None).unwrap();
         let card = Rc::new(Card {
             content: file.content,
             image: None,
         });
-        p.cache.put(key.clone(), Some(card), 0.);
+        p.cache.put(key.clone(), Ok(card), 0.);
         for i in 1..CAPACITY {
-            p.cache
-                .put(Route::File(i.to_string().into(), None), None, 0.);
+            p.cache.put(
+                Route::File(i.to_string().into(), None),
+                Err(Failure::NotFound),
+                0.,
+            );
         }
         assert!(p.cache.get(&key, 1.).is_some());
-        p.cache.put(Route::File("last".into(), None), None, 1.);
+        p.cache
+            .put(Route::File("last".into(), None), Err(Failure::NotFound), 1.);
         assert!(p.cache.get(&Route::File("1".into(), None), 2.).is_none());
         assert!(p.cache.get(&key, 899.).is_some());
         assert!(p.cache.get(&key, 900.).is_none());
@@ -500,5 +559,45 @@ mod tests {
             Some("src/main.rs#L10-L14")
         );
         assert!(rt.state.link_preview.active.is_none());
+    }
+
+    #[test]
+    fn failed_preview_displays_reason_and_retry_requeues_fetch() {
+        let mut rt = crate::app().headless_runtime((1040., 740.), rune::Env::new(true, 1.));
+        rt.state.prefs.link_preview_web = true;
+        rt.frame(0.);
+        rt.settle_all();
+        rt.update(|s, tx| {
+            hover(
+                s,
+                Some("https://example.com/private"),
+                Some([320., 50., 80., 17.]),
+                tx,
+            );
+            let token = s.link_preview.serial;
+            let route = Route::resolve(s, "https://example.com/private").unwrap();
+            s.link_preview
+                .finish(token, route, Err(Failure::HttpStatus(403)), tx.clock());
+            s.link_preview.card_hover(token, true, tx);
+        });
+        rt.frame(0.05);
+        assert!(rt.find("link-preview").is_some());
+        assert!(rt.find("preview-failure-reason").is_some());
+        assert!(rt.find("preview-retry").is_some());
+        let reason_text = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("preview-failure-reason"))
+            .and_then(|e| e.text)
+            .expect("failure reason text");
+        assert!(reason_text.contains("权限") || reason_text.contains("登录"));
+
+        let route = Route::resolve(&rt.state, "https://example.com/private").unwrap();
+        assert!(rt.state.link_preview.cache.get(&route, 1.).is_some());
+        rt.click("preview-retry");
+        rt.frame(0.02);
+        let h = rt.state.link_preview.active.as_ref().expect("preview stays open on retry");
+        assert!(matches!(h.phase, Phase::Loading));
+        assert!(rt.state.link_preview.cache.get(&route, 1.).is_none());
     }
 }

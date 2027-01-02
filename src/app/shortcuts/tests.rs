@@ -114,3 +114,54 @@ fn alt_arrows_cycle_immediately_without_reordering_the_cycle() {
     }
     assert!(s.visit_order(two) > s.visit_order(one));
 }
+
+#[test]
+fn switcher_supports_arrow_keys_enter_and_mouse_click() {
+    let mut rt = crate::app()
+        .on_focus(|s, focused, _| s.desktop.focused = Some(focused))
+        .headless_runtime((840., 590.), Env::new(true, 1.));
+    let [one, two, three] = chats(&mut rt.state, &mut Tx::default());
+    rt.window_focus(true);
+    rt.frame(0.);
+    let ctrl_tab = KeyEvent {
+        key: Key::Tab,
+        mods: Mods::CTRL,
+    };
+
+    // Arrow keys navigate and Enter confirms selection.
+    rt.key_with(ctrl_tab.clone(), PhysicalKeyCode::Tab, None);
+    rt.frame(0.01);
+    assert_eq!(rt.state.sessions.active, three);
+    // Initial selection is index 1 (two); Down moves to index 2 (one); Up returns to two; Down moves back to one.
+    rt.key(Key::Down.into());
+    rt.key(Key::Up.into());
+    rt.key(Key::Down.into());
+    rt.frame(0.02);
+    rt.key(Key::Enter.into());
+    rt.frame(0.03);
+    assert_eq!(rt.state.sessions.active, one);
+    assert!(switcher(&rt.state).is_none());
+
+    // Clicking inside the panel header does not dismiss, and clicking an option card switches immediately.
+    rt.key_with(ctrl_tab.clone(), PhysicalKeyCode::Tab, None);
+    rt.frame(0.04);
+    assert!(rt.find("switch-header").is_some());
+    rt.click("switch-header");
+    rt.frame(0.05);
+    assert!(switcher(&rt.state).is_some());
+    rt.click(&format!("switch-chat-{two}"));
+    rt.physical_input(PhysicalInput::Modifiers(Mods::NONE));
+    rt.frame(0.06);
+    assert_eq!(rt.state.sessions.active, two);
+    assert!(switcher(&rt.state).is_none());
+
+    // Clicking the backdrop scrim outside the panel cancels without switching.
+    rt.key_with(ctrl_tab, PhysicalKeyCode::Tab, None);
+    rt.frame(0.07);
+    assert!(switcher(&rt.state).is_some());
+    rt.pointer_down(8., 8.);
+    rt.pointer_up(8., 8.);
+    rt.frame(0.08);
+    assert_eq!(rt.state.sessions.active, two);
+    assert!(switcher(&rt.state).is_none());
+}
