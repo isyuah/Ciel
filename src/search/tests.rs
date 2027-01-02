@@ -125,9 +125,31 @@ fn unicode_case_and_offsets() {
     assert!(matches("a", "A", true).is_empty());
 }
 #[test]
+fn combined_search_keeps_archive_cursors_and_ignores_late_events() {
+    let (mut s, requests) = crate::test_support::connected();
+    s.search.global.scope = 2;
+    s.global_search("test".into());
+    let live = requests.try_recv().unwrap();
+    let archived = requests.try_recv().unwrap();
+    assert_eq!(archived["params"]["archived"], true);
+    for (request, id) in [(&archived, "old"), (&live, "new")] {
+        s.receive(json!({"id":request["id"],"result":{"data":[{"thread":{"id":id,"cwd":"D:/Ciel"}}],"nextCursor":id}})).unwrap();
+    }
+    assert_eq!(s.search.global.results.len(), 2);
+    assert_eq!(s.search.global.sources[1].cursor.as_deref(), Some("old"));
+    assert!(s.sessions[s.sessions.threads["old"]].meta.archived);
+    s.global_search("new term".into());
+    notify(
+        &mut s,
+        "thread/search/partial",
+        &json!({"requestId":archived["id"],"data":[{"thread":{"id":"late"}}]}),
+    );
+    assert!(s.search.global.results.is_empty());
+}
+#[test]
 fn stale_partial_results_are_ignored() {
     let mut s = State::new();
-    s.search.global.stream = Some(5);
+    s.search.global.sources[0].stream = Some(5);
     notify(
         &mut s,
         "thread/search/partial",

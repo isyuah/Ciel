@@ -1,13 +1,15 @@
 use super::*;
 
 fn cancel(s: &mut State) {
-    if let Some(id) = s.search.global.stream.take()
-        && s.rpc.ready
-    {
-        s.request(
-            rpc::Request::Search(Request::Cancel),
-            json!({"requestId":id}),
-        );
+    for index in 0..2 {
+        if let Some(id) = s.search.global.sources[index].stream.take()
+            && s.rpc.ready
+        {
+            s.request(
+                rpc::Request::Search(Request::Cancel),
+                json!({"requestId":id}),
+            );
+        }
     }
 }
 impl State {
@@ -19,25 +21,33 @@ impl State {
     }
 }
 fn run(s: &mut State, more: bool) {
-    cancel(s);
-    let q = &mut s.search.global;
     if !more {
+        cancel(s);
+        let q = &mut s.search.global;
         q.results.clear();
         q.seen.clear();
         q.selected = 0;
-        q.cursor = None;
+        q.sources = Default::default();
+        q.paging = Default::default();
     }
-    q.due = None;
-    let term = q.query.text.trim();
-    if term.is_empty() {
-        return;
+    s.search.global.due = None;
+    for index in 0..2 {
+        let q = &mut s.search.global;
+        if q.scope != 2 && q.scope != index {
+            continue;
+        }
+        let page = &mut q.sources[index];
+        let term = q.query.text.trim();
+        if term.is_empty() || page.stream.is_some() || (more && page.cursor.is_none()) {
+            continue;
+        }
+        let id = s.rpc.serial + 1;
+        page.stream = Some(id);
+        let params = json!({"searchTerm":term,"limit":60,"cursor":page.cursor,"archived":index==1,"sortKey":"recency_at"});
+        s.request(rpc::Request::Search(Request::Stream(id)), params);
     }
-    let id = s.rpc.serial + 1;
-    q.stream = Some(id);
-    let params = json!({"searchTerm":term,"limit":60,"cursor":q.cursor,"archived":q.archived,"sortKey":"recency_at"});
-    s.request(rpc::Request::Search(Request::Stream(id)), params);
 }
-fn collect(s: &mut State, r: &Value) {
+fn collect(s: &mut State, r: &Value, source: usize) {
     for hit in r["data"].as_array().into_iter().flatten() {
         let t = &hit["thread"];
         let Some(thread) = t["id"].as_str() else {
@@ -48,7 +58,7 @@ fn collect(s: &mut State, r: &Value) {
         if s.sessions[id].meta.deleted || !s.search.global.seen.insert(id) {
             continue;
         }
-        s.sessions[id].meta.archived = s.search.global.archived;
+        s.sessions[id].meta.archived = source == 1;
         s.search
             .global
             .results
@@ -57,22 +67,31 @@ fn collect(s: &mut State, r: &Value) {
 }
 pub fn notify(s: &mut State, method: &str, p: &Value) {
     if method == "thread/search/partial"
-        && s.search.global.stream.is_some()
-        && p["requestId"].as_u64() == s.search.global.stream
+        && let Some(index) = p["requestId"]
+            .as_u64()
+            .and_then(|id| s.search.global.source(id))
     {
-        collect(s, p);
+        collect(s, p, index);
     }
 }
 pub fn response(s: &mut State, req: Request, r: &Value) {
     match req {
-        Request::Stream(serial) if s.search.global.stream == Some(serial) => {
-            collect(s, r);
+        Request::Stream(serial) => {
+            let Some(index) = s.search.global.source(serial) else {
+                return;
+            };
+            collect(s, r, index);
             let q = &mut s.search.global;
-            q.cursor = r["nextCursor"]
+            let page = &mut q.sources[index];
+            page.cursor = r["nextCursor"]
                 .as_str()
-                .filter(|&next| Some(next) != q.cursor.as_deref())
+                .filter(|next| page.visited.insert((*next).to_owned()))
                 .map(str::to_owned);
-            q.stream = None;
+            page.stream = None;
+            if q.scope == 2 && !q.busy() {
+                q.results
+                    .sort_by_key(|(id, _)| std::cmp::Reverse(s.sessions[*id].meta.updated));
+            }
             continue_filter(s);
         }
         Request::Occurrences(id, version)
@@ -85,8 +104,11 @@ pub fn response(s: &mut State, req: Request, r: &Value) {
 }
 pub fn failed(s: &mut State, req: Request, error: &Value) {
     match req {
-        Request::Stream(serial) if s.search.global.stream == Some(serial) => {
-            s.search.global.stream = None
+        Request::Stream(serial) => {
+            let Some(index) = s.search.global.source(serial) else {
+                return;
+            };
+            s.search.global.sources[index].stream = None;
         }
         Request::Occurrences(id, v) if s.sessions.active == id && s.search.local.query_id == v => {
             earlier::failed(s);
@@ -101,9 +123,11 @@ pub fn failed(s: &mut State, req: Request, error: &Value) {
 fn continue_filter(s: &mut State) {
     let q = &s.search.global;
     if s.menu == Some(Menu::GlobalSearch)
-        && q.cursor.is_some()
-        && q.stream.is_none()
-        && (!q.path.text.trim().is_empty() || !q.title.text.trim().is_empty())
+        && q.more()
+        && !q.busy()
+        && (q.project.is_some()
+            || !q.path.text.trim().is_empty()
+            || !q.title.text.trim().is_empty())
         && filtered(s).is_empty()
     {
         run(s, true);
@@ -124,6 +148,11 @@ fn filtered(s: &State) -> Vec<usize> {
         .filter_map(|(n, (id, _))| {
             let c = &s.sessions[*id];
             (!c.meta.deleted
+                && s.search
+                    .global
+                    .project
+                    .as_ref()
+                    .is_none_or(|p| crate::sidebar::same_path(p, &c.workspace.project))
                 && (title.is_empty() || c.title().to_lowercase().contains(&title))
                 && (path.is_empty()
                     || c.workspace
@@ -176,6 +205,8 @@ fn project_label(s: &State, id: ChatId) -> (String, String) {
 
 pub fn global(s: &State) -> El {
     let q = &s.search.global;
+    let ids = filtered(s);
+    let suffix = if q.more() || q.busy() { "+" } else { "" };
     let header = row()
         .key("global-search-header")
         .w_full()
@@ -183,6 +214,10 @@ pub fn global(s: &State) -> El {
         .gap(8.)
         .px(4.)
         .child(label("全局搜索", 14.5, 610.).grow(1.))
+        .child(badge(
+            format!("{}{} 条结果", ids.len(), suffix),
+            Tone::Neutral,
+        ))
         .child(keycap("Esc"))
         .child(
             icon_button(&ic::CLOSE, "关闭全局搜索")
@@ -199,7 +234,7 @@ pub fn global(s: &State) -> El {
         .on_input_change(|s: &mut State, tx| {
             cancel(s);
             s.search.global.results.clear();
-            s.search.global.cursor = None;
+            s.search.global.sources = Default::default();
             let due = tx.clock() + 0.18;
             s.search.global.due = Some(due);
             tx.wake_at(due);
@@ -252,33 +287,106 @@ pub fn global(s: &State) -> El {
         .child(segmented(
             segments(
                 "search-archived",
-                &["未归档", "已归档"],
-                usize::from(q.archived),
-                136.,
+                &["未归档", "已归档", "全部"],
+                q.scope,
+                190.,
             )
             .on_pick(|s: &mut State, index, _| {
-                let archived = index == 1;
-                if s.search.global.archived != archived {
-                    s.search.global.archived = archived;
+                if s.search.global.scope != index {
+                    s.search.global.scope = index;
                     run(s, false);
                 }
             }),
         ));
-    let ids = filtered(s);
+    let name = q
+        .project
+        .as_deref()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .unwrap_or("所有项目");
+    let mut project = row()
+        .w_full()
+        .center_y()
+        .gap(6.)
+        .child(
+            secondary(name)
+                .key("search-project")
+                .max_w(190.)
+                .on_press(|s: &mut State| s.search.global.projects_open ^= true),
+        )
+        .child(
+            label(
+                q.project.as_deref().map(clean_path).unwrap_or_default(),
+                12.,
+                460.,
+            )
+            .shrink()
+            .min_w(0.)
+            .truncate()
+            .color(muted()),
+        );
+    if q.projects_open {
+        let projects: std::collections::BTreeSet<_> = s
+            .sessions
+            .iter()
+            .map(|c| &c.workspace.project)
+            .chain(&s.prefs.folders)
+            .filter(|p| p.is_absolute())
+            .cloned()
+            .collect();
+        let projects = std::iter::once(None)
+            .chain(projects.into_iter().map(Some))
+            .collect::<Vec<_>>();
+        project = col().w_full().gap(4.).child(project).child(
+            inset(col())
+                .w_full()
+                .max_h(150.)
+                .scroll(ScrollSpec::default())
+                .child(col().w_full().virtual_rows(
+                    projects.len(),
+                    32.,
+                    |_: &State, i| format!("project-choice-{i}").into(),
+                    move |_: &State, i| {
+                        let value = projects[i].clone();
+                        ghost(
+                            &value
+                                .as_deref()
+                                .map(clean_path)
+                                .unwrap_or_else(|| "所有项目".into()),
+                        )
+                        .h(32.)
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            s.search.global.project = value.clone();
+                            s.search.global.projects_open = false;
+                            filter_changed(s, tx);
+                        })
+                    },
+                )),
+        );
+    }
     let mut body = col()
         .w_full()
         .min_h(0.)
         .shrink()
         .max_h(340.)
-        .scroll(ScrollSpec::default());
+        .key("global-results")
+        .scroll(ScrollSpec::default())
+        .on_scroll_offset_state(|s: &mut State, pos, tx| {
+            let q = &mut s.search.global;
+            if q.paging.approaching_end(pos) && !q.busy() && q.more() {
+                run(s, true);
+            } else {
+                tx.live_only();
+            }
+        });
     if ids.is_empty() {
         body = body.child(
             label(
                 if q.query.text.trim().is_empty() {
                     "输入正文关键词"
-                } else if q.stream.is_some() || q.due.is_some() {
+                } else if q.busy() || q.due.is_some() {
                     "正在搜索…"
-                } else if q.cursor.is_some() {
+                } else if q.more() {
                     "已搜索的会话中暂无匹配"
                 } else {
                     "没有匹配的对话"
@@ -319,26 +427,37 @@ pub fn global(s: &State) -> El {
                     }))
                     .hover_fill(Color::WHITE.alpha(0.12))
                     .child(label(s.sessions[*id].title(), 14., 560.).truncate())
-                    .child(row().center_y().gap(8.).child(proj_el).children(
-                        chrono::DateTime::from_timestamp(s.sessions[*id].meta.updated, 0).map(
-                            |at| {
-                                label(
-                                    at.with_timezone(&chrono::Local)
-                                        .format("%Y-%m-%d %H:%M")
-                                        .to_string(),
-                                    12.,
-                                    450.,
-                                )
-                                .color(muted())
-                            },
-                        ),
-                    ))
+                    .child(
+                        row()
+                            .center_y()
+                            .gap(8.)
+                            .children(
+                                s.sessions[*id]
+                                    .meta
+                                    .archived
+                                    .then(|| badge("已归档", Tone::Neutral)),
+                            )
+                            .child(proj_el)
+                            .children(
+                                chrono::DateTime::from_timestamp(s.sessions[*id].meta.updated, 0)
+                                    .map(|at| {
+                                        label(
+                                            at.with_timezone(&chrono::Local)
+                                                .format("%Y-%m-%d %H:%M")
+                                                .to_string(),
+                                            12.,
+                                            450.,
+                                        )
+                                        .color(muted())
+                                    }),
+                            ),
+                    )
                     .child(excerpt(snippet, s.search.global.query.text.trim()))
                     .on_press(move |s: &mut State, tx: &mut Tx| choose(s, idx, tx))
             },
         ));
     }
-    if q.cursor.is_some() && q.stream.is_none() {
+    if q.more() && !q.busy() {
         body = body.child(
             row().w_full().center().pt(4.).child(
                 secondary("更多结果")
@@ -363,6 +482,7 @@ pub fn global(s: &State) -> El {
                 .child(divider())
                 .child(query)
                 .child(filters)
+                .child(project)
                 .child(body),
         )
 }

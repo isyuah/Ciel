@@ -3,7 +3,7 @@ use crate::{State, ui::ghost};
 use rune::{El, ScrollPos, ScrollSource, Tx};
 
 #[derive(Default)]
-pub(super) struct Scroll {
+pub(crate) struct Scroll {
     offset: f32,
     triggered: bool,
 }
@@ -11,7 +11,7 @@ pub(super) struct Scroll {
 impl Scroll {
     // A filtered page can add no visible rows. Only load once per approach to
     // the end, and never on initial layout, resize or a search jump.
-    fn approaching_end(&mut self, pos: ScrollPos) -> bool {
+    pub(crate) fn approaching_end(&mut self, pos: ScrollPos) -> bool {
         let max = pos.max[1];
         let downward = pos.offset[1] > self.offset;
         self.offset = pos.offset[1];

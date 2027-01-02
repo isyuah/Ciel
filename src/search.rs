@@ -51,14 +51,34 @@ struct Global {
     query: TextEdit,
     title: TextEdit,
     path: TextEdit,
-    archived: bool,
+    scope: usize,
+    project: Option<std::path::PathBuf>,
+    projects_open: bool,
+    paging: crate::sidebar::Scroll,
+    sources: [Source; 2],
     results: Vec<(ChatId, String)>,
     seen: HashSet<ChatId>,
     selected: usize,
-    stream: Option<u64>,
-    cursor: Option<String>,
+
     focus: bool,
     due: Option<f64>,
+}
+#[derive(Default)]
+struct Source {
+    stream: Option<u64>,
+    cursor: Option<String>,
+    visited: HashSet<String>,
+}
+impl Global {
+    fn busy(&self) -> bool {
+        self.sources.iter().any(|p| p.stream.is_some())
+    }
+    fn more(&self) -> bool {
+        self.sources.iter().any(|p| p.cursor.is_some())
+    }
+    fn source(&self, id: u64) -> Option<usize> {
+        self.sources.iter().position(|p| p.stream == Some(id))
+    }
 }
 mod earlier;
 mod global;

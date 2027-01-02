@@ -38,7 +38,7 @@ impl Command {
             Self::Undo => (&ic::RESET, "undo", "回退上一轮"),
             Self::Status => (&ic::STATUS, "status", "账号、配额与会话信息"),
             Self::Mcp => (&ic::EXTENSIONS, "mcp", "查看 MCP 服务状态"),
-            Self::Export => (&ic::DOWNLOAD, "export", "导出会话为 Markdown"),
+            Self::Export => (&ic::DOWNLOAD, "export", "导出对话…"),
             Self::Clear => (&ic::NEW_SESSION, "clear", "在当前项目新建空白会话"),
             Self::New => (&ic::NEW_SESSION, "new", "新聊天"),
         }

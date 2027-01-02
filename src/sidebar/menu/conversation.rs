@@ -76,7 +76,10 @@ pub(super) fn conversation(s: &State, id: ChatId) -> El {
             tx.copy(s.sessions[id].meta.thread.clone().unwrap());
             s.toast("已复制会话 ID");
         }))
-        .child(command(&ic::DOWNLOAD, "导出 Markdown", move |s, tx| {
+        .child(command(&ic::COPY, "复制为 Markdown", move |s, _| {
+            super::super::export::copy(s, id, Default::default())
+        }))
+        .child(command(&ic::DOWNLOAD, "导出对话…", move |s, tx| {
             export(s, id, tx)
         }));
     if !running {

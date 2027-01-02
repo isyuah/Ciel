@@ -326,7 +326,7 @@ impl Palette {
                 self.add(
                     Action::Export,
                     &ic::FILE_DOCUMENT,
-                    "导出对话为 Markdown",
+                    "导出对话…",
                     "",
                     "export",
                 );

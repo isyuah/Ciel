@@ -6,6 +6,7 @@ mod export;
 mod listing;
 mod menu;
 mod paging;
+pub(crate) use paging::Scroll;
 mod rename;
 mod rows;
 mod sync;
@@ -23,7 +24,7 @@ pub use catalog::{
     open, pinned, project_id, project_name, resolve_project, reveal_project, same_path,
     server_pins, toggle_pin,
 };
-pub use export::export;
+pub use export::{export, options as export_options};
 pub use menu::{clear_menu_filter, context, menu, menu_filter_composing, pick_workspace};
 pub use sync::{
     Request, disconnect, failed, mark_read, notify, ready, receipt, receipts, response, selected,
@@ -68,6 +69,8 @@ pub struct Navigation {
     catalog: catalog::Catalog,
     sessions: sync::Sessions,
     exports: HashMap<ChatId, export::Export>,
+    export_options: export::Options,
+    copied: Vec<String>,
     menu: menu::Panel,
     rename: Option<ChatId>,
     name: TextEdit,
@@ -253,6 +256,11 @@ fn now() -> i64 {
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let clock = tx.clock();
     let mut changed = s.nav.tick(clock, tx);
+    if let Some(text) = s.nav.copied.pop() {
+        tx.copy(text);
+        s.toast("已复制对话 Markdown");
+        changed = true;
+    }
     changed |= browser::poll(s, tx);
     if s.sidebar && !s.settings && !s.sessions.threads.is_empty() {
         let seconds = now();

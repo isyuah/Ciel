@@ -137,7 +137,7 @@ pub(super) fn conversation(s: &State, width: f32, height: f32, scale: f32) -> El
         );
     if c.meta.thread.is_some() {
         header = header.child(
-            icon_button(&ic::DOWNLOAD, "导出 Markdown")
+            icon_button(&ic::DOWNLOAD, "导出对话…")
                 .key("export-thread")
                 .on_press(|s: &mut State, tx: &mut Tx| sidebar::export(s, s.sessions.active, tx)),
         );
