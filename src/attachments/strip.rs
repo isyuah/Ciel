@@ -70,7 +70,7 @@ pub fn strip(s: &State, scale: f32) -> El {
             };
             tile = tile.child(
                 badge(kind, Tone::Neutral)
-                    .fill(Color::srgba(0x212121ff))
+                    .fill(elevated())
                     .pin(Some(4.), None, None, Some(4.)),
             );
         }

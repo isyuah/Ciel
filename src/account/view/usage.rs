@@ -109,9 +109,9 @@ pub(super) fn usage(s: &State) -> El {
             let fill = if is_peak {
                 accent()
             } else if idx + 1 == recent.len() {
-                Color::srgba(0x5ee0b4dd)
+                Tone::Success.ink()
             } else {
-                Color::WHITE.alpha(0.28)
+                crate::ui::tint(0.28)
             };
             bars = bars.child(
                 col()
@@ -140,13 +140,13 @@ pub(super) fn usage(s: &State) -> El {
                     .center_y()
                     .child(
                         label("每日 Token 趋势", 12., 550.)
-                            .color(Color::WHITE.alpha(0.75))
+                            .color(crate::ui::ink().alpha(0.75))
                             .grow(1.),
                     )
                     .child(
                         label(format!("区间合计 {}", compact_tokens(sum)), 11.5, 510.)
                             .font(TextStyle::new(11.5, 510.).mono())
-                            .color(Color::WHITE.alpha(0.58)),
+                            .color(crate::ui::faint()),
                     ),
             )
             .child(bars)
@@ -157,13 +157,13 @@ pub(super) fn usage(s: &State) -> El {
                     .child(
                         label(first_date, 11., 470.)
                             .font(TextStyle::new(11., 470.).mono())
-                            .color(Color::WHITE.alpha(0.5))
+                            .color(crate::ui::faint())
                             .grow(1.),
                     )
                     .child(
                         label(last_date, 11., 470.)
                             .font(TextStyle::new(11., 470.).mono())
-                            .color(Color::WHITE.alpha(0.5)),
+                            .color(crate::ui::faint()),
                     ),
             );
         body = body.child(chart_card);

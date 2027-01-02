@@ -2,11 +2,11 @@ use super::*;
 
 pub(super) fn quota_color(remaining: f64) -> Color {
     if remaining <= 10. {
-        Color::srgba(0xff7c85ff)
+        Tone::Danger.ink()
     } else if remaining <= 25. {
-        Color::srgba(0xffc966ff)
+        Tone::Warning.ink()
     } else {
-        Color::srgba(0x5ee0b4ff)
+        Tone::Success.ink()
     }
 }
 
@@ -23,11 +23,11 @@ fn quota_window(title: &str, window: &crate::account::quota::Window, now: i64) -
         .h(7.)
         .radius(3.5)
         .fill(if is_solid() {
-            Color::srgba(0x111111ff)
+            recessed()
         } else {
-            Color::BLACK.alpha(0.34)
+            glass_fill(0.34)
         })
-        .border(0.8, Color::WHITE.alpha(0.10))
+        .border(0.8, crate::ui::border())
         .child(el().grow(remaining as f32).h_full().radius(3.5).fill(tint))
         .child(el().grow((100. - remaining) as f32));
     let reset_relative = window
@@ -57,13 +57,13 @@ fn quota_window(title: &str, window: &crate::account::quota::Window, now: i64) -
                 .gap(8.)
                 .child(
                     label(reset_relative, 11.5, 470.)
-                        .color(Color::WHITE.alpha(0.6))
+                        .color(crate::ui::faint())
                         .grow(1.),
                 )
                 .children(reset_clock.map(|clock| {
                     label(format!("预计 {clock} 重置"), 11.5, 500.)
                         .font(TextStyle::new(11.5, 500.).mono())
-                        .color(Color::WHITE.alpha(0.54))
+                        .color(crate::ui::faint())
                 })),
         )
 }

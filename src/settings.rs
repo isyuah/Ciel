@@ -26,11 +26,10 @@ use crate::{
     wallpaper::{self, Appearance, Background, Glass},
 };
 use rune::{
-    Align, Color, El, FileDialogOptions, KeyEvent, ScrollSpec, Side, TextEdit, TextStyle, Tx, col,
-    row,
+    Align, El, FileDialogOptions, KeyEvent, ScrollSpec, Side, TextEdit, TextStyle, Tx, col, row,
 };
 use rune_kit::Slider;
-use rune_theme_opencode::{icons as ic, kit};
+use rune_theme_opencode::icons as ic;
 use serde_json::{Value, json};
 
 const SETTING_FILTER_KEY: &str = "setting-choice-filter";
@@ -63,6 +62,7 @@ use fields::{editor, field};
 use fonts::font_picker;
 use navigation::tab_list;
 pub use navigation::{all_tabs, tabs};
+pub(crate) use preferences::accent_text;
 fn group(s: &State, tab: Tab, query: &str) -> Option<El> {
     let searching = !query.is_empty();
     let query = if tab.title().contains(query) {
@@ -232,6 +232,7 @@ pub fn view(s: &State) -> El {
         .key("settings-content")
         .px(20.)
         .child(header.child(icon_button(&ic::CLOSE, "返回对话").on_press(State::toggle_settings)))
+        .children(crate::shell::settings_connection(s))
         .child(body)
 }
 fn note(text: impl Into<String>) -> rune::El {

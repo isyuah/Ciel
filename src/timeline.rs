@@ -30,6 +30,7 @@ use crate::{
 };
 
 pub(crate) use disclosure::{toggle_block, toggle_row};
+pub(crate) use markdown::style as markdown_style;
 use message::render_message;
 pub use navigation::{Navigation, history_changed, jump, poll, reindexed, select};
 use navigation::{navigation, scrolled};

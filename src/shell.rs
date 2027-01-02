@@ -9,7 +9,7 @@ use crate::{
 };
 use conversation::conversation;
 pub use menu::{Menu, open_folder};
-pub(crate) use notification::Notifications;
+pub(crate) use notification::{Notifications, settings_connection};
 use rune::tok::motion;
 use rune::{Align, Color, Cx, El, FileDialogOptions, Side, TextStyle, Tx, col, el, icon, row};
 use rune_theme_opencode::icons as ic;

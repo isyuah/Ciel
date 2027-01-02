@@ -76,7 +76,7 @@ pub fn tint(opacity: f32) -> Color {
 
 // Rune mixes in linear light, so the WCAG target can be solved directly in luminance.
 pub(super) fn accent_ink(raw: u32, dark: bool) -> Color {
-    if raw == 0xffffffff {
+    if raw == crate::preferences::DEFAULT_ACCENT {
         return if dark {
             Color::WHITE
         } else {

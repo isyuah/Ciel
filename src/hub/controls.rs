@@ -1,5 +1,5 @@
 use super::*;
-use rune::{Color, Key, ScrollSpec, TextEdit, col, el, memo, row};
+use rune::{Key, ScrollSpec, TextEdit, col, el, memo, row};
 use rune_theme_opencode::icons as ic;
 
 pub(super) struct Confirm {
@@ -21,8 +21,8 @@ pub(super) fn choice(title: &str, active: bool) -> El {
         ui::secondary(title)
             .h(30.)
             .px(11.)
-            .fill(Color::WHITE.alpha(0.16))
-            .border(1., Color::WHITE.alpha(0.24))
+            .fill(crate::ui::tint(0.16))
+            .border(1., crate::ui::tint(0.24))
             .focus_ring(1.5, 1., ui::muted())
     } else {
         ui::ghost(title)
@@ -82,7 +82,7 @@ pub(super) fn heading(title: impl Into<String>) -> El {
     ui::label(title, 15., 620.).wrap_anywhere().selectable(true)
 }
 pub(super) fn markdown(body: &str) -> El {
-    let style = rune_kit::MarkdownStyle::from_kit(rune_theme_opencode::kit(true));
+    let style = rune_kit::MarkdownStyle::from_kit(crate::ui::kit());
     rune_kit::Markdown::new(body.to_owned())
         .selectable(true)
         .wrap_anywhere(true)
@@ -150,21 +150,21 @@ pub(super) fn item_with_badge(
         .label(title)
         .focusable(true)
         .focus_ring(1., -1., ui::muted())
-        .hover_fill(Color::WHITE.alpha(0.09))
+        .hover_fill(crate::ui::hover())
         .motion(rune::tok::motion::SNAPPY)
         .child(header);
     if !subtitle.is_empty() {
         line = line.child(
             ui::label(subtitle, 12., 460.)
-                .color(Color::WHITE.alpha(0.6))
+                .color(crate::ui::faint())
                 .w_full()
                 .wrap_anywhere(),
         );
     }
     if selected {
         line = line
-            .fill(Color::WHITE.alpha(0.13))
-            .border(0.8, Color::WHITE.alpha(0.18));
+            .fill(crate::ui::selected_fill())
+            .border(0.8, crate::ui::tint(0.18));
     }
     line
 }
@@ -184,12 +184,14 @@ pub(super) fn rows(
             estimated_height,
             move |_: &State, i| format!("{key}-{i}").into(),
             move |s: &State, i| {
-                memo(format!("{key}-row-{i}"), (revision, s.hub.busy()), || {
-                    draw(s, i)
-                })
+                memo(
+                    format!("{key}-row-{i}"),
+                    (revision, s.hub.busy(), ui::theme_key(s)),
+                    || draw(s, i),
+                )
             },
         )
-        .virtual_rows_version((count, revision))
+        .virtual_rows_version((count, revision, ui::theme_key(s)))
 }
 pub(super) fn index(
     s: &State,
@@ -317,7 +319,7 @@ pub(super) fn panel(s: &State) -> El {
         .padding(16.)
         .gap(12.)
         .child(header)
-        .child(el().w_full().h(1.).fill(Color::WHITE.alpha(0.1)));
+        .child(el().w_full().h(1.).fill(crate::ui::tint(0.1)));
     if !p.messages.is_empty() {
         let mut messages = col()
             .grow(1.)

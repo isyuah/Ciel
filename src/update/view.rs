@@ -2,9 +2,9 @@ use super::{Install, Phase, Preferences, Progress, check, download, feed};
 #[cfg(not(target_os = "linux"))]
 use super::{blocked, restart, toggle_auto_restart};
 use crate::{State, ui};
-use rune::{Color, El, ScrollSpec, Tx, col, el, icon, row, tok::motion};
+use rune::{El, ScrollSpec, Tx, col, el, icon, row, tok::motion};
 use rune_kit::{Markdown, MarkdownStyle};
-use rune_theme_opencode::{icons as ic, kit};
+use rune_theme_opencode::icons as ic;
 
 #[cfg(target_os = "linux")]
 const READY_LABEL: &str = "查看安装包";
@@ -69,7 +69,7 @@ pub fn title(s: &State, compact: bool) -> Option<El> {
             .radius(13.)
             .fill(bg)
             .border(0.8, stroke)
-            .hover_fill(Color::WHITE.alpha(0.14))
+            .hover_fill(ui::hover())
             .role("button")
             .focusable(true)
             .label(text.clone())

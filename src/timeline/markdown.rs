@@ -80,7 +80,7 @@ pub(super) fn formulas(body: &str) -> Vec<String> {
     }
     out
 }
-pub(super) fn style(s: &State) -> MarkdownStyle {
+pub(crate) fn style(s: &State) -> MarkdownStyle {
     let font = s.prefs.font_size;
     let code = s.prefs.code_size;
     let kit = ui::kit();

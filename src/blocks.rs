@@ -4,10 +4,7 @@ use crate::{ChatId, State, ui};
 use rune::{El, Tx, col, row};
 use rune_kit::{Markdown, MarkdownRenderers, mermaid};
 use rune_theme_opencode::icons as ic;
-use std::{
-    collections::{BTreeSet, HashMap},
-    rc::Rc,
-};
+use std::collections::{BTreeSet, HashMap};
 
 #[derive(Clone, Copy, Eq, PartialEq, Hash)]
 pub enum Part {
@@ -120,7 +117,7 @@ pub fn wire(
     message: usize,
     style: &rune_kit::MarkdownStyle,
 ) -> Markdown {
-    let style = Rc::new(style.clone());
+    let style = style.clone();
     let wrapped = copies.wrapped.clone();
     let charts = s.copies.charts.get(&copies.id).cloned().unwrap_or_default();
     let code = copies.clone();
@@ -166,14 +163,7 @@ pub fn wire(
         .diagram_frame(move |card, frame| {
             if !frame.open {
                 if let Some(drawing) = mermaid::drawing(frame.source, &style, width) {
-                    return charts.canvas(
-                        drawing,
-                        &diagram,
-                        frame.index,
-                        frame.source,
-                        &style,
-                        width,
-                    );
+                    return charts.canvas(drawing, &diagram, frame.index, frame.source, width);
                 }
                 if mermaid::may_draw(frame.source) {
                     return with_copy(

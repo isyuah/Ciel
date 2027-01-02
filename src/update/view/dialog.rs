@@ -197,7 +197,7 @@ fn release_notes(notes: &str) -> Option<El> {
     if notes.is_empty() {
         return None;
     }
-    let style = MarkdownStyle::from_kit(kit(true));
+    let style = MarkdownStyle::from_kit(crate::ui::kit());
     Some(
         ui::inset(col().w_full().padding(12.).gap(8.))
             .child(ui::label("更新内容", 12., 560.).color(ui::muted()))
@@ -235,9 +235,9 @@ fn download_progress(progress: &Progress, width: f32) -> (El, String) {
         let track_w = (width - 64.).max(80.);
         let fill_w = track_w * f32::from(p) / 100.;
         let track_fill = if ui::is_solid() {
-            Color::srgba(0x282828ff)
+            ui::pair(0x282828ff, 0xe5e5e5ff)
         } else {
-            Color::WHITE.alpha(0.12)
+            crate::ui::tint(0.12)
         };
         card = card.child(
             el().w(track_w)

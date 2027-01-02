@@ -142,6 +142,33 @@ fn render_scenario_enters_diagnostics_and_starts_streaming() {
 }
 
 #[test]
+fn appearance_theme_follows_system_only_when_selected() {
+    use crate::preferences::{Preferences, ThemeMode};
+    let mut rt = crate::app().headless_runtime((1180., 820.), rune::Env::new(true, 1.));
+    rt.state.settings = true;
+    rt.state.panel.tab = Tab::Appearance;
+    rt.frame(0.);
+    rt.settle_all();
+    rt.click("theme-light");
+    rt.frame(0.05);
+    assert!(!is_dark());
+    assert_eq!(rt.state.prefs.theme, ThemeMode::Light);
+    rt.click("theme-system");
+    rt.frame(0.05);
+    assert!(is_dark());
+    let saved = serde_json::to_value(&rt.state.prefs).unwrap();
+    let restored: Preferences = serde_json::from_value(saved).unwrap();
+    assert_eq!(restored.theme, ThemeMode::System);
+    rt.set_system_dark(false);
+    rt.frame(0.05);
+    assert!(!is_dark());
+    rt.click("theme-dark");
+    rt.frame(0.05);
+    assert!(is_dark());
+    assert_eq!(rt.state.prefs.theme, ThemeMode::Dark);
+}
+
+#[test]
 fn accent_presets_hex_and_reset_work_from_appearance_settings() {
     let mut s = State::new();
     s.panel.tab = Tab::Appearance;
@@ -167,10 +194,7 @@ fn accent_presets_hex_and_reset_work_from_appearance_settings() {
 
     rt.click("preference-accent-reset");
     assert_eq!(rt.state.prefs.accent, original);
-    assert_eq!(
-        rt.state.config.accent_input.text,
-        format!("#{:06x}", original >> 8)
-    );
+    assert!(rt.state.config.accent_input.text.is_empty());
 }
 
 #[test]

@@ -55,7 +55,7 @@ pub(super) fn tab_list(s: &State, mut list: El) -> El {
         list = list.child(
             label(group_title, 11., 580.)
                 .key(format!("tab-group-{gi}"))
-                .color(Color::WHITE.alpha(0.46))
+                .color(faint())
                 .px(11.)
                 .pt(if gi == 0 { 4. } else { 10. })
                 .pb(2.),

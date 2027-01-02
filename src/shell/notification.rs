@@ -142,6 +142,33 @@ fn undo_button() -> El {
         })
 }
 
+fn offline(s: &State) -> bool {
+    !s.rpc.ready && s.rpc.server.is_none() && !rune::is_headless()
+}
+
+fn restart_button() -> El {
+    primary("重启 Codex 服务")
+        .h(28.)
+        .px(10.)
+        .key("restart-codex")
+        .on_press(crate::desktop::tray::restart)
+}
+
+// A persistent offline notice must leave the first settings row reachable.
+pub(crate) fn settings_connection(s: &State) -> Option<El> {
+    offline(s).then(|| {
+        row()
+            .key("settings-offline")
+            .w_full()
+            .center_y()
+            .gap(6.)
+            .pb(12.)
+            .child(icon(&ic::WARNING, 14.).color(Tone::Warning.ink()))
+            .child(label("Codex 已断开连接", 13., 520.).grow(1.))
+            .child(restart_button())
+    })
+}
+
 fn actions(notices: &Notifications, offline: bool, inline_undo: bool) -> El {
     let mut bar = row()
         .key("notification-actions")
@@ -153,13 +180,7 @@ fn actions(notices: &Notifications, offline: bool, inline_undo: bool) -> El {
         bar = bar.child(undo_button());
     }
     if offline {
-        bar = bar.child(
-            primary("重启 Codex 服务")
-                .h(28.)
-                .px(10.)
-                .key("restart-codex")
-                .on_press(crate::desktop::tray::restart),
-        );
+        bar = bar.child(restart_button());
     }
     if notices.has_error() {
         bar = bar.child(
@@ -235,7 +256,7 @@ fn with_details(panel: El, error: &AppError, raw_logs: &str) -> El {
 
 pub(super) fn view(s: &State, cx: &Cx<State>) -> Option<El> {
     let notices = &s.notices;
-    let offline = !s.rpc.ready && s.rpc.server.is_none() && !rune::is_headless();
+    let offline = !s.settings && offline(s);
     if !notices.has_error() && notices.toast.is_none() && !offline && notices.removed.is_empty() {
         return None;
     }

@@ -8,6 +8,7 @@ use std::{
 };
 
 pub const DEFAULT_CODE_SIZE: f32 = 13.;
+pub const DEFAULT_ACCENT: u32 = 0xffffffff;
 #[cfg(target_os = "linux")]
 pub const UI_FONTS: &str = "Inter, Noto Sans CJK SC, sans-serif";
 #[cfg(not(target_os = "linux"))]
@@ -168,7 +169,7 @@ impl Default for Preferences {
             double_esc: true,
             editor: String::new(),
             theme: ThemeMode::default(),
-            accent: 0xffffffff,
+            accent: DEFAULT_ACCENT,
             folders: vec![],
             closed_groups: HashSet::new(),
             compact_meter: false,

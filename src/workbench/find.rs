@@ -172,7 +172,7 @@ impl Target {
                     .h(26.)
                     .px(6.)
                     .help("区分大小写")
-                    .fill(rune::Color::WHITE.alpha(if query.case { 0.15 } else { 0. }))
+                    .fill(tint(if query.case { 0.15 } else { 0. }))
                     .preserve_focus_on_press(true)
                     .on_press(move |s: &mut State, tx: &mut Tx| {
                         let q = self.query(s);

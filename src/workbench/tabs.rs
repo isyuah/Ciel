@@ -194,7 +194,7 @@ fn tab_icon(
         .help(title)
         .help_delay(0.45)
         .focusable(true)
-        .hover_fill(Color::WHITE.alpha(0.14))
+        .hover_fill(hover())
         .press_scale(0.9)
         .child(icon(symbol, icon_size).color(ink))
 }
@@ -202,7 +202,7 @@ fn tab_icon(
 fn tab(s: &State, kind: Kind, id: u64, selected: bool, pinned: bool, width: f32) -> El {
     let prefix = kind.prefix();
     let (title, path, symbol, closing) = describe(s, kind, id);
-    let color = if selected { Color::WHITE } else { muted() };
+    let color = if selected { crate::ui::ink() } else { muted() };
     let pin = if pinned {
         "取消固定"
     } else {
@@ -216,7 +216,7 @@ fn tab(s: &State, kind: Kind, id: u64, selected: bool, pinned: bool, width: f32)
         .gap(1.)
         .radius(8.)
         .px(2.)
-        .hover_fill(Color::WHITE.alpha(0.065))
+        .hover_fill(hover())
         .on_secondary_press(move |s: &mut State, _, _| {
             s.menu = Some(crate::Menu::Workbench(TabMenu::Tab(kind, id)));
         })
@@ -233,7 +233,7 @@ fn tab(s: &State, kind: Kind, id: u64, selected: bool, pinned: bool, width: f32)
         });
     if selected {
         tab = tab
-            .fill(Color::WHITE.alpha(0.11))
+            .fill(tint(0.11))
             .on_mount(move |_: &mut State, tx: &mut Tx| {
                 tx.scroll_into_view(format!("{prefix}-tab-{id}"));
             });
@@ -242,9 +242,9 @@ fn tab(s: &State, kind: Kind, id: u64, selected: bool, pinned: bool, width: f32)
     let marker_ink = if pinned {
         accent()
     } else if selected {
-        Color::WHITE.alpha(0.86)
+        crate::ui::ink().alpha(0.86)
     } else {
-        Color::WHITE.alpha(0.55)
+        faint()
     };
     let close_title = if s.workbench.browser.tabs.contains_key(&id) {
         "关闭网页"
@@ -254,9 +254,9 @@ fn tab(s: &State, kind: Kind, id: u64, selected: bool, pinned: bool, width: f32)
         "关闭终端并结束进程"
     };
     let close_ink = if selected {
-        Color::WHITE.alpha(0.76)
+        crate::ui::ink().alpha(0.76)
     } else {
-        Color::WHITE.alpha(0.42)
+        faint()
     };
     tab.child(
         tab_icon(marker, 12., 18., marker_ink, pin)
@@ -373,7 +373,7 @@ pub(super) fn surface(s: &State, kind: Kind) -> El {
             .px(7.)
             .on_press(activity::show);
         if panel.activity {
-            commands = commands.fill(Color::WHITE.alpha(0.12));
+            commands = commands.fill(tint(0.12));
         }
         header = header
             .child(
@@ -414,7 +414,7 @@ pub(super) fn surface(s: &State, kind: Kind) -> El {
             el().key("tab-divider")
                 .w(1.)
                 .h(15.)
-                .fill(Color::WHITE.alpha(0.13)),
+                .fill(selected_fill()),
         )
         .child(
             icon_button(

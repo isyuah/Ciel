@@ -152,7 +152,7 @@ pub(super) fn shared(s: &State, i: usize) -> El {
                         .child(badge("继承", Tone::Neutral).h(18.).px(6.))
                         .child(
                             label(v, 12., 470.)
-                                .color(Color::WHITE.alpha(0.68))
+                                .color(faint())
                                 .shrink()
                                 .wrap_anywhere(),
                         )
@@ -166,7 +166,7 @@ pub(super) fn shared(s: &State, i: usize) -> El {
                         .child(
                             label(key, 11.5, 480.)
                                 .font(TextStyle::new(11.5, 480.).mono())
-                                .color(Color::WHITE.alpha(0.55)),
+                                .color(faint()),
                         )
                         .child(badge(source, source_tone).h(18.).px(6.)),
                 ),

@@ -7,8 +7,8 @@ fn avatar_preview(s: &State) -> El {
         .size(36., 36.)
         .radius(18.)
         .clip_rounded(18.)
-        .fill(Color::WHITE.alpha(0.12))
-        .border(1., Color::WHITE.alpha(0.18))
+        .fill(tint(0.12))
+        .border(1., tint(0.18))
         .center();
     if !s.prefs.avatar.is_empty()
         && let Some(cache) = s.cache.as_ref()
@@ -26,7 +26,7 @@ fn avatar_preview(s: &State) -> El {
         .unwrap_or('C')
         .to_uppercase()
         .to_string();
-    base.child(label(initial, 15., 640.).color(Color::WHITE.alpha(0.9)))
+    base.child(label(initial, 15., 640.).color(ink().alpha(0.9)))
 }
 
 pub(super) fn rows(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec<El>) {
@@ -102,7 +102,7 @@ pub(super) fn rows(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec<El
                         .child(label("头像", 14., 520.))
                         .child(
                             label(file_name, 12., 460.)
-                                .color(Color::WHITE.alpha(0.56))
+                                .color(faint())
                                 .truncate(),
                         ),
                 )

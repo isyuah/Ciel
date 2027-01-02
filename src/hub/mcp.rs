@@ -1,7 +1,7 @@
 mod editor;
 
 use super::*;
-use rune::{Color, col, el, row};
+use rune::{col, el, row};
 use std::collections::{BTreeMap, VecDeque};
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -521,8 +521,8 @@ fn resource(s: &State, i: usize) -> El {
             .py(8.)
             .gap(4.)
             .radius(10.)
-            .fill(Color::WHITE.alpha(0.035))
-            .border(0.7, Color::WHITE.alpha(0.08))
+            .fill(crate::ui::tint(0.035))
+            .border(0.7, crate::ui::tint(0.08))
             .child(
                 row()
                     .w_full()

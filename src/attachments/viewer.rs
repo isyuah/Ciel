@@ -59,30 +59,24 @@ impl State {
 #[derive(Clone)]
 pub struct Mermaid {
     pub source: Rc<str>,
-    pub style: Rc<rune_kit::MarkdownStyle>,
     pub width: f32,
-    svg: Rc<std::cell::OnceCell<Rc<String>>>,
 }
 
 impl Mermaid {
-    pub fn new(source: Rc<str>, style: Rc<rune_kit::MarkdownStyle>, width: f32) -> Self {
-        Self {
-            source,
-            style,
-            width,
-            svg: Rc::new(std::cell::OnceCell::new()),
-        }
+    fn drawing(&self, s: &State) -> Option<rune_kit::mermaid::Drawing> {
+        rune_kit::mermaid::drawing(
+            &self.source,
+            &crate::timeline::markdown_style(s),
+            self.width,
+        )
     }
 
-    pub fn svg(&self) -> Rc<String> {
-        self.svg
-            .get_or_init(|| {
-                let text = rune_kit::mermaid::drawing(&self.source, &self.style, self.width)
-                    .map(|drawing| drawing.to_svg())
-                    .unwrap_or_default();
-                Rc::new(text)
-            })
-            .clone()
+    pub fn save_svg(&self, s: &mut State, tx: &mut Tx) {
+        if let Some(drawing) = self.drawing(s) {
+            crate::media::save("Mermaid", "svg", drawing.to_svg().into_bytes(), tx);
+        } else {
+            s.notices.report("图表无法渲染");
+        }
     }
 }
 
@@ -240,14 +234,14 @@ impl Viewer {
     }
 }
 
-pub fn viewer(v: &Viewer, cache: &ImageCache, window: (f32, f32), scale: f32) -> El {
+pub fn viewer(v: &Viewer, s: &State, window: (f32, f32), scale: f32) -> El {
     let editable = !matches!(v.pictures, Pictures::Mermaid(_));
     let extra = if editable { controls::HEIGHT + 10. } else { 0. };
     let size = [
         (window.0 - 40.).max(1.),
         (window.1 - TITLEBAR_HEIGHT - 82. - extra).max(1.),
     ];
-    let (picture, mermaid_svg) = canvas::picture(v, cache, size, scale);
+    let picture = canvas::picture(v, s, size, scale);
     let zoom = v.zoom.scale();
     let count = match &v.pictures {
         Pictures::Gallery(parts) => parts.len(),
@@ -310,11 +304,10 @@ pub fn viewer(v: &Viewer, cache: &ImageCache, window: (f32, f32), scale: f32) ->
                     s.viewer.as_mut().unwrap().zoom.zoom_by(1.25, tx)
                 }),
         );
-    if let Some(svg) = mermaid_svg {
+    if let Pictures::Mermaid(diagram) = &v.pictures {
+        let diagram = diagram.clone();
         bar = bar
-            .child(ghost("SVG").on_press(move |_: &mut State, tx: &mut Tx| {
-                crate::media::save("Mermaid", "svg", svg.as_bytes().to_vec(), tx)
-            }))
+            .child(ghost("SVG").on_press(move |s: &mut State, tx: &mut Tx| diagram.save_svg(s, tx)))
             .child(ghost("PNG").on_press(|_: &mut State, tx: &mut Tx| {
                 tx.capture_subtree(
                     "mermaid-fullscreen",
@@ -343,7 +336,7 @@ pub fn viewer(v: &Viewer, cache: &ImageCache, window: (f32, f32), scale: f32) ->
     let background = if is_solid() {
         background
     } else {
-        background.fill(Color::srgba(0x101010f5))
+        background.fill(pair(0x101010f5, 0xfffffff5))
     };
     appear(
         background

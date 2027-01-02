@@ -37,13 +37,13 @@ fn session_row(s: &State, active: bool, switching: bool, index: usize, session: 
         .w_full()
         .gap(6.)
         .radius(10.)
-        .fill(Color::WHITE.alpha(if active { 0.055 } else { 0.025 }))
+        .fill(crate::ui::tint(if active { 0.055 } else { 0.025 }))
         .border(
             0.8,
             if active {
                 Tone::Success.colors().1
             } else {
-                Color::WHITE.alpha(0.07)
+                crate::ui::tint(0.07)
             },
         )
         .padding(10.)
@@ -114,7 +114,7 @@ fn session_row(s: &State, active: bool, switching: bool, index: usize, session: 
                 .role("button")
                 .focusable(true)
                 .label(format!("{action_label}：{name}"))
-                .hover_fill(Color::WHITE.alpha(0.1))
+                .hover_fill(crate::ui::hover())
                 .on_press(move |s: &mut State| login::switch(s, &session_id, &account_id));
         }
         body = body.child(item);

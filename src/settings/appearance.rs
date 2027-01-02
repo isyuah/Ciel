@@ -1,4 +1,11 @@
 use super::*;
+use crate::preferences::ThemeMode;
+
+fn set_theme(s: &mut State, mode: ThemeMode, tx: &mut Tx) {
+    s.prefs.theme = mode;
+    tx.set_color_scheme(mode.native());
+    s.save_prefs();
+}
 
 fn recent_wallpapers(s: &State) -> El {
     let mut list = row().w_full().gap(9.).scroll_x().scroll_x_wheel(true);
@@ -35,11 +42,11 @@ fn recent_wallpapers(s: &State) -> El {
                         .size(22., 22.)
                         .pin(None, Some(2.), Some(2.), None)
                         .fill(if is_solid() {
-                            Color::srgba(0x1f1f1fff)
+                            elevated()
                         } else {
-                            Color::BLACK.alpha(0.72)
+                            glass_fill(0.86)
                         })
-                        .border(0.8, Color::WHITE.alpha(0.18))
+                        .border(0.8, tint(0.18))
                         .on_press(move |s: &mut State| {
                             s.wallpaper.forget(&remove);
                             s.save();
@@ -99,7 +106,7 @@ fn slider(
                         s.save();
                     }
                 })
-                .build(kit(true))
+                .build(kit())
                 .w_full(),
         )
 }
@@ -133,7 +140,7 @@ fn surface_controls(a: &Appearance, sidebar: bool) -> El {
         .key(format!("{key}-surface"))
         .w_full()
         .gap(13.)
-        .child(rune::el().w_full().h(1.).fill(Color::WHITE.alpha(0.10)))
+        .child(rune::el().w_full().h(1.).fill(border()))
         .child(field(
             if sidebar {
                 "侧栏材质"
@@ -144,9 +151,9 @@ fn surface_controls(a: &Appearance, sidebar: bool) -> El {
         ))
         .child(slider(
             if sidebar {
-                "侧栏暗度"
+                "侧栏遮罩"
             } else {
-                "主内容区暗度"
+                "主内容区遮罩"
             },
             area.shade,
             95.,
@@ -184,7 +191,26 @@ fn surface_controls(a: &Appearance, sidebar: bool) -> El {
 pub(super) fn rows(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec<El>) {
     let a = &s.wallpaper.appearance;
     let use_wallpaper = a.background == Background::Wallpaper;
-    if matches("背景 纯色 深色 壁纸 图片 视频 动态 最近使用的壁纸") {
+    if matches("颜色主题 跟随系统 浅色 深色 外观 light dark theme") {
+        let modes = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark];
+        let theme = segmented(
+            segments(
+                "theme-mode",
+                &["跟随系统", "浅色", "深色"],
+                modes
+                    .iter()
+                    .position(|mode| *mode == s.prefs.theme)
+                    .unwrap(),
+                244.,
+            )
+            .segment_key(0, "theme-system")
+            .segment_key(1, "theme-light")
+            .segment_key(2, "theme-dark")
+            .on_pick(move |s: &mut State, i, tx| set_theme(s, modes[i], tx)),
+        );
+        rows.push(field("颜色主题", theme).key("appearance-theme"));
+    }
+    if matches("背景 纯色 壁纸 图片 视频 动态 最近使用的壁纸") {
         let mode = segmented(
             segments(
                 "background-mode",
@@ -230,8 +256,8 @@ pub(super) fn rows(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec<El
                     .center_y()
                     .gap(12.)
                     .child(
-                        label("纯色深灰界面，无背景模糊开销", 12.5, 460.)
-                            .color(Color::WHITE.alpha(0.62))
+                        label("纯色背景可减少模糊渲染开销", 12.5, 460.)
+                            .color(faint())
                             .grow(1.)
                             .shrink()
                             .wrap_anywhere(),
@@ -294,13 +320,13 @@ pub(super) fn rows(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec<El
                         12.,
                         450.,
                     )
-                    .color(Color::WHITE.alpha(0.56))
+                    .color(faint())
                     .wrap_anywhere(),
                 ),
         );
     }
-    if use_wallpaper && matches("背景暗度 暗色") {
-        rows.push(slider("背景暗度", a.dim, 95., "%", |a, v| a.dim = v).key("appearance-dim"));
+    if use_wallpaper && matches("背景遮罩 暗度") {
+        rows.push(slider("背景遮罩", a.dim, 95., "%", |a, v| a.dim = v).key("appearance-dim"));
     }
     if use_wallpaper && matches("背景模糊") {
         rows.push(slider("背景模糊", a.blur, 32., " px", |a, v| a.blur = v).key("appearance-blur"));
@@ -308,7 +334,7 @@ pub(super) fn rows(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec<El
     if use_wallpaper {
         for (sidebar, name) in [(true, "侧栏 侧边栏"), (false, "主内容区")] {
             if matches(&format!(
-                "{name}材质 平面 柔和玻璃 磨砂玻璃 液态玻璃 暗度 背景模糊强度 饱和度"
+                "{name}材质 平面 柔和玻璃 磨砂玻璃 液态玻璃 遮罩 暗度 背景模糊强度 饱和度"
             )) {
                 rows.push(surface_controls(a, sidebar));
             }
@@ -318,16 +344,15 @@ pub(super) fn rows(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec<El
         rows.push(
             field(
                 "外观重置",
-                ghost("恢复默认外观")
-                    .h(30.)
-                    .px(11.)
-                    .key("reset")
-                    .on_press(|s: &mut State| {
+                ghost("恢复默认外观").h(30.).px(11.).key("reset").on_press(
+                    |s: &mut State, tx: &mut Tx| {
+                        set_theme(s, ThemeMode::default(), tx);
                         let recent = std::mem::take(&mut s.wallpaper.appearance.recent);
                         s.wallpaper.appearance = Appearance::default();
                         s.wallpaper.appearance.recent = recent;
                         s.clear_wallpaper();
-                    }),
+                    },
+                ),
             )
             .key("appearance-reset"),
         );

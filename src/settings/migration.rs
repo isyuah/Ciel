@@ -82,7 +82,7 @@ pub fn import_view(s: &State, query: &str) -> Option<El> {
                             .child(
                                 crate::ui::label(location, 11.5, 450.)
                                     .font(rune::TextStyle::new(11.5, 450.).mono())
-                                    .color(rune::Color::WHITE.alpha(0.56))
+                                    .color(crate::ui::faint())
                                     .truncate(),
                             ),
                     )

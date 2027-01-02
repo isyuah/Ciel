@@ -1,5 +1,5 @@
 use super::*;
-use rune::{Color, col, row};
+use rune::{col, row};
 use std::collections::VecDeque;
 
 #[derive(Default)]
@@ -236,12 +236,12 @@ fn detail(s: &State) -> El {
                 col()
                     .w_full()
                     .gap(4.)
-                    .child(ui::label("执行命令", 12., 500.).color(Color::WHITE.alpha(0.62)))
+                    .child(ui::label("执行命令", 12., 500.).color(crate::ui::faint()))
                     .child(
                         ui::inset(row()).w_full().px(10.).py(8.).child(
                             ui::label(cmd, 12.5, 480.)
                                 .font(rune::TextStyle::new(12.5, 480.).mono())
-                                .color(Color::srgba(0xbde9ffff))
+                                .color(ui::Tone::Accent.ink())
                                 .wrap_anywhere()
                                 .selectable(true),
                         ),

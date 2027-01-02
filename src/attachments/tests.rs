@@ -10,7 +10,7 @@ fn viewer_repaints_once_when_a_local_image_finishes_decoding() {
             |s, _| {
                 col().w_full().h_full().child(viewer(
                     s.viewer.as_ref().unwrap(),
-                    s.cache.as_ref().unwrap(),
+                    s,
                     (1040., 800.),
                     1.,
                 ))
@@ -108,13 +108,11 @@ fn only_explicitly_missing_modalities_warn() {
 fn mermaid_fullscreen_renders_vector_canvas_without_svg_rasterization() {
     let mut rt = crate::app().headless_runtime((1080., 760.), rune::Env::new(true, 1.));
     let source = "flowchart TD\n  A[创建或恢复会话] --> B{modelProvider 是 magpie?}\n  B -->|是| C[读取 base_url]";
-    let style = rune_kit::MarkdownStyle::from_kit(rune_theme_opencode::kit(true));
     rt.update(|s, _| {
-        s.viewer = Some(Viewer::mermaid(Mermaid::new(
-            source.into(),
-            Rc::new(style),
-            760.,
-        )));
+        s.viewer = Some(Viewer::mermaid(Mermaid {
+            source: source.into(),
+            width: 760.,
+        }));
     });
     rt.frame(0.05);
     assert!(rt.find("lightbox").is_some());

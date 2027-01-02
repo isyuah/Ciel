@@ -1,5 +1,5 @@
 use crate::{State, attachments::Viewer, items::UserPart, ui, ui::*};
-use rune::{Color, Cursor, El, Image, ImageCache, SurfaceFit, col, el, icon, row};
+use rune::{Cursor, El, Image, ImageCache, SurfaceFit, col, el, icon, row};
 use rune_theme_opencode::icons as ic;
 use std::path::Path;
 
@@ -122,7 +122,7 @@ pub fn broken(path: &Path, image: Image) -> El {
             )
             .truncate()
             .max_w(146.)
-            .color(muted().alpha(0.8)),
+            .color(faint()),
         )
         .help(path.to_string_lossy().into_owned())
         .on_secondary_press(move |s: &mut State, p, _| {
@@ -301,7 +301,7 @@ fn part_tile(key: String, symbol: &'static rune::Icon, kind: &str, name: Option<
         .key(key)
         .size(132., 68.)
         .radius(10.)
-        .fill(Color::WHITE.alpha(0.10))
+        .fill(border())
         .px(9.)
         .center_y()
         .gap(4.)

@@ -39,7 +39,7 @@ fn row(s: &State, i: usize) -> El {
         .h(62.)
         .px(10.)
         .radius(10.)
-        .hover_fill(rune::Color::WHITE.alpha(0.045))
+        .hover_fill(crate::ui::tint(0.045))
         .child(
             column()
                 .grow(1.)
@@ -54,7 +54,7 @@ fn row(s: &State, i: usize) -> El {
                 )
                 .child(
                     crate::ui::label(description, 12., 450.)
-                        .color(rune::Color::WHITE.alpha(0.62))
+                        .color(crate::ui::faint())
                         .truncate()
                         .help(description.to_string()),
                 ),

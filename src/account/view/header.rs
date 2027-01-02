@@ -78,8 +78,8 @@ pub fn menu_header(s: &State) -> El {
         .w_full()
         .gap(7.)
         .radius(10.)
-        .fill(Color::WHITE.alpha(0.045))
-        .border(0.8, Color::WHITE.alpha(0.08))
+        .fill(crate::ui::tint(0.045))
+        .border(0.8, crate::ui::tint(0.08))
         .padding(9.)
         .child(top);
     if let Some(quota) = &s.account.quota {
@@ -93,7 +93,7 @@ pub fn menu_header(s: &State) -> El {
                 .w_full()
                 .h(4.)
                 .radius(2.)
-                .fill(Color::WHITE.alpha(0.09))
+                .fill(crate::ui::tint(0.09))
                 .child(el().grow(remaining as f32).h_full().radius(2.).fill(tint))
                 .child(el().grow((100. - remaining) as f32));
             box_el = box_el.child(
@@ -106,7 +106,7 @@ pub fn menu_header(s: &State) -> El {
                             .center_y()
                             .child(
                                 label(w.name("当前窗口"), 11.5, 490.)
-                                    .color(Color::WHITE.alpha(0.64))
+                                    .color(crate::ui::faint())
                                     .grow(1.),
                             )
                             .child(

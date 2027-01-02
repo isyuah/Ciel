@@ -138,7 +138,7 @@ pub(super) fn feedback_bar(v: &Viewer, ready: bool) -> El {
             .shrink()
             .min_w(0.)
             .placeholder("针对这张图片提问或描述修改意见…", muted())
-            .color(Color::WHITE)
+            .color(crate::ui::ink())
             .disabled(busy)
             .on_edit_opt(|s: &mut State| Some(&mut s.viewer.as_mut()?.editor.prompt))
             .on_input_key(move |s: &mut State, event: &KeyEvent, tx: &mut Tx| {

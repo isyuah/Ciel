@@ -51,12 +51,7 @@ pub(super) fn layers(s: &State, cx: &mut Cx<State>, mut root: El) -> El {
         root = root.child(panel);
     }
     if let Some(v) = &s.viewer {
-        root = root.child(attachments::viewer(
-            v,
-            s.cache.as_ref().unwrap(),
-            cx.window_size(),
-            cx.env().scale,
-        ));
+        root = root.child(attachments::viewer(v, s, cx.window_size(), cx.env().scale));
     }
     if let Some(menu) = &s.link_menu {
         root = root.child(

@@ -125,12 +125,12 @@ fn terminal_preview(font: TextStyle) -> El {
         .child(
             rune::text(sample)
                 .font(font.lh(font.size + 6.))
-                .color(Color::WHITE)
+                .color(ink())
                 .wrap_anywhere(),
         )
         .child(
             label("图标缺失或错位时，可选用 Nerd Font Mono。", 12., 400.)
-                .color(muted().alpha(0.72))
+                .color(faint())
                 .wrap_anywhere(),
         )
 }
@@ -179,7 +179,7 @@ fn terminal_size(s: &State, size: f32) -> El {
                         s.panel.terminal_size_preview = Some(size);
                     }
                 })
-                .build(kit(true))
+                .build(kit())
                 .w_full(),
         )
 }
@@ -206,7 +206,7 @@ pub(super) fn font_picker(s: &State, slot: usize) -> El {
                     .center_y()
                     .gap(9.)
                     .radius(8.)
-                    .hover_fill(Color::WHITE.alpha(0.13))
+                    .hover_fill(hover())
                     .motion(rune::tok::motion::SNAPPY)
                     .child(label(name, 13., 500.).grow(1.).shrink().truncate())
                     .children(s.panel.previews.as_ref().map(|p| p.sample(name)))

@@ -168,7 +168,7 @@ pub fn menu(s: &State, m: Menu) -> El {
             let edit = crate::ui::editor(&s.panel.editor, TextStyle::new(14., 480.))
                 .key("edit-setting")
                 .w_full()
-                .color(Color::WHITE)
+                .color(ink())
                 .placeholder("留空恢复默认", muted())
                 .on_edit(|s: &mut State| &mut s.panel.editor);
             let edit = if matches!(m,Menu::EditSetting(i) if matches!(FIELDS[i].control,Control::Text))

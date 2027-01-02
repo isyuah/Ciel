@@ -119,13 +119,8 @@ impl State {
         self.panel.search = TextEdit::new("");
         if !self.settings {
             self.prefs.codex_input = TextEdit::new(&self.prefs.codex);
-            let accent = self.prefs.accent;
-            let hex = if accent & 0xff == 0xff {
-                format!("#{:06x}", accent >> 8)
-            } else {
-                format!("#{accent:08x}")
-            };
-            self.config.accent_input = TextEdit::new(hex);
+            self.config.accent_input =
+                TextEdit::new(crate::settings::accent_text(self.prefs.accent));
             if self.rpc.ready && !self.config.writing {
                 crate::config::refresh_settings(self);
             }

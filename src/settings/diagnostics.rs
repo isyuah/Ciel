@@ -6,7 +6,6 @@ use crate::config::{Op, diagnostics_button, feedback};
 use crate::logging::{ansi as parse_ansi_logs, plain as plain_logs};
 use rune::{Align, El, FileDialogOptions, ScrollSpec, Side, TextEdit};
 use rune_kit::AnsiPalette;
-use rune_theme_opencode::kit;
 const DISPLAY_LOG_LINES: usize = 40;
 
 fn logs(s: &State) -> String {
@@ -157,7 +156,7 @@ fn log_panel(s: &State, mut panel: El) -> El {
             .collect::<Vec<_>>()
             .join("\n");
         let parsed = parse_ansi_logs(&recent);
-        let palette = AnsiPalette::from_kit(kit(true));
+        let palette = AnsiPalette::from_kit(crate::ui::kit());
         let font = rune::TextStyle::new(12., 460.).mono().lh(17.5);
         let mut lines = rune::col()
             .w_full()
@@ -286,7 +285,7 @@ mod tests {
     fn ansi_logs_keep_color_spans_and_strip_escape_codes_for_plain_export() {
         let raw = "\x1b[2m2026-12-30T05:51:44Z\x1b[0m \x1b[31mERROR\x1b[0m \x1b[2mcodex_core:\x1b[0m failed";
         let parsed = parse_ansi_logs(raw);
-        let palette = AnsiPalette::from_kit(kit(true));
+        let palette = AnsiPalette::from_kit(crate::ui::kit());
         let lines: Vec<_> = parsed.lines().collect();
         assert_eq!(lines.len(), 1);
         assert_eq!(

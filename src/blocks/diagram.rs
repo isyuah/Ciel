@@ -5,7 +5,7 @@ use crate::{
     ui,
 };
 use rune::{El, TextStyle, Tx, row, text};
-use rune_kit::{FenceContext, MarkdownStyle, ZoomPan, mermaid};
+use rune_kit::{FenceContext, ZoomPan, mermaid};
 use rune_theme_opencode::icons as ic;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
@@ -51,12 +51,14 @@ impl Charts {
         copies: &Copies,
         index: usize,
         source: &str,
-        style: &Rc<MarkdownStyle>,
         width: f32,
     ) -> El {
         let id = copies.id.clone();
         let key = format!("chart-{id}-{index}");
-        let diagram = Mermaid::new(source.into(), style.clone(), width);
+        let diagram = Mermaid {
+            source: source.into(),
+            width,
+        };
         let size = [width, drawing.size[1].clamp(200., 500.)];
         let chart = self
             .views
@@ -135,9 +137,7 @@ fn controls(
         .gap(2.)
         .radius(10.);
     if ui::is_solid() {
-        controls_bar
-            .fill(ui::elevated())
-            .border(1., ui::tint(0.14))
+        controls_bar.fill(ui::elevated()).border(1., ui::tint(0.14))
     } else {
         controls_bar
             .fill(ui::pair(0x101010a6, 0xffffffdf))
@@ -168,12 +168,13 @@ fn controls(
                 s.viewer = Some(Viewer::mermaid(diagram.clone()));
             }),
     )
-    .child(ui::ghost("SVG").h(26.).px(7.).help("导出 SVG").on_press(
-        move |_: &mut State, tx: &mut Tx| {
-            let svg = svg_diagram.svg();
-            crate::media::save("Mermaid", "svg", svg.as_bytes().to_vec(), tx)
-        },
-    ))
+    .child(
+        ui::ghost("SVG")
+            .h(26.)
+            .px(7.)
+            .help("导出 SVG")
+            .on_press(move |s: &mut State, tx: &mut Tx| svg_diagram.save_svg(s, tx)),
+    )
     .child(ui::ghost("PNG").h(26.).px(7.).help("导出 PNG").on_press(
         move |_: &mut State, tx: &mut Tx| {
             tx.capture_subtree(key.clone(), |s: &mut State, result, tx| match result {

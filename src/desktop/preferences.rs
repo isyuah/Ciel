@@ -1,6 +1,6 @@
 use super::placement::Frame;
 use crate::{State, ui};
-use rune::{Color, El, FileDialogOptions, Tx, col, row};
+use rune::{El, FileDialogOptions, Tx, col, row};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -133,7 +133,7 @@ pub(crate) fn general(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec
                     450.,
                 )
                 .key("desktop-codex-note")
-                .color(Color::WHITE.alpha(0.56))
+                .color(ui::faint())
                 .grow(1.)
                 .shrink()
                 .wrap_anywhere(),
@@ -262,7 +262,7 @@ pub(crate) fn notifications(s: &State, matches: &impl Fn(&str) -> bool, rows: &m
                     s.prefs.desktop.volume = v.round() as u8;
                     s.save_prefs();
                 })
-                .build(rune_theme_opencode::kit(true))
+                .build(ui::kit())
                 .w(190.),
         ));
     }

@@ -245,7 +245,7 @@ fn entry(s: &State, i: usize) -> El {
         .gap(6.)
         .px(6.)
         .radius(6.)
-        .hover_fill(rune::Color::WHITE.alpha(0.09))
+        .hover_fill(hover())
         .role("button")
         .label(name.clone())
         .child(el().w((*depth as f32 * 14.).min(145.)))

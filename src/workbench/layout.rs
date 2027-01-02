@@ -1,5 +1,5 @@
 use super::*;
-use rune::{Color, Cursor, El, Phase, col, el, row};
+use rune::{Cursor, El, Phase, col, el, row};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -244,7 +244,7 @@ fn resize_handle(key: &'static str, right: bool, extent: f32, min: f32, max: f32
     let handle = el()
         .key(key)
         .radius(3.)
-        .hover_fill(Color::WHITE.alpha(0.22))
+        .hover_fill(crate::ui::tint(0.22))
         .on_drag(move |s: &mut State, d, _| {
             let prefs = &mut s.prefs.workbench;
             let pref = if right {

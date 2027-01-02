@@ -3,10 +3,10 @@ use crate::ChatId;
 use crate::{State, ui};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rune::{
-    Color, El, MediaSource, MediaStream, Player, PlayerState, TextStyle, Tx, Waker, col, row, text,
+    El, MediaSource, MediaStream, Player, PlayerState, TextStyle, Tx, Waker, col, row, text,
 };
 use rune_kit::Slider;
-use rune_theme_opencode::{icons as ic, kit};
+use rune_theme_opencode::icons as ic;
 use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow, cell::RefCell, collections::HashMap, path::PathBuf, sync::mpsc, time::Duration,
@@ -314,10 +314,10 @@ pub fn card(s: &State, id: &str, key: &str, draft: bool) -> El {
         .role("button")
         .focusable(true)
         .label(if playing { "暂停" } else { "播放" })
-        .fill(Color::WHITE.alpha(0.17))
-        .hover_fill(Color::WHITE.alpha(0.24))
+        .fill(ui::tint(0.17))
+        .hover_fill(ui::tint(0.24))
         .press_scale(0.96)
-        .child(symbol.color(Color::WHITE))
+        .child(symbol.color(ui::ink()))
         .on_press(move |s: &mut State, tx: &mut Tx| {
             toggle(s, &play, tx);
             if draft {
@@ -351,7 +351,7 @@ pub fn card(s: &State, id: &str, key: &str, draft: bool) -> El {
                 .hide_label()
                 .fill()
                 .on_change(move |s: &mut State, value, _| s.audio.seek(&seek_key, value as f64))
-                .build(kit(true))
+                .build(ui::kit())
                 .w_full()
                 .disabled(duration <= 0.),
         );

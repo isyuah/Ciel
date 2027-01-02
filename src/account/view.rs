@@ -29,7 +29,7 @@ use sessions::sessions;
 use usage::usage;
 fn detail(value: impl Into<String>) -> El {
     label(value, 12.5, 450.)
-        .color(Color::WHITE.alpha(0.66))
+        .color(faint())
         .wrap_anywhere()
 }
 fn fail(s: &State, op: Op) -> Option<El> {

@@ -75,17 +75,10 @@ fn layers(mut content: El, editor: &Editor, bounds: Point, scale: f32) -> El {
     content
 }
 
-pub(super) fn picture(
-    v: &Viewer,
-    cache: &ImageCache,
-    size: [f32; 2],
-    scale: f32,
-) -> (El, Option<Rc<String>>) {
+pub(super) fn picture(v: &Viewer, s: &State, size: [f32; 2], scale: f32) -> El {
     match &v.pictures {
         Pictures::Mermaid(diagram) => {
-            let canvas = if let Some(drawing) =
-                rune_kit::mermaid::drawing(&diagram.source, &diagram.style, diagram.width)
-            {
+            if let Some(drawing) = diagram.drawing(s) {
                 let content = el()
                     .key("mermaid-fullscreen")
                     .hit()
@@ -108,12 +101,11 @@ pub(super) fn picture(
                     .grow(1.)
                     .center()
                     .child(label("图表无法渲染", 14., 500.))
-            };
-            (canvas, Some(diagram.svg()))
+            }
         }
         _ => {
-            let image = v.display(cache, size, scale);
-            let canvas = if let Some(original) = image.intrinsic_size() {
+            let image = v.display(s.cache.as_ref().unwrap(), size, scale);
+            if let Some(original) = image.intrinsic_size() {
                 let content = el()
                     .hit()
                     .clip_soft(0.)
@@ -157,8 +149,7 @@ pub(super) fn picture(
                     14.,
                     500.,
                 ))
-            };
-            (canvas, None)
+            }
         }
     }
 }
