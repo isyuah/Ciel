@@ -147,11 +147,13 @@ jobs:
           cache-on-failure: 'true'
       - name: Package and verify the installed app
         id: package
+        env:
+          REVIEW_APP: ${{ inputs.macos_visuals && format('{0}/Review.app', runner.temp) || '' }}
         run: |
-          bash tools/pack-macos.sh target/distribution
+          bash tools/pack-macos.sh target/distribution "$REVIEW_APP"
           disk="$RUNNER_TEMP/Ciel-mount"
-          hdiutil attach target/distribution/Ciel-macos-arm64.dmg -readonly -nobrowse -mountpoint "$disk"
-          trap 'hdiutil detach "$disk"' EXIT
+          bash tools/macos/disk-image.sh attach target/distribution/Ciel-macos-arm64.dmg -readonly -nobrowse -mountpoint "$disk"
+          trap 'bash tools/macos/disk-image.sh detach "$disk"' EXIT
           ditto "$disk/Ciel.app" "$RUNNER_TEMP/Ciel.app"
           codesign --verify --strict --verbose "$RUNNER_TEMP/Ciel.app"
           CIEL_BENCH=conversation "$RUNNER_TEMP/Ciel.app/Contents/MacOS/ciel" --scene conversation --tree "$RUNNER_TEMP/conversation.json" --settle
@@ -163,17 +165,22 @@ jobs:
           if-no-files-found: error
           compression-level: 0
       - name: Capture macOS windows and interactions
-        if: inputs.macos_visuals
+        id: capture
+        if: ${{ !cancelled() && inputs.macos_visuals }}
         timeout-minutes: 15
+        env:
+          REVIEW_APP: ${{ steps.package.outcome == 'success' && 'Ciel.app' || 'Review.app' }}
         run: |
+          test -x "$RUNNER_TEMP/$REVIEW_APP/Contents/MacOS/ciel"
           if ! command -v ffmpeg >/dev/null; then brew install ffmpeg; fi
           if [[ ! -x '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' ]]; then
             brew install --cask google-chrome
           fi
-          python3 tools/macos/visuals.py "$RUNNER_TEMP/Ciel.app/Contents/MacOS/ciel" "$RUNNER_TEMP/visuals"
+          echo "started=true" >> "$GITHUB_OUTPUT"
+          python3 tools/macos/visuals.py "$RUNNER_TEMP/$REVIEW_APP/Contents/MacOS/ciel" "$RUNNER_TEMP/visuals"
       - name: Upload macOS visual review
         id: visuals
-        if: ${{ !cancelled() && inputs.macos_visuals && steps.package.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.capture.outputs.started == 'true' }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: &visual-artifact

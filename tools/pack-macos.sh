@@ -53,7 +53,11 @@ PLIST
 plutil -lint "$contents/Info.plist"
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --strict --verbose "$app"
+if [[ -n ${2:-} ]]; then
+    # Keep the signed bundle available for visual review if DMG validation fails.
+    ditto "$app" "$2"
+fi
 ln -s /Applications "$work/image/Applications"
 hdiutil create -volname Ciel -srcfolder "$work/image" -format UDZO "$work/Ciel.dmg"
-hdiutil verify "$work/Ciel.dmg"
+bash tools/macos/disk-image.sh verify "$work/Ciel.dmg"
 mv "$work/Ciel.dmg" "$out/Ciel-macos-arm64.dmg"
