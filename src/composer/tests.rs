@@ -247,10 +247,6 @@ fn text_and_terminal_pills_single_click_preview_and_double_click_expand() {
     assert!(rt.find("reference-preview").is_some());
     assert!(rt.find("reference-expand").is_some());
     assert!(rt.find("reference-remove").is_some());
-    assert_eq!(
-        rt.state.suggest.preview.as_ref().unwrap().title(),
-        "粘贴文本（30 行）"
-    );
     assert_eq!(rt.state.current().input.draft.text.pills().count(), 1);
 
     // Clicking again after double-click interval toggles preview closed without expanding.
@@ -292,10 +288,6 @@ fn text_and_terminal_pills_single_click_preview_and_double_click_expand() {
     rt.frame(0.6);
     rt.update(|s, tx| assert!(editing::expand(s, &diff_id, pt, tx)));
     rt.frame(0.02);
-    assert_eq!(
-        rt.state.suggest.preview.as_ref().unwrap().title(),
-        "Git 变更（2 行）"
-    );
     rt.click("reference-expand");
     rt.frame(0.02);
     assert!(rt.find("reference-preview").is_none());

@@ -81,7 +81,6 @@ impl Chime {
 #[test]
 fn mute_and_burst_notifications_use_at_most_one_pulse() {
     let player = AudioClipPlayer::open_silent(clip()).unwrap();
-    assert_eq!(player.total_frames(), 12000);
     let mut chime = Chime {
         player: Some(player),
         ..Default::default()

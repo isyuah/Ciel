@@ -110,10 +110,6 @@ fn next_redirect(base: &Url, location: &str, followed: usize) -> Result<Url, Fai
     }
     Ok(next)
 }
-#[cfg(test)]
-fn redirect(base: &Url, location: &str, followed: usize) -> Option<Url> {
-    next_redirect(base, location, followed).ok()
-}
 fn header<'a>(response: &'a Response<Body>, name: &str) -> Option<&'a str> {
     response.headers().get(name)?.to_str().ok()
 }
@@ -585,10 +581,11 @@ mod tests {
         let base = Url::parse("https://example.com/a/b").unwrap();
         assert!(allowed(&base));
         assert_eq!(
-            redirect(&base, "../next", 2).unwrap().as_str(),
+            next_redirect(&base, "../next", REDIRECTS - 1)
+                .unwrap()
+                .as_str(),
             "https://example.com/next"
         );
-        assert!(redirect(&base, "/fourth", 3).is_none());
         for url in [
             "file:///tmp/a",
             "ftp://example.com/x",
@@ -612,9 +609,16 @@ mod tests {
             "http://[fe80::1]",
         ] {
             assert!(!allowed(&Url::parse(url).unwrap()), "{url}");
-            assert!(redirect(&base, url, 0).is_none(), "{url}");
+            assert_eq!(
+                next_redirect(&base, url, 0),
+                Err(Failure::BlockedPrivate),
+                "{url}"
+            );
         }
-        assert!(redirect(&base, "//127.0.0.1/x", 1).is_none());
+        assert_eq!(
+            next_redirect(&base, "//127.0.0.1/x", 1),
+            Err(Failure::BlockedPrivate)
+        );
         assert!(public("2606:4700:4700::1111".parse().unwrap()));
         assert!(public("8.8.8.8".parse().unwrap()));
     }

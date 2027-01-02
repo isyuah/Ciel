@@ -147,14 +147,26 @@ fn raster(engine: &mut SystemTextEngine, name: Name, sample: &str) -> Option<Vec
 
 #[cfg(all(test, windows))]
 #[test]
-fn preview_worker_rasterizes_only_the_requested_fonts() {
-    let mut previews = Previews::open(Arc::new(|| {}), false).unwrap();
-    previews.show(&["Microsoft YaHei UI"]);
-    let (name, pixels) = previews
-        .results
-        .recv_timeout(std::time::Duration::from_secs(5))
-        .unwrap();
-    assert_eq!(name, "Microsoft YaHei UI");
+fn preview_is_rasterized_and_released_when_the_font_leaves_the_viewport() {
+    let (wake, ready) = mpsc::channel();
+    let mut previews = Previews::open(
+        Arc::new(move || {
+            let _ = wake.send(());
+        }),
+        false,
+    )
+    .unwrap();
+    let cache = ImageCache::new(Arc::new(|| {}));
+    let font = "Microsoft YaHei UI";
+    previews.show(&[font]);
+    while !previews.poll(&cache) {
+        ready
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+    }
+    let image = &previews.images[font];
+    image.wait().unwrap();
+    let (_, _, pixels) = image.pixels().to_rgba().unwrap();
     assert!(pixels.as_chunks::<4>().0.iter().any(|px| px[3] > 0));
     previews.show(&[]);
     assert!(previews.images.is_empty());

@@ -515,3 +515,15 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     }
     changed
 }
+
+#[test]
+fn display_paths_preserve_network_shares_and_strip_windows_extended_prefixes() {
+    for (raw, expected) in [
+        (r"E:\Proj\Ciel", r"E:\Proj\Ciel"),
+        (r"\\?\E:\Proj\Ciel", r"E:\Proj\Ciel"),
+        (r"\\?\UNC\host\share\Ciel", r"\\host\share\Ciel"),
+        ("/home/user/Ciel", "/home/user/Ciel"),
+    ] {
+        assert_eq!(clean_path(std::path::Path::new(raw)), expected);
+    }
+}

@@ -1,12 +1,7 @@
 use super::*;
+use crate::test_support::settle;
 use rune::{Env, Key, Runtime};
 use std::time::{Duration, Instant};
-
-fn settle(rt: &mut Runtime<State>) {
-    rt.frame(0.05);
-    rt.settle_all();
-    rt.frame(0.05);
-}
 
 fn wait_for_action(rt: &mut Runtime<State>) {
     let deadline = Instant::now() + Duration::from_secs(6);

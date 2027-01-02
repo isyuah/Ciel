@@ -93,20 +93,7 @@ fn service(s: &State) -> El {
     }
     panel = panel.child(versions);
     if let Some(error) = c.requests.error(Op::Diagnostics) {
-        panel = panel.child(
-            rune::row()
-                .w_full()
-                .px(10.)
-                .py(7.)
-                .radius(9.)
-                .fill(crate::ui::Tone::Danger.colors().0)
-                .border(0.8, crate::ui::Tone::Danger.colors().1)
-                .child(
-                    crate::ui::label(error, 12.5, 500.)
-                        .color(crate::ui::Tone::Danger.ink())
-                        .wrap_anywhere(),
-                ),
-        );
+        panel = panel.child(crate::ui::error_notice(error));
     }
     if c.requests.busy(Op::Diagnostics) {
         panel = panel.child(crate::ui::badge(
@@ -286,20 +273,7 @@ fn feedback_panel(s: &State, mut panel: El) -> El {
             ),
     );
     if let Some(error) = c.requests.error(Op::Upload) {
-        panel = panel.child(
-            rune::row()
-                .w_full()
-                .px(10.)
-                .py(7.)
-                .radius(9.)
-                .fill(crate::ui::Tone::Danger.colors().0)
-                .border(0.8, crate::ui::Tone::Danger.colors().1)
-                .child(
-                    crate::ui::label(error, 12.5, 500.)
-                        .color(crate::ui::Tone::Danger.ink())
-                        .wrap_anywhere(),
-                ),
-        );
+        panel = panel.child(crate::ui::error_notice(error));
     }
     panel
 }
@@ -343,25 +317,12 @@ mod tests {
             s.tab(crate::config::Tab::Diagnostics, tx);
         });
         rt.frame(0.05);
-        let elems = rt.elements();
-        let stderr_box = elems
-            .iter()
-            .find(|e| e.path.ends_with("diagnostics-stderr"))
-            .expect("stderr scroll box should render");
-        let clear_btn = elems
-            .iter()
-            .find(|e| e.path.ends_with("clear-drafts"))
-            .expect("clear-drafts button should render below stderr");
-        assert!(
-            stderr_box.rect[3] <= 196.5,
-            "stderr box height must stay bounded by max_h(196), got {}",
-            stderr_box.rect[3]
-        );
-        assert!(
-            clear_btn.rect[1] >= stderr_box.rect[1] + stderr_box.rect[3] - 1.0,
-            "following controls must stay below stderr box: stderr={:?}, clear={:?}",
-            stderr_box.rect,
-            clear_btn.rect
-        );
+        let [x, y, w, h] = rt.presented("diagnostics-stderr").unwrap().0;
+        let clear = rt.presented("clear-drafts").unwrap().0;
+        assert!(clear[1] >= y + h - 1.);
+        let before = rt.scroll_offset_f64("diagnostics-stderr").unwrap().1;
+        rt.wheel(x + w / 2., y + h / 2., 240.);
+        rt.frame(0.05);
+        assert!(rt.scroll_offset_f64("diagnostics-stderr").unwrap().1 < before);
     }
 }

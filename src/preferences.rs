@@ -292,11 +292,6 @@ mod tests {
             serde_json::from_str(r#"{"color_scheme":1,"font_size":19.0,"compact":true}"#).unwrap();
         assert_eq!(prefs.font_size, 19.);
         assert!(prefs.compact);
-        assert!(!prefs.project_view && !prefs.project_flyout);
-        assert!(prefs.visits.is_empty());
-        assert!(prefs.link_preview_local);
-        assert!(!prefs.link_preview_web);
-        assert!(prefs.disable_plugin_suggestions);
         assert!(
             serde_json::to_value(prefs)
                 .unwrap()

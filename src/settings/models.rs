@@ -118,14 +118,6 @@ fn auto_title(s: &State) -> El {
     .child(note(hint).key("auto-title-images-hint"))
 }
 
-fn is_magpie_provider(s: &State, provider: &str) -> bool {
-    let entry = &s.config.values["model_providers"][provider];
-    provider.eq_ignore_ascii_case("magpie")
-        || entry["name"]
-            .as_str()
-            .is_some_and(|name| name.eq_ignore_ascii_case("magpie"))
-}
-
 pub(super) fn rows(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec<El>) {
     if matches(
         "默认模型 model 推理强度 model_reasoning_effort 速度 service_tier Fast 持久 Persistent",
@@ -153,7 +145,7 @@ pub(super) fn rows(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec<El
             .as_str()
             .filter(|v| !v.is_empty());
         let provider = raw_provider.unwrap_or("默认");
-        let is_magpie = raw_provider.is_some_and(|p| is_magpie_provider(s, p));
+        let is_magpie = raw_provider.is_some_and(|p| crate::magpie::is_provider(s, p));
         let mut badges = row()
             .center_y()
             .gap(6.)

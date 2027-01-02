@@ -167,20 +167,16 @@ mod tests {
     fn prune_dir_enforces_file_and_byte_caps_while_preserving_active_target() {
         let dir = tempfile::tempdir().unwrap();
         let keep = dir.path().join("keep.mp4");
-        fs::write(&keep, vec![1u8; 64]).unwrap();
-        let mut others = Vec::new();
+        fs::write(&keep, [1; 64]).unwrap();
         for i in 0..4 {
-            let p = dir.path().join(format!("old-{i}.mp4"));
-            fs::write(&p, vec![2u8; 64]).unwrap();
-            others.push(p);
+            fs::write(dir.path().join(format!("old-{i}.mp4")), [2; 64]).unwrap();
         }
-        prune_dir(dir.path(), &keep, 2, 128);
+        prune_dir(dir.path(), &keep, 3, u64::MAX);
         assert!(keep.exists());
-        let remaining = fs::read_dir(dir.path())
-            .unwrap()
-            .filter_map(Result::ok)
-            .count();
-        assert!(remaining <= 2);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+        prune_dir(dir.path(), &keep, 3, 128);
+        assert!(keep.exists());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[test]

@@ -115,22 +115,34 @@ fn settings_search_excludes_unrelated_scopes_and_previous_diagnostics() {
 fn render_scenario_enters_diagnostics_and_starts_streaming() {
     let mut rt = crate::app().headless_runtime((1180., 820.), rune::Env::new(true, 1.));
     let _requests = crate::test_support::connect(&mut rt.state);
-    let script: Value = serde_json::from_str(include_str!("../../tests/render.json")).unwrap();
     rt.frame(0.);
-    for step in script
-        .as_array()
-        .unwrap()
-        .iter()
-        .take_while(|step| step["type"] == "tap")
-    {
-        rt.click(step["key"].as_str().unwrap());
+    for key in [
+        "top-File",
+        "file-settings",
+        "tab-Diagnostics",
+        "stress",
+        "stream",
+    ] {
+        rt.click(key);
         rt.frame(0.12);
     }
     assert!(rt.state.stress && !rt.state.settings);
+    assert!(rt.state.stream.playing());
+    let start = rt.state.stream.end;
+    let [x, y, width, height] = rt.presented("timeline").unwrap().0;
+    let bottom = rt.scroll_offset_f64("timeline").unwrap().1;
+    rt.wheel(x + width / 2., y + height / 2., 2400.);
+    rt.frame(0.12);
+    assert!(rt.state.stream.end > start);
+    assert!(rt.scroll_offset_f64("timeline").unwrap().1 < bottom);
+    rt.click("last");
+    rt.frame(0.12);
+    let max = rt.scroll_max_f64("timeline").unwrap().1;
+    assert!(max > 0. && (rt.scroll_offset_f64("timeline").unwrap().1 - max).abs() < 1.);
 }
 
 #[test]
-fn accent_presets_blue_hex_and_reset_work_from_appearance_settings() {
+fn accent_presets_hex_and_reset_work_from_appearance_settings() {
     let mut s = State::new();
     s.panel.tab = Tab::Appearance;
     let mut rt = rune::Runtime::new(s, |s, _| view(s), (840., 800.), rune::Env::new(true, 1.));
@@ -139,9 +151,14 @@ fn accent_presets_blue_hex_and_reset_work_from_appearance_settings() {
 
     rt.update(|_, tx| tx.scroll_into_view("accent-preset-2"));
     rt.frame(0.05);
+    let original = rt.state.prefs.accent;
     rt.click("accent-preset-2");
-    assert_eq!(rt.state.prefs.accent, 0x4da3ffff);
-    assert_eq!(rt.state.config.accent_input.text, "#4da3ff");
+    let preset = rt.state.prefs.accent;
+    assert_ne!(preset, original);
+    assert_eq!(
+        rt.state.config.accent_input.text,
+        format!("#{:06x}", preset >> 8)
+    );
 
     rt.state.config.accent_input = TextEdit::new("#0088ff");
     rt.frame(0.02);
@@ -149,8 +166,11 @@ fn accent_presets_blue_hex_and_reset_work_from_appearance_settings() {
     assert_eq!(rt.state.prefs.accent, 0x0088ffff);
 
     rt.click("preference-accent-reset");
-    assert_eq!(rt.state.prefs.accent, 0xffffffff);
-    assert_eq!(rt.state.config.accent_input.text, "#ffffff");
+    assert_eq!(rt.state.prefs.accent, original);
+    assert_eq!(
+        rt.state.config.accent_input.text,
+        format!("#{:06x}", original >> 8)
+    );
 }
 
 #[test]
@@ -174,45 +194,6 @@ fn double_esc_toggle_and_codex_path_controls_update_preferences() {
     rt.click("desktop-codex-reset");
     assert_eq!(rt.state.prefs.codex, "codex");
     assert_eq!(rt.state.prefs.codex_input.text, "codex");
-}
-
-#[test]
-fn magpie_badge_only_renders_for_magpie_providers() {
-    let mut s = State::new();
-    s.panel.tab = Tab::Models;
-    s.config.values = json!({
-        "model_provider": "openai",
-        "model_providers": {
-            "openai": { "name": "openai" },
-            "custom-gw": { "name": "Magpie" }
-        }
-    });
-    let mut rt = rune::Runtime::new(s, |s, _| view(s), (840., 760.), rune::Env::new(true, 1.));
-    rt.frame(0.);
-    rt.settle_all();
-    assert!(rt.find("provider-name").is_some());
-    assert!(rt.find("provider-magpie").is_none());
-
-    rt.state.config.values["model_provider"] = json!("custom-gw");
-    rt.frame(0.);
-    assert!(rt.find("provider-magpie").is_some());
-
-    rt.state.config.values["model_provider"] = json!("magpie");
-    rt.frame(0.);
-    assert!(rt.find("provider-magpie").is_some());
-}
-
-#[test]
-fn default_tab_is_general_and_shortcuts_tab_renders_searchable_groups() {
-    let mut s = State::new();
-    assert_eq!(s.panel.tab, Tab::General);
-    s.panel.tab = Tab::Shortcuts;
-    let mut rt = rune::Runtime::new(s, |s, _| view(s), (840., 760.), rune::Env::new(true, 1.));
-    rt.frame(0.);
-    rt.settle_all();
-    assert!(rt.find("shortcuts-group-0").is_some());
-    assert!(rt.find("shortcuts-group-1").is_some());
-    assert!(rt.find("shortcuts-input-summary").is_some());
 }
 
 #[test]

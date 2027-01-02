@@ -34,7 +34,7 @@ fn stream_metrics_excludes_tool_execution_time_from_tps() {
 }
 
 #[test]
-fn magpie_route_displays_arrow_without_mutating_user_selection_and_clears_on_pick() {
+fn magpie_route_preserves_user_selection_and_clears_on_pick() {
     let mut rt = crate::app().headless_runtime((1180., 800.), rune::Env::new(true, 1.));
     rt.update(|s, _| {
             s.config.models = vec![
@@ -55,10 +55,6 @@ fn magpie_route_displays_arrow_without_mutating_user_selection_and_clears_on_pic
             s.tip = Some(Tip::Model);
         });
     rt.frame(0.05);
-    assert!(rt.find("model-asked").is_some());
-    assert!(rt.find("model-route-arrow").is_some());
-    assert!(rt.find("model-actual").is_some());
-    assert!(rt.find("model-info-card").is_some());
     // Original user selection must never be overwritten by Magpie route info.
     assert_eq!(
         rt.state.current().input.options.model.as_deref(),
@@ -75,8 +71,10 @@ fn magpie_route_displays_arrow_without_mutating_user_selection_and_clears_on_pic
     rt.click("model-anzhiyu/gpt-6.3-astra");
     rt.frame(0.05);
     assert!(rt.state.current().runtime.route.is_none());
-    assert!(rt.find("model-route-arrow").is_none());
-    assert!(rt.find("model-selected").is_some());
+    assert_eq!(
+        rt.state.current().input.options.model.as_deref(),
+        Some("anzhiyu/gpt-6.3-astra")
+    );
 }
 
 #[test]

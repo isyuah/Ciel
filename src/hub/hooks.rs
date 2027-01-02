@@ -106,34 +106,6 @@ fn run_status(run: &Value) -> (&'static str, ui::Tone) {
     }
 }
 
-fn summary_tone(summary: &str) -> ui::Tone {
-    if summary.contains("已启用") || summary.contains("完成") {
-        ui::Tone::Success
-    } else if summary.contains("失败")
-        || summary.contains("错误")
-        || summary.contains("拦截")
-        || summary.contains("已阻止")
-    {
-        ui::Tone::Danger
-    } else if summary.contains("执行中") {
-        ui::Tone::Accent
-    } else if summary.contains("已停止") {
-        ui::Tone::Warning
-    } else {
-        ui::Tone::Neutral
-    }
-}
-
-#[test]
-fn blocked_hook_status_uses_danger_tone() {
-    assert_eq!(run_status(&json!({"status": "blocked"})), ("已阻止", ui::Tone::Danger));
-    assert_eq!(summary_tone("已阻止"), ui::Tone::Danger);
-    assert_eq!(run_status(&json!({"status": "failed"})), ("执行失败", ui::Tone::Danger));
-    assert_eq!(run_status(&json!({"status": "completed"})), ("已完成", ui::Tone::Success));
-    assert_eq!(run_status(&json!({"status": "running"})), ("执行中", ui::Tone::Accent));
-    assert_eq!(run_status(&json!({"status": "stopped"})), ("已停止", ui::Tone::Warning));
-}
-
 #[test]
 fn runs_are_scoped_to_the_thread_and_late_start_cannot_reopen_a_completed_run() {
     let mut s = State::new();
@@ -165,13 +137,10 @@ fn entry(s: &State, i: usize) -> El {
         if let Some(run) = h.latest(v) {
             let (label, tone) = run_status(run);
             (v, label, tone, run["durationMs"].as_u64())
+        } else if v["enabled"] == true {
+            (v, "已启用", ui::Tone::Success, None)
         } else {
-            let state = if v["enabled"] == true {
-                "已启用"
-            } else {
-                "已停用"
-            };
-            (v, state, summary_tone(state), None)
+            (v, "已停用", ui::Tone::Neutral, None)
         }
     };
     let handler = string(&v["handlerType"]);

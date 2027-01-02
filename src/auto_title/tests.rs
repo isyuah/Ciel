@@ -1,6 +1,7 @@
 use super::*;
 use crate::attachments::Attachment;
 use crate::chat::{Chat, Request as ChatRequest, SendMode};
+use crate::test_support::take as next;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::json;
 use std::{
@@ -20,12 +21,6 @@ fn connected() -> (State, Receiver<Value>) {
         images: false,
     };
     (s, rx)
-}
-
-fn next(rx: &Receiver<Value>, method: &str) -> Value {
-    let request = rx.try_recv().unwrap();
-    assert_eq!(request["method"], method);
-    request
 }
 
 fn reply(s: &mut State, request: &Value, result: Value) {

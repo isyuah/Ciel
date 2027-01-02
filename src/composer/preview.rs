@@ -77,10 +77,6 @@ pub(super) fn toggle(s: &mut State, id: &str, tx: &mut Tx) {
 }
 
 impl Preview {
-    #[cfg(test)]
-    pub(super) fn title(&self) -> &str {
-        &self.title
-    }
     pub(super) fn present(&self, s: &State) -> bool {
         s.current()
             .input

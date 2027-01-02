@@ -98,6 +98,14 @@ impl Watcher {
     }
 }
 
+pub fn is_provider(s: &State, provider: &str) -> bool {
+    let entry = &s.config.values["model_providers"][provider];
+    provider.eq_ignore_ascii_case("magpie")
+        || entry["name"]
+            .as_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case("magpie"))
+}
+
 pub fn base_url(s: &State, chat: &Chat) -> Option<String> {
     let provider = chat
         .runtime
@@ -109,14 +117,10 @@ pub fn base_url(s: &State, chat: &Chat) -> Option<String> {
                 .as_str()
                 .filter(|v| !v.is_empty())
         })?;
-    let entry = &s.config.values["model_providers"][provider];
-    let is_magpie = provider.eq_ignore_ascii_case("magpie")
-        || entry["name"]
-            .as_str()
-            .is_some_and(|name| name.eq_ignore_ascii_case("magpie"));
-    if !is_magpie {
+    if !is_provider(s, provider) {
         return None;
     }
+    let entry = &s.config.values["model_providers"][provider];
     let raw = entry["base_url"].as_str()?.trim().trim_end_matches('/');
     if raw.starts_with("http://") || raw.starts_with("https://") {
         Some(raw.to_owned())

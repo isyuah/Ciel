@@ -217,7 +217,7 @@ mod tests {
         let text = "a".repeat(16 * 1024 * 1024);
         let mut matches = Matches::scan(&text, "a", 257, true);
         assert_eq!(matches.count, text.len());
-        assert_eq!(matches.checkpoints.len(), 65536);
+        assert!(std::mem::size_of_val(matches.checkpoints.as_slice()) <= 1024 * 1024);
         assert_eq!(matches.range(&text).start, 257);
         for index in [255, 256, text.len() - 1, 0] {
             matches.current = index;

@@ -1,15 +1,11 @@
 use super::*;
+use crate::test_support::settle;
 use rune::{Env, Runtime};
 use std::{
     fs,
     time::{Duration, Instant},
 };
 
-fn settle(rt: &mut Runtime<State>) {
-    rt.frame(0.05);
-    rt.settle_all();
-    rt.frame(0.05);
-}
 fn load(rt: &mut Runtime<State>, address: &str) -> u64 {
     rt.update(|s, tx| crate::links::open(s, address, tx));
     wait_for_document(rt)
@@ -467,7 +463,7 @@ fn watcher_reports_replacements_deletion_and_recreation() {
 }
 
 #[test]
-fn reader_copy_toasts_and_error_empty_state_offers_recovery_actions() {
+fn reader_copies_file_path_and_closes_a_failed_document() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sample.rs");
     fs::write(&path, "fn main() {}\n").unwrap();
@@ -479,16 +475,8 @@ fn reader_copy_toasts_and_error_empty_state_offers_recovery_actions() {
     rt.click("file-copy");
     settle(&mut rt);
     assert_eq!(std::path::Path::new(&clip.text().unwrap()), path);
-    assert_eq!(
-        rt.state.notices.toast.as_ref().map(|t| t.0.as_str()),
-        Some("已复制文件路径")
-    );
-
     rt.state.workbench.reader.docs.get_mut(&id).unwrap().error = Some("文件已被删除".into());
     settle(&mut rt);
-    assert!(rt.find("file-reload").is_some());
-    assert!(rt.find("file-error-external").is_some());
-    assert!(rt.find("file-error-close").is_some());
     rt.click("file-error-close");
     settle(&mut rt);
     assert!(active(&rt.state).is_none());

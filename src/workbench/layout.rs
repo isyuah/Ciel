@@ -158,33 +158,6 @@ impl Layout {
             self.bottom.map_or(0., |bottom| bottom.extent + DIVIDER),
         )
     }
-    #[cfg(test)]
-    pub(super) fn visible_kinds(&self) -> Vec<Kind> {
-        if let Some(kind) = self.maximized {
-            return vec![kind];
-        }
-        let mut kinds = Vec::new();
-        if let Some(bottom) = self.bottom {
-            match bottom.content {
-                BottomContent::Single(kind) => kinds.push(kind),
-                BottomContent::Dual { first, second, .. } => {
-                    kinds.push(first);
-                    kinds.push(second);
-                }
-            }
-        }
-        if let Some(split) = self.right {
-            kinds.push(split.kind);
-        }
-        kinds
-    }
-    #[cfg(test)]
-    pub(super) fn bottom_side_by_side(&self) -> Option<bool> {
-        match self.bottom?.content {
-            BottomContent::Dual { side_by_side, .. } => Some(side_by_side),
-            BottomContent::Single(_) => None,
-        }
-    }
     pub fn build(self, s: &State, scale: f32, conversation: impl FnOnce() -> El) -> El {
         let content = |kind| match kind {
             Kind::Terminal => view::view(s, scale),

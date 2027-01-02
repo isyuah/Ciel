@@ -27,6 +27,18 @@ pub static SPINNER: Icon = Icon {
     body: r#"<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M10 3a7 7 0 1 1-7 7"/>"#,
 };
 
+pub fn error_notice(error: &str) -> El {
+    let tone = Tone::Danger;
+    row()
+        .w_full()
+        .px(10.)
+        .py(7.)
+        .radius(9.)
+        .fill(tone.colors().0)
+        .border(0.8, tone.colors().1)
+        .child(label(error, 12.5, 500.).color(tone.ink()).wrap_anywhere())
+}
+
 pub fn pending_label(title: &'static str) -> El {
     row()
         .role("status")

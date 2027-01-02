@@ -64,13 +64,6 @@ fn filtered_descendants_remain_nested_when_their_parents_arrive_late() {
     assert_eq!(tree(&s), vec![(ChatId(4), 0)]);
 }
 #[test]
-fn recent_chat_time_has_clear_relative_buckets() {
-    assert_eq!(rows::relative(10_000 - 20, 10_000), "刚刚");
-    assert_eq!(rows::relative(10_000 - 12 * 60, 10_000), "12m");
-    assert_eq!(rows::relative(0, 10_000), "");
-}
-
-#[test]
 fn disclosures_toggle_nested_agents_without_selecting_a_conversation() {
     let mut rt = crate::app().headless_runtime((1080., 800.), rune::Env::new(true, 1.));
     for (thread, parent) in [

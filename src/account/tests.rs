@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::take;
 use std::sync::mpsc::Receiver;
 
 fn connected() -> (State, Receiver<Value>) {
@@ -15,11 +16,6 @@ fn request(state: &State, op: Op) -> Request {
 fn reply(s: &mut State, op: Op, result: &Value) {
     let req = request(s, op);
     response(s, req, result);
-}
-fn take(receiver: &Receiver<Value>, method: &str) -> Value {
-    let value = receiver.try_recv().unwrap();
-    assert_eq!(value["method"], method);
-    value
 }
 fn profile() -> Value {
     json!({"account":{"type":"chatgpt","email":"safe@example.com","planType":"plus","workspaceName":"Studio"},"userId":"u1","requiresOpenaiAuth":false,"workspaceRouting":{"chatgptAccountId":"workspace-1","backendOrigin":"https://example.invalid","accountRoutingOverride":"NO_CONSTRAINT"}})

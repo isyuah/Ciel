@@ -146,17 +146,19 @@ fn short_attachment_rows_align_right_and_overflow_keeps_first_card_reachable() {
         rune::Env::new(true, 1.),
     );
     rt.frame(0.);
-    let (short, _) = rt.find("audio-one-0").unwrap();
-    let (first, _) = rt.find("audio-both-0").unwrap();
-    assert!((short + 174. - 550.).abs() < 1., "{short}");
-    assert!((first - 174.).abs() < 1., "{first}");
+    let short = rt.presented("audio-one-0").unwrap().0;
+    let single = rt.presented("parts-one").unwrap().0;
+    let viewport = rt.presented("parts-both").unwrap().0;
+    let first = rt.presented("audio-both-0").unwrap().0;
+    assert!((short[0] + short[2] - single[0] - single[2]).abs() < 1.);
+    assert!((first[0] - viewport[0]).abs() < 1.);
     let (max, _) = rt.scroll_max_f64("parts-both").unwrap();
-    assert!((max - 152.).abs() < 1., "{max}");
+    assert!(max > 0.);
     rt.update(|_, tx| tx.scroll_to_x_f64("parts-both", max));
     rt.frame(0.);
     assert_eq!(rt.scroll_offset_f64("parts-both").unwrap().0, max);
-    let (last, _) = rt.find("audio-both-1").unwrap();
-    assert!((last + 174. - 550.).abs() < 1., "{last}");
+    let last = rt.presented("audio-both-1").unwrap().0;
+    assert!((last[0] + last[2] - viewport[0] - viewport[2]).abs() < 1.);
 }
 
 #[test]

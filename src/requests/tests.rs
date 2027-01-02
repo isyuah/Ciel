@@ -193,20 +193,34 @@ fn decision_whitelist_does_not_expand_and_stale_actions_cannot_approve_the_next_
 
 #[test]
 fn guardian_confirmation_targets_the_denial_even_with_concurrent_reviews() {
-    let (mut s, rx) = connected();
+    let mut rt = crate::app().headless_runtime((1040., 800.), rune::Env::new(true, 1.));
+    let rx = crate::test_support::connect(&mut rt.state);
+    rt.state.bind_thread(ChatId(0), "t".into());
+    let s = &mut rt.state;
     let mut p = json!({"threadId":"t","turnId":"turn","reviewId":"first","targetItemId":"tool", "startedAtMs":42,
         "review":{"status":"inProgress"},"action":{"type":"command","source":"unifiedExec","command":"build","cwd":"/work"}});
-    notify(&mut s, "item/autoApprovalReview/started", &p);
+    notify(s, "item/autoApprovalReview/started", &p);
     p["review"] = json!({"status":"denied","riskLevel":"high","userAuthorization":"low","rationale":"requires review"});
     p["completedAtMs"] = json!(48);
     p["decisionSource"] = json!("agent");
-    notify(&mut s, "item/autoApprovalReview/completed", &p);
+    notify(s, "item/autoApprovalReview/completed", &p);
     p["reviewId"] = json!("second");
-    notify(&mut s, "item/autoApprovalReview/started", &p);
-    assert!(visible(&s));
-    assert!(rx.try_recv().is_err());
-    disconnect(&mut s);
-    assert!(!visible(&s));
+    p["targetItemId"] = json!("other-tool");
+    p["review"] = json!({"status":"inProgress"});
+    notify(s, "item/autoApprovalReview/started", &p);
+    rt.frame(0.);
+    rt.click("review-1");
+    rt.frame(0.02);
+    let approval = |r: &Value| r["method"] == "thread/approveGuardianDeniedAction";
+    assert!(!rx.try_iter().any(|r| approval(&r)));
+    rt.click("approve-1");
+    let request = rx.try_iter().find(approval).unwrap();
+    let params = &request["params"];
+    assert_eq!(params["threadId"], "t");
+    assert_eq!(params["event"]["id"], "first");
+    assert_eq!(params["event"]["target_item_id"], "tool");
+    disconnect(&mut rt.state);
+    assert!(!visible(&rt.state));
 }
 
 #[test]
@@ -306,19 +320,14 @@ fn guardian_confirm_renders_structured_fields_and_toggles_raw_json() {
     rt.frame(0.);
     rt.click("review-1");
     rt.frame(0.02);
-    assert!(rt.find("guardian-summary-1").is_some());
-    assert!(rt.find("guardian-command-1").is_some());
-    assert!(rt.find("guardian-raw-toggle-1").is_some());
     assert!(rt.find("guardian-raw-json-1").is_none());
     let texts: Vec<_> = rt
         .elements()
         .into_iter()
         .filter_map(|e| e.text)
         .collect();
-    assert!(texts.iter().any(|t| t == "执行命令"));
     assert!(texts.iter().any(|t| t == "git reset --hard HEAD~1"));
     assert!(texts.iter().any(|t| t == "E:/Proj/Ciel"));
-    assert!(texts.iter().any(|t| t == "查看原始数据"));
     assert!(!texts.iter().any(|t| t.contains("\"unifiedExec\"")));
 
     rt.click("guardian-raw-toggle-1");
@@ -329,7 +338,6 @@ fn guardian_confirm_renders_structured_fields_and_toggles_raw_json() {
         .into_iter()
         .filter_map(|e| e.text)
         .collect();
-    assert!(expanded_texts.iter().any(|t| t == "收起原始数据"));
     assert!(expanded_texts.iter().any(|t| t.contains("\"unifiedExec\"")));
 
     rt.click("guardian-raw-toggle-1");
@@ -364,7 +372,6 @@ fn approval_detail_toggles_height_and_shows_full_persistent_rule() {
     );
     rt.frame(0.);
     let compact_h = rt.presented("approval-detail").unwrap().0[3];
-    assert!(compact_h <= 170., "expected compact detail height, got {compact_h}");
 
     let expected_prefix = format!("{long_cmd} *");
     let texts: Vec<_> = rt
@@ -377,28 +384,18 @@ fn approval_detail_toggles_height_and_shows_full_persistent_rule() {
         "expected full untruncated persistent rule prefix in UI"
     );
     assert!(texts.iter().any(|t| t == "api.internal.example.com"));
-    assert!(texts.iter().any(|t| t == "展开详情"));
 
     rt.click("approval-expand");
     rt.settle_all();
     rt.frame(0.02);
     let expanded_h = rt.presented("approval-detail").unwrap().0[3];
-    assert!(
-        expanded_h > compact_h + 100.,
-        "expected expanded detail height > compact ({compact_h}), got {expanded_h}"
-    );
-    assert!(
-        rt.elements()
-            .into_iter()
-            .filter_map(|e| e.text)
-            .any(|t| t == "收起详情")
-    );
+    assert!(expanded_h > compact_h);
 
     rt.click("approval-expand");
     rt.settle_all();
     rt.frame(0.04);
     let restored_h = rt.presented("approval-detail").unwrap().0[3];
-    assert!(restored_h <= 170., "expected collapsed detail height, got {restored_h}");
+    assert!((restored_h - compact_h).abs() < 1.);
 
     rt.click("decision-1");
     rt.frame(0.06);

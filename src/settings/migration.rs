@@ -31,20 +31,7 @@ pub fn import_view(s: &State, query: &str) -> Option<El> {
     ));
     for op in [Op::Detect, Op::Import] {
         if let Some(error) = c.requests.error(op) {
-            panel = panel.child(
-                rune::row()
-                    .w_full()
-                    .px(10.)
-                    .py(7.)
-                    .radius(9.)
-                    .fill(crate::ui::Tone::Danger.colors().0)
-                    .border(0.8, crate::ui::Tone::Danger.colors().1)
-                    .child(
-                        crate::ui::label(error, 12.5, 500.)
-                            .color(crate::ui::Tone::Danger.ink())
-                            .wrap_anywhere(),
-                    ),
-            );
+            panel = panel.child(crate::ui::error_notice(error));
         }
     }
     if let Some(id) = &m.import_id {
