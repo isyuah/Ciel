@@ -14,7 +14,13 @@ use std::{
     collections::HashMap,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-pub use view::{menu_header, view};
+pub use view::{menu_header, sidebar_quota, view};
+
+const ACTIVE_REFRESH: Duration = Duration::from_secs(60);
+const IDLE_REFRESH: Duration = Duration::from_secs(300);
+const MENU_FRESHNESS: Duration = Duration::from_secs(15);
+const TURN_SETTLE: Duration = Duration::from_secs(3);
+const MIN_TURN_INTERVAL: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Op {
@@ -128,6 +134,13 @@ struct Pending {
     serial: u64,
     since: Instant,
 }
+struct LimitsRefresh {
+    requested: Instant,
+    due: Instant,
+    inspecting: bool,
+    foreground: bool,
+}
+
 #[derive(Default)]
 pub struct Account {
     serial: u64,
@@ -142,7 +155,7 @@ pub struct Account {
     messages: Option<Messages>,
     now: i64,
     next_refresh: Option<Instant>,
-    refresh_limits: bool,
+    limits_refresh: Option<LimitsRefresh>,
     pub(crate) confirm_logout: bool,
 }
 impl Account {
@@ -166,7 +179,7 @@ impl Account {
         self.usage = None;
         self.messages = None;
         self.next_refresh = None;
-        self.refresh_limits = false;
+        self.limits_refresh = None;
         self.confirm_logout = false;
     }
     fn accepted(&mut self, req: Request) -> bool {
@@ -262,9 +275,25 @@ fn refresh(s: &mut State, manual: bool) {
     send(s, Op::Read, json!({"refreshToken":false}));
     send(s, Op::Sessions, json!({"refreshWorkspaceMetadata":manual}));
 }
-fn load_usage(s: &mut State) {
-    s.account.next_refresh = Some(Instant::now() + Duration::from_secs(300));
+fn inspecting_quota(s: &State) -> bool {
+    s.menu == Some(crate::Menu::User) || (s.settings && s.panel.tab == crate::config::Tab::Account)
+}
+
+fn load_limits(s: &mut State, now: Instant) {
+    let inspecting = inspecting_quota(s);
+    let active = inspecting || s.sessions.iter().any(|chat| chat.busy());
+    s.account.limits_refresh = Some(LimitsRefresh {
+        requested: now,
+        due: now + if active { ACTIVE_REFRESH } else { IDLE_REFRESH },
+        inspecting,
+        foreground: s.desktop.focused != Some(false),
+    });
     send(s, Op::Limits, json!({}));
+}
+
+fn load_usage(s: &mut State, now: Instant) {
+    s.account.next_refresh = Some(now + IDLE_REFRESH);
+    load_limits(s, now);
     send(s, Op::Usage, json!({}));
     send(s, Op::Messages, Value::Null);
 }
@@ -277,19 +306,19 @@ fn receive(s: &mut State, op: Op, r: &Value) -> Result<(), &'static str> {
             let profile: Profile = decode(r)?;
             s.account.profile = Some(profile);
             if s.account.has_chatgpt() && !s.account.pending.contains_key(&Op::Limits) {
-                load_usage(s);
+                load_usage(s, Instant::now());
             }
         }
         Op::Sessions => {
             s.account.sessions = Some(decode(r)?);
             if !s.account.matches_quota() {
                 s.account.quota = None;
-                send(s, Op::Limits, json!({}));
+                load_limits(s, Instant::now());
             } else if s.account.local_chatgpt_session().is_some()
                 && s.account.quota.is_none()
                 && !s.account.pending.contains_key(&Op::Limits)
             {
-                load_usage(s);
+                load_usage(s, Instant::now());
             }
         }
         Op::Limits => s.account.replace_quota(r)?,
@@ -333,6 +362,9 @@ fn problem(s: &mut State, op: Op, reason: &str) {
         login::failed(s, op);
         s.toast(message.clone());
     }
+    if op == Op::Limits {
+        tracing::warn!(stage = "quota_refresh", reason, "读取账户额度失败");
+    }
     s.account.errors.insert(op, message);
 }
 pub fn failed(s: &mut State, req: Request, error: &Value) {
@@ -355,12 +387,27 @@ pub fn notify(s: &mut State, method: &str, p: &Value) {
         "account/updated" => refresh(s, false),
         "account/login/completed" => login::completed(s, p),
         "account/rateLimits/updated" if s.account.has_chatgpt() => {
-            // Coalesce notifications that arrive while the initial snapshot is in flight.
-            if s.account.pending.contains_key(&Op::Limits) {
-                s.account.refresh_limits = true;
-            } else if s.account.quota.is_none() || s.account.merge_limit(&p["rateLimits"]).is_err()
+            // A push during a snapshot needs one follow-up read after the older reply.
+            if s.account.pending.contains_key(&Op::Limits)
+                || s.account.quota.is_none()
+                || s.account.merge_limit(&p["rateLimits"]).is_err()
             {
-                send(s, Op::Limits, json!({}));
+                if let Some(refresh) = &mut s.account.limits_refresh {
+                    refresh.due = Instant::now();
+                }
+            } else {
+                s.account.errors.remove(&Op::Limits);
+            }
+        }
+        "turn/started" | "turn/completed" => {
+            if let Some(refresh) = &mut s.account.limits_refresh {
+                // Give usage time to settle and coalesce completions across parallel chats.
+                let due = if method == "turn/completed" {
+                    (Instant::now() + TURN_SETTLE).max(refresh.requested + MIN_TURN_INTERVAL)
+                } else {
+                    refresh.requested + ACTIVE_REFRESH
+                };
+                refresh.due = refresh.due.min(due);
             }
         }
         _ => (),
@@ -373,7 +420,8 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         return local;
     }
     let mut changed = login::poll(s, tx) | local;
-    let visible = s.settings && s.panel.tab == crate::config::Tab::Account && tx.window_visible();
+    let window_visible = tx.window_visible() && s.desktop.tray.visible();
+    let visible = s.settings && s.panel.tab == crate::config::Tab::Account && window_visible;
     if !visible && matches!(s.account.login, Login::Key(_)) {
         s.account.login.close_editor();
         changed = true;
@@ -397,7 +445,14 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if !s.account.pending.is_empty() {
         tx.wake_after(Duration::from_secs(1));
     }
-    if s.account.has_chatgpt() && tx.window_visible() {
+    if !window_visible {
+        if let Some(refresh) = &mut s.account.limits_refresh {
+            refresh.foreground = false;
+        }
+        return changed;
+    }
+    let instant = Instant::now();
+    if s.account.has_chatgpt() {
         let time = now();
         let previous = s.account.now;
         if time != previous {
@@ -412,7 +467,9 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
             .and_then(|q| q.next_reset(previous))
         {
             if reset <= time {
-                s.account.refresh_limits = true;
+                if let Some(refresh) = &mut s.account.limits_refresh {
+                    refresh.due = instant;
+                }
             } else if !visible {
                 tx.wake_after(Duration::from_secs((reset - time) as u64));
             }
@@ -421,20 +478,43 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
             tx.wake_after(Duration::from_secs(1));
         }
     }
-    if !s.account.busy() && !s.account.pending.contains_key(&Op::Limits) {
-        if visible
-            && s.account
-                .next_refresh
-                .is_some_and(|deadline| Instant::now() >= deadline)
-        {
-            s.account.refresh_limits = false;
-            load_usage(s);
-            changed = true;
-        } else if s.account.refresh_limits {
-            s.account.refresh_limits = false;
-            send(s, Op::Limits, json!({}));
-            changed = true;
-        }
+    changed | poll_usage(s, tx, instant, visible)
+}
+
+fn poll_usage(s: &mut State, tx: &mut Tx, now: Instant, account_page: bool) -> bool {
+    if !s.account.has_chatgpt() || s.account.busy() || s.account.pending.contains_key(&Op::Limits) {
+        return false;
     }
-    changed
+    let inspecting = inspecting_quota(s);
+    let foreground = s.desktop.focused != Some(false);
+    let Some(refresh) = &mut s.account.limits_refresh else {
+        return false;
+    };
+    let opened = inspecting && !refresh.inspecting;
+    let resumed = foreground && !refresh.foreground;
+    if (opened && now >= refresh.requested + MENU_FRESHNESS)
+        || (resumed && now >= refresh.requested + ACTIVE_REFRESH)
+    {
+        refresh.due = now;
+    }
+    refresh.foreground = foreground;
+    refresh.inspecting = inspecting;
+    if inspecting {
+        refresh.due = refresh.due.min(refresh.requested + ACTIVE_REFRESH);
+    }
+    // Preserve the last snapshot and back off even when more turns finish or the menu reopens.
+    if s.account.errors.contains_key(&Op::Limits) && now < refresh.requested + IDLE_REFRESH {
+        tx.wake_after(refresh.requested + IDLE_REFRESH - now);
+        return false;
+    }
+    if account_page && s.account.next_refresh.is_some_and(|due| now >= due) {
+        load_usage(s, now);
+    } else if now >= refresh.due {
+        load_limits(s, now);
+    } else {
+        tx.wake_after(refresh.due - now);
+        return false;
+    }
+    tx.wake_after(Duration::from_secs(1));
+    true
 }

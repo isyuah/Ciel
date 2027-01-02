@@ -19,7 +19,7 @@ mod usage;
 
 use auth::*;
 use header::avatar_monogram;
-pub use header::menu_header;
+pub use header::{menu_header, sidebar_quota};
 #[cfg(test)]
 pub(super) use identity::account_summary;
 use identity::*;

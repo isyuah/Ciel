@@ -243,6 +243,64 @@ fn notifications_during_a_snapshot_cause_one_follow_up_read() {
 }
 
 #[test]
+fn working_chats_refresh_only_limits_and_coalesce_parallel_completions() {
+    let (mut s, requests) = connected();
+    let mut tx = Tx::default();
+    let start = Instant::now();
+    s.account.profile = Some(decode(&profile()).unwrap());
+    load_usage(&mut s, start);
+    reply(&mut s, Op::Limits, &quota());
+    requests.try_iter().for_each(drop);
+
+    let other = s.sessions.register("background");
+    s.sessions[other].turn_state.id = Some("running".into());
+    notify(&mut s, "turn/started", &json!({"threadId":"background"}));
+    poll_usage(&mut s, &mut tx, start + Duration::from_secs(30), false);
+    assert!(requests.try_recv().is_err());
+    poll_usage(&mut s, &mut tx, start + Duration::from_secs(60), false);
+    take(&requests, "account/rateLimits/read");
+    for thread in ["background", "another"] {
+        notify(&mut s, "turn/completed", &json!({"threadId":thread}));
+    }
+    s.sessions[other].turn_state.id = None;
+    poll_usage(&mut s, &mut tx, start + Duration::from_secs(65), false);
+    assert!(requests.try_recv().is_err());
+    reply(&mut s, Op::Limits, &quota());
+    poll_usage(&mut s, &mut tx, start + Duration::from_secs(75), false);
+    take(&requests, "account/rateLimits/read");
+    let mut updated = quota();
+    updated["rateLimits"]["primary"]["usedPercent"] = json!(81);
+    reply(&mut s, Op::Limits, &updated);
+    poll_usage(&mut s, &mut tx, start + Duration::from_secs(150), false);
+    assert!(requests.try_recv().is_err());
+    let bucket = &s.account.quota.as_ref().unwrap().buckets["codex"];
+    assert_eq!(bucket.primary.as_ref().unwrap().remaining(), 19.);
+}
+
+#[test]
+fn opening_quota_refreshes_stale_data_and_rate_limiting_preserves_the_last_snapshot() {
+    let (mut s, requests) = connected();
+    let mut tx = Tx::default();
+    s.account.profile = Some(decode(&profile()).unwrap());
+    let start = Instant::now();
+    load_limits(&mut s, start);
+    take(&requests, "account/rateLimits/read");
+    reply(&mut s, Op::Limits, &quota());
+    s.menu = Some(crate::Menu::User);
+    poll_usage(&mut s, &mut tx, start + Duration::from_secs(20), false);
+    take(&requests, "account/rateLimits/read");
+    let req = request(&s, Op::Limits);
+    failed(&mut s, req, &json!({"code":429}));
+    assert!(s.account.quota.is_some());
+    notify(&mut s, "turn/completed", &json!({}));
+    poll_usage(&mut s, &mut tx, start + Duration::from_secs(100), false);
+    assert!(requests.try_recv().is_err());
+    poll_usage(&mut s, &mut tx, start + Duration::from_secs(321), false);
+    take(&requests, "account/rateLimits/read");
+    assert!(requests.try_recv().is_err());
+}
+
+#[test]
 fn timed_out_request_cannot_overwrite_a_later_retry() {
     let (mut s, _requests) = connected();
     ready(&mut s);

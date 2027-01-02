@@ -15,6 +15,33 @@ pub(super) fn avatar_monogram(name: &str, tone: Tone, size: f32) -> El {
         .child(label(ch, (size * 0.42).max(12.), 640.).color(ink))
 }
 
+pub fn sidebar_quota(s: &State) -> Option<El> {
+    let quota = s.account.quota.as_ref()?;
+    let bucket = &quota.buckets[&quota.default_id];
+    if let Some(reason) = bucket.blocked() {
+        return Some(
+            label("已达上限", 11.5, 550.)
+                .color(Tone::Danger.ink())
+                .help(reason),
+        );
+    }
+    let window = bucket.primary.as_ref().or(bucket.secondary.as_ref())?;
+    let remaining = window.remaining();
+    if let Some(error) = s.account.errors.get(&Op::Limits) {
+        return Some(
+            label(format!("上次 {remaining:.0}%"), 11.5, 550.)
+                .color(muted())
+                .help(error.clone()),
+        );
+    }
+    let period = window.name("当前窗口");
+    Some(
+        label(format!("剩余 {remaining:.0}%"), 11.5, 550.)
+            .color(quota_color(remaining))
+            .help(format!("{period}额度剩余 {remaining:.0}%")),
+    )
+}
+
 pub fn menu_header(s: &State) -> El {
     let AccountSummary {
         who,

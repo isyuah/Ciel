@@ -104,7 +104,10 @@ pub(super) fn quota(s: &State) -> El {
             .child(
                 ghost("刷新")
                     .h(26.)
-                    .on_press(|s: &mut State| crate::account::load_usage(s)),
+                    .disabled(s.account.busy() || s.account.pending.contains_key(&Op::Limits))
+                    .on_press(|s: &mut State| {
+                        crate::account::load_usage(s, std::time::Instant::now())
+                    }),
             ),
     );
     if snapshot.allowed == Some(false) {

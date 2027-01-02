@@ -387,10 +387,12 @@ fn user_menu(s: &State) -> El {
         .shrink()
         .min_w(0.)
         .child(
-            label(s.prefs.name(), 14., 570.)
+            col()
                 .grow(1.)
                 .shrink()
-                .truncate(),
+                .min_w(0.)
+                .child(label(s.prefs.name(), 14., 570.).w_full().truncate())
+                .children(crate::account::sidebar_quota(s)),
         )
         .child(icon(&ic::OUTLINE_DOTS, 16.).color(muted()))
 }
