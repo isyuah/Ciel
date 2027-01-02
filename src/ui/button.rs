@@ -16,26 +16,26 @@ fn control(title: &str, weight: f32, ink: Color) -> El {
         .child(label(title, 13., weight).color(ink).shrink().truncate())
 }
 pub fn primary(title: &str) -> El {
-    control(title, 590., Color::srgba(0x141414ff))
-        .fill(Color::WHITE.alpha(0.94))
-        .hover_fill(Color::WHITE)
+    control(title, 590., inverse())
+        .fill(ink().alpha(0.94))
+        .hover_fill(ink())
 }
 pub fn secondary(title: &str) -> El {
-    control(title, 530., Color::WHITE)
-        .fill(Color::WHITE.alpha(0.08))
-        .border_gradient(1., Color::WHITE.alpha(0.14), Color::WHITE.alpha(0.05))
-        .hover_fill(Color::WHITE.alpha(0.14))
+    control(title, 530., ink())
+        .fill(tint(0.08))
+        .border_gradient(1., tint(0.14), tint(0.05))
+        .hover_fill(tint(0.14))
 }
 pub fn ghost(title: &str) -> El {
-    control(title, 510., Color::WHITE.alpha(0.72))
+    control(title, 510., muted())
         .px(9.)
-        .hover_fill(Color::WHITE.alpha(0.08))
-        .hover_brightness(1.4)
+        .hover_fill(hover())
+        .hover_brightness(if is_dark() { 1.4 } else { 0.8 })
 }
 pub fn danger(title: &str) -> El {
-    control(title, 540., Color::srgba(0xffa3a8ff))
+    control(title, 540., Tone::Danger.ink())
         .fill(Color::srgba(0xe5484d22))
-        .border(1., Color::srgba(0xff7b8242))
+        .border(1., Tone::Danger.colors().1)
         .hover_fill(Color::srgba(0xe5484d34))
 }
 
@@ -48,9 +48,9 @@ pub fn chip_button(active: bool) -> El {
         .gap(5.)
         .role("button")
         .focusable(true)
-        .fill(Color::WHITE.alpha(if active { 0.17 } else { 0.05 }))
-        .border(1., Color::WHITE.alpha(if active { 0.28 } else { 0.10 }))
-        .hover_fill(Color::WHITE.alpha(0.14))
+        .fill(tint(if active { 0.17 } else { 0.05 }))
+        .border(1., tint(if active { 0.28 } else { 0.10 }))
+        .hover_fill(tint(0.14))
 }
 
 pub fn icon_button(symbol: &'static Icon, title: &'static str) -> El {
@@ -62,10 +62,10 @@ pub fn icon_button(symbol: &'static Icon, title: &'static str) -> El {
         .help(title)
         .help_delay(0.45)
         .focusable(true)
-        .hover_fill(Color::WHITE.alpha(0.13))
+        .hover_fill(hover())
         .press_scale(0.9)
         .motion(motion::SNAPPY)
-        .child(icon(symbol, 17.0).color(Color::WHITE))
+        .child(icon(symbol, 17.0).color(ink()))
 }
 
 pub fn action(symbol: &'static Icon, title: &str, selected: bool) -> El {
@@ -79,12 +79,12 @@ pub fn action(symbol: &'static Icon, title: &str, selected: bool) -> El {
         .label(title)
         .focusable(true)
         .press_scale(0.98)
-        .hover_fill(Color::WHITE.alpha(0.13))
+        .hover_fill(hover())
         .motion(motion::SNAPPY)
         .child(icon(symbol, 17.0).color(if selected { accent() } else { muted() }))
         .child(label(title, 13.5, 510.0).shrink().truncate());
     if selected {
-        base.fill(Color::WHITE.alpha(0.15))
+        base.fill(selected_fill())
     } else {
         base
     }
@@ -100,7 +100,7 @@ pub fn button(title: impl Into<String>) -> El {
         .role("button")
         .focusable(true)
         .label(value.clone())
-        .hover_fill(Color::WHITE.alpha(0.12))
+        .hover_fill(hover())
         .press_scale(0.96)
         .motion(motion::SNAPPY)
         .child(label(value, 13., 540.).shrink().truncate())

@@ -5,28 +5,26 @@ pub fn frost(sigma: f32) -> rune::BackdropBlur {
     rune::BackdropBlur::new(sigma).saturate(0.18)
 }
 
-fn glass_surface(base: El, elevated: bool) -> El {
+fn glass_surface(base: El, floating: bool) -> El {
     use crate::wallpaper::Glass;
     let p = BACKDROP.get();
     if p.solid {
-        let (fill, top_edge, bottom_edge) = if elevated {
-            (Color::srgba(0x212121ff), 0.16, 0.07)
+        let (fill, top_edge, bottom_edge) = if floating {
+            (elevated(), 0.16, 0.07)
         } else {
-            (Color::srgba(0x1f1f1fff), 0.14, 0.06)
+            (pair(0x1f1f1fff, 0xffffffff), 0.14, 0.06)
         };
-        return base.fill(fill).border_gradient(
-            1.,
-            Color::WHITE.alpha(top_edge),
-            Color::WHITE.alpha(bottom_edge),
-        );
+        return base
+            .fill(fill)
+            .border_gradient(1., tint(top_edge), tint(bottom_edge));
     }
     let shade_bias = ((p.shade - 12.) / 100.).clamp(-0.08, 0.14);
     let sat_scale = (p.saturation / 100.).clamp(0.75, 1.5);
     let frost_ratio = (p.frost / 20.).clamp(0.55, 1.5);
     let (alpha, blur, top_edge, bottom_edge) = match p.glass {
         Glass::Soft => {
-            let a = if elevated { 0.48 } else { 0.38 } + shade_bias;
-            let sigma = (if elevated { 20. } else { 15. }) * frost_ratio;
+            let a = if floating { 0.48 } else { 0.38 } + shade_bias;
+            let sigma = (if floating { 20. } else { 15. }) * frost_ratio;
             (
                 a.clamp(0.32, 0.68),
                 Some(
@@ -39,8 +37,8 @@ fn glass_surface(base: El, elevated: bool) -> El {
             )
         }
         Glass::Liquid => {
-            let a = if elevated { 0.36 } else { 0.28 } + shade_bias * 0.7;
-            let sigma = (if elevated { 10. } else { 7.5 }) * frost_ratio;
+            let a = if floating { 0.36 } else { 0.28 } + shade_bias * 0.7;
+            let sigma = (if floating { 10. } else { 7.5 }) * frost_ratio;
             (
                 a.clamp(0.22, 0.52),
                 Some(
@@ -53,8 +51,8 @@ fn glass_surface(base: El, elevated: bool) -> El {
             )
         }
         Glass::Frosted => {
-            let a = if elevated { 0.58 } else { 0.48 } + shade_bias;
-            let sigma = (if elevated { 26. } else { 20. }) * frost_ratio;
+            let a = if floating { 0.58 } else { 0.48 } + shade_bias;
+            let sigma = (if floating { 26. } else { 20. }) * frost_ratio;
             (
                 a.clamp(0.44, 0.74),
                 Some(
@@ -67,17 +65,18 @@ fn glass_surface(base: El, elevated: bool) -> El {
             )
         }
         Glass::Plain => {
-            let a = if elevated { 0.72 } else { 0.56 } + shade_bias;
+            let a = if floating { 0.72 } else { 0.56 } + shade_bias;
             (a.clamp(0.48, 0.84), None, 0.18, 0.05)
         }
     };
-    let panel = base
-        .fill(Color::srgba(0x101010ff).alpha(alpha))
-        .border_gradient(
-            1.,
-            Color::WHITE.alpha(top_edge),
-            Color::WHITE.alpha(bottom_edge),
-        );
+    let panel = if p.dark {
+        base.fill(Color::srgba(0x101010ff).alpha(alpha))
+            .border_gradient(1., tint(top_edge), tint(bottom_edge))
+    } else {
+        // Even a liquid menu needs enough white to mask the text under it.
+        base.fill(Color::WHITE.alpha(0.68 + alpha * 0.32))
+            .border_gradient(1., Color::WHITE.alpha(0.85), tint(0.12))
+    };
     if let Some(blur) = blur {
         panel.backdrop_blur(blur)
     } else {
@@ -86,40 +85,36 @@ fn glass_surface(base: El, elevated: bool) -> El {
 }
 
 pub fn floating_panel() -> El {
-    let shadow = if is_solid() { 0.65 } else { 0.50 };
-    glass_surface(col().radius(16.).continuous_corners(), true).shadow(
-        14.,
-        36.,
-        Color::BLACK.alpha(shadow),
-    )
+    let opacity = if is_solid() { 0.65 } else { 0.50 };
+    glass_surface(col().radius(16.).continuous_corners(), true).shadow(14., 36., shadow(opacity))
 }
 pub fn inline_panel() -> El {
     let panel = glass_surface(col().w_full().radius(16.).continuous_corners(), false);
     if is_solid() {
-        panel.shadow(6., 18., Color::BLACK.alpha(0.38))
+        panel.shadow(6., 18., shadow(0.38))
     } else {
         panel
     }
 }
 fn plan_surface(edges: [f32; 4]) -> El {
     let fill = if is_solid() {
-        Color::srgba(0x1f1f1fff)
+        pair(0x1f1f1fff, 0xffffffff)
     } else {
-        Color::srgba(0x141414cc)
+        pair(0x141414cc, 0xffffffdf)
     };
     col()
         .w_full()
         .px(14.)
         .continuous_corners()
         .fill(fill)
-        .border_sides(edges, Color::WHITE.alpha(0.12))
+        .border_sides(edges, tint(0.12))
 }
 pub fn plan_header() -> El {
     let head = plan_surface([1.; 4]).corners([16., 16., 0., 0.]);
     if is_solid() {
         head
     } else {
-        head.fill(Color::srgba(0x141414e6))
+        head.fill(pair(0x141414e6, 0xfffffff2))
             .backdrop_blur(frost(16.))
     }
 }
@@ -131,58 +126,49 @@ pub fn plan_footer() -> El {
 }
 pub fn inset(panel: El) -> El {
     if is_solid() {
-        panel
-            .fill(Color::srgba(0x121212ff))
-            .border(1., Color::WHITE.alpha(0.095))
-            .radius(10.)
+        panel.fill(recessed()).border(1., tint(0.095)).radius(10.)
     } else {
         panel
-            .fill(Color::BLACK.alpha(0.22))
-            .border(0.8, Color::WHITE.alpha(0.09))
+            .fill(glass_fill(0.22))
+            .border(0.8, tint(0.09))
             .radius(10.)
     }
 }
 pub fn composer_surface() -> El {
     let card = col().w_full().radius(20.).continuous_corners();
     if is_solid() {
-        card.fill(Color::srgba(0x212121ff))
-            .border_gradient(1., Color::WHITE.alpha(0.16), Color::WHITE.alpha(0.07))
-            .shadow(8., 22., Color::BLACK.alpha(0.36))
+        card.fill(elevated())
+            .border_gradient(1., tint(0.16), tint(0.07))
+            .shadow(8., 22., shadow(0.36))
     } else {
-        card.fill(Color::BLACK.alpha(0.52)).border_gradient(
-            1.,
-            Color::WHITE.alpha(0.14),
-            Color::WHITE.alpha(0.05),
-        )
+        card.fill(glass_fill(if is_dark() { 0.52 } else { 0.78 }))
+            .border_gradient(1., tint(0.14), tint(0.05))
     }
 }
 pub fn bubble_surface() -> El {
     let card = col().radius(18.).continuous_corners();
     if is_solid() {
-        card.fill(Color::srgba(0x262626ff))
-            .border(1., Color::WHITE.alpha(0.095))
+        card.fill(pair(0x262626ff, 0xf0f0f0ff))
+            .border(1., tint(0.095))
     } else {
-        card.fill(Color::BLACK.alpha(0.41))
-            .border(0.8, Color::WHITE.alpha(0.08))
+        card.fill(pair(0x00000069, 0xf5f5f5ad))
+            .border(0.8, tint(0.08))
     }
 }
 pub fn code_surface() -> El {
     let card = col().w_full().radius(12.).continuous_corners();
     if is_solid() {
-        card.fill(Color::srgba(0x111111ff))
-            .border(1., Color::WHITE.alpha(0.095))
+        card.fill(recessed()).border(1., tint(0.095))
     } else {
-        card.fill(Color::BLACK.alpha(0.30))
-            .border(0.8, Color::WHITE.alpha(0.08))
+        card.fill(glass_fill(0.30)).border(0.8, tint(0.08))
     }
 }
 pub fn media_surface(base: El) -> El {
     if is_solid() {
-        base.fill(Color::srgba(0x202020ff))
-            .border(1., Color::WHITE.alpha(0.095))
+        base.fill(pair(0x202020ff, 0xf4f4f4ff))
+            .border(1., tint(0.095))
     } else {
-        base.fill(Color::BLACK.alpha(0.36))
-            .border(0.8, Color::WHITE.alpha(0.08))
+        base.fill(glass_fill(0.36)).border(0.8, tint(0.08))
     }
 }
 pub fn settings_card() -> El {
@@ -193,32 +179,28 @@ pub fn settings_card() -> El {
         .radius(18.)
         .continuous_corners();
     if is_solid() {
-        card.fill(Color::srgba(0x1e1e1eff)).border_gradient(
-            1.,
-            Color::WHITE.alpha(0.11),
-            Color::WHITE.alpha(0.05),
-        )
+        card.fill(pair(0x1e1e1eff, 0xffffffff))
+            .border_gradient(1., tint(0.11), tint(0.05))
     } else {
-        card.fill(Color::srgba(0x10101044)).border_gradient(
-            1.,
-            Color::WHITE.alpha(0.14),
-            Color::WHITE.alpha(0.04),
-        )
+        card.fill(pair(0x10101044, 0xffffff88))
+            .border_gradient(1., tint(0.14), tint(0.04))
     }
 }
 pub fn sidebar_surface(s: &State, pane: El) -> El {
-    if !s.wallpaper.has_wallpaper() {
-        pane.fill(Color::srgba(0x131313ff))
-            .border(1., Color::WHITE.alpha(0.075))
+    if is_solid() {
+        pane.fill(pair(0x131313ff, 0xf6f6f6ff))
+            .border(1., tint(0.075))
     } else {
         s.wallpaper.appearance.sidebar.paint(pane)
     }
 }
-pub fn modal_scrim(light: bool) -> Color {
-    if is_solid() {
-        Color::BLACK.alpha(if light { 0.48 } else { 0.58 })
+pub fn modal_scrim(subtle: bool) -> Color {
+    if !is_dark() {
+        Color::BLACK.alpha(if subtle { 0.16 } else { 0.28 })
+    } else if is_solid() {
+        Color::BLACK.alpha(if subtle { 0.48 } else { 0.58 })
     } else {
-        Color::BLACK.alpha(if light { 0.12 } else { 0.36 })
+        Color::BLACK.alpha(if subtle { 0.12 } else { 0.36 })
     }
 }
 pub fn surface(s: &State) -> El {
@@ -229,9 +211,9 @@ pub fn surface(s: &State) -> El {
         .min_w(0.)
         .radius(18.)
         .continuous_corners();
-    if !s.wallpaper.has_wallpaper() {
-        base.fill(Color::srgba(0x181818ff))
-            .border(1., Color::WHITE.alpha(0.08))
+    if is_solid() {
+        base.fill(pair(0x181818ff, 0xfdfdfdff))
+            .border(1., tint(0.08))
     } else {
         s.wallpaper.appearance.content.paint(base)
     }

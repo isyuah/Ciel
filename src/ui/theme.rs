@@ -70,6 +70,7 @@ pub(crate) fn begin_frame(s: &State, cx: &mut Cx<State>) {
         shade: surface_pref.shade,
         saturation: surface_pref.saturation,
     });
+    cx.focus_ring(2., 1., accent());
     cx.help_look(
         rune::HelpLook::system(dark)
             .fill(if solid {

@@ -16,6 +16,51 @@ pub fn muted() -> Color {
     }
 }
 
+pub fn inverse() -> Color {
+    pair(0x141414ff, 0xffffffff)
+}
+
+pub fn faint() -> Color {
+    if is_solid() {
+        pair(0xa0a0a0ff, 0x686868ff)
+    } else {
+        muted()
+    }
+}
+
+pub fn hover() -> Color {
+    tint(if is_dark() { 0.10 } else { 0.065 })
+}
+
+pub fn selected_fill() -> Color {
+    tint(if is_dark() { 0.15 } else { 0.095 })
+}
+
+pub fn border() -> Color {
+    tint(0.10)
+}
+
+pub fn shadow(opacity: f32) -> Color {
+    Color::BLACK.alpha(if is_dark() { opacity } else { opacity * 0.28 })
+}
+
+pub fn elevated() -> Color {
+    pair(0x212121ff, 0xffffffff)
+}
+
+pub fn recessed() -> Color {
+    pair(0x111111ff, 0xf5f5f5ff)
+}
+
+pub fn glass_fill(opacity: f32) -> Color {
+    if is_dark() {
+        Color::BLACK
+    } else {
+        Color::WHITE
+    }
+    .alpha(opacity)
+}
+
 pub fn pair(dark: u32, light: u32) -> Color {
     Color::srgba(if is_dark() { dark } else { light })
 }

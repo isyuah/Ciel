@@ -17,8 +17,8 @@ pub fn segments(
     rune_kit::SegmentedControl::new(names, (active < names.len()).then_some(active))
         .key(key)
         .width(Some(width))
-        // Rune also uses the theme's active_ink on hover. Only the selected pill needs dark ink.
-        .segment_active_ink(active, Color::srgba(0x1a1a1aff))
+        // Rune also uses the theme's active_ink on hover. Only the selected pill uses inverse ink.
+        .segment_active_ink(active, inverse())
         .flat()
 }
 
@@ -33,14 +33,14 @@ pub fn segment_theme() -> rune_kit::Kit {
     });
     theme.metrics.segmented_look = Some(rune_kit::SegmentedLook {
         track_fill: if is_solid() {
-            Color::srgba(0x111111ff)
+            recessed()
         } else {
-            Color::BLACK.alpha(0.26)
+            glass_fill(0.26)
         },
-        indicator_fill: Color::WHITE.alpha(0.91),
-        active_ink: Color::WHITE,
-        inactive_ink: Color::WHITE.alpha(0.80),
-        hover_fill: Color::WHITE.alpha(0.10),
+        indicator_fill: ink().alpha(0.91),
+        active_ink: ink(),
+        inactive_ink: ink().alpha(0.80),
+        hover_fill: hover(),
         ..rune_kit::SegmentedLook::kit(&theme)
     });
     theme
@@ -49,23 +49,23 @@ pub fn segment_theme() -> rune_kit::Kit {
 pub fn segmented(control: rune_kit::SegmentedControl) -> El {
     let built = control.build(&segment_theme());
     if is_solid() {
-        built.border(1., Color::WHITE.alpha(0.10))
+        built.border(1., border())
     } else {
-        built.border(0.8, Color::WHITE.alpha(0.07))
+        built.border(0.8, tint(0.07))
     }
 }
 
 pub fn toggle(checked: bool, disabled: bool) -> El {
     let (track, stroke, thumb_pad) = if checked {
         (
-            Color::srgba(0x52c8a3cc),
-            Color::srgba(0x7be8c577),
+            pair(0x52c8a3cc, 0x11805dff),
+            pair(0x7be8c577, 0x04624888),
             (18., 2.),
         )
     } else {
         (
-            Color::WHITE.alpha(0.14),
-            Color::WHITE.alpha(0.20),
+            tint(if is_dark() { 0.14 } else { 0.47 }),
+            tint(0.20),
             (2., 18.),
         )
     };
@@ -92,7 +92,10 @@ pub fn toggle(checked: bool, disabled: bool) -> El {
 
 pub fn editor(edit: &TextEdit, style: TextStyle) -> El {
     let composing = edit.is_composing();
-    text_input(edit, style).on_key_preview(move |_: &mut State, _, _| composing)
+    text_input(edit, style)
+        .color(ink())
+        .caret(ink(), pair(0x5599ff66, 0x3675db40))
+        .on_key_preview(move |_: &mut State, _, _| composing)
 }
 pub fn search(input: &TextEdit, key: &str, placeholder: &str) -> El {
     let field = editor(input, TextStyle::new(14., 480.).lh(20.))
@@ -100,19 +103,14 @@ pub fn search(input: &TextEdit, key: &str, placeholder: &str) -> El {
         .label(placeholder.to_owned())
         .placeholder(placeholder.to_owned(), muted())
         .single_line()
-        .color(Color::WHITE)
         .w_full()
         .h(36.)
         .py(8.)
         .px(10.)
         .radius(10.);
     if is_solid() {
-        field
-            .fill(Color::srgba(0x121212ff))
-            .border(1., Color::WHITE.alpha(0.11))
+        field.fill(recessed()).border(1., tint(0.11))
     } else {
-        field
-            .fill(Color::BLACK.alpha(0.20))
-            .border(0.8, Color::WHITE.alpha(0.10))
+        field.fill(glass_fill(0.20)).border(0.8, border())
     }
 }

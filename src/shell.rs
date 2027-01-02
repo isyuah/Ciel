@@ -100,9 +100,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .radius(radius)
         .clip_rounded(radius)
         .fill(if solid {
-            Color::srgba(0x0c0c0cff)
+            pair(0x0c0c0cff, 0xeeeeeeff)
         } else {
-            Color::BLACK
+            glass_fill(1.)
         })
         .child(s.wallpaper.view(s.sidebar_visible() || s.settings))
         .child(titlebar(s, cx))

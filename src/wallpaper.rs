@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use rune::{Color, El, Image, ImageCache, Player, PlayerState, SurfaceFit, Waker, el};
+use rune::{El, Image, ImageCache, Player, PlayerState, SurfaceFit, Waker, el};
 use serde::{Deserialize, Serialize};
 
 const DEFAULT: &[u8] = include_bytes!("../assets/twilight.png");
@@ -53,7 +53,17 @@ impl Default for Surface {
 
 impl Surface {
     pub fn paint(&self, panel: El) -> El {
-        let panel = panel.fill(Color::BLACK.alpha(self.shade / 100.));
+        let mut opacity = self.shade / 100.;
+        if !crate::ui::is_dark() {
+            let base = match self.glass {
+                Glass::Liquid => 0.32,
+                Glass::Soft => 0.42,
+                Glass::Plain => 0.48,
+                Glass::Frosted => 0.56,
+            };
+            opacity = base + (1. - base) * opacity;
+        }
+        let panel = panel.fill(crate::ui::glass_fill(opacity));
         let strength = self.frost;
         let blur = match self.glass {
             Glass::Plain => return panel,
@@ -643,7 +653,12 @@ impl Wallpaper {
                 Media::Video(_) => layer(),
             });
         }
-        let mut shade = layer().fill(Color::BLACK.alpha(self.appearance.dim / 100.0));
+        let mut opacity = self.appearance.dim / 100.;
+        if !crate::ui::is_dark() {
+            // The title bar sits directly on the wallpaper, outside the glass panes.
+            opacity = 0.42 + 0.58 * opacity;
+        }
+        let mut shade = layer().fill(crate::ui::glass_fill(opacity));
         if self.appearance.blur > 0.0 {
             shade = shade.backdrop_blur(self.appearance.blur);
         }
