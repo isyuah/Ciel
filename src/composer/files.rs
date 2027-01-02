@@ -69,7 +69,7 @@ fn insert_url(s: &mut State, source: &str, url: &Url) {
         } else {
             &file_name
         };
-        format!("{title} · {}", label.chars().take(48).collect::<String>())
+        format!("{title}：{}", label.chars().take(48).collect::<String>())
     };
     mark.insert(edit, a..b, &name);
 }
@@ -114,35 +114,36 @@ pub fn drop_target(s: &State, mut root: El, sidebar_width: f32, open: OpenProjec
         } else {
             "松开以添加到当前对话"
         };
+        let mut overlay = col()
+            .key("composer-drop")
+            .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+            .center()
+            .fill(modal_scrim(false));
+        if !is_solid() {
+            overlay = overlay.backdrop_blur(frost(12.));
+        }
         root = root.child(appear(
-            col()
-                .key("composer-drop")
-                .pin(Some(0.), Some(0.), Some(0.), Some(0.))
-                .center()
-                .backdrop_blur(frost(12.))
-                .fill(modal_scrim(false))
-                .child(
-                    floating_panel()
-                        .center()
-                        .gap(10.)
-                        .padding(24.)
-                        .child(
-                            icon(
-                                if project {
-                                    &ic::FOLDER_ADD_LEFT
-                                } else {
-                                    &ic::PLUS
-                                },
-                                29.,
-                            )
-                            .color(Color::WHITE),
+            overlay.child(
+                floating_panel()
+                    .center()
+                    .gap(10.)
+                    .padding(24.)
+                    .child(
+                        icon(
+                            if project {
+                                &ic::FOLDER_ADD_LEFT
+                            } else {
+                                &ic::PLUS
+                            },
+                            29.,
                         )
-                        .child(label(caption, 16., 580.))
-                        .child(
-                            label("按住 Shift 或将文件夹拖到侧栏可打开项目", 13., 450.)
-                                .color(muted()),
-                        ),
-                ),
+                        .color(Color::WHITE),
+                    )
+                    .child(label(caption, 16., 580.))
+                    .child(
+                        label("按住 Shift 或将文件夹拖到侧栏可打开项目", 13., 450.).color(muted()),
+                    ),
+            ),
         ));
     }
     root.on_drop_hover(move |s: &mut State, hover, tx| {
@@ -221,7 +222,7 @@ pub fn drop_target(s: &State, mut root: El, sidebar_width: f32, open: OpenProjec
                         reveal(s, tx);
                     }
                     Err(error) => {
-                        s.toast(format!("拖入附件失败 · {error}"));
+                        s.toast(format!("拖入附件失败：{error}"));
                         tx.finish_drop(id, None);
                         return;
                     }

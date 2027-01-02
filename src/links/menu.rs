@@ -138,14 +138,16 @@ impl LinkMenu {
         };
         let mut panel = ui::floating_panel()
             .key("link-menu")
-            .w(if self.audio { 218. } else { 190. })
+            .w(if self.audio { 228. } else { 216. })
             .scroll(rune::ScrollSpec::default())
             .padding(6.)
             .gap(2.)
             .hit()
             .anchored_rect_fit([x, y, 0., 0.], Side::Bottom, Align::Start, 3.);
+        let mut has_items = false;
         if self.audio {
             panel = crate::audio::menu(s, panel, &self.address);
+            has_items = true;
         } else if self.address.is_empty() && self.path.is_some() {
             panel = panel.child(
                 ui::action(&ic::COPY, "复制路径", false)
@@ -155,6 +157,7 @@ impl LinkMenu {
                         tx.copy(path.to_string_lossy().into_owned());
                     }),
             );
+            has_items = true;
         } else if !self.address.is_empty() {
             panel = panel
                 .child(
@@ -186,6 +189,7 @@ impl LinkMenu {
                             );
                         }),
                 );
+            has_items = true;
         }
         if s.prefs.browser.enabled && !self.audio && self.image.is_none() {
             if browser::web(&self.address).is_some() {
@@ -209,6 +213,7 @@ impl LinkMenu {
                             }
                         }),
                 );
+                has_items = true;
             } else if self.path.as_deref().is_some_and(browser::html) {
                 panel = panel.child(
                     ui::action(&ic::FILE_DOCUMENT, "查看 HTML 源码", false)
@@ -218,36 +223,57 @@ impl LinkMenu {
                             crate::workbench::reader::open(s, path, None, tx);
                         }),
                 );
+                has_items = true;
             }
         }
         if let Some(load) = &self.image {
+            if has_items {
+                panel = panel.child(ui::divider());
+            }
             let pending = load.handle.size().is_none();
             panel = panel
-                .child(ui::button("复制图片").disabled(pending).on_press(
-                    |s: &mut State, tx: &mut Tx| {
-                        let menu = s.link_menu.take().unwrap();
-                        tx.copy_image(&menu.image.unwrap().handle);
-                    },
-                ))
-                .child(ui::button("另存为…").disabled(pending).on_press(
-                    |s: &mut State, tx: &mut Tx| {
-                        let menu = s.link_menu.take().unwrap();
-                        let name = Path::new(&menu.address)
-                            .file_stem()
-                            .unwrap_or_default()
-                            .to_string_lossy();
-                        crate::media::save_png(s, &name, menu.image.unwrap().handle.pixels(), tx);
-                    },
-                ));
+                .child(
+                    ui::action(&ic::OUTLINE_PHOTO, "复制图片", false)
+                        .disabled(pending)
+                        .on_press(|s: &mut State, tx: &mut Tx| {
+                            let menu = s.link_menu.take().unwrap();
+                            tx.copy_image(&menu.image.unwrap().handle);
+                        }),
+                )
+                .child(
+                    ui::action(&ic::DOWNLOAD, "另存为…", false)
+                        .disabled(pending)
+                        .on_press(|s: &mut State, tx: &mut Tx| {
+                            let menu = s.link_menu.take().unwrap();
+                            let name = Path::new(&menu.address)
+                                .file_stem()
+                                .unwrap_or_default()
+                                .to_string_lossy();
+                            crate::media::save_png(
+                                s,
+                                &name,
+                                menu.image.unwrap().handle.pixels(),
+                                tx,
+                            );
+                        }),
+                );
             if self.path.is_some() {
-                panel = panel.child(ui::button("系统默认应用打开").on_press(
-                    |s: &mut State, tx: &mut Tx| {
-                        if let Err(e) = tx.open_path(s.link_menu.take().unwrap().path.unwrap()) {
-                            s.notices.report(e.to_string());
-                        }
-                    },
-                ));
+                panel = panel.child(
+                    ui::action(&ic::OPEN_FILE, "系统默认应用打开", false).on_press(
+                        |s: &mut State, tx: &mut Tx| {
+                            if let Err(e) = tx.open_path(s.link_menu.take().unwrap().path.unwrap())
+                            {
+                                s.notices.report(e.to_string());
+                            }
+                        },
+                    ),
+                );
             }
+            has_items = true;
+        }
+        let has_secondary_group = thread_id(&self.address).is_some() || self.path.is_some();
+        if has_secondary_group && has_items {
+            panel = panel.child(ui::divider());
         }
         if let Some(id) = thread_id(&self.address) {
             let id = id.to_owned();
@@ -257,6 +283,7 @@ impl LinkMenu {
                     tx.copy(id.clone());
                 },
             ));
+            has_items = true;
         }
         if self.path.is_some() {
             panel = panel.child(
@@ -276,6 +303,7 @@ impl LinkMenu {
                     }
                 }),
             );
+            has_items = true;
         }
         if let Some(path) = &self.path
             && !self.audio
@@ -299,8 +327,12 @@ impl LinkMenu {
                     },
                 ),
             );
+            has_items = true;
         }
         if self.selection.is_some() {
+            if has_items {
+                panel = panel.child(ui::divider());
+            }
             panel = panel
                 .child(ui::action(&ic::COPY, "复制所选文本", false).on_press(
                     |s: &mut State, tx: &mut Tx| {

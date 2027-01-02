@@ -274,19 +274,18 @@ impl Item {
             };
             self.user_parts.extend(part);
         } else if !get("fileId").is_empty() {
-            self.body
-                .push_str(&format!("\n文件 ID · {}", get("fileId")));
+            self.body.push_str(&format!("\n文件 ID：{}", get("fileId")));
         }
         if !v["failure"].is_null() {
             self.status = "failed".into();
             let failure = &v["failure"];
             if failure["type"] == "usageLimitExceeded" {
-                self.body.push_str(&format!(
-                    "\n图像生成额度已用尽 · {}",
-                    failure["limitId"].as_str().unwrap_or_default()
-                ));
+                self.body.push_str("\n图像生成额度已用尽");
+                if let Some(id) = failure["limitId"].as_str().filter(|id| !id.is_empty()) {
+                    self.body.push_str(&format!("\n额度 ID：{id}"));
+                }
                 if let Some(t) = failure["resetsAt"].as_i64() {
-                    self.body.push_str(&format!(" · 重置时间戳 {t}"));
+                    self.body.push_str(&format!("\n重置时间戳：{t}"));
                 }
             } else {
                 self.body.push_str(&format!("\n{failure}"));

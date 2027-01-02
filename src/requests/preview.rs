@@ -80,24 +80,10 @@ impl Patch {
 fn stats(files: usize, added: usize, removed: usize) -> El {
     row()
         .center_y()
-        .gap(7.)
-        .child(detail(format!("{files} 个文件")))
-        .child(
-            ui::label(format!("+{added}"), 12., 560.)
-                .color(Color::srgba(0x98e3beff))
-                .radius(6.)
-                .px(6.)
-                .py(3.)
-                .fill(Color::srgba(0x36c67b1a)),
-        )
-        .child(
-            ui::label(format!("−{removed}"), 12., 560.)
-                .color(Color::srgba(0xffafb2ff))
-                .radius(6.)
-                .px(6.)
-                .py(3.)
-                .fill(Color::srgba(0xe5484d22)),
-        )
+        .gap(6.)
+        .child(ui::badge(format!("{files} 个文件"), ui::Tone::Neutral))
+        .child(ui::badge(format!("+{added}"), ui::Tone::Success))
+        .child(ui::badge(format!("−{removed}"), ui::Tone::Danger))
 }
 impl Preview {
     pub fn new(p: &Value) -> Self {

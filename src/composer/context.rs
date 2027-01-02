@@ -35,7 +35,7 @@ pub(super) fn begin(s: &mut State, choice: Choice, range: Range<usize>, tx: &mut
     let id = s.suggest.next_id();
     let c = s.current();
     let title = match choice {
-        Choice::Thread(i) => format!("会话 · {}", s.sessions[i].title()),
+        Choice::Thread(i) => format!("会话：{}", s.sessions[i].title()),
         Choice::Clipboard => "剪贴板".to_owned(),
         Choice::Diff => "Git 变更".to_owned(),
         _ => unreachable!(),
@@ -102,7 +102,7 @@ pub(super) fn finish(s: &mut State, id: u64, result: Result<String, String>) {
             return;
         }
         Err(e) => {
-            s.toast(format!("引用{}失败 · {e}", pending.title));
+            s.toast(format!("引用{}失败：{e}", pending.title));
             return;
         }
     };

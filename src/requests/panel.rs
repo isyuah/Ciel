@@ -81,15 +81,30 @@ pub fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
-pub(super) fn button(label: impl Into<String>) -> El {
-    ui::button(label).focusable(true)
-}
 pub(super) fn choice(label: &str, selected: bool) -> El {
+    let mark = el()
+        .size(18., 18.)
+        .radius(5.)
+        .center()
+        .border(
+            1.,
+            if selected {
+                ui::accent().alpha(0.75)
+            } else {
+                Color::WHITE.alpha(0.24)
+            },
+        )
+        .fill(if selected {
+            ui::accent().alpha(0.2)
+        } else {
+            Color::TRANSPARENT
+        })
+        .children(selected.then(|| rune::icon(&ic::CHECK, 12.5).color(ui::accent())));
     ui::option_card(selected)
         .role("button")
         .label(label.to_owned())
         .focusable(true)
-        .child(ui::label(if selected { "✓" } else { "○" }, 13., 560.))
+        .child(mark)
         .child(ui::label(label, 13.5, 520.).shrink().wrap_anywhere())
 }
 pub(super) fn detail(value: impl Into<String>) -> El {
@@ -138,15 +153,10 @@ pub fn view(s: &State) -> El {
             .next()
             .unwrap_or(dir);
         header = header.child(
-            ui::label(name, 11.5, 510.)
-                .color(ui::muted())
+            ui::badge(name, ui::Tone::Neutral)
+                .key("request-directory")
                 .shrink()
                 .max_w(148.)
-                .truncate()
-                .px(7.)
-                .py(4.)
-                .radius(8.)
-                .fill(Color::WHITE.alpha(0.07))
                 .help(dir.to_owned()),
         );
     }
@@ -154,25 +164,33 @@ pub fn view(s: &State) -> El {
     if queue.len() > 1 {
         header = header.child(
             row()
+                .key("request-switcher")
                 .center_y()
+                .gap(2.)
+                .px(3.)
                 .radius(14.)
                 .fill(Color::WHITE.alpha(0.065))
+                .border(0.8, Color::WHITE.alpha(0.10))
                 .child(
-                    ui::ghost("‹")
-                        .help("上一个请求 · Page Up")
+                    ui::icon_button(&ic::CHEVRON_LEFT, "上一个请求 (Page Up)")
+                        .size(26., 26.)
                         .on_press(|s: &mut State, tx: &mut Tx| switch(s, false, tx)),
                 )
-                .child(detail(format!("{} / {}", index(queue) + 1, queue.len())))
+                .child(detail(format!("{} / {}", index(queue) + 1, queue.len())).px(4.))
                 .child(
-                    ui::ghost("›")
-                        .help("下一个请求 · Page Down")
+                    ui::icon_button(&ic::CHEVRON_RIGHT, "下一个请求 (Page Down)")
+                        .size(26., 26.)
                         .on_press(|s: &mut State, tx: &mut Tx| switch(s, true, tx)),
                 ),
         );
     }
     header =
         header.child(ui::ghost(if entry.collapsed { "展开" } else { "收起" }).on_press(collapse));
-    let mut card = col().key("interaction").w_full().gap(10.).child(header);
+    let mut card = col()
+        .key("interaction")
+        .w_full()
+        .gap(10.)
+        .child(header.key(format!("request-heading-{}", entry.token)));
     if !entry.collapsed {
         let content = match &entry.kind {
             Kind::Ask(a) => a.view(entry.token),

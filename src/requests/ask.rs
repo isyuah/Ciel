@@ -144,32 +144,37 @@ impl Ask {
             .filter(|v| !v.is_empty())
             .unwrap_or("等待回答");
         let mut head = row().w_full().center_y().gap(6.).child(
-            ui::label(name, 12., 570.)
-                .color(Color::srgba(0xc6d9ffff))
-                .px(9.)
-                .py(4.)
-                .radius(9.)
-                .fill(Color::srgba(0x7394ff22))
+            ui::badge(name, ui::Tone::Accent)
                 .shrink()
-                .truncate(),
+                .min_w(0.)
+                .help(name.to_owned()),
         );
         if self.questions.len() > 1 {
-            head = head.child(detail(format!(
-                "{} / {}",
-                self.page + 1,
-                self.questions.len()
-            )));
-            let mut dots = row().center_y().gap(4.).max_w(72.).shrink().clip_x();
-            for (i, q) in self.questions.iter().enumerate() {
-                dots = dots.child(el().size(6., 6.).radius(3.).fill(if q.answer().is_some() {
-                    Color::srgba(0x91e4bbff)
-                } else if self.page == i {
-                    ui::accent()
-                } else {
-                    Color::WHITE.alpha(0.20)
-                }));
+            let answered = self
+                .questions
+                .iter()
+                .filter(|q| q.answer().is_some())
+                .count();
+            head = head.child(
+                ui::badge(
+                    format!("第 {}/{} 题", self.page + 1, self.questions.len()),
+                    ui::Tone::Neutral,
+                )
+                .key("ask-page"),
+            );
+            if answered > 0 {
+                head = head.child(
+                    ui::badge(
+                        format!("已答 {answered}"),
+                        if answered == self.questions.len() {
+                            ui::Tone::Success
+                        } else {
+                            ui::Tone::Accent
+                        },
+                    )
+                    .key("ask-answered"),
+                );
             }
-            head = head.child(dots);
         }
         head.child(el().grow(1.))
             .child(ui::keycap("↑↓"))
@@ -211,14 +216,7 @@ impl Ask {
                     .wrap_anywhere(),
             );
             if title.is_some() {
-                line = line.child(
-                    ui::label("推荐", 11., 530.)
-                        .color(Color::srgba(0xabe3ccff))
-                        .px(6.)
-                        .py(2.)
-                        .fill(Color::srgba(0x72dba31c))
-                        .radius(7.),
-                );
+                line = line.child(ui::badge("推荐", ui::Tone::Success).h(19.).px(6.));
             }
             let mut content = col().grow(1.).shrink().gap(3.).child(line);
             if !description.is_empty() {

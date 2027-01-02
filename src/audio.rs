@@ -6,7 +6,7 @@ use rune::{
     Color, El, MediaSource, MediaStream, Player, PlayerState, TextStyle, Tx, Waker, col, row, text,
 };
 use rune_kit::Slider;
-use rune_theme_opencode::kit;
+use rune_theme_opencode::{icons as ic, kit};
 use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow, cell::RefCell, collections::HashMap, path::PathBuf, sync::mpsc, time::Duration,
@@ -397,18 +397,27 @@ pub fn menu(s: &State, mut panel: El, id: &str) -> El {
     let play = id.to_owned();
     let copy = id.to_owned();
     panel = panel
-        .child(ui::button(if playing { "暂停" } else { "播放" }).on_press(
-            move |s: &mut State, tx: &mut Tx| {
+        .child(
+            ui::action(
+                if playing { &PAUSE } else { &PLAY },
+                if playing { "暂停" } else { "播放" },
+                false,
+            )
+            .on_press(move |s: &mut State, tx: &mut Tx| {
                 s.link_menu = None;
                 toggle(s, &play, tx);
-            },
-        ))
+            }),
+        )
         .child(
-            ui::button(if path(id).is_some() {
-                "复制路径"
-            } else {
-                "复制链接"
-            })
+            ui::action(
+                &ic::COPY,
+                if path(id).is_some() {
+                    "复制路径"
+                } else {
+                    "复制链接"
+                },
+                false,
+            )
             .key("audio-copy")
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 s.link_menu = None;
@@ -418,16 +427,19 @@ pub fn menu(s: &State, mut panel: El, id: &str) -> El {
     if let Some(file) = path(id) {
         let open = file.clone();
         panel = panel
-            .child(ui::button("用系统默认播放器打开").on_press(
-                move |s: &mut State, tx: &mut Tx| {
-                    s.link_menu = None;
-                    if let Err(e) = tx.open_path(open.clone()) {
-                        s.notices.report(e.to_string());
-                    }
-                },
-            ))
+            .child(ui::divider())
             .child(
-                ui::button("另存为…").on_press(move |s: &mut State, tx: &mut Tx| {
+                ui::action(&ic::OPEN_FILE, "用系统默认播放器打开", false).on_press(
+                    move |s: &mut State, tx: &mut Tx| {
+                        s.link_menu = None;
+                        if let Err(e) = tx.open_path(open.clone()) {
+                            s.notices.report(e.to_string());
+                        }
+                    },
+                ),
+            )
+            .child(ui::action(&ic::DOWNLOAD, "另存为…", false).on_press(
+                move |s: &mut State, tx: &mut Tx| {
                     s.link_menu = None;
                     let from = file.clone();
                     let mut options = rune::FileDialogOptions::new();
@@ -449,8 +461,8 @@ pub fn menu(s: &State, mut panel: El, id: &str) -> El {
                         Err(e) => s.notices.report(e.to_string()),
                         Ok(None) => (),
                     });
-                }),
-            );
+                },
+            ));
     }
     panel
 }

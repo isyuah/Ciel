@@ -65,23 +65,25 @@ fn completing_inline_tokens_respects_chinese_text_and_caret_moves() {
     rt.frame(0.02);
     assert_eq!(rt.state.menu, Some(Menu::Files));
     let root = rt.state.current().workspace.project.clone();
-    rt.state.suggest.choices = vec![Choice::Reference(
-        Reference::file(&root.join("文 档.md")),
-        String::new(),
-    )];
+    rt.state.suggest.choices = vec![Choice::Reference {
+        reference: Reference::file(&root.join("文 档.md")),
+        source: None,
+        description: String::new(),
+    }];
     rt.key(Key::Enter.into());
     rt.frame(0.02);
     rt.paste("，调用$rev");
     rt.frame(0.02);
     assert_eq!(rt.state.menu, Some(Menu::Skills));
-    rt.state.suggest.choices = vec![Choice::Reference(
-        Reference {
+    rt.state.suggest.choices = vec![Choice::Reference {
+        reference: Reference {
             kind: references::Kind::Skill,
             name: "review".into(),
             path: "review/SKILL.md".into(),
         },
-        String::new(),
-    )];
+        source: Some("项目".into()),
+        description: String::new(),
+    }];
     rt.state.suggest.picked = 0;
     rt.key(Key::Tab.into());
     rt.frame(0.02);

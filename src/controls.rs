@@ -267,30 +267,41 @@ fn segment(
                 .or_else(|| s.config.values[key].as_str())
         }
     });
-    let mut track = inset(row()).center_y().padding(3.).gap(2.);
-    for &(value, name) in values {
-        let active = selected == Some(value)
-            || (value == "auto_review" && selected == Some("guardian_subagent"));
-        let option = ghost(name)
-            .h(26.)
-            .px(8.)
-            .radius(7.)
-            .key(format!("{key}-{value}"))
-            .disabled(!value.is_empty() && !s.config.permits(key, value))
-            .fill(Color::WHITE.alpha(if active { 0.16 } else { 0. }))
-            .on_press(move |s: &mut State| {
-                let o = &mut s.sessions.current_mut().input.options.controls;
-                let field = match key {
-                    "approval_policy" => &mut o.approval,
-                    "approvals_reviewer" => &mut o.reviewer,
-                    "web_search" => &mut o.web_search,
-                    "model_verbosity" => &mut o.verbosity,
-                    _ => unreachable!(),
-                };
-                *field = (!value.is_empty()).then(|| value.to_owned());
-            });
-        track = track.child(option);
+    let active = values
+        .iter()
+        .position(|&(value, _)| {
+            selected == Some(value)
+                || (value == "auto_review" && selected == Some("guardian_subagent"))
+        })
+        .unwrap_or(values.len());
+    let names = values.iter().map(|&(_, name)| name).collect::<Vec<_>>();
+    let width = match values.len() {
+        2 => 188.,
+        3 => 228.,
+        _ => 236.,
+    };
+    let mut control = segments(key, &names, active, width).label(title);
+    for (i, &(value, _)) in values.iter().enumerate() {
+        control = control.segment_key(i, format!("{key}-{value}"));
+        if !value.is_empty() && !s.config.permits(key, value) {
+            control = control.segment_state(i, rune_kit::State::Disabled);
+        }
     }
+    let track = segmented(control.on_pick(move |s: &mut State, i, _| {
+        let value = values[i].0;
+        if !value.is_empty() && !s.config.permits(key, value) {
+            return;
+        }
+        let o = &mut s.sessions.current_mut().input.options.controls;
+        let field = match key {
+            "approval_policy" => &mut o.approval,
+            "approvals_reviewer" => &mut o.reviewer,
+            "web_search" => &mut o.web_search,
+            "model_verbosity" => &mut o.verbosity,
+            _ => unreachable!(),
+        };
+        *field = (!value.is_empty()).then(|| value.to_owned());
+    }));
     row()
         .center_y()
         .w_full()
@@ -426,7 +437,14 @@ pub fn menu(s: &State) -> El {
         );
     }
     panel = panel
-        .child(ghost("＋ 添加可写目录…").on_press(add_root))
+        .child(
+            action(&ic::PLUS, "添加可写目录…", false)
+                .h(30.)
+                .px(8.)
+                .gap(7.)
+                .radius(9.)
+                .on_press(add_root),
+        )
         .child(divider())
         .child(heading("会话偏好"))
         .child(segment(

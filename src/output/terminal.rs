@@ -42,10 +42,23 @@ pub(super) fn terminal(s: &State, chat: ChatId, index: usize, cmd: &Command) -> 
             input
         };
         body = body.child(
-            ui::label(format!("终端 {process}  ›  {input}"), size, 480.)
-                .color(ui::muted())
-                .selectable(true)
-                .wrap_anywhere(),
+            row()
+                .w_full()
+                .center_y()
+                .gap(6.)
+                .child(
+                    ui::badge(format!("终端 {process}"), ui::Tone::Neutral)
+                        .h(19.)
+                        .px(6.),
+                )
+                .child(
+                    ui::label(input, size, 480.)
+                        .color(ui::muted())
+                        .grow(1.)
+                        .shrink()
+                        .selectable(true)
+                        .wrap_anywhere(),
+                ),
         );
     }
     if item.body.is_empty() {
@@ -62,11 +75,12 @@ pub(super) fn terminal(s: &State, chat: ChatId, index: usize, cmd: &Command) -> 
         } else {
             format!("展开全部（{} 行）", log.line_count())
         };
-        let toggle = ui::button(caption).focusable(true).on_press(
-            move |s: &mut State, tx: &mut rune::Tx| {
-                crate::timeline::toggle_row(s, chat, crate::items::Row::Output(index), tx);
-            },
-        );
+        let toggle =
+            ui::ghost(&caption)
+                .h(28.)
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                    crate::timeline::toggle_row(s, chat, crate::items::Row::Output(index), tx);
+                });
         if cmd.show_all {
             let view = LogView::new(move |s: &State| self::log(s, chat, index))
                 .style(font)

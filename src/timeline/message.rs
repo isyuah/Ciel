@@ -166,16 +166,31 @@ pub(super) fn gallery(s: &State, start: usize, end: usize) -> El {
         } else {
             "共"
         };
-        let text = format!(
-            "{}  {caption} {} 张图像",
-            if open { "▾" } else { "▸" },
-            parts.len()
+        let symbol = if open {
+            &ic::CHEVRON_DOWN
+        } else {
+            &ic::CHEVRON_RIGHT
+        };
+        let text = format!("{caption} {} 张图像", parts.len());
+        panel = panel.child(
+            row()
+                .h(28.)
+                .px(8.)
+                .gap(6.)
+                .center_y()
+                .radius(8.)
+                .role("button")
+                .focusable(true)
+                .label(text.clone())
+                .hover_fill(Color::WHITE.alpha(0.08))
+                .press_scale(0.97)
+                .motion(rune::tok::motion::SNAPPY)
+                .child(rune::icon(symbol, 13.).color(ui::muted()))
+                .child(ui::label(text, 13., 530.).color(ui::muted()))
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    toggle_row(s, s.sessions.active, Row::Gallery(start, end), tx);
+                }),
         );
-        panel = panel.child(ui::button(text).focusable(true).on_press(
-            move |s: &mut State, tx: &mut Tx| {
-                toggle_row(s, s.sessions.active, Row::Gallery(start, end), tx);
-            },
-        ));
     }
     if (open || items.len() == 1) && !parts.is_empty() {
         panel = panel.child(crate::media::gallery(
@@ -253,10 +268,11 @@ fn notice(s: &State, i: usize) -> El {
     );
     if !item.body.is_empty() {
         let content = if matches!(item.detail, Detail::Review) {
+            let style = markdown::style(s);
             let md = crate::links::wire(Markdown::borrowed(), s, i);
             crate::search::markdown(s, i, &item.body, md)
                 .selectable(true)
-                .render_str(&MarkdownStyle::from_kit(kit(true)), &item.body)
+                .render_str(&style, &item.body)
         } else {
             crate::search::highlight(s, i, &item.body).unwrap_or_else(|| {
                 ui::label(&item.body, 13., 450.)

@@ -230,11 +230,13 @@ fn with_copy(
     {
         let id = copies.id.clone();
         header = header.child(
-            ui::button(if copies.wrapped.contains(&index) {
+            ui::ghost(if copies.wrapped.contains(&index) {
                 "横向滚动"
             } else {
                 "换行"
             })
+            .h(26.)
+            .px(8.)
             .on_press(move |s: &mut State| {
                 let set = s.copies.wrapped.entry(id.clone()).or_default();
                 if !set.remove(&index) {
@@ -247,17 +249,27 @@ fn with_copy(
             let folded = copies.folded.contains(&index);
             let key = format!("fence-{id}-{index}");
             surface = surface.key(key.clone());
-            header = header.child(ui::button(if folded { "展开" } else { "收起" }).on_press(
-                move |s: &mut State, tx: &mut Tx| {
-                    let id = id.clone();
-                    crate::timeline::toggle_block(s, message, key.clone(), !folded, tx, move |s| {
-                        let set = s.copies.folded.entry(id).or_default();
-                        if !set.remove(&index) {
-                            set.insert(index);
-                        }
-                    });
-                },
-            ));
+            header = header.child(
+                ui::ghost(if folded { "展开" } else { "收起" })
+                    .h(26.)
+                    .px(8.)
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        let id = id.clone();
+                        crate::timeline::toggle_block(
+                            s,
+                            message,
+                            key.clone(),
+                            !folded,
+                            tx,
+                            move |s| {
+                                let set = s.copies.folded.entry(id).or_default();
+                                if !set.remove(&index) {
+                                    set.insert(index);
+                                }
+                            },
+                        );
+                    }),
+            );
             if folded {
                 content = col().h(190.).clip_rounded(0.).child(content);
             }

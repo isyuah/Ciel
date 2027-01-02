@@ -61,7 +61,11 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
 #[derive(Clone)]
 enum Choice {
     Command(Command),
-    Reference(Reference, String),
+    Reference {
+        reference: Reference,
+        source: Option<String>,
+        description: String,
+    },
     Folder(Reference, String),
     Diff,
     Clipboard,

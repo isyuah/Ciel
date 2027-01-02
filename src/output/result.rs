@@ -37,34 +37,49 @@ pub(super) fn result(s: &State, chat: ChatId, index: usize, copies: &Copies) -> 
         return panel;
     }
     let mut head = row().w_full().center_y().gap(7.).min_h(28.);
-    let title = match &item.detail {
-        Detail::Search(search) => search.action.clone(),
-        Detail::Command(cmd) => {
+    let title_el = match &item.detail {
+        Detail::Command(cmd) if !cmd.cwd.is_empty() => {
             let cwd = std::path::Path::new(&cmd.cwd);
             let relative = cwd
                 .strip_prefix(&s.sessions[chat].workspace.project)
                 .unwrap_or(cwd);
-            if cmd.cwd.is_empty() {
-                "运行结果".into()
-            } else if relative.as_os_str().is_empty() {
-                "工作目录 · .".into()
+            let dir = if relative.as_os_str().is_empty() {
+                ".".to_owned()
             } else {
-                format!("工作目录 · {}", relative.display())
-            }
+                relative.display().to_string()
+            };
+            row()
+                .center_y()
+                .gap(6.)
+                .grow(1.)
+                .shrink()
+                .min_w(0.)
+                .child(ui::badge("工作目录", ui::Tone::Neutral).h(19.).px(6.))
+                .child(
+                    ui::label(&dir, 12., 500.)
+                        .help(cmd.cwd.clone())
+                        .color(ui::muted())
+                        .grow(1.)
+                        .shrink()
+                        .truncate(),
+                )
         }
-        _ if item.failed() => "错误信息".into(),
-        _ => "执行结果".into(),
-    };
-    head = head
-        .child(
+        detail => {
+            let title: String = match detail {
+                Detail::Search(search) => search.action.clone(),
+                Detail::Command(_) => "运行结果".into(),
+                _ if item.failed() => "错误信息".into(),
+                _ => "执行结果".into(),
+            };
             ui::label(&title, 12., 520.)
                 .help(title)
                 .color(ui::muted())
                 .grow(1.)
                 .shrink()
-                .truncate(),
-        )
-        .child(badge(item));
+                .truncate()
+        }
+    };
+    head = head.child(title_el).child(badge(item));
     if matches!(item.detail, Detail::Command(_)) {
         let key = item.key.clone();
         head = head.child(
@@ -98,16 +113,29 @@ pub(super) fn result(s: &State, chat: ChatId, index: usize, copies: &Copies) -> 
         ..
     } = &item.detail
     {
+        let symbol = if *show_input {
+            &rune_theme_opencode::icons::CHEVRON_DOWN
+        } else {
+            &rune_theme_opencode::icons::CHEVRON_RIGHT
+        };
         panel = panel.child(
-            ui::button(if *show_input {
-                "▾  输入参数"
-            } else {
-                "▸  输入参数"
-            })
-            .focusable(true)
-            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-                crate::timeline::toggle_row(s, chat, crate::items::Row::Output(index), tx);
-            }),
+            row()
+                .h(28.)
+                .px(8.)
+                .gap(6.)
+                .center_y()
+                .radius(8.)
+                .role("button")
+                .focusable(true)
+                .label("输入参数")
+                .hover_fill(Color::WHITE.alpha(0.08))
+                .press_scale(0.97)
+                .motion(rune::tok::motion::SNAPPY)
+                .child(rune::icon(symbol, 13.).color(ui::muted()))
+                .child(ui::label("输入参数", 12.5, 530.).color(ui::muted()))
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                    crate::timeline::toggle_row(s, chat, crate::items::Row::Output(index), tx);
+                }),
         );
         if *show_input {
             panel = panel.child(

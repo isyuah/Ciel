@@ -6,6 +6,7 @@ use crate::{
 };
 use rune::{Color, El, TextStyle, Tx, row, text};
 use rune_kit::{FenceContext, MarkdownStyle, ZoomPan, mermaid};
+use rune_theme_opencode::icons as ic;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 pub(super) fn raw_source(src: &str) -> El {
@@ -129,46 +130,56 @@ fn controls(
     let controls_bar = row()
         .pin(Some(8.), None, None, Some(8.))
         .center_y()
+        .px(3.)
+        .py(2.)
         .gap(2.)
         .radius(10.);
     if ui::is_solid() {
         controls_bar
-            .fill(Color::srgba(0x222222ff))
+            .fill(Color::srgba(0x212121ff))
             .border(1., Color::WHITE.alpha(0.14))
     } else {
         controls_bar
-            .fill(Color::BLACK.alpha(0.62))
-            .border(0.8, Color::WHITE.alpha(0.12))
+            .fill(Color::srgba(0x101010a6))
+            .border(0.8, Color::WHITE.alpha(0.14))
             .backdrop_blur(ui::frost(12.))
     }
     .child(
-        ui::button("−")
+        ui::icon_button(&ic::MINUS, "缩小")
+            .size(26., 26.)
             .on_press(move |s: &mut State, tx: &mut Tx| minus(s).borrow_mut().zoom_by(0.8, tx)),
     )
     .child(
-        ui::button(format!("{:.0}%", scale * 100.))
+        ui::ghost(&format!("{:.0}%", scale * 100.))
+            .h(26.)
+            .px(7.)
             .help("适应画布")
             .on_press(move |s: &mut State, tx: &mut Tx| reset(s).borrow_mut().fit(tx)),
     )
     .child(
-        ui::button("+")
+        ui::icon_button(&ic::PLUS, "放大")
+            .size(26., 26.)
             .on_press(move |s: &mut State, tx: &mut Tx| lens(s).borrow_mut().zoom_by(1.25, tx)),
     )
-    .child(ui::button("全屏").on_press(move |s: &mut State| {
-        s.viewer = Some(Viewer::mermaid(diagram.clone()));
-    }))
     .child(
-        ui::button("SVG").on_press(move |_: &mut State, tx: &mut Tx| {
+        ui::icon_button(&ic::OUTLINE_MAXIMIZE, "全屏查看")
+            .size(26., 26.)
+            .on_press(move |s: &mut State| {
+                s.viewer = Some(Viewer::mermaid(diagram.clone()));
+            }),
+    )
+    .child(ui::ghost("SVG").h(26.).px(7.).help("导出 SVG").on_press(
+        move |_: &mut State, tx: &mut Tx| {
             let svg = svg_diagram.svg();
             crate::media::save("Mermaid", "svg", svg.as_bytes().to_vec(), tx)
-        }),
-    )
-    .child(
-        ui::button("PNG").on_press(move |_: &mut State, tx: &mut Tx| {
+        },
+    ))
+    .child(ui::ghost("PNG").h(26.).px(7.).help("导出 PNG").on_press(
+        move |_: &mut State, tx: &mut Tx| {
             tx.capture_subtree(key.clone(), |s: &mut State, result, tx| match result {
                 Ok(pixels) => crate::media::save_png(s, "Mermaid", &pixels, tx),
                 Err(e) => s.notices.report(e),
             })
-        }),
-    )
+        },
+    ))
 }

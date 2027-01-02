@@ -49,28 +49,50 @@ fn suggestions_view(s: &State, menu: Menu) -> El {
         |_: &State, i| format!("suggest-{i}").into(),
         |s: &State, i| {
             let thread;
-            let (symbol, name, description) = match &s.suggest.choices[i] {
+            let (symbol, name, tag, description) = match &s.suggest.choices[i] {
                 Choice::Folder(reference, path) => {
-                    (&ic::FOLDER, reference.name.clone(), path.as_str())
+                    (&ic::FOLDER, reference.name.clone(), None, path.as_str())
                 }
-                Choice::Clipboard => (&ic::COPY, "@clipboard".into(), "剪贴板文本"),
-                Choice::Diff => (&ic::BRANCH, "@diff".into(), "当前 Git 变更"),
+                Choice::Clipboard => (&ic::COPY, "@clipboard".into(), None, "剪贴板文本"),
+                Choice::Diff => (&ic::BRANCH, "@diff".into(), None, "当前 Git 变更"),
                 Choice::Thread(id) => {
                     let c = &s.sessions[*id];
-                    thread = format!("最近 8 轮 · {}", c.workspace.project.display());
-                    (&ic::SPEECH_BUBBLE, c.title(), thread.as_str())
+                    thread = c.workspace.project.display().to_string();
+                    (
+                        &ic::SPEECH_BUBBLE,
+                        c.title(),
+                        Some("最近 8 轮"),
+                        thread.as_str(),
+                    )
                 }
                 Choice::Command(command) => {
                     let (symbol, name, description) = command.info();
-                    (symbol, format!("/{name}"), description)
+                    (symbol, format!("/{name}"), None, description)
                 }
-                Choice::Reference(reference, description) => {
+                Choice::Reference {
+                    reference,
+                    source,
+                    description,
+                } => {
                     let symbol = match reference.kind {
                         references::Kind::Skill => &ic::POST_SKILL,
                         references::Kind::Mention => &ic::FILE_DOCUMENT,
                     };
-                    (symbol, reference.name.clone(), description.as_str())
+                    (
+                        symbol,
+                        reference.name.clone(),
+                        source.as_deref(),
+                        description.as_str(),
+                    )
                 }
+            };
+            let help_text = match tag {
+                Some(source) if !description.is_empty() => {
+                    format!("{name} ({source})  {description}")
+                }
+                Some(source) => format!("{name} ({source})"),
+                None if !description.is_empty() => format!("{name}  {description}"),
+                None => name.clone(),
             };
             let picked = i == s.suggest.picked;
             let mut entry = row()
@@ -78,15 +100,22 @@ fn suggestions_view(s: &State, menu: Menu) -> El {
                 .h(35.)
                 .center_y()
                 .px(10.)
-                .gap(10.)
+                .gap(8.)
                 .radius(9.)
                 .role("button")
                 .label(&name)
-                .help(format!("{name}  {description}"))
+                .help(help_text)
                 .hover_fill(Color::WHITE.alpha(0.09))
                 .motion(rune::tok::motion::SNAPPY)
                 .child(icon(symbol, 16.).color(muted()))
                 .child(label(name, 14., 570.).max_w(199.).truncate())
+                .children(tag.map(|source| {
+                    badge(source, Tone::Neutral)
+                        .h(19.)
+                        .px(6.)
+                        .max_w(135.)
+                        .shrink()
+                }))
                 .child(
                     label(description, 13., 450.)
                         .color(muted())
@@ -147,7 +176,7 @@ fn filter_files(s: &mut State, tx: &mut Tx) {
     tx.scroll_to_y("suggestions", 0.);
 }
 fn open_choice(s: &mut State, i: usize, tx: &mut Tx) {
-    let Choice::Reference(reference, _) = &s.suggest.choices[i] else {
+    let Choice::Reference { reference, .. } = &s.suggest.choices[i] else {
         unreachable!()
     };
     let (_, location) = crate::link_preview::local::split_location(s.suggest.quick.text.trim());

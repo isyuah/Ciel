@@ -22,7 +22,7 @@ impl Draft {
     pub fn summary(&self) -> String {
         if self.text.text.trim().is_empty() {
             if let Some(quote) = self.quotes.first() {
-                return format!("引用 · {}", quote.chars().take(150).collect::<String>());
+                return format!("引用「{}」", quote.chars().take(150).collect::<String>());
             }
             self.files
                 .iter()

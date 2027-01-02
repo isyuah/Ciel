@@ -115,11 +115,11 @@ fn pending(s: &State, index: usize) -> El {
     if editing {
         return line
             .fill(Color::WHITE.alpha(0.08))
-            .child(label("编辑中", 12., 510.).color(muted()).pr(6.));
+            .child(badge("编辑中", Tone::Accent).h(19.).px(6.).mr(4.));
     }
     for (target, symbol, name, key) in [
         (index.checked_sub(1), &ic::ARROW_UP, "上移", "up"),
-        (Some(index + 1), &ic::ARROW_DOWN_TO_LINE, "下移", "down"),
+        (Some(index + 1), &ic::CHEVRON_DOWN, "下移", "down"),
     ] {
         if let Some(other) = target
             .and_then(|i| chat.outbox.queue.get(i))
@@ -136,28 +136,20 @@ fn pending(s: &State, index: usize) -> El {
     }
     if message.mode == SendMode::Steer {
         line = line.child(
-            button("取消插队")
-                .focusable(true)
+            ghost("取消插队")
+                .h(27.)
+                .px(8.)
                 .key(format!("unsteer-{id}"))
                 .on_press(move |s: &mut State| s.cancel_steer(id)),
         );
     } else if chat.busy() && !chat.outbox.state.stopping() && !chat.outbox.state.paused() {
         line = line.child(
-            row()
+            secondary("插队")
                 .h(27.)
-                .center_y()
-                .px(7.)
-                .gap(5.)
-                .radius(8.)
+                .px(9.)
                 .key(format!("promote-{id}"))
-                .role("button")
                 .label("立即插队")
-                .focusable(true)
-                .hover_fill(Color::WHITE.alpha(0.12))
-                .press_scale(0.95)
-                .motion(motion::SNAPPY)
-                .child(icon(&ic::OUTLINE_STEER, 14.).color(muted()))
-                .child(label("插队", 12.5, 540.).color(muted()))
+                .help("立即插队")
                 .on_press(move |s: &mut State| s.steer_pending(id)),
         );
     }

@@ -9,14 +9,20 @@ use rune::{Color, El, Tx, el, row};
 use rune_theme_opencode::icons as ic;
 
 pub fn message_actions(s: &State, i: usize, copies: &Copies) -> El {
-    let mut bar = row()
+    let bar = row()
         .center_y()
         .gap(1.)
         .radius(10.)
-        .fill(Color::srgba(0x29292bed))
         .px(2.)
         .group_opacity(0., 1.)
         .motion(rune::tok::motion::SNAPPY);
+    let mut bar = if is_solid() {
+        bar.fill(Color::srgba(0x212121ff))
+            .border(1., Color::WHITE.alpha(0.12))
+    } else {
+        bar.fill(Color::srgba(0x101010cc))
+            .border(0.8, Color::WHITE.alpha(0.14))
+    };
     let history = &s.current().history;
     let item = &history.items[i];
     if let Some(time) = item

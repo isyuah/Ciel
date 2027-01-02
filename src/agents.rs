@@ -83,20 +83,19 @@ impl Member<'_> {
             "started" | "interacted" | "running" | "pendingInit" | "active"
         )
     }
-    fn badge(&self) -> (&'static str, Color) {
-        let (name, color) = match self.status {
-            "completed" | "idle" => ("已完成", 0x84dcc3ff),
-            "errored" | "systemError" | "failed" => ("失败", 0xff989fff),
-            "interrupted" => ("已中断", 0xffcc83ff),
-            "notFound" => ("未找到", 0xff989fff),
-            "shutdown" => ("已关闭", 0xb8b9c8ff),
-            "waitingOnApproval" => ("等待审批", 0xffcc83ff),
-            "waitingOnUserInput" => ("等待输入", 0xffcc83ff),
-            "pendingInit" => ("启动中", 0x9fcfffff),
-            _ if self.running() => ("运行中", 0x9fcfffff),
-            _ => ("状态未知", 0xb8b9c8ff),
-        };
-        (name, Color::srgba(color))
+    fn badge(&self) -> (&'static str, ui::Tone) {
+        match self.status {
+            "completed" | "idle" => ("已完成", ui::Tone::Success),
+            "errored" | "systemError" | "failed" => ("失败", ui::Tone::Danger),
+            "interrupted" => ("已中断", ui::Tone::Warning),
+            "notFound" => ("未找到", ui::Tone::Danger),
+            "shutdown" => ("已关闭", ui::Tone::Neutral),
+            "waitingOnApproval" => ("等待审批", ui::Tone::Warning),
+            "waitingOnUserInput" => ("等待输入", ui::Tone::Warning),
+            "pendingInit" => ("启动中", ui::Tone::Accent),
+            _ if self.running() => ("运行中", ui::Tone::Accent),
+            _ => ("状态未知", ui::Tone::Neutral),
+        }
     }
 }
 fn members<'a>(s: &'a State, steps: &'a [Item]) -> Vec<Member<'a>> {
@@ -232,19 +231,18 @@ pub fn summary(s: &State, steps: &[Item]) -> (String, El) {
     } else if done == total {
         format!("{total} 个智能体已完成")
     } else {
-        format!("{total} 个智能体 · {done} 个已完成")
+        format!("{done} / {total} 个智能体已完成")
     };
     let mut cluster = row().center_y().gap(2.);
     for a in agents.iter().take(4) {
-        let color = a.badge().1;
+        let (bg, stroke, ink) = a.badge().1.colors();
         cluster = cluster.child(
             el().size(18., 18.)
                 .radius(9.)
                 .center()
-                .fill(color.alpha(0.2))
-                .child(
-                    ui::label(a.name.chars().next().unwrap().to_string(), 11., 660.).color(color),
-                ),
+                .fill(bg)
+                .border(0.8, stroke)
+                .child(ui::label(a.name.chars().next().unwrap().to_string(), 11., 660.).color(ink)),
         );
     }
     let line = row()
@@ -257,7 +255,7 @@ pub fn summary(s: &State, steps: &[Item]) -> (String, El) {
 pub fn panel(s: &State, steps: &[Item]) -> El {
     let mut panel = col().w_full().pl(25.).gap(5.);
     for a in members(s, steps) {
-        let (status, color) = a.badge();
+        let (status, tone) = a.badge();
         let id = a.id.to_owned();
         let mut line = row()
             .center_y()
@@ -275,15 +273,7 @@ pub fn panel(s: &State, steps: &[Item]) -> El {
                 (!a.effort.is_empty())
                     .then(|| ui::badge(a.effort, ui::Tone::Neutral).h(19.).px(6.)),
             )
-            .child(
-                ui::label(status, 11.5, 560.)
-                    .color(color)
-                    .fill(color.alpha(0.14))
-                    .border(0.6, color.alpha(0.32))
-                    .px(7.)
-                    .py(2.)
-                    .radius(9.),
-            );
+            .child(ui::badge(status, tone).h(19.).px(6.));
         if let Some(start) = a.start
             && (a.running() || matches!(a.status, "waitingOnApproval" | "waitingOnUserInput"))
         {
@@ -297,14 +287,16 @@ pub fn panel(s: &State, steps: &[Item]) -> El {
         {
             line = line.child(ui::label(crate::output::duration(ms), 12., 450.).color(ui::muted()));
         }
-        let mut card = col()
-            .w_full()
-            .px(9.)
+        let mut card = ui::section_card()
+            .px(11.)
             .py(9.)
             .gap(5.)
-            .radius(10.)
-            .fill(Color::WHITE.alpha(0.05))
-            .hover_fill(Color::WHITE.alpha(0.1))
+            .role("button")
+            .label(a.name.to_owned())
+            .focusable(true)
+            .hover_fill(Color::WHITE.alpha(0.085))
+            .press_scale(0.99)
+            .motion(rune::tok::motion::SNAPPY)
             .child(line)
             .help(a.id)
             .key(format!("agent-{}-{id}", steps[0].key))

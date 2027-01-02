@@ -170,7 +170,7 @@ impl History {
                 let run = &p["run"];
                 let Some(id) = run["id"].as_str() else { return };
                 let mut item = Item::new(format!("{turn}/hook-{id}"), method == "hook/started");
-                item.title = format!("Hook · {}", run["eventName"].as_str().unwrap_or_default());
+                item.title = format!("Hook {}", run["eventName"].as_str().unwrap_or_default());
                 item.detail = Detail::Hook;
                 item.status = run["status"].as_str().unwrap_or_default().into();
                 item.duration_ms = run["durationMs"].as_u64();

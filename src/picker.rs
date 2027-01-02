@@ -107,13 +107,12 @@ pub(crate) fn display<'a>(s: &'a State, id: &'a str) -> &'a str {
         .filter(|name| !name.is_empty())
         .unwrap_or(id)
 }
-fn badge(value: &str, ink: Color) -> El {
-    el().h(19.)
-        .px(6.)
-        .radius(7.)
-        .center()
-        .fill(ink.alpha(0.12))
-        .child(label(value, 11.5, 590.).color(ink))
+fn effort_tone(level: &str) -> Tone {
+    match level {
+        "none" | "minimal" | "low" => Tone::Neutral,
+        "medium" | "high" => Tone::Accent,
+        _ => Tone::Warning,
+    }
 }
 
 pub struct ModelSummary {
@@ -242,11 +241,19 @@ pub fn trigger(s: &State) -> El {
     if !shown_effort.is_empty() {
         let _ = effort_differs;
         picker = picker.child(
-            badge(effort_name(shown_effort), effort::palette(shown_effort).1).key("model-effort"),
+            badge(effort_name(shown_effort), effort_tone(shown_effort))
+                .h(19.)
+                .px(6.)
+                .key("model-effort"),
         );
     }
     if tier != "default" {
-        picker = picker.child(badge(speed_name(tier), Color::srgba(0x85e2c7ff)).key("model-speed"));
+        picker = picker.child(
+            badge(speed_name(tier), Tone::Success)
+                .h(19.)
+                .px(6.)
+                .key("model-speed"),
+        );
     }
     crate::tooltip::Tip::Model.bind(
         picker
@@ -491,12 +498,10 @@ pub fn view(s: &State, reduce: bool) -> El {
         for (i, id) in ids.iter().enumerate() {
             control = control.segment_key(i, format!("speed-{id}"));
         }
-        let control = control
-            .on_pick(move |s: &mut State, i, tx| {
-                s.model_options().speed = Some(ids[i].clone());
-                crate::composer::focus_prompt(s, tx)
-            })
-            .build(&segment_theme());
+        let control = segmented(control.on_pick(move |s: &mut State, i, tx| {
+            s.model_options().speed = Some(ids[i].clone());
+            crate::composer::focus_prompt(s, tx)
+        }));
         panel = panel.child(
             row()
                 .w_full()
@@ -510,7 +515,7 @@ pub fn view(s: &State, reduce: bool) -> El {
             row()
                 .w_full()
                 .justify_between()
-                .child(button("恢复默认").on_press(|s: &mut State| {
+                .child(ghost("恢复默认").on_press(|s: &mut State| {
                     s.write_settings(&[
                         ("model", Value::Null),
                         ("model_reasoning_effort", Value::Null),
@@ -518,9 +523,8 @@ pub fn view(s: &State, reduce: bool) -> El {
                     ])
                 }))
                 .child(
-                    button("保存默认设置")
+                    primary("保存默认设置")
                         .key("save-defaults")
-                        .fill(accent().alpha(0.17))
                         .on_press(State::save_defaults),
                 ),
         );

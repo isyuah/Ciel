@@ -12,7 +12,7 @@ impl Theme {
         Color::srgba(if self.light { 0xfce8e5ff } else { 0x512b34ff })
     }
     fn paper(self) -> Color {
-        Color::srgba(if self.light { 0xfbfbfcff } else { 0x151515f5 })
+        Color::srgba(if self.light { 0xfbfbfcff } else { 0x151515ff })
     }
     fn look(self, size: f32) -> DiffLook {
         DiffLook::from_kit(kit(!self.light))
@@ -158,9 +158,9 @@ pub(super) fn patch(s: &State, chat: ChatId, item: usize, index: usize, copies: 
             );
         let split = state.mode() == DiffMode::Split;
         header = header.child(
-            ui::button(if split { "统一" } else { "并排" })
-                .focusable(true)
+            ui::ghost(if split { "统一" } else { "并排" })
                 .h(26.)
+                .px(8.)
                 .on_press(move |s: &mut State| {
                     let change = &mut s.sessions[chat].history.items[item].changes[index];
                     change.state_mut().set_mode(if split {
@@ -232,9 +232,9 @@ pub(super) fn patch(s: &State, chat: ChatId, item: usize, index: usize, copies: 
         )
     };
     header = header.child(
-        ui::button(if change.light { "深色" } else { "浅色" })
+        ui::ghost(if change.light { "深色" } else { "浅色" })
             .h(26.)
-            .focusable(true)
+            .px(8.)
             .on_press(move |s: &mut State| {
                 let light = &mut s.sessions[chat].history.items[item].changes[index].light;
                 *light = !*light;

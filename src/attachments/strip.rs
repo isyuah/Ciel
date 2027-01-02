@@ -11,12 +11,8 @@ pub fn strip(s: &State, scale: f32) -> El {
     let model = s.config.model(s.model_name());
     for (index, file) in s.current().input.draft.files.iter().enumerate() {
         let name = file.name();
-        let mut tile = el()
-            .size(104., 72.)
-            .radius(12.)
-            .clip_rounded(12.)
-            .fill(Color::WHITE.alpha(0.09))
-            .help(name.clone());
+        let mut tile =
+            media_surface(el().size(104., 72.).radius(12.).clip_rounded(12.)).help(name.clone());
         if let Attachment::Audio(path) = file {
             tile = crate::audio::card(
                 s,
@@ -79,23 +75,24 @@ pub fn strip(s: &State, scale: f32) -> El {
             );
         }
         if let Some(hint) = file.warning(model) {
+            let (bg, stroke, ink) = Tone::Warning.colors();
             tile = tile.child(
                 el().pin(Some(3.), Some(3.), None, None)
                     .center()
                     .size(20., 20.)
                     .radius(10.)
-                    .fill(Color::srgba(0x513617ef))
+                    .fill(bg)
+                    .border(0.8, stroke)
                     .help(hint)
                     .label(hint)
-                    .child(icon(&ic::WARNING, 14.).color(Color::srgba(0xffcb79ff))),
+                    .child(icon(&ic::WARNING, 13.).color(ink)),
             );
         }
-        let remove = icon_button(&ic::CLOSE_SMALL, "移除附件")
+        let remove = media_surface(icon_button(&ic::CLOSE_SMALL, "移除附件"))
             .key(format!("remove-attachment-{index}"))
             .size(22., 22.)
             .radius(11.)
             .pin(None, Some(4.), Some(4.), None)
-            .fill(Color::BLACK.alpha(0.68))
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 s.sessions.current_mut().input.draft.files.remove(index);
                 crate::composer::focus_prompt(s, tx);

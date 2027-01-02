@@ -131,9 +131,11 @@ pub fn inline(s: &State, i: usize) -> El {
     if !single || !list(&item.questions[0]["options"]).any(Value::is_string) {
         let key = key.clone();
         body = body.child(
-            button("发送回答")
-                .key(format!("quick-send-{i}"))
-                .on_press(move |s: &mut State, tx: &mut Tx| submit(s, i, &key, tx)),
+            row().w_full().justify_end().child(
+                ui::primary("发送回答")
+                    .key(format!("quick-send-{i}"))
+                    .on_press(move |s: &mut State, tx: &mut Tx| submit(s, i, &key, tx)),
+            ),
         );
     }
     body

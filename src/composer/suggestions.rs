@@ -56,7 +56,8 @@ pub(super) struct Search {
 }
 struct Skill {
     reference: Reference,
-    detail: String,
+    source: String,
+    description: String,
     keywords: String,
 }
 impl Skill {
@@ -77,7 +78,8 @@ impl Skill {
                 Some("admin") => "管理员",
                 Some("system") => "系统",
                 _ => "Skill",
-            });
+            })
+            .to_owned();
         let description = [
             &skill["interface"]["shortDescription"],
             &skill["shortDescription"],
@@ -86,12 +88,13 @@ impl Skill {
         .into_iter()
         .filter_map(Value::as_str)
         .find(|s| !s.is_empty())
-        .unwrap_or_default();
-        let detail = format!("{source} · {description}");
-        let keywords = format!("{} {detail}", reference.name).to_lowercase();
+        .unwrap_or_default()
+        .to_owned();
+        let keywords = format!("{} {} {}", reference.name, source, description).to_lowercase();
         Some(Self {
             reference,
-            detail,
+            source,
+            description,
             keywords,
         })
     }
@@ -158,20 +161,21 @@ fn populate(s: &mut State) {
             .filter_map(|skill| Some((score(&skill.keywords, query)?, skill)))
             .collect::<Vec<_>>();
         skills.sort_by_key(|entry| entry.0);
-        choices.extend(
-            skills
-                .into_iter()
-                .map(|(_, skill)| Choice::Reference(skill.reference.clone(), skill.detail.clone())),
-        );
+        choices.extend(skills.into_iter().map(|(_, skill)| Choice::Reference {
+            reference: skill.reference.clone(),
+            source: Some(skill.source.clone()),
+            description: skill.description.clone(),
+        }));
     }
     if s.menu == Some(Menu::QuickOpen) {
         let recent = s.workbench.reader.recent(s.sessions.active);
         if query.is_empty() {
             for path in recent {
-                choices.push(Choice::Reference(
-                    Reference::file(path),
-                    format!("最近访问  {}", path.display()),
-                ));
+                choices.push(Choice::Reference {
+                    reference: Reference::file(path),
+                    source: Some("最近访问".into()),
+                    description: path.display().to_string(),
+                });
             }
         }
         choices.extend(
@@ -180,7 +184,7 @@ fn populate(s: &mut State) {
                 .files
                 .iter()
                 .filter(|item| match item {
-                    Choice::Reference(reference, _) => {
+                    Choice::Reference { reference, .. } => {
                         !query.is_empty()
                             || !recent.iter().any(|path| path == Path::new(&reference.path))
                     }
@@ -364,7 +368,7 @@ pub fn response(s: &mut State, req: Request, r: &Value) {
                             .filter_map(Skill::parse),
                     );
                     if let Some(msg) = group["errors"][0]["message"].as_str() {
-                        search.skill_error = Some(format!("部分 Skill 加载失败 · {msg}"));
+                        search.skill_error = Some(format!("部分 Skill 加载失败：{msg}"));
                     }
                 }
             } else {
@@ -399,14 +403,14 @@ pub fn failed(s: &mut State, req: Request, error: &Value) {
     match req {
         Request::Skills(id) if search.skill_request == Some(id) => {
             search.skill_request = None;
-            search.skill_error = Some(format!("无法读取 Skill · {message}"));
+            search.skill_error = Some(format!("无法读取 Skill：{message}"));
         }
         Request::Start(id) | Request::Update(id, _)
             if search.session.as_ref().is_some_and(|session| {
                 session.id == id && !matches!(req,Request::Update(_,rev) if rev!=session.revision)
             }) =>
         {
-            search.file_error = Some(format!("文件搜索失败 · {message}"));
+            search.file_error = Some(format!("文件搜索失败：{message}"));
             if matches!(req, Request::Start(_)) {
                 search.session = None;
             } else {
@@ -414,7 +418,7 @@ pub fn failed(s: &mut State, req: Request, error: &Value) {
             }
         }
         Request::Thread(id) => context::finish(s, id, Err(message.to_owned())),
-        Request::Stop => s.toast(format!("结束文件搜索失败 · {message}")),
+        Request::Stop => s.toast(format!("结束文件搜索失败：{message}")),
         _ => (),
     }
 }
@@ -455,7 +459,11 @@ pub fn notify(s: &mut State, method: &str, p: &Value) {
                     let reference = Reference::file(&target);
                     match file["match_type"].as_str()? {
                         "directory" => Some(Choice::Folder(reference, detail)),
-                        "file" => Some(Choice::Reference(reference, detail)),
+                        "file" => Some(Choice::Reference {
+                            reference,
+                            source: None,
+                            description: detail,
+                        }),
                         _ => None,
                     }
                 })

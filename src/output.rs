@@ -63,23 +63,33 @@ pub fn status(item: &Item) -> &str {
 }
 
 pub fn badge(item: &Item) -> El {
-    let mut caption = status(item).to_owned();
+    let mut strip = row().center_y().gap(6.);
+    let st = status(item);
+    if !st.is_empty() {
+        let tone = if item.failed() {
+            ui::Tone::Danger
+        } else if item.live() {
+            ui::Tone::Accent
+        } else if matches!(item.status.as_str(), "declined" | "interrupted" | "blocked") {
+            ui::Tone::Warning
+        } else {
+            ui::Tone::Neutral
+        };
+        strip = strip.child(ui::badge(st, tone).h(19.).px(6.));
+    }
     if let Some(code) = item.exit_code
         && code != 0
     {
-        caption.push_str(&format!(" · 退出码 {code}"));
+        strip = strip.child(
+            ui::badge(format!("退出码 {code}"), ui::Tone::Danger)
+                .h(19.)
+                .px(6.),
+        );
     }
     if let Some(ms) = item.duration_ms {
-        if !caption.is_empty() {
-            caption.push_str(" · ");
-        }
-        caption.push_str(&duration(ms));
+        strip = strip.child(ui::label(duration(ms), 11.5, 480.).color(ui::muted()));
     }
-    ui::label(caption, 12., 500.).color(if item.failed() {
-        Color::srgba(0xffaaa1ff)
-    } else {
-        ui::muted()
-    })
+    strip
 }
 fn empty(item: &Item) -> El {
     let value = if item.live() {

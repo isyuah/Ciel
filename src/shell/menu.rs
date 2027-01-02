@@ -47,17 +47,29 @@ pub fn open_folder(s: &mut State, tx: &mut Tx) {
     );
 }
 
+fn menu_item(symbol: &'static rune::Icon, title: &str, selected: bool, keys: Option<&str>) -> El {
+    let mut item = action(symbol, title, selected);
+    if let Some(keys) = keys {
+        item = item.child(el().grow(1.)).child(keycap(keys));
+    }
+    item
+}
+
 fn top_menu(s: &State, m: Menu) -> El {
-    let mut panel = popup(&format!("top-{m:?}"), Side::Bottom, Align::Start, 205.);
+    let width = match m {
+        Menu::File | Menu::View => 260.,
+        _ => 224.,
+    };
+    let mut panel = popup(&format!("top-{m:?}"), Side::Bottom, Align::Start, width);
     match m {
         Menu::Connection => {
             panel = panel
                 .child(
-                    action(&ic::RESET, "重启 Codex 服务", false)
+                    menu_item(&ic::RESET, "重启 Codex 服务", false, None)
                         .on_press(crate::desktop::tray::restart),
                 )
                 .child(
-                    action(&ic::REFRESH, "刷新会话列表", false)
+                    menu_item(&ic::REFRESH, "刷新会话列表", false, None)
                         .disabled(!s.rpc.ready || s.sessions.loading)
                         .on_press(|s: &mut State| {
                             s.menu = None;
@@ -69,27 +81,37 @@ fn top_menu(s: &State, m: Menu) -> El {
         Menu::File => {
             panel = panel
                 .child(
-                    action(&ic::NEW_SESSION, "新聊天     Ctrl+N", false).on_press(State::new_here),
+                    menu_item(&ic::NEW_SESSION, "新聊天", false, Some("Ctrl+N"))
+                        .on_press(State::new_here),
                 )
                 .child(
-                    action(&ic::NEW_SESSION, "无项目聊天     Ctrl+Shift+N", false)
+                    menu_item(&ic::NEW_SESSION, "无项目聊天", false, Some("Ctrl+Shift+N"))
                         .on_press(State::new_loose),
                 )
                 .child(
-                    action(&ic::OPEN_FILE, "快速打开文件…     Ctrl+P", false)
+                    menu_item(&ic::OPEN_FILE, "快速打开文件…", false, Some("Ctrl+P"))
                         .on_press(composer::quick_open),
                 )
                 .child(
-                    action(&ic::ARROW_UNDO_DOWN, "恢复文件标签     Ctrl+Shift+T", false)
-                        .on_press(crate::workbench::reader::reopen),
+                    menu_item(
+                        &ic::ARROW_UNDO_DOWN,
+                        "恢复文件标签",
+                        false,
+                        Some("Ctrl+Shift+T"),
+                    )
+                    .on_press(crate::workbench::reader::reopen),
                 )
-                .child(action(&ic::FOLDER, "打开项目…     Ctrl+O", false).on_press(open_folder))
                 .child(
-                    action(&ic::RESET, "重启 Codex 服务", false)
+                    menu_item(&ic::FOLDER, "打开项目…", false, Some("Ctrl+O"))
+                        .on_press(open_folder),
+                )
+                .child(divider())
+                .child(
+                    menu_item(&ic::RESET, "重启 Codex 服务", false, None)
                         .on_press(crate::desktop::tray::restart),
                 )
                 .child(
-                    action(&ic::SETTINGS_GEAR, "设置     Ctrl+,", false)
+                    menu_item(&ic::SETTINGS_GEAR, "设置", false, Some("Ctrl+,"))
                         .key("file-settings")
                         .on_press(|s: &mut State| {
                             s.menu = None;
@@ -98,50 +120,59 @@ fn top_menu(s: &State, m: Menu) -> El {
                             }
                         }),
                 )
-                .child(action(&ic::CLOSE, "关闭窗口", false).on_press(crate::desktop::tray::close));
+                .child(divider())
+                .child(
+                    menu_item(&ic::CLOSE, "关闭窗口", false, None)
+                        .on_press(crate::desktop::tray::close),
+                );
         }
         Menu::Edit => {
-            for (i, name) in [
-                "撤销     Ctrl+Z",
-                "重做     Ctrl+Y",
-                "复制     Ctrl+C",
-                "粘贴     Ctrl+V",
-                "全选     Ctrl+A",
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                panel = panel.child(button(name).on_press(move |s: &mut State, tx: &mut Tx| {
-                    crate::app::shortcuts::edit(s, i, tx)
-                }));
+            let items: [(&'static rune::Icon, &str, &str); 5] = [
+                (&ic::OUTLINE_UNDO, "撤销", "Ctrl+Z"),
+                (&ic::OUTLINE_ROTATE_CLOCKWISE, "重做", "Ctrl+Y"),
+                (&ic::COPY, "复制", "Ctrl+C"),
+                (&ic::OUTLINE_TEXT, "粘贴", "Ctrl+V"),
+                (&ic::CHECKLIST, "全选", "Ctrl+A"),
+            ];
+            for (i, (symbol, name, keys)) in items.into_iter().enumerate() {
+                if i == 2 {
+                    panel = panel.child(divider());
+                }
+                panel = panel.child(menu_item(symbol, name, false, Some(keys)).on_press(
+                    move |s: &mut State, tx: &mut Tx| crate::app::shortcuts::edit(s, i, tx),
+                ));
             }
         }
         Menu::View => {
             panel = panel
                 .child(
-                    action(
+                    menu_item(
                         &ic::TERMINAL,
-                        "终端工作区     Ctrl+`",
+                        "终端工作区",
                         s.workbench.open(s.sessions.active),
+                        Some("Ctrl+`"),
                     )
                     .on_press(crate::workbench::toggle),
                 )
                 .child(
-                    action(&ic::PLUS, "新建终端     Ctrl+Shift+`", false)
+                    menu_item(&ic::PLUS, "新建终端", false, Some("Ctrl+Shift+`"))
                         .on_press(crate::workbench::new_terminal),
                 )
                 .child(
-                    action(&ic::CONSOLE, "Agent 命令与后台进程", false)
+                    menu_item(&ic::CONSOLE, "Agent 命令与后台进程", false, None)
                         .on_press(crate::workbench::show_commands),
                 )
-                .child(action(&ic::SIDEBAR, "切换侧栏     Ctrl+B", false).on_press(
-                    |s: &mut State| {
-                        s.toggle_sidebar();
-                        s.menu = None;
-                    },
-                ))
+                .child(divider())
                 .child(
-                    action(&ic::PHOTO, "壁纸与外观", false)
+                    menu_item(&ic::SIDEBAR, "切换侧栏", false, Some("Ctrl+B")).on_press(
+                        |s: &mut State| {
+                            s.toggle_sidebar();
+                            s.menu = None;
+                        },
+                    ),
+                )
+                .child(
+                    menu_item(&ic::PHOTO, "壁纸与外观", false, None)
                         .key("appearance")
                         .on_press(|s: &mut State| {
                             s.menu = None;
@@ -154,16 +185,20 @@ fn top_menu(s: &State, m: Menu) -> El {
         }
         _ => {
             panel = panel
-                .child(label(concat!("Ciel   ", env!("CARGO_PKG_VERSION")), 14., 580.).padding(10.))
-                .child(action(&ic::REFRESH, "检查更新", false).on_press(crate::update::open))
-                .child(action(&ic::HELP, "Codex 文档", false).on_press(
-                    |s: &mut State, tx: &mut Tx| {
-                        s.menu = None;
-                        if let Err(e) = tx.open_url("https://developers.openai.com/codex/") {
-                            s.notices.report(e.to_string());
-                        }
-                    },
-                ))
+                .child(
+                    row()
+                        .w_full()
+                        .px(10.)
+                        .py(8.)
+                        .center_y()
+                        .gap(6.)
+                        .child(label("Ciel", 14., 600.))
+                        .child(badge(env!("CARGO_PKG_VERSION"), Tone::Neutral)),
+                )
+                .child(divider())
+                .child(
+                    menu_item(&ic::REFRESH, "检查更新", false, None).on_press(crate::update::open),
+                )
         }
     }
     panel
@@ -247,13 +282,26 @@ pub(super) fn overlay(s: &State, m: Menu, reduce: bool, window: (f32, f32)) -> E
         Menu::Browser => crate::workbench::browser::menu(s),
         Menu::Resend(i, generation) => crate::history_actions::confirm_resend(s, i, generation),
         Menu::Revert(i) => crate::history_actions::confirm(s, i),
-        Menu::Rename => popup("chat-title", Side::Bottom, Align::Start, 290.)
+        Menu::Rename => popup("chat-title", Side::Bottom, Align::Start, 300.)
+            .padding(12.)
+            .gap(10.)
+            .child(label("重命名对话", 14., 600.))
             .child(
                 search(&s.rename, "rename", "对话标题")
                     .on_edit(|s: &mut State| &mut s.rename)
                     .on_submit(|s: &mut State, _: &mut Tx| rename(s)),
             )
-            .child(button("保存").on_press(rename)),
+            .child(
+                row()
+                    .w_full()
+                    .justify_end()
+                    .gap(6.)
+                    .child(ghost("取消").on_press(|s: &mut State, tx: &mut Tx| {
+                        s.menu = None;
+                        tx.focus("prompt", false);
+                    }))
+                    .child(primary("保存").on_press(rename)),
+            ),
         Menu::User | Menu::Sidebar => sidebar::menu(s, m),
         Menu::Activity => sidebar::activity_panel(s),
         Menu::ProjectBrowser => sidebar::flyout(s, window),

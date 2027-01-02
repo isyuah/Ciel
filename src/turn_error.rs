@@ -1,6 +1,6 @@
 use crate::ChatId;
 use crate::{State, ui::*};
-use rune::{Color, El, ScrollSpec, Tx, col, icon, row};
+use rune::{El, ScrollSpec, Tx, col, el, icon, row};
 use rune_theme_opencode::icons as ic;
 use serde_json::Value;
 
@@ -80,48 +80,52 @@ impl Problem {
             _ => "请求异常",
         };
         let code = self.code.map(|code| format!("{code} ")).unwrap_or_default();
-        let mut label = format!("{code}{title}");
-        if self.retrying {
-            label.push_str(" · 正在重试");
-            if let Some((n, total)) = self.attempts() {
-                label.push_str(&format!(" {n} / {total}"));
-            }
+        format!("{code}{title}")
+    }
+    fn retry_badge(&self) -> Option<String> {
+        if !self.retrying {
+            return None;
         }
-        label
+        Some(match self.attempts() {
+            Some((n, total)) => format!("正在重试 {n}/{total}"),
+            None => "正在重试".into(),
+        })
     }
     pub fn view(&self, s: &State) -> El {
-        let tint = if self.retrying {
-            Color::srgba(0xffd795ff)
+        let tone = if self.retrying {
+            Tone::Warning
         } else {
-            Color::srgba(0xffacafff)
+            Tone::Danger
         };
+        let (bg, stroke, tint) = tone.colors();
         let symbol = if self.retrying {
             &ic::REFRESH
         } else {
             &ic::WARNING
         };
+        let mut lead = icon(symbol, 16.).color(tint);
+        if self.retrying {
+            lead = lead.looping(rune::LoopSpec::rotation(0.9));
+        }
         let c = s.current();
-        let mut header = row()
-            .w_full()
-            .gap(8.)
-            .center_y()
-            .child(icon(symbol, 16.).color(tint))
-            .child(
-                label(self.title(), 13., 560.)
-                    .color(tint)
-                    .shrink()
-                    .truncate()
-                    .grow(1.),
-            )
-            .child(
-                ghost(if self.expanded { "收起" } else { "详情" })
-                    .h(27.)
-                    .key("issue-detail")
-                    .on_press(|s: &mut State| {
-                        let p = s.sessions.current_mut().turn_state.issue.as_mut().unwrap();
-                        p.expanded = !p.expanded;
-                    }),
-            );
+        let mut header = row().w_full().gap(8.).center_y().child(lead).child(
+            label(self.title(), 13., 560.)
+                .color(tint)
+                .shrink()
+                .truncate(),
+        );
+        if let Some(retry_text) = self.retry_badge() {
+            header = header.child(badge(retry_text, Tone::Warning).key("issue-retrying"));
+        }
+        header = header.child(el().grow(1.)).child(
+            ghost(if self.expanded { "收起" } else { "详情" })
+                .h(27.)
+                .key("issue-detail")
+                .on_press(|s: &mut State| {
+                    let p = s.sessions.current_mut().turn_state.issue.as_mut().unwrap();
+                    p.expanded = !p.expanded;
+                }),
+        );
         if !self.retrying && !c.busy() && !c.history.loading && c.turn_state.retry.is_some() {
             header = header.child(
                 primary("继续")
@@ -147,25 +151,52 @@ impl Problem {
         let mut panel = col()
             .key("turn-issue")
             .w_full()
-            .gap(5.)
+            .gap(6.)
             .px(10.)
-            .py(5.)
+            .py(6.)
             .radius(12.)
-            .fill(tint.alpha(0.08))
+            .fill(bg)
+            .border(1., stroke)
             .child(header);
         if self.expanded {
+            let detail_text = self.detail.clone();
             panel = panel.child(
-                col()
-                    .w_full()
-                    .max_h(98.)
-                    .pb(6.)
-                    .scroll(ScrollSpec::default())
-                    .child(
-                        label(&self.detail, 13., 450.)
-                            .color(muted())
-                            .wrap_anywhere()
-                            .selectable(true),
-                    ),
+                inset(
+                    col()
+                        .w_full()
+                        .padding(8.)
+                        .gap(6.)
+                        .child(
+                            col()
+                                .w_full()
+                                .max_h(98.)
+                                .scroll(ScrollSpec::default())
+                                .child(
+                                    label(&self.detail, 12.5, 450.)
+                                        .color(muted())
+                                        .wrap_anywhere()
+                                        .selectable(true),
+                                ),
+                        )
+                        .child(
+                            row().w_full().justify_end().child(
+                                secondary("复制详情")
+                                    .h(26.)
+                                    .px(10.)
+                                    .key("issue-copy-detail")
+                                    .on_press(move |_: &mut State, tx: &mut Tx| {
+                                        tx.copy_then(
+                                            detail_text.clone(),
+                                            |s: &mut State, result, _| match result {
+                                                Ok(()) => s.toast("已复制错误详情"),
+                                                Err(e) => s.notices.report(e.to_string()),
+                                            },
+                                        );
+                                    }),
+                            ),
+                        ),
+                )
+                .key("issue-detail-box"),
             );
         }
         appear(panel)
@@ -204,9 +235,10 @@ pub fn demo(s: &mut State) {
 #[test]
 fn retry_counts_are_visible_only_while_retrying() {
     let e = serde_json::json!({"message":"HTTP 502","additionalDetails":"Reconnecting... 2 / 5"});
-    assert_eq!(
-        Problem::new(&e, true).title(),
-        "502 网关响应异常 · 正在重试 2 / 5"
-    );
-    assert_eq!(Problem::new(&e, false).title(), "502 网关响应异常");
+    let retrying = Problem::new(&e, true);
+    assert_eq!(retrying.title(), "502 网关响应异常");
+    assert_eq!(retrying.retry_badge().as_deref(), Some("正在重试 2/5"));
+    let stopped = Problem::new(&e, false);
+    assert_eq!(stopped.title(), "502 网关响应异常");
+    assert_eq!(stopped.retry_badge(), None);
 }

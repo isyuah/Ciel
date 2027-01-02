@@ -59,7 +59,7 @@ impl State {
                 context::begin(self, choice, token.unwrap(), tx);
                 return;
             }
-            Choice::Reference(reference, _) | Choice::Folder(reference, _) => {
+            Choice::Reference { reference, .. } | Choice::Folder(reference, _) => {
                 let (a, b) = edit.range();
                 reference.insert(edit, token.unwrap_or(a..b));
                 tx.follow_edge();

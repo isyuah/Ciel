@@ -21,6 +21,21 @@ pub fn option_card(selected: bool) -> El {
             .hover_fill(Color::WHITE.alpha(0.08))
     }
 }
+pub fn shortcut_text(keys: &str) -> String {
+    if cfg!(target_os = "macos") {
+        keys.replace("Ctrl+Shift+", "⇧⌘")
+            .replace("Ctrl+", "⌘")
+            .replace("Shift+", "⇧")
+            .replace("Alt+", "⌥")
+    } else {
+        keys.to_owned()
+    }
+}
+
+pub fn shortcut_help(title: &str, keys: &str) -> String {
+    format!("{title}（{}）", shortcut_text(keys))
+}
+
 pub fn keycap(key: &str) -> El {
     row()
         .center()
@@ -30,7 +45,7 @@ pub fn keycap(key: &str) -> El {
         .fill(Color::WHITE.alpha(0.08))
         .border(0.5, Color::WHITE.alpha(0.14))
         .child(
-            text(key.to_owned())
+            text(shortcut_text(key))
                 .font(TextStyle::new(10.5, 510.).mono())
                 .color(Color::WHITE.alpha(0.78)),
         )

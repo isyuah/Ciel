@@ -81,7 +81,8 @@ pub(super) fn titlebar(s: &State, cx: &mut Cx<State>) -> El {
     bar = bar.child(el().grow(1.));
     if !s.settings {
         bar = bar.child(
-            icon_button(&ic::FILE_DOCUMENT, "文件预览    快速打开 Ctrl+P")
+            icon_button(&ic::FILE_DOCUMENT, "文件预览")
+                .help(shortcut_help("文件预览", "Ctrl+P"))
                 .key("toggle-files")
                 .no_window_drag()
                 .on_press(crate::workbench::reader::toggle),
@@ -102,8 +103,9 @@ pub(super) fn titlebar(s: &State, cx: &mut Cx<State>) -> El {
                 } else {
                     &ic::TERMINAL
                 },
-                "切换终端工作区  Ctrl+`",
+                "切换终端工作区",
             )
+            .help(shortcut_help("切换终端工作区", "Ctrl+`"))
             .key("toggle-terminal")
             .no_window_drag()
             .on_press(crate::workbench::toggle),

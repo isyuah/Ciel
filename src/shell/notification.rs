@@ -18,6 +18,7 @@ impl Notifications {
     pub(crate) fn report(&mut self, message: impl Into<String>) {
         let message = message.into();
         tracing::error!(location = %std::panic::Location::caller(), error = %message, "客户端操作失败");
+        self.details_open = false;
         self.error = Some(AppError {
             source: None,
             message,
@@ -27,6 +28,7 @@ impl Notifications {
     #[track_caller]
     pub(crate) fn report_from(&mut self, source: &'static str, message: impl Into<String>) {
         tracing::error!(location = %std::panic::Location::caller(), source, "操作失败，已显示错误详情");
+        self.details_open = false;
         self.error = Some(AppError {
             source: Some(source),
             message: message.into(),
@@ -69,37 +71,52 @@ impl State {
     }
 }
 
+fn operation_error(source: &str) -> &str {
+    match source {
+        "turn/start" => "发送消息失败",
+        "turn/steer" => "追加指令失败",
+        "turn/interrupt" => "中断生成失败",
+        "thread/search/stream" | "thread/searchOccurrences" => "搜索对话失败",
+        "thread/list" => "加载会话列表失败",
+        "thread/start" => "新建会话失败",
+        "thread/resume" | "thread/read" | "thread/turns/list" => "加载会话失败",
+        "thread/name/set" => "重命名会话失败",
+        "thread/revert" => "回退会话失败",
+        "thread/archive" | "thread/unarchive" => "更新归档状态失败",
+        "thread/delete" => "删除会话失败",
+        "process/spawn" => "启动终端失败",
+        "process/kill" => "关闭终端失败",
+        "model/list" => "加载模型列表失败",
+        _ if source.starts_with("thread/backgroundTerminals/") => "管理后台进程失败",
+        _ if source.starts_with("process/") => "终端操作失败",
+        _ if source.starts_with("project/") => "项目操作失败",
+        _ if source.starts_with("threadSection/") => "会话分组操作失败",
+        _ if source.starts_with("thread/") => "会话操作失败",
+        _ if source.starts_with("config/") => "配置操作失败",
+        _ if source.starts_with("account") => "账户操作失败",
+        _ if source.is_ascii() => "Codex 请求失败",
+        _ => source,
+    }
+}
+
 fn headline(notices: &Notifications, offline: bool) -> El {
     let is_error = notices.has_error();
-    let err_source = notices.error.as_ref().and_then(|error| error.source);
     let message = notices
         .error
         .as_ref()
-        .map(|error| error.message.as_str())
+        .map(|error| error.source.map(operation_error).unwrap_or(&error.message))
         .or_else(|| notices.toast.as_ref().map(|v| v.0.as_str()))
         .unwrap_or(if offline {
             "Codex 已断开连接"
         } else {
             "已移出队列"
         });
-    let mut headline = col().grow(1.).shrink().min_w(0.).gap(4.);
-    if let Some(source) = err_source {
-        headline = headline.child(
-            row()
-                .center_y()
-                .gap(6.)
-                .child(icon(&ic::WARNING, 14.).color(Tone::Danger.ink()))
-                .child(badge(source, Tone::Danger).h(19.).px(7.)),
-        );
-    }
+    let headline = col().grow(1.).shrink().min_w(0.).gap(4.);
     headline.child(
         row()
             .center_y()
             .gap(6.)
-            .children(
-                (is_error && err_source.is_none())
-                    .then(|| icon(&ic::WARNING, 14.).color(Tone::Danger.ink())),
-            )
+            .children(is_error.then(|| icon(&ic::WARNING, 14.).color(Tone::Danger.ink())))
             .children(
                 (!is_error && offline).then(|| icon(&ic::WARNING, 14.).color(Tone::Warning.ink())),
             )

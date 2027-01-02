@@ -21,7 +21,7 @@ use std::{
 pub use guardian::{Request, failed, notify, response};
 pub use history::restore;
 pub use inline::inline;
-use panel::{button, choice, detail, input};
+use panel::{choice, detail, input};
 pub use panel::{key, view, visible};
 
 #[derive(Default)]
@@ -66,7 +66,7 @@ impl Pending {
             Kind::Mcp(_) => "MCP 请求",
             Kind::Command(_) => match self.params["kind"].as_str() {
                 Some("writeStdin") => "向终端输入",
-                Some("humanCommand") => "命令 · 需人工确认",
+                Some("humanCommand") => "人工确认命令",
                 _ => "命令执行审批",
             },
             Kind::Files(..) => "文件修改审批",

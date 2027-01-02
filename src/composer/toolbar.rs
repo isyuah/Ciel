@@ -113,12 +113,17 @@ pub(super) fn controls(s: &State) -> El {
             .size(32., 32.)
             .center()
             .radius(16.)
-            .fill(Color::WHITE.alpha(if active { 1. } else { 0.12 }))
+            .motion(rune::tok::motion::SNAPPY)
+            .fill(Color::WHITE.alpha(if active { 0.94 } else { 0.12 }))
             .child(icon(&ic::CHECK, 17.).color(if active { Color::BLACK } else { muted() }));
         if active {
-            save = save.focusable(true).on_press(|s: &mut State, tx: &mut Tx| {
-                s.submit_prompt(crate::chat::SendMode::Queue, tx)
-            });
+            save = save
+                .hover_fill(Color::WHITE)
+                .press_scale(0.92)
+                .focusable(true)
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    s.submit_prompt(crate::chat::SendMode::Queue, tx)
+                });
         }
         bar = bar.child(save);
     } else if c.busy() || !c.outbox.queue.is_empty() {

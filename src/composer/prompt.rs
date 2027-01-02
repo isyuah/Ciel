@@ -1,10 +1,20 @@
 use super::*;
 
 fn resize_handle(id: ChatId, limit: f32) -> El {
-    el().key("prompt-resize")
+    row()
+        .key("prompt-resize")
         .pin(Some(18.), Some(0.), Some(18.), None)
         .h(9.)
+        .center()
+        .hover_group()
         .cursor(rune::Cursor::ResizeRow)
+        .child(
+            el().size(32., 3.)
+                .radius(1.5)
+                .fill(Color::WHITE.alpha(0.32))
+                .group_opacity(0.45, 1.)
+                .motion(rune::tok::motion::SNAPPY),
+        )
         .on_double_press(move |s: &mut State| s.sessions[id].input.prompt_height = None)
         .on_drag(move |s: &mut State, d, _| {
             let chat = &mut s.sessions[id];
@@ -170,18 +180,29 @@ fn prompt(s: &State, scale: f32, limit: f32) -> El {
     }
     if let Some(pending) = &s.suggest.pending {
         body = body.child(
-            row()
+            inset(row())
+                .key("quote-pending-banner")
                 .w_full()
                 .center_y()
+                .gap(8.)
+                .px(10.)
+                .py(6.)
                 .child(
-                    label(format!("正在引用{}…", pending.title), 13., 510.)
+                    icon(&SPINNER, 14.)
+                        .color(muted())
+                        .looping(rune::LoopSpec::rotation(0.9)),
+                )
+                .child(
+                    label(format!("正在引用{}…", pending.title), 12.5, 510.)
+                        .color(muted())
                         .truncate()
                         .grow(1.)
                         .shrink(),
                 )
                 .child(
-                    button("取消引用")
-                        .focusable(true)
+                    ghost("取消引用")
+                        .h(26.)
+                        .px(8.)
                         .on_press(|s: &mut State| s.suggest.pending = None),
                 ),
         );

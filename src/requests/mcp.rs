@@ -1,4 +1,5 @@
 use super::*;
+use rune_theme_opencode::icons as ic;
 use rune_url::Url;
 
 pub(super) enum Elicitation {
@@ -250,18 +251,20 @@ impl Field {
                     .on_edit_opt(move |s: &mut State| edit_at(s, token, i));
                 let mut line = row().w_full().gap(5.).center_y().child(field);
                 if edit.is_secure() {
+                    let eye = if edit.is_revealed() {
+                        &ic::OUTLINE_EYE_SLASH
+                    } else {
+                        &ic::EYE
+                    };
                     line = line.child(
-                        button(if edit.is_revealed() {
-                            "隐藏"
-                        } else {
-                            "显示"
-                        })
-                        .on_press(move |s: &mut State, tx: &mut Tx| {
-                            if let Some(edit) = edit_at(s, token, i) {
-                                edit.set_revealed(!edit.is_revealed());
-                                tx.focus(format!("mcp-field-{i}"), false);
-                            }
-                        }),
+                        ui::icon_button(eye, "显示或隐藏内容")
+                            .size(28., 28.)
+                            .on_press(move |s: &mut State, tx: &mut Tx| {
+                                if let Some(edit) = edit_at(s, token, i) {
+                                    edit.set_revealed(!edit.is_revealed());
+                                    tx.focus(format!("mcp-field-{i}"), false);
+                                }
+                            }),
                     );
                 }
                 body.child(line)
@@ -305,7 +308,7 @@ fn content(fields: &[Field]) -> Result<Value, (usize, String)> {
     for (i, field) in fields.iter().enumerate() {
         if let Some(v) = field
             .value()
-            .map_err(|e| (i, format!("{} · {e}", field.title)))?
+            .map_err(|e| (i, format!("{}：{e}", field.title)))?
         {
             result[&field.name] = v;
         }

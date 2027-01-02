@@ -41,14 +41,14 @@ fn tools(v: &Viewer) -> El {
         .child(
             ghost("撤销")
                 .key("picture-undo")
-                .help("撤销批注  Ctrl+Z")
+                .help(shortcut_help("撤销批注", "Ctrl+Z"))
                 .disabled(busy || editor.drawing.edits.is_empty())
                 .on_press(|s: &mut State| s.viewer.as_mut().unwrap().editor.history(false)),
         )
         .child(
             ghost("重做")
                 .key("picture-redo")
-                .help("重做批注  Ctrl+Shift+Z")
+                .help(shortcut_help("重做批注", "Ctrl+Shift+Z"))
                 .disabled(busy || editor.redo.is_empty())
                 .on_press(|s: &mut State| s.viewer.as_mut().unwrap().editor.history(true)),
         )

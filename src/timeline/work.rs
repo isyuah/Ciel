@@ -47,7 +47,13 @@ pub(super) fn summary(s: &State, items: &[Item]) -> (String, El) {
     line = crate::hub::integrations::badges(s, items, &mut labels, line);
     for (kind, count) in counts {
         let (symbol, name) = activity(kind);
-        let value = if kind == Activity::Edit && !files.is_empty() {
+        let mut chip = row()
+            .h(27.)
+            .center_y()
+            .gap(5.)
+            .help_delay(0.22)
+            .child(rune::icon(symbol, 16.).color(ui::muted()));
+        let label = if kind == Activity::Edit && !files.is_empty() {
             let file = if files.len() == 1 {
                 files
                     .iter()
@@ -60,21 +66,17 @@ pub(super) fn summary(s: &State, items: &[Item]) -> (String, El) {
             } else {
                 format!("{} 个文件", files.len())
             };
-            format!("{file}  +{added} −{removed}")
+            chip = chip
+                .child(ui::label(&file, 13., 540.).color(ui::muted()))
+                .child(ui::label(format!("+{added}"), 12.5, 580.).color(ui::Tone::Success.ink()))
+                .child(ui::label(format!("−{removed}"), 12.5, 580.).color(ui::Tone::Danger.ink()));
+            format!("{name} {file}  +{added} −{removed}")
         } else {
-            count.to_string()
+            let value = count.to_string();
+            chip = chip.child(ui::label(&value, 13., 540.).color(ui::muted()));
+            format!("{name} {value}")
         };
-        let label = format!("{name} {value}");
-        line = line.child(
-            row()
-                .h(27.)
-                .center_y()
-                .gap(5.)
-                .help(label.clone())
-                .help_delay(0.22)
-                .child(rune::icon(symbol, 16.).color(ui::muted()))
-                .child(ui::label(value, 13., 540.).color(ui::muted())),
-        );
+        line = line.child(chip.help(label.clone()));
         labels.push(label);
     }
     (labels.join("，"), line)
@@ -201,9 +203,7 @@ fn section(s: &State, id: ChatId, r: Row, i: usize) -> El {
     if let Row::Group(_, end) = r {
         let steps = &h.items[i..end];
         if steps.iter().any(Item::failed) {
-            caption = caption
-                .child(rune::icon(&ic::WARNING, 15.).color(Color::srgba(0xff9c94ff)))
-                .child(ui::label("失败", 12., 550.).color(Color::srgba(0xff9c94ff)));
+            caption = caption.child(ui::badge("失败", ui::Tone::Danger));
         }
         let duration = steps
             .iter()
