@@ -30,13 +30,14 @@ impl Chime {
         self.opening.set_waker(wake);
     }
 
-    pub fn play(&mut self, now: f64, preview: bool) {
+    pub fn play(&mut self, now: f64, preview: bool, volume: u8) {
         if !preview && self.last.is_some_and(|last| now - last < 0.65) {
             return;
         }
         self.last = Some(now);
         self.preview = preview;
         if let Some(player) = &self.player {
+            player.set_volume(f32::from(volume.min(100)) / 100.);
             player.seek_frame(0);
             player.play();
         } else if !self.opening.is_busy() {
@@ -45,19 +46,23 @@ impl Chime {
     }
 
     // Let exactly one output own the notification sound. A failed device can be retried by previewing.
-    pub fn system_sound(&mut self, enabled: bool, now: f64) -> bool {
-        if enabled && cfg!(windows) && !self.unavailable {
-            self.play(now, false);
+    pub fn system_sound(&mut self, enabled: bool, volume: u8, now: f64) -> bool {
+        if !enabled || volume == 0 {
             return false;
         }
-        enabled
+        if !self.unavailable {
+            self.play(now, false, volume);
+            return false;
+        }
+        volume == 100
     }
-    pub fn poll(&mut self, enabled: bool, wake: &rune::Waker) -> Result<(), String> {
+    pub fn poll(&mut self, enabled: bool, volume: u8, wake: &rune::Waker) -> Result<(), String> {
         if let Some(result) = self.opening.take() {
             self.unavailable = result.is_err();
             let player = result.map_err(|e| format!("无法播放提示音，{e}"))?;
             if self.preview || enabled {
                 player.set_waker(wake.clone());
+                player.set_volume(f32::from(volume.min(100)) / 100.);
                 player.play();
                 self.player = Some(player);
             }
@@ -81,11 +86,12 @@ fn mute_and_burst_notifications_use_at_most_one_pulse() {
         player: Some(player),
         ..Default::default()
     };
-    assert!(!chime.system_sound(false, 0.));
+    assert!(!chime.system_sound(false, 100, 0.));
     assert!(chime.last.is_none());
-    chime.play(1., false);
-    chime.play(1.1, false);
+    chime.play(1., false, 100);
+    chime.play(1.1, false, 100);
     assert_eq!(chime.last, Some(1.));
-    chime.play(1.2, true);
+    chime.play(1.2, true, 25);
+    assert_eq!(chime.player.as_ref().unwrap().volume(), 0.25);
     assert_eq!(chime.last, Some(1.2));
 }

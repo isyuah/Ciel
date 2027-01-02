@@ -11,6 +11,7 @@ pub struct Controller {
     icon: Option<Tray>,
     enabled: bool,
     counts: Option<(usize, usize)>,
+    quiet: bool,
     exit: Exit,
 }
 impl Controller {
@@ -96,16 +97,43 @@ pub(crate) fn close_terminals(s: &mut State, ids: Vec<u64>, tx: &mut Tx) {
     Interrupt::Terminals(s.sessions.active, ids).request(s, tx);
 }
 
+fn menu(quiet: bool, waiting: usize) -> Vec<TrayItem> {
+    vec![
+        TrayItem::action("show", "显示 Ciel"),
+        TrayItem::action("new", "新聊天"),
+        TrayItem::action("waiting", format!("待审批与回答（{waiting}）")).enabled(waiting > 0),
+        TrayItem::Separator,
+        TrayItem::check("quiet", "免打扰", quiet),
+        TrayItem::action("restart", "重启 Codex 服务"),
+        TrayItem::Separator,
+        TrayItem::action("quit", "退出 Ciel"),
+    ]
+}
+fn waiting(s: &mut State, tx: &mut Tx) {
+    let target = s
+        .sessions
+        .indexed()
+        .filter(|(_, c)| c.waiting())
+        .max_by_key(|(_, c)| c.meta.updated)
+        .map(|(id, _)| id);
+    if let Some(id) = target {
+        if s.settings {
+            s.toggle_settings();
+        }
+        s.menu = None;
+        s.viewer = None;
+        s.link_menu = None;
+        s.select(id, tx);
+        crate::workbench::reveal_conversation(s, tx);
+    } else {
+        s.toast("暂无待处理请求");
+    }
+}
 fn create(app: AppHandle<State>) -> Result<Tray, rune::tray::TrayError> {
     let icon = TrayIcon::from_png_resized(ui::LOGO, 32)?;
     let spec = TraySpec::new(super::APP_ID, "Ciel", icon)
         .tooltip("Ciel")
-        .menu(vec![
-            TrayItem::action("show", "显示 Ciel"),
-            TrayItem::action("new", "新聊天"),
-            TrayItem::Separator,
-            TrayItem::action("quit", "退出 Ciel"),
-        ]);
+        .menu(menu(false, 0));
     Tray::new(spec, move |event| match event {
         TrayEvent::Activate { token: Some(token) } => app.activate(token),
         TrayEvent::Activate { .. } => app.open(),
@@ -121,6 +149,19 @@ fn create(app: AppHandle<State>) -> Result<Tray, rune::tray::TrayError> {
                     s.new_here(tx);
                     tx.focus("prompt", false);
                 });
+            }
+            "quiet" => app.update(|s, tx| {
+                s.prefs.desktop.quiet ^= true;
+                s.save_prefs();
+                tx.request_poll();
+            }),
+            "waiting" => {
+                app.open();
+                app.update(waiting);
+            }
+            "restart" => {
+                app.open();
+                app.update(restart);
             }
             "quit" => app.update(request_exit),
             _ => (),
@@ -161,9 +202,11 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) {
         }
     }
     if let Some(icon) = &tray.icon
-        && tray.counts != Some(counts)
+        && (tray.counts != Some(counts) || tray.quiet != s.prefs.desktop.quiet)
     {
         tray.counts = Some(counts);
+        tray.quiet = s.prefs.desktop.quiet;
+        icon.set_menu(menu(tray.quiet, counts.1));
         icon.set_tooltip(format!(
             "Ciel（{} 个运行中，{} 个待处理）",
             counts.0, counts.1

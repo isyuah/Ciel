@@ -44,6 +44,9 @@ impl Category {
     }
 
     fn enabled(self, prefs: &Preferences) -> bool {
+        if prefs.quiet {
+            return false;
+        }
         match self {
             Self::Complete => prefs.notify_complete,
             Self::Waiting => prefs.notify_approval,
@@ -397,7 +400,7 @@ impl Feedback {
             }
             activity.deliver(visible == Some(id), prefs, |kind, notice| {
                 if let Some(notice) = notice {
-                    let sound = self.chime.system_sound(prefs.sound, now);
+                    let sound = self.chime.system_sound(prefs.sound, prefs.volume, now);
                     rune_notify::post(&notice.notification(chat, thread, sound))
                 } else {
                     rune_notify::remove(&[&kind.id(thread)]);

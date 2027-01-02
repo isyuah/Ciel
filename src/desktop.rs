@@ -2,6 +2,7 @@ mod chime;
 mod feedback;
 mod placement;
 mod preferences;
+mod startup;
 pub mod tray;
 
 use crate::ChatId;
@@ -25,6 +26,7 @@ pub struct Desktop {
     window: Option<WindowHandle>,
     pub(crate) focused: Option<bool>,
     feedback: Feedback,
+    startup: startup::Startup,
     open: Option<String>,
     workspace: Option<Workspace>,
     save_at: Option<f64>,
@@ -248,14 +250,18 @@ pub fn close(s: &mut State) {
 }
 
 pub(crate) fn task_reminder(s: &mut State, field: &str, id: &str, title: &str, tx: &Tx) {
-    if cfg!(test) || rune::is_headless() || !s.prefs.desktop.notify_reminder {
+    if cfg!(test)
+        || rune::is_headless()
+        || s.prefs.desktop.quiet
+        || !s.prefs.desktop.notify_reminder
+    {
         return;
     }
-    let sound = s
-        .desktop
-        .feedback
-        .chime
-        .system_sound(s.prefs.desktop.sound, tx.clock());
+    let sound = s.desktop.feedback.chime.system_sound(
+        s.prefs.desktop.sound,
+        s.prefs.desktop.volume,
+        tx.clock(),
+    );
     let notice = rune_notify::Notification::new(format!("ciel-reminder-{id}"), "事项提醒")
         .info(field, id)
         .body(title.chars().take(80).collect::<String>())
@@ -294,13 +300,12 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         return false;
     }
     tray::poll(s, tx);
-    let mut changed = workspace(s, tx);
-    if let Err(reason) = s
-        .desktop
-        .feedback
-        .chime
-        .poll(s.prefs.desktop.sound, s.waker.as_ref().unwrap())
-    {
+    let mut changed = workspace(s, tx) | startup::poll(s);
+    if let Err(reason) = s.desktop.feedback.chime.poll(
+        s.prefs.desktop.sound && !s.prefs.desktop.quiet,
+        s.prefs.desktop.volume,
+        s.waker.as_ref().unwrap(),
+    ) {
         s.toast(reason);
         changed = true;
     }

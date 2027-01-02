@@ -10,6 +10,8 @@ pub struct Preferences {
     pub exit_on_close: bool,
     pub taskbar_progress: bool,
     pub sound: bool,
+    pub volume: u8,
+    pub quiet: bool,
     pub notify_complete: bool,
     pub notify_reminder: bool,
     pub notify_approval: bool,
@@ -25,6 +27,8 @@ impl Default for Preferences {
             exit_on_close: false,
             taskbar_progress: true,
             sound: false,
+            volume: 100,
+            quiet: false,
             notify_complete: true,
             notify_reminder: true,
             notify_approval: true,
@@ -74,6 +78,9 @@ impl super::Desktop {
 }
 pub(crate) fn general(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec<El>) {
     let p = s.prefs.desktop;
+    if matches("开机自启 登录时启动 startup") {
+        rows.push(super::startup::view(s));
+    }
     if matches("启用系统托盘图标 tray") {
         rows.push(toggle(p, "desktop-tray", "启用系统托盘图标", |p| {
             &mut p.tray
@@ -240,6 +247,25 @@ fn pick_codex_path(_: &mut State, tx: &mut Tx) {
 
 pub(crate) fn notifications(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec<El>) {
     let p = s.prefs.desktop;
+    if matches("免打扰 quiet") {
+        rows.push(toggle(p, "desktop-quiet", "免打扰", |p| &mut p.quiet));
+    }
+    if matches("提示音音量 volume") {
+        rows.push(ui::kv_row(
+            format!("提示音音量  {}%", p.volume),
+            rune_kit::Slider::new("desktop-volume", f32::from(p.volume))
+                .range(0.0..=100.)
+                .step(1.)
+                .label("提示音音量")
+                .hide_label()
+                .on_change(|s: &mut State, v, _| {
+                    s.prefs.desktop.volume = v.round() as u8;
+                    s.save_prefs();
+                })
+                .build(rune_theme_opencode::kit(true))
+                .w(190.),
+        ));
+    }
     if matches("桌面通知 事项到期提醒 notify_reminder") {
         rows.push(toggle(p, "desktop-reminder", "事项到期提醒", |p| {
             &mut p.notify_reminder
@@ -282,7 +308,11 @@ pub(crate) fn notifications(s: &State, matches: &impl Fn(&str) -> bool, rows: &m
                                 .px(10.)
                                 .key("preview-notification")
                                 .on_press(|s: &mut State, tx: &mut rune::Tx| {
-                                    s.desktop.feedback.chime.play(tx.clock(), true);
+                                    s.desktop.feedback.chime.play(
+                                        tx.clock(),
+                                        true,
+                                        s.prefs.desktop.volume,
+                                    );
                                     tx.request_poll();
                                 }),
                         )
