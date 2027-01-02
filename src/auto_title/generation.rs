@@ -7,8 +7,8 @@ use std::io;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Request {
-    Start(ChatId),
-    Turn(ChatId),
+    Start(u64),
+    Turn(u64),
     Name(ChatId),
     Interrupt,
     Unsubscribe,
@@ -54,13 +54,16 @@ fn retire(s: &mut State, worker: Worker, cancel: bool) {
 
 pub(super) fn stop(s: &mut State) {
     let active = s.auto_title.active.take().unwrap();
+    if let super::Destination::Commit(token) = active.job.destination {
+        crate::git::generated(s, token, None);
+    }
     match active.phase {
         Phase::Starting { announced } => {
             if let Some(thread) = announced {
                 retire(
                     s,
                     Worker {
-                        owner: active.job.id,
+                        token: active.token,
                         thread,
                         turn: None,
                     },
@@ -81,16 +84,10 @@ pub(super) fn stop(s: &mut State) {
 }
 
 pub(crate) fn failed(s: &mut State, req: Request, error: &Value) {
-    let owner = match req {
-        Request::Start(id) | Request::Turn(id) | Request::Name(id) => Some(id),
-        Request::Interrupt | Request::Unsubscribe => None,
-    };
     tracing::error!(
-        chat = owner.map(|id| id.0),
         method = req.method(),
         code = error["code"].as_i64(),
-        error = error["message"].as_str(),
-        "自动标题请求失败"
+        "临时生成会话请求失败"
     );
     if let Some(active) = &s.auto_title.active
         && active.request() == req
@@ -104,21 +101,21 @@ pub(crate) fn failed(s: &mut State, req: Request, error: &Value) {
 
 pub(crate) fn response(s: &mut State, req: Request, result: &Value) {
     match req {
-        Request::Start(id) => started(s, id, result),
-        Request::Turn(id) => {
+        Request::Start(token) => started(s, token, result),
+        Request::Turn(token) => {
             let turn = result["turn"]["id"].as_str().filter(|key| !key.is_empty());
             if let Some(Active {
-                job,
+                token: active_token,
                 phase:
                     Phase::Generating {
                         worker, progress, ..
                     },
                 ..
             }) = &mut s.auto_title.active
-                && job.id == id
+                && *active_token == token
             {
                 let Some(turn) = turn else {
-                    tracing::warn!(chat = id.0, "标题生成响应缺少轮次 ID");
+                    tracing::warn!(token, "标题生成响应缺少轮次 ID");
                     return stop(s);
                 };
                 if worker
@@ -126,7 +123,7 @@ pub(crate) fn response(s: &mut State, req: Request, result: &Value) {
                     .as_deref()
                     .is_some_and(|observed| observed != turn)
                 {
-                    tracing::warn!(chat = id.0, "标题生成轮次与通知不匹配");
+                    tracing::warn!(token, "标题生成轮次与通知不匹配");
                     stop(s);
                 } else if matches!(progress, Progress::CompletedBeforeReply) {
                     finished(s);
@@ -139,7 +136,7 @@ pub(crate) fn response(s: &mut State, req: Request, result: &Value) {
                     .auto_title
                     .retired
                     .iter_mut()
-                    .find(|w| w.owner == id && w.turn.is_none())
+                    .find(|w| w.token == token && w.turn.is_none())
             {
                 // Cancellation raced with the turn/start acknowledgement.
                 worker.turn = Some(turn.to_owned());
@@ -174,7 +171,7 @@ pub(crate) fn response(s: &mut State, req: Request, result: &Value) {
     }
 }
 
-fn started(s: &mut State, id: ChatId, result: &Value) {
+fn started(s: &mut State, token: u64, result: &Value) {
     let thread = &result["thread"];
     let key = thread["id"]
         .as_str()
@@ -183,7 +180,7 @@ fn started(s: &mut State, id: ChatId, result: &Value) {
         .auto_title
         .active
         .as_ref()
-        .filter(|a| a.job.id == id && matches!(a.phase, Phase::Starting { .. }))
+        .filter(|a| a.token == token && matches!(a.phase, Phase::Starting { .. }))
     else {
         if let Some(key) = key
             && !s.auto_title.retired.iter().any(|w| w.thread == key)
@@ -192,6 +189,7 @@ fn started(s: &mut State, id: ChatId, result: &Value) {
         }
         return;
     };
+    let id = active.job.id;
     let Some(key) = key else {
         tracing::warn!(chat = id.0, "标题会话 ID 缺失或已占用");
         stop(s);
@@ -209,14 +207,14 @@ fn started(s: &mut State, id: ChatId, result: &Value) {
         tracing::info!(chat = id.0, "提交标题生成请求");
         active.phase = Phase::Generating {
             worker: Worker {
-                owner: id,
+                token,
                 thread: key.to_owned(),
                 turn: None,
             },
             title: None,
             progress: Progress::Pending,
         };
-        s.request(Rpc::AutoTitle(Request::Turn(id)), params);
+        s.request(Rpc::AutoTitle(Request::Turn(token)), params);
     } else {
         tracing::warn!(
             chat = id.0,
@@ -240,13 +238,21 @@ fn finished(s: &mut State) {
     };
     retire(s, worker, false);
     let id = active.job.id;
+    let thread = match &active.job.destination {
+        super::Destination::Commit(token) => {
+            crate::git::generated(s, *token, title);
+            wake_queue(s);
+            return;
+        }
+        super::Destination::Thread(thread) => thread,
+    };
     let has_title = title.is_some();
     if let Some(title) = title
         && s.rpc.ready
         && active.job.valid(s)
     {
         tracing::debug!(chat = id.0, "提交自动标题保存请求");
-        let params = json!({"threadId":active.job.thread, "name":title});
+        let params = json!({"threadId":thread, "name":title});
         s.auto_title.echoes.push_front((id, title.clone()));
         s.auto_title.echoes.truncate(RECENT_JOBS);
         active.phase = Phase::Saving {
@@ -310,11 +316,12 @@ pub(crate) fn event(
 }
 
 fn notify(s: &mut State, method: &str, p: &Value) {
+    let active = s.auto_title.active.as_mut().unwrap();
     let Phase::Generating {
         worker,
         title,
         progress,
-    } = &mut s.auto_title.active.as_mut().unwrap().phase
+    } = &mut active.phase
     else {
         unreachable!()
     };
@@ -333,21 +340,20 @@ fn notify(s: &mut State, method: &str, p: &Value) {
     }
     match method {
         "item/completed" if turn.is_some() && protocol::answer(&p["item"]) => {
-            *title = protocol::title(&p["item"]);
+            *title = protocol::answer_text(&active.job, &p["item"]);
         }
         "turn/completed" if turn.is_some() => {
             if p["turn"]["status"] != "completed" {
                 tracing::warn!(
-                    chat = worker.owner.0,
+                    token = worker.token,
                     status = p["turn"]["status"].as_str(),
-                    error = p["turn"]["error"]["message"].as_str(),
                     "标题生成轮次未成功完成"
                 );
                 *title = None;
                 return finished(s);
             }
             if let Some(item) = list(&p["turn"]["items"]).rfind(|item| protocol::answer(item)) {
-                *title = protocol::title(item);
+                *title = protocol::answer_text(&active.job, item);
             }
             if matches!(progress, Progress::Accepted) {
                 finished(s);
@@ -356,18 +362,12 @@ fn notify(s: &mut State, method: &str, p: &Value) {
             }
         }
         "thread/closed" | "thread/deleted" => {
-            tracing::warn!(chat = worker.owner.0, method, "标题会话提前关闭");
-            s.auto_title.active = None;
-            wake_queue(s);
+            tracing::warn!(token = worker.token, method, "标题会话提前关闭");
+            stop(s);
         }
         "error" => {
             let retrying = p["willRetry"] == true;
-            tracing::warn!(
-                chat = worker.owner.0,
-                retrying,
-                error = p["error"]["message"].as_str(),
-                "标题模型返回错误"
-            );
+            tracing::warn!(token = worker.token, retrying, "标题模型返回错误");
             if !retrying {
                 stop(s);
             }

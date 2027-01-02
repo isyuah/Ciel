@@ -24,7 +24,7 @@ fn traces_a_failed_title_request_without_recording_rpc_contents() {
     capture(folder.path(), || {
         let (mut state, requests) = crate::test_support::connected();
         state.request(
-            crate::rpc::Request::AutoTitle(crate::auto_title::Request::Start(crate::ChatId(0))),
+            crate::rpc::Request::AutoTitle(crate::auto_title::Request::Start(1)),
             json!({"input":"private-input"}),
         );
         let request = requests.try_recv().unwrap();
@@ -53,7 +53,7 @@ fn traces_a_failed_title_request_without_recording_rpc_contents() {
         .iter()
         .find(|e| e["module"] == "auto_title::generation")
         .unwrap();
-    assert_eq!(failure["fields"]["error"], "invalid model");
+    assert!(failure["fields"]["error"].is_null());
     assert_eq!(failure["fields"]["code"], -32602);
     let stderr = events
         .iter()

@@ -157,7 +157,7 @@ fn git_drawer_stages_browses_and_unstages_without_losing_the_draft() {
     complete_jobs(&mut rt);
     assert_eq!(rt.state.git.drawer.page, Page::Work);
     assert!(repository(&rt.state).unwrap().work.files.is_empty());
-    rt.click_by_role("button", "生成提交说明");
+    rt.click("git-generate");
     let draft = rt.state.git.drawer.commit.text.clone();
     assert!(!draft.is_empty());
 

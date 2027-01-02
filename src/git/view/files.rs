@@ -176,14 +176,10 @@ fn commit(s: &State) -> El {
                 .justify_end()
                 .gap(8.)
                 .w_full()
-                .child(ui::secondary("生成提交说明").key("git-generate").on_press(
-                    |s: &mut State| {
-                        s.git.drawer.commit = TextEdit::new(repository(s).unwrap().staged.subject())
-                    },
-                ))
+                .child(crate::git::message::button(s))
                 .child(
                     ui::primary("提交暂存更改")
-                        .disabled(s.git.job.is_some())
+                        .disabled(s.git.job.is_some() || s.git.drawer.generation.is_some())
                         .on_press(|s: &mut State| {
                             let mut message = s.git.drawer.commit.text.trim().to_owned();
                             if message.is_empty() {

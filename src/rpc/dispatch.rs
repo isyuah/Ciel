@@ -65,7 +65,10 @@ impl State {
             .or_else(|| p["conversationId"].as_str());
         let mut id = thread.and_then(|t| self.sessions.threads.get(t)).copied();
         if id.is_none() && crate::auto_title::event(self, method, event, thread)? {
-            return Ok(false);
+            return Ok(matches!(
+                method,
+                "turn/completed" | "thread/closed" | "error"
+            ));
         }
         if let Some(call) = event.get("id") {
             if let Some(t) = thread

@@ -1,4 +1,6 @@
 mod changes;
+mod message;
+pub(crate) use message::{generated, generating};
 mod checkpoint;
 mod repo;
 mod review;
@@ -110,6 +112,7 @@ struct Drawer {
     commit: TextEdit,
     body: TextEdit,
     split: bool,
+    generation: Option<message::Generation>,
     base: TextEdit,
     branch: TextEdit,
     branch_filter: TypeFilter,
@@ -143,6 +146,7 @@ impl Drawer {
         });
     }
     fn select(&mut self, page: Page) {
+        self.generation = None;
         self.page = page;
         self.branch_filter.reset();
         self.detail = None;
@@ -193,6 +197,7 @@ enum Outcome {
     Scan(Box<Repo>),
     Detail(File, String),
     Copy(String),
+    Prompt(String),
     Done(String),
     Committed,
     Created(PathBuf, String, Option<String>),
@@ -228,11 +233,13 @@ fn finish_error(s: &mut State, kind: Kind, error: String) {
         Kind::Scan(project) => {
             s.git.scanned = Some(project);
             s.git.repo = None;
+            s.git.drawer.generation = None;
             s.git.scan_error = Some(error);
         }
         Kind::Check(token) => checkpoint::fail(s, token, error),
         Kind::Restore(id) => checkpoint::restore_failed(s, id, error),
         Kind::Read(epoch) | Kind::Write(epoch) if epoch == s.git.epoch && visible(s) => {
+            s.git.drawer.generation = None;
             s.git.drawer.error = Some(error);
             s.git.drawer.confirm = None;
         }
@@ -286,11 +293,13 @@ fn finish(s: &mut State, kind: Kind, result: Result<Outcome>, tx: &mut Tx) {
                     .is_none_or(|previous| previous.location.current.path != current.path);
             s.git.scanned = Some(project);
             s.git.repo = Some(*repo);
+            message::accept(s);
             s.git.scan_error = None;
             if root_changed && s.git.scanned.as_ref() == Some(&s.current().workspace.project) {
                 checkpoint::rebuild(s, s.sessions.active);
             }
         }
+        Outcome::Prompt(prompt) => message::send(s, prompt),
         Outcome::Copy(patch) => view::copy(tx, patch),
         Outcome::Detail(file, patch) => s.git.drawer.show(file, patch),
         Outcome::Compare(comparison) => {
@@ -371,14 +380,15 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         s.git.docked = false;
     }
     if !visible(s) {
+        s.git.drawer.generation = None;
         s.git.history.sessions.clear();
         s.git.history.live.clear();
     }
-    let mut changed = false;
+    let mut changed = message::poll(s);
     if let Some(job) = &s.git.job {
         let result = match job.rx.try_recv() {
             Ok(result) => result,
-            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Empty) => return changed,
             Err(mpsc::TryRecvError::Disconnected) => Err("Git 后台任务中断".into()),
         };
         let kind = s.git.job.take().unwrap().kind;
@@ -507,6 +517,7 @@ fn page(s: &mut State, page: Page) {
     }
 }
 fn write(s: &mut State, action: impl FnOnce(Location) -> Result<Outcome> + Send + 'static) {
+    s.git.drawer.generation = None;
     let location = repository(s).unwrap().location.clone();
     if busy(s, &location.current.path) {
         s.toast("此工作区有正在执行的任务，请先等待结束");
@@ -585,6 +596,7 @@ pub fn notify(s: &mut State, method: &str, p: &Value) {
     }
 }
 pub fn disconnect(s: &mut State) {
+    s.git.drawer.generation = None;
     s.git.remote = None;
     for (id, pending) in s.git.reviews.drain() {
         if pending.loading {

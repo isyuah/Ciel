@@ -90,9 +90,14 @@ struct FirstTurn {
     accepted: Option<String>,
 }
 
+enum Destination {
+    Thread(String),
+    Commit(u64),
+}
+
 struct Job {
     id: ChatId,
-    thread: String,
+    destination: Destination,
     prefs: Preferences,
     prompt: String,
     images: images::Images,
@@ -100,10 +105,14 @@ struct Job {
 
 impl Job {
     fn valid(&self, s: &State) -> bool {
+        let thread = match &self.destination {
+            Destination::Commit(token) => return crate::git::generating(s, *token),
+            Destination::Thread(thread) => thread,
+        };
         let meta = &s.sessions[self.id].meta;
         self.prefs == s.prefs.auto_title
-            && meta.thread.as_deref() == Some(&self.thread)
-            && s.sessions.threads.get(&self.thread) == Some(&self.id)
+            && meta.thread.as_deref() == Some(thread.as_str())
+            && s.sessions.threads.get(thread) == Some(&self.id)
             && !meta.deleted
             && !meta.archived
             && !meta.subagent
@@ -114,6 +123,7 @@ impl Job {
 }
 
 struct Active {
+    token: u64,
     job: Job,
     deadline: f64,
     phase: Phase,
@@ -122,8 +132,8 @@ struct Active {
 impl Active {
     fn request(&self) -> Request {
         match self.phase {
-            Phase::Starting { .. } => Request::Start(self.job.id),
-            Phase::Generating { .. } => Request::Turn(self.job.id),
+            Phase::Starting { .. } => Request::Start(self.token),
+            Phase::Generating { .. } => Request::Turn(self.token),
             Phase::Saving { .. } => Request::Name(self.job.id),
         }
     }
@@ -151,7 +161,7 @@ enum Progress {
 }
 
 struct Worker {
-    owner: ChatId,
+    token: u64,
     thread: String,
     turn: Option<String>,
 }
@@ -231,7 +241,7 @@ pub(crate) fn created(s: &mut State, id: ChatId, thread: &Value) {
     );
     let job = Job {
         id,
-        thread: key.to_owned(),
+        destination: Destination::Thread(key.to_owned()),
         prefs: prefs.clone(),
         prompt: text.chars().take(1024).collect(),
         images,
@@ -302,12 +312,15 @@ pub(crate) fn name_echo(s: &mut State, id: ChatId, name: &Value) -> bool {
 pub(crate) fn cancel(s: &mut State, id: ChatId, reason: &str) {
     let waiting = s.auto_title.first.remove(&id).is_some();
     let queued = s.auto_title.queue.len();
-    s.auto_title.queue.retain(|job| job.id != id);
+    s.auto_title
+        .queue
+        .retain(|job| job.id != id || matches!(job.destination, Destination::Commit(_)));
     if waiting || s.auto_title.queue.len() != queued {
         tracing::info!(chat = id.0, reason, "取消待处理的标题任务");
     }
     if let Some(active) = &s.auto_title.active
         && active.job.id == id
+        && matches!(active.job.destination, Destination::Thread(_))
         && !matches!(active.phase, Phase::Saving { .. })
     {
         tracing::info!(
@@ -340,13 +353,32 @@ pub(crate) fn manual(s: &mut State, req: Rpc, params: &Value) -> bool {
     false
 }
 
+pub(crate) fn commit_message(s: &mut State, token: u64, model: String, prompt: String) {
+    s.auto_title.queue.push_front(Job {
+        id: s.sessions.active,
+        destination: Destination::Commit(token),
+        prefs: Preferences {
+            model,
+            ..Preferences::default()
+        },
+        prompt,
+        images: images::Images::Ready(Vec::new()),
+    });
+    wake_queue(s);
+}
+
 pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if !s.rpc.ready {
         return false;
     }
+    let pending = s
+        .auto_title
+        .active
+        .as_ref()
+        .is_some_and(|a| matches!(a.job.destination, Destination::Commit(_)));
     let prefs = &s.prefs.auto_title;
     let unchanged = |job: &Job| {
-        if job.prefs == *prefs {
+        if matches!(job.destination, Destination::Commit(_)) || job.prefs == *prefs {
             return true;
         }
         tracing::info!(chat = job.id.0, "自动标题设置已更改，取消原任务");
@@ -379,13 +411,14 @@ pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         if job.valid(s) && (!job.prompt.is_empty() || !job.images.is_empty()) {
             tracing::info!(chat = job.id.0, model = %job.prefs.model, "启动标题生成会话");
             let params = protocol::start(&job, &s.config);
-            let id = job.id;
+            let token = s.rpc.serial + 1;
             s.auto_title.active = Some(Active {
+                token,
                 job,
                 deadline: now + GENERATION_TIMEOUT,
                 phase: Phase::Starting { announced: None },
             });
-            s.request(Rpc::AutoTitle(Request::Start(id)), params);
+            s.request(Rpc::AutoTitle(Request::Start(token)), params);
         } else {
             tracing::warn!(
                 chat = job.id.0,
@@ -397,5 +430,5 @@ pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if let Some(active) = &s.auto_title.active {
         tx.wake_at(active.deadline);
     }
-    !s.rpc.ready
+    !s.rpc.ready || pending && s.auto_title.active.is_none()
 }
