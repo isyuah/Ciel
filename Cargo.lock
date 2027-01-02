@@ -217,6 +217,7 @@ dependencies = [
  "html5gum",
  "interprocess",
  "procwatch",
+ "regex",
  "rune",
  "rune-audio",
  "rune-kit",

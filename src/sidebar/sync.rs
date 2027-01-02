@@ -395,6 +395,10 @@ pub(super) fn archive(s: &mut State, id: ChatId, archived: bool) {
     lifecycle(s, id, action);
 }
 pub(super) fn lifecycle(s: &mut State, id: ChatId, action: Lifecycle) {
+    if action == Lifecycle::Delete && s.workbench.unsaved(id) {
+        s.toast("请先保存或关闭对话中的未保存文件");
+        return;
+    }
     let Entry::Vacant(slot) = s.nav.sessions.lifecycle.entry(id) else {
         s.toast("正在处理该对话");
         return;

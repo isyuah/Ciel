@@ -164,11 +164,13 @@ fn describe(s: &State, kind: Kind, id: u64) -> (String, String, &'static rune::I
         }
         Kind::File => {
             let path = s.workbench.reader.path(id);
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
             (
-                path.file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned(),
+                if s.workbench.reader.dirty(id) {
+                    format!("* {name}")
+                } else {
+                    name.into_owned()
+                },
                 path.to_string_lossy().into_owned(),
                 &ic::FILE_DOCUMENT,
                 false,

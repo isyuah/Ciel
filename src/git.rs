@@ -176,7 +176,9 @@ pub struct Panel {
     scanned: Option<PathBuf>,
     scan_error: Option<String>,
     linked: HashSet<PathBuf>,
-    refresh: bool,
+    pub(crate) refresh: bool,
+    pub(crate) file_revision: u64,
+    pub(crate) file_status: HashMap<PathBuf, char>,
     epoch: u64,
     remote: Option<u64>,
     job: Option<Job>,
@@ -245,6 +247,8 @@ fn finish_error(s: &mut State, kind: Kind, error: String) {
         Kind::Scan(project) => {
             s.git.scanned = Some(project);
             s.git.repo = None;
+            s.git.file_status.clear();
+            s.git.file_revision += 1;
             s.git.drawer.generation = None;
             s.git.scan_error = Some(error);
             s.git.drawer.error_expanded = false;
@@ -306,6 +310,17 @@ fn finish(s: &mut State, kind: Kind, result: Result<Outcome>, tx: &mut Tx) {
                     .as_ref()
                     .is_none_or(|previous| previous.location.current.path != current.path);
             s.git.scanned = Some(project);
+            s.git.file_revision += 1;
+            s.git.file_status.clear();
+            for file in repo.staged.files.iter().chain(&repo.work.files) {
+                let path = current.path.join(&file.path);
+                for parent in path.ancestors().skip(1).take_while(|p| *p != current.path) {
+                    if s.git.file_status.insert(parent.to_owned(), 'M').is_some() {
+                        break;
+                    }
+                }
+                s.git.file_status.insert(path, file.status);
+            }
             s.git.repo = Some(*repo);
             message::accept(s);
             s.git.scan_error = None;
@@ -412,7 +427,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if s.git.job.is_some() || checkpoint::poll(s) {
         return changed;
     }
-    let open = visible(s);
+    let open = visible(s) || s.menu == Some(Menu::Tree);
     if (rune::is_headless()
         || s.current().workspace.loose && s.current().workspace.branch.is_empty()
         || !tx.window_visible())

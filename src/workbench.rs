@@ -5,6 +5,7 @@ mod layout;
 mod process;
 pub(crate) mod reader;
 mod tabs;
+pub(crate) mod tree;
 pub(crate) use tabs::{TabCommand, TabMenu, menu as tab_menu, tab_commands};
 #[cfg(test)]
 mod tests;
@@ -35,6 +36,7 @@ pub struct Workbench {
     pub(crate) sidebar_overlay: Option<bool>,
     pub(crate) reader: reader::Reader,
     browser: browser::Browser,
+    tree: tree::Tree,
     dirty: HashMap<ChatId, f64>,
 }
 
@@ -77,6 +79,11 @@ impl Workbench {
         names.sort_unstable_by_key(|&(id, _)| id);
         names
     }
+    pub(crate) fn unsaved(&self, chat: ChatId) -> bool {
+        self.panels
+            .get(&chat)
+            .is_some_and(|panel| panel.files.tabs.iter().any(|&id| self.reader.dirty(id)))
+    }
     pub fn running(&self) -> bool {
         self.terminals
             .values()
@@ -95,11 +102,12 @@ impl Workbench {
         }
         panel.term.merge(previous.term);
         for id in previous.files.tabs.clone() {
-            if panel
-                .files
-                .tabs
-                .iter()
-                .any(|&other| self.reader.same_file(other, id))
+            if !self.reader.dirty(id)
+                && panel
+                    .files
+                    .tabs
+                    .iter()
+                    .any(|&other| self.reader.same_file(other, id))
             {
                 self.reader.close(id);
                 previous.files.remove(id);
@@ -324,6 +332,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     process::retry_cleanup(s, std::time::Instant::now(), tx);
     let mut changed = activity::poll(s, tx);
     changed |= reader::poll(s, tx);
+    changed |= tree::poll(s);
     changed |= browser::poll(s, tx);
     if let Some(id) = s.workbench.active(s.sessions.active)
         && !s.settings

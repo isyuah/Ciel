@@ -37,6 +37,58 @@ fn toolbar(s: &State, id: u64, file: &Tab) -> El {
         );
     }
     if file.document.is_some() && file.error.is_none() {
+        if matches!(
+            source::extension(&file.path).as_str(),
+            "md" | "markdown" | "svg"
+        ) {
+            bar = bar.child(
+                icon_button(
+                    &ic::EYE,
+                    if file.preview {
+                        "查看源码"
+                    } else {
+                        "预览"
+                    },
+                )
+                .key("file-preview")
+                .size(26., 26.)
+                .disabled(file.dirty)
+                .on_press(move |s: &mut State| {
+                    let file = tab(s, id);
+                    file.preview = !file.preview;
+                    file.baseline = None;
+                }),
+            );
+        }
+        bar = bar.child(
+            icon_button(
+                &ic::PENCIL_LINE,
+                if file.baseline.is_some() {
+                    "切换只读"
+                } else {
+                    "编辑"
+                },
+            )
+            .key("file-edit")
+            .size(26., 26.)
+            .disabled(file.dirty)
+            .on_press(move |s: &mut State, tx: &mut Tx| editing::toggle(s, id, tx)),
+        );
+        if file.baseline.is_some() {
+            bar = bar.child(
+                secondary(if file.saving.is_some() {
+                    "保存中"
+                } else {
+                    "保存"
+                })
+                .key("file-save")
+                .h(26.)
+                .px(7.)
+                .help(shortcut_help("保存", "Ctrl+S"))
+                .disabled(!file.dirty || file.saving.is_some())
+                .on_press(move |s: &mut State| editing::save(s, id)),
+            );
+        }
         let mut wrap = icon_button(&ic::TEXT_WRAP, "自动换行")
             .key("file-wrap")
             .size(26., 26.)
@@ -81,7 +133,9 @@ fn toolbar(s: &State, id: u64, file: &Tab) -> El {
 }
 fn find_bar(id: u64, find: &Find) -> El {
     let (index, count) = find.position();
-    let position = if find.pending() {
+    let position = if find.invalid() {
+        "查询过长".to_owned()
+    } else if find.pending() {
         "查找中…".to_owned()
     } else {
         format!("{index}/{count}")
@@ -107,6 +161,21 @@ fn find_bar(id: u64, find: &Find) -> El {
                     }
                     tab(s, id).seek(if event.mods.shift { -1 } else { 1 });
                     true
+                }),
+        )
+        .child(
+            chip_button(find.case)
+                .key("file-case")
+                .help("区分大小写")
+                .h(25.)
+                .px(6.)
+                .child(label("Aa", 12., 560.))
+                .preserve_focus_on_press(true)
+                .on_press(move |s: &mut State| {
+                    let file = tab(s, id);
+                    let find = file.find.as_mut().unwrap();
+                    find.case = !find.case;
+                    file.search();
                 }),
         )
         .child(label(position, 12., 510.).color(muted()))
@@ -145,11 +214,12 @@ fn viewport(chat: ChatId, id: u64, file: &Tab, doc: &Document, code: El) -> El {
     } else {
         pane.scroll_xy()
     };
-    pane = pane.on_layout_tx(move |s: &mut State, [_, _, width, _], tx| {
+    pane = pane.on_layout_tx(move |s: &mut State, [_, _, width, height], tx| {
         if let Some(file) = s.workbench.reader.docs.get_mut(&id)
-            && file.width != width
+            && (file.width != width || file.height != height)
         {
             file.width = width;
+            file.height = height;
         } else {
             tx.live_only();
         }
@@ -173,7 +243,11 @@ fn viewport(chat: ChatId, id: u64, file: &Tab, doc: &Document, code: El) -> El {
                 && file.offset != pos.offset
             {
                 file.offset = pos.offset;
+                let refresh = file.find.is_some();
                 s.workbench.mark_changed(chat, tx);
+                if refresh {
+                    return;
+                }
             }
             tx.live_only();
         })
@@ -225,6 +299,22 @@ pub(in crate::workbench) fn view(s: &State, dpi: f32) -> El {
     }
     let file = &s.workbench.reader.docs[&id];
     let mut base = base.child(toolbar(s, id, file));
+    if file.error.is_none()
+        && (file.preview || file.document.is_none())
+        && let Some(image) = &file.image
+    {
+        let frame = el()
+            .key("image-preview")
+            .w_full()
+            .grow(1.)
+            .min_h(0.)
+            .center();
+        return base.child(if let Some(error) = image.handle.error() {
+            frame.child(label(format!("图片解码失败，{error}"), 12., 500.).wrap_anywhere())
+        } else {
+            frame.pixels_fit(image.handle.pixels(), rune::SurfaceFit::Fit)
+        });
+    }
     let Some(doc) = file.document.as_ref().filter(|_| file.error.is_none()) else {
         if let Some(note) = &file.note {
             base = base.child(feedback::editor_view(id, note, true));
@@ -305,6 +395,100 @@ pub(in crate::workbench) fn view(s: &State, dpi: f32) -> El {
         };
         return base.child(message);
     };
+    if file.preview {
+        let style = rune_kit::MarkdownStyle::from_kit(kit(true));
+        let markdown = rune_kit::Markdown::new(doc.edit.text.clone())
+            .selectable(true)
+            .wrap_anywhere(true)
+            .render(&style);
+        return base.child(
+            kit(true).scroll_bar(
+                col()
+                    .key(format!("markdown-{id}"))
+                    .w_full()
+                    .grow(1.)
+                    .min_h(0.)
+                    .padding(12.)
+                    .scroll(ScrollSpec::default())
+                    .child(markdown),
+            ),
+        );
+    }
+    if file.dirty && (file.confirm_close || file.conflict.is_some()) {
+        let message = file.conflict.as_deref().unwrap_or("有未保存的修改");
+        base = base.child(
+            inline_panel()
+                .key("edit-warning")
+                .w_full()
+                .padding(6.)
+                .gap(5.)
+                .child(
+                    label(message, 12., 510.)
+                        .color(Tone::Warning.ink())
+                        .wrap_anywhere(),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .justify_end()
+                        .gap(4.)
+                        .children(file.confirm_close.then(|| {
+                            ghost("继续编辑")
+                                .h(26.)
+                                .on_press(move |s: &mut State| tab(s, id).confirm_close = false)
+                        }))
+                        .child(
+                            danger(if file.confirm_close {
+                                "放弃并关闭"
+                            } else {
+                                "放弃并重新加载"
+                            })
+                            .key("file-discard")
+                            .h(26.)
+                            .disabled(file.saving.is_some())
+                            .on_press(
+                                move |s: &mut State, tx: &mut Tx| {
+                                    let file = tab(s, id);
+                                    file.dirty = false;
+                                    if file.confirm_close {
+                                        close(s, id, tx);
+                                    } else {
+                                        file.document = None;
+                                        file.conflict = None;
+                                        s.workbench.reader.watch = None;
+                                        tx.request_poll();
+                                    }
+                                },
+                            ),
+                        ),
+                ),
+        );
+    }
+    if let Some(line) = &file.goto {
+        base = base.child(
+            row()
+                .key("jump-bar")
+                .w_full()
+                .center_y()
+                .gap(5.)
+                .child(
+                    search(line, "file-goto", "跳转到行")
+                        .grow(1.)
+                        .shrink()
+                        .min_w(0.)
+                        .on_edit(move |s: &mut State| tab(s, id).goto.as_mut().unwrap())
+                        .on_submit(move |s: &mut State, tx: &mut Tx| editing::jump(s, id, tx)),
+                )
+                .child(
+                    secondary("跳转")
+                        .on_press(move |s: &mut State, tx: &mut Tx| editing::jump(s, id, tx)),
+                )
+                .child(
+                    icon_button(&ic::CLOSE, "取消跳转")
+                        .on_press(move |s: &mut State| tab(s, id).goto = None),
+                ),
+        );
+    }
     let size = s.prefs.code_size;
     let text_width = (file.width - 62.).max(180.);
     let mut editor = CodeEditor::new(&doc.edit)
@@ -312,7 +496,8 @@ pub(in crate::workbench) fn view(s: &State, dpi: f32) -> El {
         .language_opt(lang_for_path(&file.path.to_string_lossy()).map(str::to_owned))
         .label("文件内容")
         .plain()
-        .read_only(true)
+        .read_only(file.baseline.is_none() || file.saving.is_some())
+        .on_change(move |s: &mut State, _: &mut Tx| editing::change(s, id))
         .rows(1)
         .line_numbers(true)
         .gutter_width(48.)
@@ -341,11 +526,14 @@ pub(in crate::workbench) fn view(s: &State, dpi: f32) -> El {
     }
     if let Some(find) = &file.find {
         base = base.child(find_bar(id, find));
-        if let Some(i) = find.hit {
-            editor = editor.text_highlight(TextHighlight::new(
-                i..i + find.query.text.len(),
-                Tone::Warning.ink().alpha(0.42),
-            ));
+        for range in find.highlights(doc, file.offset[1], file.height) {
+            let alpha = if Some(range.start) == find.hit {
+                0.45
+            } else {
+                0.23
+            };
+            editor =
+                editor.text_highlight(TextHighlight::new(range, Tone::Warning.ink().alpha(alpha)));
         }
     }
     if let Some(note) = &file.note {

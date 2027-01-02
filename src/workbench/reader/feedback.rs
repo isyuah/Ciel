@@ -59,7 +59,9 @@ pub(crate) fn insert_code(s: &mut State, code: &Code, previous: Option<&str>, tx
     }
 }
 pub(super) fn mention(s: &mut State, id: u64, tx: &mut Tx) {
-    let reference = Reference::file(s.workbench.reader.path(id));
+    mention_path(s, Reference::file(s.workbench.reader.path(id)), tx);
+}
+pub(in crate::workbench) fn mention_path(s: &mut State, reference: Reference, tx: &mut Tx) {
     let edit = &mut s.sessions.current_mut().input.draft.text;
     let (a, b) = edit.range();
     reference.insert(edit, a..b);

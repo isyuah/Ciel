@@ -493,3 +493,173 @@ fn reader_copy_toasts_and_error_empty_state_offers_recovery_actions() {
     settle(&mut rt);
     assert!(active(&rt.state).is_none());
 }
+
+#[test]
+fn tree_to_editor_shortcuts_and_conflict_preserve_local_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let sub = dir.path().join("src");
+    fs::create_dir(&sub).unwrap();
+    let path = sub.join("示例.rs");
+    fs::write(&path, "one\r\ntwo\r\n").unwrap();
+    let mut rt = crate::app().headless_runtime((1330., 850.), Env::new(true, 1.));
+    let chat = rt.state.sessions.active;
+    rt.state.sessions[chat].workspace.project = dir.path().to_owned();
+    rt.state.sessions[chat].workspace.loose = false;
+    rt.frame(0.);
+    rt.click("project-tree");
+    for index in [0, 1] {
+        let until = Instant::now() + Duration::from_secs(4);
+        let name = format!("tree-entry-{index}");
+        while rt.find(&name).is_none() {
+            rt.update_if(crate::workbench::poll);
+            settle(&mut rt);
+            assert!(
+                Instant::now() < until,
+                "{name} {:?} {:?} {:?}",
+                rt.state.menu,
+                rt.presented("tree-list"),
+                rt.presented("tree-drawer")
+            );
+        }
+        rt.click(&name);
+    }
+    let id = wait_for_document(&mut rt);
+    assert_eq!(rt.state.workbench.reader.path(id), path);
+    rt.click("file-edit");
+    settle(&mut rt);
+    rt.key(Key::Command('g').into());
+    settle(&mut rt);
+    rt.paste("2");
+    rt.key(Key::Enter.into());
+    settle(&mut rt);
+    assert_eq!(
+        rt.state.workbench.reader.docs[&id]
+            .document
+            .as_ref()
+            .unwrap()
+            .location()
+            .start,
+        2
+    );
+    rt.paste("改");
+    settle(&mut rt);
+    assert!(rt.state.workbench.reader.dirty(id));
+    rt.key(Key::Command('s').into());
+    let wait = |rt: &mut Runtime<State>| {
+        let until = Instant::now() + Duration::from_secs(4);
+        while rt.state.workbench.reader.docs[&id].saving.is_some() {
+            rt.update_if(poll);
+            assert!(Instant::now() < until);
+        }
+        settle(rt);
+    };
+    wait(&mut rt);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "one\r\n改two\r\n");
+    rt.paste("本地");
+    fs::write(&path, "外部").unwrap();
+    rt.key(Key::Command('s').into());
+    wait(&mut rt);
+    let tab = &rt.state.workbench.reader.docs[&id];
+    assert!(tab.conflict.is_some() && tab.dirty);
+    assert!(tab.document.as_ref().unwrap().edit.text.contains("本地"));
+    assert_eq!(fs::read_to_string(path).unwrap(), "外部");
+    rt.update(|s, tx| close(s, id, tx));
+    assert_eq!(active(&rt.state), Some(id));
+}
+
+#[test]
+fn edited_utf16_preserves_byte_order_and_bom() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wide.txt");
+    let encoded = |s: &str| {
+        [0xff, 0xfe]
+            .into_iter()
+            .chain(s.encode_utf16().flat_map(u16::to_le_bytes))
+            .collect::<Vec<_>>()
+    };
+    fs::write(&path, encoded("中\r\n")).unwrap();
+    let watch = Watch::start(1, path.clone(), None).unwrap();
+    let loaded = watch
+        .updates
+        .recv_timeout(Duration::from_secs(4))
+        .unwrap()
+        .unwrap();
+    source::save(&path, loaded.version, "新😀\n").unwrap();
+    assert_eq!(fs::read(path).unwrap(), encoded("新😀\r\n"));
+}
+
+#[test]
+fn tree_file_actions_and_rendered_previews() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = crate::app().headless_runtime((1330., 850.), Env::new(true, 1.));
+    let chat = rt.state.sessions.active;
+    rt.state.sessions[chat].workspace.project = dir.path().to_owned();
+    rt.state.sessions[chat].workspace.loose = false;
+    rt.frame(0.);
+    rt.click("project-tree");
+    settle(&mut rt);
+    rt.click("tree-create");
+    settle(&mut rt);
+    assert!(rt.find("tree-name").is_some(), "{:?}", rt.state.menu);
+    rt.paste("demo.md");
+    settle(&mut rt);
+    rt.key(Key::Enter.into());
+    settle(&mut rt);
+    assert!(dir.path().join("demo.md").is_file(), "{:?}", rt.state.menu);
+    let id = wait_for_document(&mut rt);
+    assert!(rt.find(&format!("markdown-{id}")).is_some());
+    let context = |rt: &mut Runtime<State>, button: &str| {
+        rt.click("project-tree");
+        let until = Instant::now() + Duration::from_secs(4);
+        while rt.find("tree-entry-0").is_none() {
+            rt.update_if(crate::workbench::poll);
+            settle(rt);
+            assert!(Instant::now() < until);
+        }
+        let (x, y) = rt.find("tree-entry-0").unwrap();
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        settle(rt);
+        rt.click(button);
+        settle(rt);
+    };
+    context(&mut rt, "tree-rename");
+    rt.key(Key::Command('a').into());
+    rt.paste("readme.md");
+    settle(&mut rt);
+    rt.click("tree-submit");
+    settle(&mut rt);
+    assert_eq!(
+        rt.state.workbench.reader.path(id),
+        dir.path().join("readme.md")
+    );
+    rt.key(Key::Escape.into());
+    settle(&mut rt);
+    context(&mut rt, "tree-mention");
+    assert!(
+        rt.state
+            .current()
+            .input
+            .draft
+            .display_text()
+            .contains("readme.md")
+    );
+    context(&mut rt, "tree-remove");
+    rt.click("tree-delete");
+    assert!(!dir.path().join("readme.md").exists());
+    assert!(active(&rt.state).is_none());
+    let svg = dir.path().join("test.svg");
+    fs::write(&svg,r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="7"/></svg>"#).unwrap();
+    rt.update(|s, tx| open(s, svg, None, tx));
+    let id = wait_for_document(&mut rt);
+    assert!(rt.find("image-preview").is_some());
+    assert!(
+        rt.state.workbench.reader.docs[&id]
+            .image
+            .as_ref()
+            .unwrap()
+            .handle
+            .wait()
+            .is_ok()
+    );
+}

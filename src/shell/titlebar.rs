@@ -80,13 +80,20 @@ pub(super) fn titlebar(s: &State, cx: &mut Cx<State>) -> El {
     );
     bar = bar.child(el().grow(1.));
     if !s.settings {
-        bar = bar.child(
-            icon_button(&ic::FILE_DOCUMENT, "文件预览")
-                .help(shortcut_help("文件预览", "Ctrl+P"))
-                .key("toggle-files")
-                .no_window_drag()
-                .on_press(crate::workbench::reader::toggle),
-        );
+        bar = bar
+            .child(
+                icon_button(&ic::FOLDER, "项目文件树")
+                    .key("project-tree")
+                    .no_window_drag()
+                    .on_press(crate::workbench::tree::open),
+            )
+            .child(
+                icon_button(&ic::FILE_DOCUMENT, "文件预览")
+                    .help(shortcut_help("文件预览", "Ctrl+P"))
+                    .key("toggle-files")
+                    .no_window_drag()
+                    .on_press(crate::workbench::reader::toggle),
+            );
         if s.prefs.browser.enabled {
             bar = bar.child(
                 icon_button(&ic::GLOBE, "内置浏览器")

@@ -59,18 +59,36 @@ impl Watch {
 pub(super) struct Loaded {
     pub text: String,
     starts: Vec<u32>,
+    pub version: Version,
+    pub image: Option<Arc<[u8]>>,
 }
 impl Loaded {
     pub fn new(text: String) -> Self {
-        let starts = std::iter::once(0)
-            .chain(text.match_indices('\n').map(|(i, _)| (i + 1) as u32))
-            .collect();
-        Self { text, starts }
+        Self {
+            starts: line_index(&text),
+            version: Version::of(text.as_bytes()),
+            text,
+            image: None,
+        }
+    }
+}
+fn line_index(text: &str) -> Vec<u32> {
+    std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(i, _)| (i + 1) as u32))
+        .collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Version([u8; 32]);
+impl Version {
+    fn of(bytes: &[u8]) -> Self {
+        use sha2::Digest;
+        Self(sha2::Sha256::digest(bytes).into())
     }
 }
 
-fn load(path: &Path) -> Result<Loaded, String> {
-    const LIMIT: u64 = 16 * 1024 * 1024;
+const LIMIT: u64 = 16 * 1024 * 1024;
+fn read(path: &Path) -> Result<Vec<u8>, String> {
     let file = fs::File::open(path).map_err(|e| format!("打开文件失败，{e}"))?;
     let meta = file.metadata().map_err(|e| e.to_string())?;
     if !meta.is_file() {
@@ -85,19 +103,108 @@ fn load(path: &Path) -> Result<Loaded, String> {
     if meta.len() > LIMIT || bytes.len() as u64 > LIMIT {
         return Err("文件超过 16 MiB，请在外部编辑器中打开".into());
     }
-    let text = match encoding_rs::Encoding::for_bom(&bytes) {
-        Some((encoding, skip)) => encoding
-            .decode_without_bom_handling_and_without_replacement(&bytes[skip..])
-            .map(|s| s.into_owned()),
-        None => String::from_utf8(bytes).ok(),
+    Ok(bytes)
+}
+
+pub(super) fn extension(path: &Path) -> String {
+    path.extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase()
+}
+fn load(path: &Path) -> Result<Loaded, String> {
+    let bytes = read(path)?;
+    if matches!(
+        extension(path).as_str(),
+        "png"
+            | "jpg"
+            | "jpeg"
+            | "webp"
+            | "bmp"
+            | "gif"
+            | "ico"
+            | "avif"
+            | "apng"
+            | "tiff"
+            | "tif"
+            | "svgz"
+    ) {
+        return Ok(Loaded {
+            image: Some(bytes.into()),
+            ..Loaded::new(String::new())
+        });
     }
-    .filter(|s| !s.contains('\0'))
-    .ok_or("二进制文件或不支持的文本编码")?;
-    Ok(Loaded::new(if text.contains('\r') {
+    let version = Version::of(&bytes);
+    let text = decode(&bytes)?;
+    let text = if text.contains('\r') {
         text.replace("\r\n", "\n").replace('\r', "\n")
     } else {
-        text
-    }))
+        text.into_owned()
+    };
+    Ok(Loaded {
+        starts: line_index(&text),
+        text,
+        version,
+        image: None,
+    })
+}
+fn decode(bytes: &[u8]) -> Result<std::borrow::Cow<'_, str>, String> {
+    match encoding_rs::Encoding::for_bom(bytes) {
+        Some((encoding, skip)) => {
+            encoding.decode_without_bom_handling_and_without_replacement(&bytes[skip..])
+        }
+        None => std::str::from_utf8(bytes)
+            .ok()
+            .map(std::borrow::Cow::Borrowed),
+    }
+    .filter(|s| !s.contains('\0'))
+    .ok_or_else(|| "二进制文件或不支持的文本编码".into())
+}
+
+pub(super) fn save(path: &Path, version: Version, text: &str) -> Result<Version, String> {
+    use std::io::Write;
+    const CONFLICT: &str = "磁盘文件已变更，已保留编辑内容";
+    let path = path.canonicalize().map_err(|e| e.to_string())?;
+    let raw = read(&path)?;
+    if Version::of(&raw) != version {
+        return Err(CONFLICT.into());
+    }
+    let original = decode(&raw)?;
+    let eol = if original.contains("\r\n") {
+        "\r\n"
+    } else if original.contains('\r') {
+        "\r"
+    } else {
+        "\n"
+    };
+    let text = text.replace('\n', eol);
+    let (enc, skip) = encoding_rs::Encoding::for_bom(&raw).unwrap_or((encoding_rs::UTF_8, 0));
+    let mut bytes = raw[..skip].to_vec();
+    if enc == encoding_rs::UTF_8 {
+        bytes.extend_from_slice(text.as_bytes());
+    } else if enc == encoding_rs::UTF_16LE {
+        bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+    } else {
+        bytes.extend(text.encode_utf16().flat_map(u16::to_be_bytes));
+    }
+    if bytes.len() as u64 > LIMIT || text.contains('\0') {
+        return Err("文本包含空字符或编码后超过 16 MiB".into());
+    }
+    let mut tmp =
+        tempfile::NamedTempFile::new_in(path.parent().unwrap()).map_err(|e| e.to_string())?;
+    let perms = path.metadata().map_err(|e| e.to_string())?.permissions();
+    if perms.readonly() {
+        return Err("文件为只读".into());
+    }
+    tmp.write_all(&bytes)
+        .and_then(|_| tmp.as_file().set_permissions(perms))
+        .and_then(|_| tmp.as_file().sync_all())
+        .map_err(|e| e.to_string())?;
+    if read(&path)? != raw {
+        return Err(CONFLICT.into());
+    }
+    tmp.persist(path).map_err(|e| e.error.to_string())?;
+    Ok(Version::of(&bytes))
 }
 
 #[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
@@ -108,6 +215,7 @@ pub(super) struct Position {
 
 pub(super) struct Document {
     pub edit: TextEdit,
+    pub version: Version,
     pub layout: rune_kit::CodeLayoutHandle,
     starts: Vec<u32>,
     pub reveal: Option<usize>,
@@ -121,16 +229,32 @@ pub(super) struct CachedComment {
 }
 
 impl Document {
-    pub fn new(Loaded { text, starts }: Loaded) -> Self {
+    pub fn new(
+        Loaded {
+            text,
+            starts,
+            version,
+            ..
+        }: Loaded,
+    ) -> Self {
         let mut edit = TextEdit::new(text);
         edit.set_caret(0);
         Self {
             edit,
+            version,
             layout: Default::default(),
             starts,
             reveal: None,
             comments: Default::default(),
         }
+    }
+    pub fn reindex(&mut self) {
+        self.starts = line_index(&self.edit.text);
+        self.clear_comments();
+        self.reveal = None;
+    }
+    pub fn lines(&self) -> usize {
+        self.starts.len()
     }
     pub fn clear_comments(&mut self) {
         self.comments.get_mut().clear();

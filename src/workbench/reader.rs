@@ -1,4 +1,5 @@
-mod feedback;
+mod editing;
+pub(super) mod feedback;
 mod find;
 mod source;
 #[cfg(test)]
@@ -76,6 +77,49 @@ impl Reader {
     pub(super) fn path(&self, id: u64) -> &Path {
         &self.docs[&id].path
     }
+    pub(crate) fn unsaved(&self) -> impl Iterator<Item = &Path> {
+        self.docs
+            .values()
+            .filter(|file| file.dirty)
+            .map(|f| f.path.as_path())
+    }
+    pub(super) fn dirty(&self, id: u64) -> bool {
+        self.docs.get(&id).is_some_and(|f| f.dirty)
+    }
+    pub(super) fn moved(&mut self, path: &Path, dest: Option<&Path>) -> Vec<u64> {
+        let mut affected = Vec::new();
+        for (&id, file) in &mut self.docs {
+            if file.path == path {
+                affected.push(id);
+                self.watch.take_if(|w| w.id == id);
+                if let Some(dest) = dest {
+                    file.path = dest.to_owned();
+                    file.preview =
+                        matches!(source::extension(dest).as_str(), "md" | "markdown" | "svg");
+                    file.image = None;
+                    file.document = None;
+                    file.find = None;
+                    file.goto = None;
+                    file.baseline = None;
+                }
+            }
+        }
+        for entries in self.recent.values_mut() {
+            entries.retain_mut(|p| {
+                if p != path {
+                    return true;
+                }
+                if let Some(dest) = dest {
+                    *p = dest.to_owned();
+                }
+                dest.is_some()
+            });
+        }
+        for entries in self.closed.values_mut() {
+            entries.retain(|e| e.file.path != path);
+        }
+        affected
+    }
     pub(super) fn same_file(&self, a: u64, b: u64) -> bool {
         self.docs
             .get(&a)
@@ -129,10 +173,27 @@ struct Tab {
     offset: [f32; 2],
     selection: [Position; 2],
     width: f32,
+    height: f32,
+    baseline: Option<String>,
+    dirty: bool,
+    conflict: Option<String>,
+    saving: Option<rune::Latest<Result<source::Version, String>>>,
+    confirm_close: bool,
+    goto: Option<TextEdit>,
+    preview: bool,
+    image: Option<crate::media::ImageLoad>,
     wrap: bool,
 }
 impl Tab {
     fn update(&mut self, result: Result<Loaded, String>) {
+        if self.dirty {
+            self.conflict = match result {
+                Ok(loaded) if loaded.version == self.document.as_ref().unwrap().version => None,
+                Ok(_) => Some("文件在外部已更改，保存已暂停".into()),
+                Err(e) => Some(e),
+            };
+            return;
+        }
         let loaded = match result {
             Ok(loaded) => loaded,
             Err(error) => {
@@ -141,10 +202,11 @@ impl Tab {
             }
         };
         self.error = None;
+        self.conflict = None;
         if self
             .document
             .as_ref()
-            .is_some_and(|doc| doc.edit.text == loaded.text)
+            .is_some_and(|doc| doc.version == loaded.version)
         {
             return;
         }
@@ -166,6 +228,9 @@ impl Tab {
         }
         if let Some(find) = &mut self.find {
             find.request(&doc, true);
+        }
+        if self.baseline.is_some() {
+            self.baseline = Some(doc.edit.text.clone());
         }
         self.document = Some(doc);
     }
@@ -210,6 +275,7 @@ pub fn open(s: &mut State, path: PathBuf, location: Option<Location>, tx: &mut T
             saved.file.into_tab(saved.note)
         } else {
             Tab {
+                preview: matches!(source::extension(&path).as_str(), "md" | "markdown" | "svg"),
                 path,
                 wrap: true,
                 ..Default::default()
@@ -221,6 +287,7 @@ pub fn open(s: &mut State, path: PathBuf, location: Option<Location>, tx: &mut T
     };
     let file = tab(s, id);
     if let Some(loc) = location {
+        file.preview = false;
         if let Some(doc) = &mut file.document {
             doc.jump(loc);
         } else {
@@ -254,6 +321,11 @@ pub(super) fn select(s: &mut State, id: u64, tx: &mut Tx) {
     tx.request_poll();
 }
 pub(super) fn close(s: &mut State, id: u64, tx: &mut Tx) {
+    if s.workbench.reader.dirty(id) {
+        select(s, id, tx);
+        tab(s, id).confirm_close = true;
+        return;
+    }
     let files = &mut s
         .workbench
         .panels
@@ -329,6 +401,8 @@ fn start_find(s: &mut State, id: u64, tx: &mut Tx) {
     let wake = s.waker.clone().unwrap();
     let file = tab(s, id);
     if let Some(doc) = &file.document {
+        file.preview = false;
+        file.goto = None;
         let selected = doc.edit.selected();
         let find = file.find.get_or_insert_with(|| Find::new(wake));
         if !selected.is_empty() && !selected.contains('\n') && selected.len() <= 256 {
@@ -347,6 +421,14 @@ pub fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
     match event.key {
         Key::Command('f') if !event.mods.shift => start_find(s, id, tx),
+        Key::Command('s') if !event.mods.shift && !event.mods.alt => editing::save(s, id),
+        Key::Command('g') if !event.mods.shift && tab(s, id).document.is_some() => {
+            let file = tab(s, id);
+            file.preview = false;
+            file.goto = Some(TextEdit::default());
+            tx.focus("file-goto", false);
+        }
+        Key::Escape if tab(s, id).goto.take().is_some() => tx.focus(format!("source-{id}"), false),
         Key::Command('w') if !event.mods.shift && !event.mods.alt => {
             if !tx.key_repeat() {
                 close(s, id, tx);
@@ -364,7 +446,8 @@ pub fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-pub(super) fn poll(s: &mut State, _tx: &mut Tx) -> bool {
+pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    let mut changed = editing::poll_saves(s, tx);
     let active = active(s);
     let reader = &mut s.workbench.reader;
     if let Some(watch) = reader.watch.take_if(|w| Some(w.id) != active) {
@@ -376,8 +459,9 @@ pub(super) fn poll(s: &mut State, _tx: &mut Tx) -> bool {
             doc.clear_comments();
         }
     }
-    let Some(id) = active.filter(|id| reader.docs.contains_key(id)) else {
-        return false;
+    let Some(id) = active.filter(|id| reader.docs.get(id).is_some_and(|f| f.saving.is_none()))
+    else {
+        return changed;
     };
     if reader.watch.as_ref().is_none_or(|w| w.id != id) {
         match Watch::start(id, reader.path(id).to_owned(), s.waker.clone()) {
@@ -390,11 +474,34 @@ pub(super) fn poll(s: &mut State, _tx: &mut Tx) -> bool {
     }
     let updates = &reader.watch.as_ref().unwrap().updates;
     let file = reader.docs.get_mut(&id).unwrap();
-    let mut changed = false;
     if let Ok(result) = updates.try_recv() {
-        file.update(result);
+        if let Ok(Loaded {
+            image: Some(bytes), ..
+        }) = result
+        {
+            file.error = None;
+            file.image = Some(crate::media::ImageLoad::new(
+                s.cache.as_ref().unwrap().load_scaled(bytes, 2048., 1.),
+            ));
+        } else {
+            file.update(result);
+            if source::extension(&file.path) == "svg"
+                && let Some(doc) = &file.document
+            {
+                file.image = Some(crate::media::ImageLoad::new(
+                    s.cache
+                        .as_ref()
+                        .unwrap()
+                        .load_scaled(doc.edit.text.as_bytes(), 2048., 1.),
+                ));
+            }
+        }
         changed = true;
     }
+    changed |= file
+        .image
+        .as_mut()
+        .is_some_and(crate::media::ImageLoad::poll);
     if let (Some(find), Some(doc)) = (&mut file.find, &mut file.document) {
         changed |= find.poll(doc);
     }

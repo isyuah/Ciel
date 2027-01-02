@@ -58,7 +58,10 @@ impl Interrupt {
     fn request(self, s: &mut State, tx: &mut Tx) {
         s.menu = None;
         let (chats, terms) = self.affected(s);
-        if chats.is_empty() && terms.is_empty() {
+        if chats.is_empty()
+            && terms.is_empty()
+            && (!matches!(self, Self::Quit) || s.workbench.reader.unsaved().next().is_none())
+        {
             self.run(s, tx);
             return;
         }
@@ -185,7 +188,10 @@ fn request_exit(s: &mut State, tx: &mut Tx) {
     if matches!(s.desktop.tray.exit, Exit::Stopping(_)) {
         return;
     }
-    if counts(s).0 == 0 && s.workbench.live_terminals(None).is_empty() {
+    if counts(s).0 == 0
+        && s.workbench.live_terminals(None).is_empty()
+        && s.workbench.reader.unsaved().next().is_none()
+    {
         tx.close_window();
         return;
     }
@@ -236,6 +242,14 @@ pub fn dialog(s: &State) -> Option<El> {
                 .gap(6.)
                 .max_h(230.)
                 .scroll(rune::ScrollSpec::default());
+            if matches!(action, Interrupt::Quit) {
+                for (i, path) in s.workbench.reader.unsaved().enumerate() {
+                    list = list.child(
+                        ui::kv_text("将放弃未保存的修改", path.display().to_string())
+                            .key(format!("dirty-{i}")),
+                    );
+                }
+            }
             for (i, name) in chats.iter().enumerate() {
                 list = list.child(ui::kv_text("任务", name).key(format!("busy-{i}")));
             }
