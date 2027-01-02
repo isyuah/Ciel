@@ -243,7 +243,7 @@ pub(super) fn rows(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec<El
                         })
                         .h(28.)
                         .px(8.)
-                        .key(format!("record-{keys}"))
+                        .key(format!("record-{gi}-{keys}"))
                         .help("点击录制快捷键，Esc 取消")
                         .on_press(move |s: &mut State| {
                             s.panel.recording = (!recording).then_some(keys);

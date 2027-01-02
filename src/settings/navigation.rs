@@ -89,6 +89,11 @@ pub fn tabs(s: &State) -> El {
             .child(
                 search(&s.panel.search, "settings-search", "搜索设置或配置键")
                     .on_edit(|s: &mut State| &mut s.panel.search)
+                    .on_focus_change(|s: &mut State, focused, _| {
+                        if focused {
+                            s.panel.recording = None;
+                        }
+                    })
                     .on_input_change(|_: &mut State, tx| tx.scroll_to_y("settings-body", 0.)),
             )
             .child(tab_list(

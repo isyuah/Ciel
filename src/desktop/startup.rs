@@ -25,7 +25,7 @@ fn request(s: &mut State, enabled: Option<bool>) {
 }
 pub(super) fn poll(s: &mut State) -> bool {
     let visible = s.settings
-        && s.panel.tab == crate::config::Tab::General
+        && s.panel.includes(crate::config::Tab::General)
         && s.desktop.focused != Some(false);
     let startup = &mut s.desktop.startup;
     let opened = visible && !startup.visible;

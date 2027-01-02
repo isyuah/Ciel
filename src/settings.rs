@@ -52,6 +52,12 @@ pub struct Panel {
     editor: TextEdit,
 }
 
+impl Panel {
+    pub(crate) fn includes(&self, tab: Tab) -> bool {
+        self.tab == tab || !self.search.text.trim().is_empty()
+    }
+}
+
 pub use editor::{clear_filter, filter_composing, menu};
 use fields::{editor, field};
 use fonts::font_picker;
@@ -181,7 +187,7 @@ pub fn view(s: &State) -> El {
         .pb(25.);
     let mut count = 0;
     for t in all_tabs() {
-        if (!query.is_empty() || t == s.panel.tab)
+        if s.panel.includes(t)
             && let Some(card) = group(s, t, &query)
         {
             body = body.child(appear(card.key(format!("panel-{t:?}")).max_w(740.)));

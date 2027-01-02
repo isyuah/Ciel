@@ -70,7 +70,7 @@ pub(super) fn record(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(default) = s.panel.recording else {
         return false;
     };
-    if !s.settings || s.panel.tab != crate::config::Tab::Shortcuts || s.menu.is_some() {
+    if !s.settings || !s.panel.includes(crate::config::Tab::Shortcuts) || s.menu.is_some() {
         s.panel.recording = None;
         return false;
     }
@@ -156,11 +156,12 @@ pub(crate) fn label(default: &str) -> String {
 fn recording_rejects_conflicts_and_replaces_old_command() {
     let mut rt = crate::app().headless_runtime((1100., 780.), rune::Env::new(true, 1.));
     rt.state.settings = true;
-    rt.state.panel.tab = crate::config::Tab::Shortcuts;
+    rt.state.panel.tab = crate::config::Tab::General;
+    rt.state.panel.search = rune::TextEdit::new("打开命令面板");
     rt.frame(0.);
     rt.settle_all();
-    assert!(rt.find("record-Ctrl+K").is_some());
-    rt.click("record-Ctrl+K");
+    assert!(rt.find("record-0-Ctrl+K").is_some());
+    rt.click("record-0-Ctrl+K");
     assert_eq!(rt.state.panel.recording, Some("Ctrl+K"));
     rt.key(Key::Command('n').into());
     rt.frame(0.01);
