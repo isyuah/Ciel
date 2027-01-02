@@ -167,7 +167,13 @@ fn header(s: &State) -> El {
         .pl(5.)
         .child(brand(s, 27.))
         .child(label(" Ciel", 20., 670.).grow(1.).shrink().truncate())
-        .child(new_chat.key("new-chat").on_press(State::new_chat))
+        .child(
+            new_chat
+                .key("new-chat")
+                .help("新聊天  Ctrl+N")
+                .on_press(State::new_here),
+        )
+        .child(menu::new_chat_options())
 }
 
 fn switch(s: &mut State, index: usize, tx: &mut Tx) {

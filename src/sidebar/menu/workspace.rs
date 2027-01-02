@@ -57,13 +57,51 @@ pub(super) fn filtered_workspaces(s: &State, options: &[WorkspaceOption]) -> Vec
         .collect()
 }
 
+pub(super) fn choose_workspace(s: &mut State, path: PathBuf, tx: &mut Tx) {
+    if matches!(s.nav.menu.page, Page::NewChat) {
+        catalog::new_chat(s, path, tx);
+    } else {
+        s.switch_workspace(path, crate::chat::WorkspaceKind::Project, tx);
+    }
+}
+
 pub(super) fn workspaces(s: &State) -> El {
+    let creating = matches!(s.nav.menu.page, Page::NewChat);
     let c = s.current();
     let active = s.nav.menu.filter.active();
     let options = workspace_options(s);
     let matches = filtered_workspaces(s, &options);
     let highlighted = s.nav.menu.filter.highlighted(matches.len());
     let mut list = col().key("workspace-list");
+    if creating && !active {
+        list = list
+            .child(command(
+                &ic::NEW_SESSION,
+                "新聊天    Ctrl+N",
+                State::new_here,
+            ))
+            .child(command(
+                &ic::NEW_SESSION,
+                "无项目聊天    Ctrl+Shift+N",
+                State::new_loose,
+            ))
+            .child(command(
+                &ic::FOLDER_ADD_LEFT,
+                "选择其他文件夹…",
+                open_folder,
+            ));
+        if let Some(dir) = s.chat_project() {
+            list = list.child(command(
+                &ic::BRANCH,
+                "新建 Worktree 对话",
+                move |s, tx| {
+                    s.open_workspace(dir.clone(), false);
+                    tx.request_poll();
+                },
+            ));
+        }
+        list = list.child(divider());
+    }
     if matches.is_empty() {
         if active {
             return list.child(type_filter::empty("没有匹配的项目"));
@@ -86,7 +124,7 @@ pub(super) fn workspaces(s: &State) -> El {
                 .help(help)
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     s.menu = None;
-                    s.switch_workspace(path.clone(), crate::chat::WorkspaceKind::Project, tx);
+                    choose_workspace(s, path.clone(), tx);
                 });
             if let Some(detail) = &option.detail {
                 item = item
@@ -99,7 +137,7 @@ pub(super) fn workspaces(s: &State) -> El {
             list = list.child(item);
         }
     }
-    if !active {
+    if !active && !creating {
         list = list
             .child(divider())
             .child(

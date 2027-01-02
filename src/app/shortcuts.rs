@@ -25,13 +25,6 @@ impl State {
         self.panel.tab = crate::config::Tab::Account;
         self.panel.search = TextEdit::default();
     }
-    pub fn new_here(&mut self, tx: &mut Tx) {
-        self.new_in(
-            self.current().workspace.project.clone(),
-            crate::chat::WorkspaceKind::from_loose(self.current().workspace.loose),
-            tx,
-        );
-    }
     fn recent_chat(&mut self, back: bool, tx: &mut Tx) {
         let mut ids = self.sessions.recent.clone();
         ids.retain(|&id| !self.sessions[id].meta.deleted);
@@ -210,7 +203,7 @@ pub fn handle(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
         ('k', false) => s.toggle_palette(false, tx),
         ('p', true) => s.toggle_palette(true, tx),
         ('n', false) => s.new_here(tx),
-        ('n', true) => s.new_chat(tx),
+        ('n', true) => s.new_loose(tx),
         ('b', false) => s.toggle_sidebar(),
         (',', false) => s.toggle_settings(),
         ('o', false) => crate::shell::open_folder(s, tx),

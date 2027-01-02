@@ -4,7 +4,6 @@ use super::{
     rows,
 };
 use crate::sidebar::{
-    catalog,
     menu::tasks as actions,
     paging,
     view::{filter_input, palette_button, scroll},
@@ -150,23 +149,11 @@ fn toolbar(s: &State) -> El {
                 .on_press(actions::projects),
         )
         .child(
-            icon_button(&ic::NEW_SESSION, "新建会话")
+            icon_button(&ic::NEW_SESSION, "新聊天  Ctrl+N")
                 .key("new-chat")
-                .on_press(|s: &mut State, tx: &mut Tx| {
-                    if let Some(root) = s
-                        .nav
-                        .tasks
-                        .project
-                        .as_deref()
-                        .and_then(|id| s.nav.catalog.project(id))
-                        .and_then(|p| p.roots.first())
-                    {
-                        catalog::new_chat(s, root.path.clone(), tx);
-                    } else {
-                        s.new_chat(tx);
-                    }
-                }),
+                .on_press(State::new_here),
         )
+        .child(crate::sidebar::menu::new_chat_options())
 }
 
 fn selection(s: &State) -> El {

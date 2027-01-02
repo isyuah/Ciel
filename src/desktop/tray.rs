@@ -95,7 +95,7 @@ fn create(app: AppHandle<State>) -> Result<Tray, rune::tray::TrayError> {
         .tooltip("Ciel")
         .menu(vec![
             TrayItem::action("show", "显示 Ciel"),
-            TrayItem::action("new", "新建对话"),
+            TrayItem::action("new", "新聊天"),
             TrayItem::Separator,
             TrayItem::action("quit", "退出 Ciel"),
         ]);
@@ -111,7 +111,7 @@ fn create(app: AppHandle<State>) -> Result<Tray, rune::tray::TrayError> {
                     s.viewer = None;
                     s.link_menu = None;
                     s.menu = None;
-                    s.new_chat(tx);
+                    s.new_here(tx);
                     tx.focus("prompt", false);
                 });
             }

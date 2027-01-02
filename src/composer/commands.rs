@@ -89,7 +89,7 @@ impl State {
             Command::Model => self.show_models(tx),
             Command::Permissions => crate::controls::open(self),
             Command::Compact => self.compact(),
-            Command::New => self.new_chat(tx),
+            Command::New => self.new_here(tx),
             Command::Plan => self.toggle_plan(tx),
             Command::Review => self.open_review(),
             Command::Diff => self.open_git(self.sessions.active),

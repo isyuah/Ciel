@@ -130,7 +130,7 @@ impl State {
         }
         match action {
             Action::NewProject => project::start(self, tx),
-            Action::New => self.new_chat(tx),
+            Action::New => self.new_loose(tx),
             Action::Plan => self.toggle_plan(tx),
             Action::Export => crate::sidebar::export(self, self.sessions.active, tx),
             Action::Compact => self.compact(),
@@ -142,11 +142,7 @@ impl State {
             Action::Hub(tab) => hub::open(self, tab),
             Action::Launch(profile) => workbench::launch(self, profile, tx),
             Action::Workspace(command) => command.run(self, tx),
-            Action::NewHere => self.new_in(
-                self.current().workspace.project.clone(),
-                crate::chat::WorkspaceKind::Project,
-                tx,
-            ),
+            Action::NewHere => self.new_here(tx),
             Action::Open => open_folder(self, tx),
             Action::Models => self.show_models(tx),
             Action::Sidebar => self.toggle_sidebar(),

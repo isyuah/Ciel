@@ -37,19 +37,21 @@ impl Palette {
         self.add(
             Action::New,
             &ic::NEW_SESSION,
-            "新聊天",
+            "新建无项目聊天",
             "Ctrl+Shift+N",
             "new chat 新对话",
         );
-        if !s.current().workspace.loose {
-            self.add(
-                Action::NewHere,
-                &ic::FOLDER,
-                "在当前项目中新建聊天",
-                "Ctrl+N",
-                "new project chat",
-            );
-        }
+        self.add(
+            Action::NewHere,
+            &ic::NEW_SESSION,
+            if s.chat_project().is_some() {
+                "在当前项目中新建聊天"
+            } else {
+                "新聊天"
+            },
+            "Ctrl+N",
+            "new project chat 新聊天",
+        );
         self.add(
             Action::NewProject,
             &ic::FOLDER_ADD_LEFT,

@@ -72,6 +72,10 @@ fn top_menu(s: &State, m: Menu) -> El {
                     action(&ic::NEW_SESSION, "新聊天     Ctrl+N", false).on_press(State::new_here),
                 )
                 .child(
+                    action(&ic::NEW_SESSION, "无项目聊天     Ctrl+Shift+N", false)
+                        .on_press(State::new_loose),
+                )
+                .child(
                     action(&ic::OPEN_FILE, "快速打开文件…     Ctrl+P", false)
                         .on_press(composer::quick_open),
                 )

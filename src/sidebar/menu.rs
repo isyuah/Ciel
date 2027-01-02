@@ -53,6 +53,7 @@ enum Page {
     Projects(ChatId),
     Sections(ChatId),
     Workspace,
+    NewChat,
     ProjectForm,
     Tasks(tasks::Page),
     Edit(Edit),
@@ -89,7 +90,9 @@ pub fn menu_filter_composing(s: &State) -> bool {
         return false;
     }
     match s.nav.menu.page {
-        Page::Projects(_) | Page::Sections(_) | Page::Workspace => s.nav.menu.filter.is_composing(),
+        Page::Projects(_) | Page::Sections(_) | Page::Workspace | Page::NewChat => {
+            s.nav.menu.filter.is_composing()
+        }
         Page::ProjectForm => s.nav.menu.project.name.is_composing(),
         Page::Edit(_) | Page::Tasks(_) => s.nav.menu.name.is_composing(),
         _ => false,
@@ -109,7 +112,7 @@ pub fn clear_menu_filter(s: &mut State, tx: &mut Tx) -> bool {
     if s.menu == Some(Menu::Sidebar)
         && matches!(
             s.nav.menu.page,
-            Page::Projects(_) | Page::Sections(_) | Page::Workspace
+            Page::Projects(_) | Page::Sections(_) | Page::Workspace | Page::NewChat
         )
         && s.nav.menu.filter.clear()
     {
@@ -117,6 +120,17 @@ pub fn clear_menu_filter(s: &mut State, tx: &mut Tx) -> bool {
         return true;
     }
     false
+}
+
+pub(super) fn new_chat_options() -> El {
+    icon_button(&ic::CHEVRON_DOWN, "选择新聊天的项目或工作树")
+        .size(21., 30.)
+        .key("new-chat-options")
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            s.nav.menu.anchor = "new-chat-options".into();
+            show(s, Page::NewChat);
+            tx.focus(FILTER_KEY, false);
+        })
 }
 
 pub fn pick_workspace(s: &mut State, anchor: &str, tx: &mut Tx) {
@@ -232,7 +246,7 @@ pub fn menu(s: &State, m: Menu) -> El {
         Page::Group(key) => group_menu(s, key),
         Page::Projects(id) => projects(s, *id),
         Page::Sections(id) => sections(s, *id),
-        Page::Workspace => workspaces(s),
+        Page::Workspace | Page::NewChat => workspaces(s),
         Page::ProjectForm => project_form(s),
         Page::Tasks(page) => tasks::view(s, page),
         Page::Edit(edit) => editor(s, edit),
@@ -240,6 +254,7 @@ pub fn menu(s: &State, m: Menu) -> El {
     };
     let form_width = matches!(panel.page, Page::ProjectForm);
     let (side, align, width) = match panel.anchor.as_str() {
+        "new-chat-options" => (Side::Bottom, Align::Start, 304.),
         "task-owner" | "task-link-existing" => (Side::Bottom, Align::Start, 316.),
         "welcome-project" => (
             Side::Bottom,
@@ -289,7 +304,7 @@ pub fn menu(s: &State, m: Menu) -> El {
                 clear_filter_click,
             ));
         }
-        Page::Workspace => {
+        Page::Workspace | Page::NewChat => {
             let all = workspace_options(s);
             let matched = filtered_workspaces(s, &all).len();
             pop = pop.child(type_filter::bar(
@@ -329,7 +344,7 @@ pub fn menu(s: &State, m: Menu) -> El {
     }
     let max_h = if matches!(
         panel.page,
-        Page::Projects(_) | Page::Sections(_) | Page::Workspace
+        Page::Projects(_) | Page::Sections(_) | Page::Workspace | Page::NewChat
     ) {
         404.
     } else {
@@ -398,7 +413,7 @@ fn filter_changed(s: &mut State, tx: &mut Tx) {
     let key = match s.nav.menu.page {
         Page::Projects(_) => "project-list",
         Page::Sections(_) => "section-list",
-        Page::Workspace => "workspace-list",
+        Page::Workspace | Page::NewChat => "workspace-list",
         _ => return,
     };
     tx.scroll_to_y(key, 0.);
@@ -444,7 +459,7 @@ fn filter_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
             }
             true
         }
-        Page::Workspace => {
+        Page::Workspace | Page::NewChat => {
             let options = workspace_options(s);
             let matches = filtered_workspaces(s, &options);
             match s.nav.menu.filter.handle_key(key, matches.len()) {
@@ -454,7 +469,7 @@ fn filter_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
                 type_filter::FilterAction::Pick(idx) => {
                     let path = options[matches[idx]].path.clone();
                     s.menu = None;
-                    s.switch_workspace(path, crate::chat::WorkspaceKind::Project, tx);
+                    choose_workspace(s, path, tx);
                 }
                 type_filter::FilterAction::Unhandled => return false,
             }

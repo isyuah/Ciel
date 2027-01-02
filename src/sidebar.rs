@@ -351,3 +351,34 @@ pub fn draft_edited(s: &mut State) -> bool {
     }
     removed
 }
+
+impl State {
+    pub(crate) fn chat_project(&self) -> Option<std::path::PathBuf> {
+        if self.prefs.tasks.enabled
+            && let Some(root) = self
+                .nav
+                .tasks
+                .project
+                .as_deref()
+                .and_then(|id| self.nav.catalog.project(id))
+                .and_then(|p| p.roots.first())
+        {
+            return Some(root.path.clone());
+        }
+        let workspace = &self.current().workspace;
+        (!workspace.loose).then(|| workspace.project.clone())
+    }
+    pub(crate) fn new_here(&mut self, tx: &mut Tx) {
+        if let Some(dir) = self.chat_project() {
+            catalog::new_chat(self, dir, tx);
+        } else {
+            self.new_loose(tx);
+        }
+    }
+    pub(crate) fn new_loose(&mut self, tx: &mut Tx) {
+        if self.prefs.tasks.enabled && self.nav.tasks.project.take().is_some() {
+            self.nav.tasks.invalidate();
+        }
+        self.new_chat(tx);
+    }
+}
