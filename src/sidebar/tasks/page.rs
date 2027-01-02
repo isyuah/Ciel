@@ -3,8 +3,8 @@ mod tests;
 mod view;
 
 use super::{group_key, layout, new_member};
+use crate::State;
 use crate::sidebar::now;
-use crate::{ChatId, State};
 use rune::{TextEdit, Tx};
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +12,7 @@ pub(crate) use view::{task_link, task_page};
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Brief {
+    pub(super) project: Option<String>,
     created: Option<i64>,
     pub(super) updated: i64,
     description: String,
@@ -26,17 +27,32 @@ struct Todo {
 }
 
 impl Brief {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(project: Option<String>) -> Self {
         let created = now();
         Self {
+            project,
             created: Some(created),
             updated: created,
             ..Self::default()
         }
     }
 
-    pub(super) fn has_content(&self) -> bool {
-        !self.description.is_empty() || !self.notes.is_empty() || !self.todos.is_empty()
+    pub(super) fn search_text(&self) -> String {
+        std::iter::once(self.description.as_str())
+            .chain(self.todos.iter().map(|todo| todo.text.as_str()))
+            .chain([self.notes.as_str()])
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    pub(super) fn progress(&self) -> Option<String> {
+        let total = self.todos.len();
+        (total > 0).then(|| {
+            format!(
+                "待办 {}/{total}",
+                self.todos.iter().filter(|todo| todo.done).count()
+            )
+        })
     }
 
     fn context(&self, name: &str) -> String {
@@ -84,6 +100,11 @@ pub(crate) fn open_task(s: &mut State, group: u64, tx: &mut Tx) {
         s.toast("该事项已移出列表");
         return;
     }
+    let key = group_key(group);
+    if s.prefs.tasks.item(&key).reminded {
+        s.prefs.tasks.items.get_mut(&key).unwrap().reminded = false;
+        super::changed(s);
+    }
     if s.settings {
         s.toggle_settings();
     }
@@ -120,6 +141,7 @@ fn text_changed(s: &mut State, tx: &mut Tx) {
     brief.description.clone_from(&page.description.text);
     brief.notes.clone_from(&page.notes.text);
     brief.updated = now();
+    s.nav.tasks.invalidate();
     s.task_edited(tx);
 }
 
@@ -128,7 +150,7 @@ fn update_todos(s: &mut State, update: impl FnOnce(&mut Vec<Todo>)) {
     let brief = s.prefs.tasks.briefs.get_mut(&group).unwrap();
     update(&mut brief.todos);
     brief.updated = now();
-    s.save_tasks();
+    super::changed(s);
 }
 
 fn save_todo(s: &mut State, tx: &mut Tx) {
@@ -174,9 +196,9 @@ fn remove_todo(s: &mut State, index: usize) {
     });
 }
 
-fn new_with_context(s: &mut State, group: u64, source: ChatId, tx: &mut Tx) {
+fn new_with_context(s: &mut State, group: u64, tx: &mut Tx) {
     let context = s.prefs.tasks.briefs[&group].context(&s.prefs.tasks.groups[&group]);
-    new_member(s, group, source, tx);
+    new_member(s, group, tx);
     s.sessions.current_mut().input.draft.text.insert(&context);
     s.input_changed(tx);
     s.save_draft(s.sessions.active);

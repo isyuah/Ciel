@@ -44,11 +44,14 @@ fn entry(s: &State, index: usize) -> El {
         );
     }
     let mut text = col().grow(1.).shrink().gap(3.).child(header);
-    if let (Some(token), Action::Chat(id)) = (item.excerpt, action) {
+    if let Some(token) = item.excerpt {
         let term = p.query.text.split_whitespace().nth(token).unwrap();
-        text = text.child(
-            crate::search::excerpt(&s.sessions[id].meta.preview, term).key("palette-excerpt"),
-        );
+        let preview = match action {
+            Action::Chat(id) => crate::search::excerpt(&s.sessions[id].meta.preview, term),
+            Action::Task(group) => crate::search::excerpt(&s.prefs.tasks.task_text(group), term),
+            _ => unreachable!(),
+        };
+        text = text.child(preview.key("palette-excerpt"));
     }
     let height = p.row_height(index);
     let mut line = row()

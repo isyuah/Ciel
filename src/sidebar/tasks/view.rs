@@ -140,6 +140,11 @@ fn toolbar(s: &State) -> El {
                 ),
         )
         .child(
+            icon_button(&ic::CHECKLIST, "新建事项")
+                .key("task-create")
+                .on_press(actions::new_task),
+        )
+        .child(
             icon_button(&ic::SLIDERS, "筛选或打开项目")
                 .key("task-projects")
                 .on_press(actions::projects),

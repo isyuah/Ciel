@@ -306,8 +306,8 @@ impl Palette {
     fn conversations(&mut self, s: &State) {
         let mut tasks = Vec::new();
         let mut membership = HashMap::new();
-        crate::sidebar::visit_tasks(s, |group, name, members| {
-            let mut projects = Vec::new();
+        crate::sidebar::visit_tasks(s, |group, name, owner, members| {
+            let mut projects: Vec<_> = owner.into_iter().map(str::to_owned).collect();
             for &id in members {
                 membership.insert(id, name);
                 projects.push(crate::sidebar::project_name(s, id));
@@ -319,7 +319,13 @@ impl Palette {
                 icon: &ic::CHECKLIST,
                 title: name.into(),
                 hint: format!("{} 个会话", members.len()),
-                search: query::SearchText::chat(name, &projects.join("\n"), "", "", ""),
+                search: query::SearchText::chat(
+                    name,
+                    &projects.join("\n"),
+                    &s.prefs.tasks.task_text(group),
+                    "",
+                    "",
+                ),
                 excerpt: None,
             });
         });

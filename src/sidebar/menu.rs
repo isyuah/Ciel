@@ -240,6 +240,7 @@ pub fn menu(s: &State, m: Menu) -> El {
     };
     let form_width = matches!(panel.page, Page::ProjectForm);
     let (side, align, width) = match panel.anchor.as_str() {
+        "task-owner" | "task-link-existing" => (Side::Bottom, Align::Start, 316.),
         "welcome-project" => (
             Side::Bottom,
             Align::Center,

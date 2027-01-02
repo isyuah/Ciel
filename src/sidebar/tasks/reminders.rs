@@ -60,20 +60,9 @@ fn remind(s: &mut State, key: &str, tx: &mut Tx) {
     let entries = layout(s);
     let task = entries.tasks.get(key);
     let thread = task
-        .and_then(|task| s.sessions[task.target].meta.thread.clone())
-        .or_else(|| key.strip_prefix("thread:").map(str::to_owned))
-        .or_else(|| {
-            group.and_then(|group| {
-                s.prefs
-                    .tasks
-                    .members
-                    .iter()
-                    .filter(|(_, target)| **target == group)
-                    .filter_map(|(scope, _)| scope.strip_prefix("thread:"))
-                    .min()
-                    .map(str::to_owned)
-            })
-        });
+        .and_then(|task| task.target)
+        .and_then(|target| s.sessions[target].meta.thread.clone())
+        .or_else(|| key.strip_prefix("thread:").map(str::to_owned));
     let title = group
         .and_then(|id| s.prefs.tasks.groups.get(&id))
         .cloned()
@@ -90,7 +79,7 @@ fn remind(s: &mut State, key: &str, tx: &mut Tx) {
                 "待处理事项".into()
             }
         });
-    if let Some(thread) = thread {
+    if let Some(thread) = thread.filter(|_| group.is_none()) {
         crate::desktop::task_reminder(s, "threadId", &thread, &title, tx);
     } else if let Some(order) = s.prefs.tasks.item(key).order
         && task.is_some()
@@ -100,18 +89,21 @@ fn remind(s: &mut State, key: &str, tx: &mut Tx) {
     s.toast(format!("事项到期，{title}"));
 }
 
-// Only accept a local reminder that still belongs to a visible draft. Notification
-// links carry the reminder's order token instead of a project path or message.
+// Local reminders identify the scheduled occurrence without exposing draft contents.
 pub(crate) fn open_draft_reminder(s: &mut State, order: i64, tx: &mut Tx) {
-    if let Some(task) = layout(s)
-        .tasks
-        .values()
-        .find(|task| task.has_local && task.item.order == Some(order) && task.item.reminded)
-    {
+    if let Some(task) = layout(s).tasks.values().find(|task| {
+        (task.has_local || task.group.is_some())
+            && task.item.order == Some(order)
+            && task.item.reminded
+    }) {
         s.sessions.open = None;
         s.sessions.open_restoring = false;
         s.viewer = None;
-        s.select(task.target, tx);
+        if let Some(group) = task.group {
+            super::open_task(s, group, tx);
+        } else if let Some(target) = task.target {
+            s.select(target, tx);
+        }
     }
 }
 

@@ -22,7 +22,7 @@ use std::{cell::OnceCell, rc::Rc};
 use completion::{Completion, undo_completion};
 pub(super) use completion::{apply, apply_checked};
 pub(super) use details::{CLOCK, PIN};
-pub(super) use groups::{assign, combine, create, dissolve, new_member};
+pub(super) use groups::{assign, combine, create, create_empty, delete_group, new_member};
 pub(crate) use list::visit_tasks;
 pub(super) use list::{Lane, layout, reveal};
 pub(crate) use page::{open_task, task_link, task_page};
@@ -104,10 +104,10 @@ impl TaskPreferences {
         true
     }
 
-    fn new_group(&mut self, name: String) -> u64 {
+    fn new_group(&mut self, name: String, project: Option<String>) -> u64 {
         self.sequence += 1;
         self.groups.insert(self.sequence, name);
-        self.briefs.insert(self.sequence, page::Brief::new());
+        self.briefs.insert(self.sequence, page::Brief::new(project));
         self.sequence
     }
 
@@ -137,18 +137,23 @@ impl TaskPreferences {
         item
     }
 
-    fn prune(&mut self, id: u64) {
-        if !self.members.values().any(|&member| member == id) {
-            self.remove_group(id);
-        }
+    pub(crate) fn forget(&mut self, scope: &str) {
+        self.members.remove(scope);
+        self.items.remove(scope);
     }
 
-    pub(crate) fn forget(&mut self, scope: &str) {
-        if let Some(id) = self.members.remove(scope) {
-            self.prune(id);
-        } else {
-            self.items.remove(scope);
-        }
+    pub(crate) fn task_text(&self, id: u64) -> String {
+        self.briefs[&id].search_text()
+    }
+
+    pub(crate) fn task_project(&self, id: u64) -> Option<&str> {
+        self.briefs[&id].project.as_deref()
+    }
+
+    pub(super) fn set_project(&mut self, id: u64, project: Option<String>) {
+        let brief = self.briefs.get_mut(&id).unwrap();
+        brief.project = project;
+        brief.updated = super::now();
     }
 
     pub(super) fn has_reminders(&self) -> bool {
@@ -186,11 +191,7 @@ impl TaskPreferences {
         }
         if let Some(group) = self.members.remove(previous) {
             self.items.remove(scope);
-            if let Some(old) = self.members.insert(scope.to_owned(), group)
-                && old != group
-            {
-                self.prune(old);
-            }
+            self.members.insert(scope.to_owned(), group);
         } else if let Some(item) = self.items.remove(previous) {
             self.forget(scope);
             self.items.insert(scope.to_owned(), item);
@@ -199,20 +200,7 @@ impl TaskPreferences {
 
     pub(crate) fn forget_drafts(&mut self) {
         self.items.retain(|key, _| !local_scope(key));
-        let mut affected = HashSet::new();
-        self.members.retain(|scope, id| {
-            if scope.starts_with("thread:") {
-                return true;
-            }
-            affected.insert(*id);
-            false
-        });
-        for id in self.members.values() {
-            affected.remove(id);
-        }
-        for id in affected {
-            self.remove_group(id);
-        }
+        self.members.retain(|scope, _| scope.starts_with("thread:"));
     }
 
     fn remove_group(&mut self, id: u64) {

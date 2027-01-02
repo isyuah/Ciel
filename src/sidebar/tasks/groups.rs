@@ -19,14 +19,25 @@ pub(in crate::sidebar) fn assign(s: &mut State, id: ChatId, group: Option<u64>) 
     changed(s);
 }
 
+pub(in crate::sidebar) fn create_empty(s: &mut State, name: String, tx: &mut Tx) {
+    let project = s
+        .nav
+        .tasks
+        .project
+        .clone()
+        .or_else(|| s.current().workspace.project_id.clone());
+    let group = s.prefs.tasks.new_group(name, project);
+    s.prefs.tasks.promote(group_key(group), false);
+    changed(s);
+    super::open_task(s, group, tx);
+}
+
 pub(in crate::sidebar) fn create(s: &mut State, id: ChatId, name: String) {
     let prefs = &mut s.prefs.tasks;
-    let group = prefs.new_group(name);
+    let group = prefs.new_group(name, s.sessions[id].workspace.project_id.clone());
     let scope = s.sessions[id].scope();
     let item = prefs.items.remove(&scope);
-    if let Some(old) = prefs.members.insert(scope, group) {
-        prefs.prune(old);
-    }
+    prefs.members.insert(scope, group);
     if let Some(item) = item {
         prefs.items.insert(group_key(group), item);
     } else {
@@ -50,7 +61,17 @@ pub(in crate::sidebar) fn combine(s: &mut State, name: String) {
         return;
     }
     let prefs = &mut s.prefs.tasks;
-    let id = prefs.new_group(name);
+    let mut projects = selected.iter().map(|key| {
+        s.sessions[tasks.tasks[key].members[0]]
+            .workspace
+            .project_id
+            .as_ref()
+    });
+    let first = projects.next().unwrap();
+    let project = first
+        .filter(|id| projects.all(|other| other == Some(*id)))
+        .cloned();
+    let id = prefs.new_group(name, project);
     let key = group_key(id);
     prefs.promote(key.clone(), false);
     for scope in selected {
@@ -63,17 +84,28 @@ pub(in crate::sidebar) fn combine(s: &mut State, name: String) {
     changed(s);
 }
 
-pub(in crate::sidebar) fn dissolve(s: &mut State, group: u64) {
+pub(in crate::sidebar) fn delete_group(s: &mut State, group: u64) {
+    if s.active_task() == Some(group) {
+        s.close_task();
+    }
     let prefs = &mut s.prefs.tasks;
     prefs.members.retain(|_, target| *target != group);
     prefs.remove_group(group);
     changed(s);
 }
 
-pub(in crate::sidebar) fn new_member(s: &mut State, group: u64, source: ChatId, tx: &mut Tx) {
-    let workspace = &s.sessions[source].workspace;
-    let kind = crate::chat::WorkspaceKind::from_loose(workspace.loose);
-    let path = workspace.project.clone();
-    s.new_in(path, kind, tx);
+pub(in crate::sidebar) fn new_member(s: &mut State, group: u64, tx: &mut Tx) {
+    if let Some(path) = s
+        .prefs
+        .tasks
+        .task_project(group)
+        .and_then(|id| s.nav.catalog.project(id))
+        .and_then(|p| p.roots.first())
+        .map(|root| root.path.clone())
+    {
+        s.new_in(path, crate::chat::WorkspaceKind::Project, tx);
+    } else {
+        s.new_chat(tx);
+    }
     assign(s, s.sessions.active, Some(group));
 }

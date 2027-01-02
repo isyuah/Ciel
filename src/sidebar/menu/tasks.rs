@@ -6,6 +6,9 @@ use rune_theme_opencode::icons as ic;
 
 pub(super) enum Page {
     Projects,
+    Project(u64),
+    Link(u64),
+    Delete(u64),
     Task(String),
     Move(ChatId),
     Name(Owner),
@@ -16,6 +19,7 @@ pub(super) enum Page {
 
 #[derive(Clone, Copy)]
 pub(super) enum Owner {
+    Empty,
     Selection,
     Chat(ChatId),
     Group(u64),
@@ -69,7 +73,7 @@ fn queue_prompt(s: &State, keys: &[String], queued: usize) -> El {
         .map(|task| {
             task.group
                 .map(|id| s.prefs.tasks.groups[&id].clone())
-                .unwrap_or_else(|| s.sessions[task.target].title())
+                .unwrap_or_else(|| s.sessions[task.target.unwrap()].title())
         });
     let mut body = col()
         .key("confirm-queue")
@@ -184,6 +188,126 @@ fn project_menu(s: &State) -> El {
     list
 }
 
+pub(in crate::sidebar) fn new_task(s: &mut State, tx: &mut Tx) {
+    s.nav.menu.anchor = "task-create".into();
+    edit(s, Owner::Empty, tx);
+}
+
+pub(in crate::sidebar) fn owner(s: &mut State, group: u64) {
+    s.nav.menu.anchor = "task-owner".into();
+    page(s, Page::Project(group));
+}
+
+fn project_picker(s: &State, group: u64) -> El {
+    let current = s.prefs.tasks.task_project(group);
+    let choice = |id: Option<String>, name: &str| {
+        action(&ic::FOLDER, name, current == id.as_deref())
+            .key(format!("owner-{id:?}"))
+            .on_press(move |s: &mut State| {
+                close(s);
+                s.prefs.tasks.set_project(group, id.clone());
+                tasks::changed(s);
+            })
+    };
+    col().child(choice(None, "无项目")).children(
+        s.nav
+            .catalog
+            .projects
+            .iter()
+            .map(|p| choice(Some(p.id.clone()), &p.name)),
+    )
+}
+
+pub(in crate::sidebar) fn link(s: &mut State, group: u64, tx: &mut Tx) {
+    s.nav.menu.anchor = "task-link-existing".into();
+    input(s, Page::Link(group), "", tx);
+}
+
+fn link_picker(s: &State, group: u64) -> El {
+    let query = s.nav.menu.name.text.trim().to_lowercase();
+    let entries = tasks::layout(s);
+    let mut candidates: Vec<_> = entries
+        .tasks
+        .values()
+        .filter(|task| task.group.is_none())
+        .flat_map(|task| task.members.iter().copied())
+        .filter(|&id| {
+            let chat = &s.sessions[id];
+            !chat.meta.subagent
+                && (query.is_empty()
+                    || super::super::listing::matches(
+                        chat,
+                        &query,
+                        &super::super::project_name(s, id),
+                    )
+                    || s.local_title(id).to_lowercase().contains(&query))
+        })
+        .collect();
+    candidates.sort_unstable_by_key(|&id| std::cmp::Reverse(s.sessions[id].meta.updated));
+    let mut list = col().gap(4.).child(
+        search(&s.nav.menu.name, "task-input", "搜索独立会话或项目")
+            .on_edit(|s: &mut State| &mut s.nav.menu.name),
+    );
+    if candidates.is_empty() {
+        list = list.child(
+            label("暂无匹配的独立会话", 13., 460.)
+                .color(muted())
+                .padding(6.),
+        );
+    }
+    for id in candidates {
+        let title = if s.sessions[id].meta.thread.is_some() {
+            s.sessions[id].title()
+        } else {
+            s.local_title(id)
+        };
+        list = list.child(
+            command(&ic::NEW_SESSION, &title, move |s, _| {
+                tasks::assign(s, id, Some(group))
+            })
+            .key(format!("link-{id}"))
+            .help(super::super::project_name(s, id)),
+        );
+    }
+    list
+}
+
+fn confirm_delete(s: &State, group: u64) -> El {
+    col()
+        .key("task-confirm-delete")
+        .gap(10.)
+        .padding(6.)
+        .child(
+            label(
+                format!("删除「{}」？", s.prefs.tasks.groups[&group]),
+                14.,
+                600.,
+            )
+            .wrap_anywhere(),
+        )
+        .child(
+            label(
+                "描述、待办、备注和提醒将被删除，关联会话会保留。",
+                13.,
+                460.,
+            )
+            .color(muted())
+            .wrap_anywhere(),
+        )
+        .child(
+            row()
+                .gap(6.)
+                .justify_end()
+                .child(secondary("取消").on_press(close))
+                .child(danger("删除事项").key("task-delete-confirm").on_press(
+                    move |s: &mut State| {
+                        close(s);
+                        tasks::delete_group(s, group);
+                    },
+                )),
+        )
+}
+
 pub(in crate::sidebar) fn combine(s: &mut State, tx: &mut Tx) {
     s.nav.menu.anchor = "task-combine".into();
     edit(s, Owner::Selection, tx);
@@ -191,7 +315,7 @@ pub(in crate::sidebar) fn combine(s: &mut State, tx: &mut Tx) {
 
 fn edit(s: &mut State, owner: Owner, tx: &mut Tx) {
     let title = match owner {
-        Owner::Selection => String::new(),
+        Owner::Empty | Owner::Selection => String::new(),
         Owner::Chat(id) => s.sessions[id].title(),
         Owner::Group(group) => s.prefs.tasks.groups[&group].clone(),
     };
@@ -217,6 +341,7 @@ fn save(s: &mut State, tx: &mut Tx) {
                 return;
             }
             match *owner {
+                Owner::Empty => tasks::create_empty(s, value, tx),
                 Owner::Selection => tasks::combine(s, value),
                 Owner::Chat(id) => tasks::create(s, id, value),
                 Owner::Group(id) => {
@@ -402,14 +527,13 @@ fn actions(s: &State, key: &str, mut list: El) -> El {
         .key("task-pin"),
     );
     if let Some(group) = task.group {
-        let source = task.source(s);
         list = list
             .child(divider())
             .child(
                 command(
                     &ic::NEW_SESSION,
                     "在事项中新建会话",
-                    move |s, tx| tasks::new_member(s, group, source, tx),
+                    move |s, tx| tasks::new_member(s, group, tx),
                 )
                 .key("task-add-chat"),
             )
@@ -420,10 +544,10 @@ fn actions(s: &State, key: &str, mut list: El) -> El {
                 .key("task-rename"),
             )
             .child(
-                command(&ic::MINUS, "解散事项并保留会话", move |s, _| {
-                    tasks::dissolve(s, group)
+                command(&ic::MINUS, "删除事项…", move |s, _| {
+                    page(s, Page::Delete(group))
                 })
-                .key("task-dissolve"),
+                .key("task-delete"),
             );
     }
     list
@@ -453,13 +577,16 @@ pub(super) fn conversation(s: &State, id: ChatId, mut list: El) -> El {
 pub(super) fn view(s: &State, page: &Page) -> El {
     match page {
         Page::Projects => project_menu(s),
+        Page::Project(id) => project_picker(s, *id),
+        Page::Link(id) => link_picker(s, *id),
+        Page::Delete(id) => confirm_delete(s, *id),
         Page::ConfirmQueue { keys, queued } => queue_prompt(s, keys, *queued),
         Page::Task(key) => actions(s, key, col().key("task-actions")),
         Page::Move(id) => move_menu(s, *id),
         Page::Name(owner) => form(
             s,
             match owner {
-                Owner::Chat(_) | Owner::Selection => "新建事项",
+                Owner::Empty | Owner::Chat(_) | Owner::Selection => "新建事项",
                 Owner::Group(_) => "重命名事项",
             },
             "事项名称",

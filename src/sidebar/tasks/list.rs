@@ -33,7 +33,7 @@ pub(in crate::sidebar) struct Task {
     pub group: Option<u64>,
     pub members: Vec<ChatId>,
     pub status: Status,
-    pub target: ChatId,
+    pub target: Option<ChatId>,
     pub busy: bool,
     pub current: bool,
     pub updated: i64,
@@ -45,12 +45,26 @@ pub(in crate::sidebar) struct Task {
 }
 
 impl Task {
-    pub fn source(&self, s: &State) -> ChatId {
-        if self.members.contains(&s.sessions.active) {
-            s.sessions.active
-        } else {
-            self.members[0]
+    fn new(group: Option<u64>, updated: i64) -> Self {
+        Self {
+            group,
+            item: Item::default(),
+            members: Vec::new(),
+            status: Status::Idle,
+            target: None,
+            busy: false,
+            current: false,
+            updated,
+            lane: Lane::Inbox,
+            rank: 0,
+            has_local: false,
+            pending: Pending::default(),
         }
+    }
+
+    pub fn project<'a>(&self, s: &'a State) -> Option<&'a str> {
+        let id = s.prefs.tasks.task_project(self.group?)?;
+        Some(&s.nav.catalog.project(id)?.name)
     }
 
     fn idle_thread(&self) -> bool {
@@ -78,11 +92,18 @@ impl Task {
         query: &str,
     ) -> bool {
         let filter = s.nav.tasks.project.as_deref();
-        let title_match = !query.is_empty()
-            && self
-                .group
-                .is_some_and(|group| s.prefs.tasks.groups[&group].to_lowercase().contains(query));
-        let mut matched = false;
+        let title_match = self.group.is_some_and(|group| {
+            query.is_empty()
+                || crate::palette::matches_query(
+                    &s.prefs.tasks.groups[&group],
+                    self.project(s).unwrap_or_default(),
+                    &s.prefs.tasks.task_text(group),
+                    query,
+                )
+        });
+        let owner_matches = filter
+            .is_none_or(|p| self.group.and_then(|id| s.prefs.tasks.task_project(id)) == Some(p));
+        let mut matched = owner_matches && title_match;
         for &member in &self.members {
             let children = agents.get(&member).into_iter().flatten().copied();
             for id in std::iter::once(member).chain(children) {
@@ -95,19 +116,17 @@ impl Task {
                 self.current |= !s.stress && s.sessions.active == id;
                 self.updated = self.updated.max(chat.meta.updated);
                 let priority = (aggregate_status(status), chat.meta.updated);
-                if id == self.target
-                    || priority
+                if self.target.is_none_or(|target| {
+                    priority
                         > (
                             aggregate_status(self.status),
-                            s.sessions[self.target].meta.updated,
+                            s.sessions[target].meta.updated,
                         )
-                {
+                }) {
                     self.status = status;
-                    self.target = id;
+                    self.target = Some(id);
                 }
-                if !matched
-                    && filter.is_none_or(|p| chat.workspace.project_id.as_deref() == Some(p))
-                {
+                if !matched && (owner_matches || chat.workspace.project_id.as_deref() == filter) {
                     matched = query.is_empty()
                         || title_match
                         || listing::matches(chat, query, &project_name(s, id))
@@ -184,9 +203,9 @@ impl Row {
             Self::Heading(..) => 35.,
             Self::Group(_, pending) => {
                 if pending.empty() {
-                    40.
-                } else {
                     58.
+                } else {
+                    78.
                 }
             }
             Self::Chat(row) => row.height,
@@ -224,7 +243,10 @@ pub(in crate::sidebar) fn layout(s: &State) -> Rc<Layout> {
 }
 
 // Search includes folded groups and is independent of the sidebar's project filter.
-pub(crate) fn visit_tasks<'a>(s: &'a State, mut visit: impl FnMut(u64, &'a str, &[ChatId])) {
+pub(crate) fn visit_tasks<'a>(
+    s: &'a State,
+    mut visit: impl FnMut(u64, &'a str, Option<&str>, &[ChatId]),
+) {
     if !s.prefs.tasks.enabled {
         return;
     }
@@ -236,7 +258,12 @@ pub(crate) fn visit_tasks<'a>(s: &'a State, mut visit: impl FnMut(u64, &'a str, 
         .collect();
     groups.sort_unstable_by_key(|(id, task)| (std::cmp::Reverse(task.updated), *id));
     for (group, task) in groups {
-        visit(group, &s.prefs.tasks.groups[&group], &task.members);
+        visit(
+            group,
+            &s.prefs.tasks.groups[&group],
+            task.project(s),
+            &task.members,
+        );
     }
 }
 
@@ -314,6 +341,12 @@ impl Layout {
     }
 
     fn collect_members(&mut self, s: &State) {
+        for &group in s.prefs.tasks.groups.keys() {
+            self.tasks.insert(
+                super::group_key(group),
+                Task::new(Some(group), s.prefs.tasks.briefs[&group].updated),
+            );
+        }
         let mut roots = HashMap::new();
         for (id, chat) in s.sessions.indexed() {
             if chat.meta.archived || chat.meta.deleted || s.nav.deleting(id) {
@@ -344,20 +377,7 @@ impl Layout {
                 continue;
             }
             let key = prefs.key(scope);
-            let task = self.tasks.entry(key).or_insert_with(|| Task {
-                group,
-                item: Item::default(),
-                members: Vec::new(),
-                status: Status::Idle,
-                target: id,
-                busy: false,
-                current: false,
-                updated: 0,
-                lane: Lane::Inbox,
-                rank: 0,
-                has_local: false,
-                pending: Pending::default(),
-            });
+            let task = self.tasks.entry(key).or_insert_with(|| Task::new(group, 0));
             task.members.push(id);
             task.has_local |= chat.meta.thread.is_none();
         }

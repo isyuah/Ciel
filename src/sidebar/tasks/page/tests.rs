@@ -85,3 +85,47 @@ fn completing_a_written_brief_and_quitting_during_autosave_preserves_it() {
     assert!(s.prefs.tasks.briefs[&1].todos.is_empty());
     s.close_drafts();
 }
+
+#[test]
+fn independent_task_links_searches_and_deletes_only_after_confirmation() {
+    let mut rt = crate::app().headless_runtime((1180., 900.), rune::Env::new(true, 1.));
+    let _requests = crate::test_support::connect(&mut rt.state);
+    rt.update(|s, tx| {
+        set_task_mode(s, 1, tx);
+        s.register(&json!({"id":"solo","name":"现有会话"}));
+    });
+    rt.frame(0.05);
+    rt.click("task-create");
+    rt.frame(0.05);
+    rt.paste("新事项");
+    rt.frame(0.05);
+    rt.click("task-save");
+    rt.frame(0.05);
+    assert_eq!(rt.state.active_task(), Some(1));
+    assert!(layout(&rt.state).tasks["group:1"].members.is_empty());
+    rt.click("task-notes");
+    rt.paste("回归检查");
+    rt.frame(0.05);
+    let id = rt.state.sessions.threads["solo"];
+    rt.click("task-link-existing");
+    rt.frame(0.05);
+    rt.click(&format!("link-{id}"));
+    rt.frame(0.05);
+    assert_eq!(layout(&rt.state).tasks["group:1"].members, [id]);
+    rt.update(|s, _| {
+        crate::sidebar::tasks::assign(s, id, None);
+        s.nav.query = TextEdit::new("回归检查");
+        s.nav.tasks.invalidate();
+    });
+    rt.frame(0.05);
+    assert!(rt.find("group-open-1").is_some());
+    rt.click("task-page-menu");
+    rt.frame(0.05);
+    rt.click("task-delete");
+    rt.frame(0.05);
+    assert_eq!(rt.state.prefs.tasks.briefs[&1].notes, "回归检查");
+    rt.click("task-delete-confirm");
+    rt.frame(0.05);
+    assert!(rt.state.prefs.tasks.briefs.is_empty());
+    assert!(!rt.state.sessions[id].meta.deleted);
+}

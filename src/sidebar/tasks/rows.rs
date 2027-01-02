@@ -92,7 +92,7 @@ pub(super) fn group(
         .h_full()
         .center_y()
         .gap(4.)
-        .children((!searching).then(|| {
+        .children((!searching && !task.members.is_empty()).then(|| {
             icon_button(
                 if closed {
                     &ic::CHEVRON_RIGHT
@@ -114,6 +114,7 @@ pub(super) fn group(
                 super::changed(s);
             })
         }))
+        .child(icon(&ic::CHECKLIST, 16.).key("task-icon").color(accent()))
         .children(task.item.pinned.then(|| {
             icon(&details::PIN, 12.)
                 .key("pinned")
@@ -142,7 +143,7 @@ pub(super) fn group(
         } else {
             details::status(None, task.status, super::super::now(), task.updated)
         };
-        let focus = task.target;
+        let focus = task.target.unwrap();
         let trailing = if compact {
             quick_actions(key, None, count, menu, format!("task-{key}"))
         } else {
@@ -190,18 +191,37 @@ pub(super) fn group(
         ));
     }
     let height = layout(s).rows[index].height() - 2.;
-    let content = if let Some(tags) = details::pending(pending, false) {
-        col()
-            .min_w(0.)
-            .grow(1.)
-            .shrink()
-            .justify_center()
-            .gap(2.)
-            .child(open.h(26.).w_full())
-            .child(tags.pl(18.))
-    } else {
-        open
-    };
+    let info = row()
+        .key("task-info")
+        .center_y()
+        .gap(6.)
+        .pl(if task.members.is_empty() || searching {
+            0.
+        } else {
+            24.
+        })
+        .children(
+            s.prefs.tasks.briefs[&id]
+                .progress()
+                .map(|progress| badge(progress, Tone::Accent).key("progress")),
+        )
+        .child(
+            label(task.project(s).unwrap_or("无项目"), 12., 460.)
+                .color(muted())
+                .min_w(0.)
+                .shrink()
+                .truncate(),
+        )
+        .on_press(move |s: &mut State, tx: &mut Tx| crate::sidebar::open_task(s, id, tx));
+    let content = col()
+        .min_w(0.)
+        .grow(1.)
+        .shrink()
+        .justify_center()
+        .gap(2.)
+        .child(open.h(26.).w_full())
+        .child(info)
+        .children(details::pending(pending, false).map(|tags| tags.pl(18.)));
     base(s, key, task, index, height)
         .on_secondary_press(move |s: &mut State, _, _| actions::open(s, target.clone()))
         .child(content)
@@ -389,10 +409,10 @@ pub(super) fn chat(s: &State, list: &Layout, entry: &ChatRow, index: usize, now:
         .key(format!("chat-menu-{id}"))
         .on_press(move |s: &mut State| menu::chat(s, id));
     let detail = details::project(s, id, !child && task.item.pinned);
-    let agent_link = !child && task.target != id && state >= Status::Unread;
+    let agent_link = !child && task.target != Some(id) && state >= Status::Unread;
     let detail = if agent_link || state >= Status::Input {
         let info = if agent_link {
-            let target = task.target;
+            let target = task.target.unwrap();
             info.help("打开有新进展的子智能体")
                 .on_press(move |s: &mut State, tx: &mut Tx| s.select(target, tx))
         } else {

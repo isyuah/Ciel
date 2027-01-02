@@ -1,16 +1,18 @@
 use super::{TaskPreferences, group_key};
-use std::{collections::HashSet, io};
+use std::io;
 
 impl TaskPreferences {
     pub(crate) fn decode(data: &[u8]) -> io::Result<Self> {
-        let tasks: TaskPreferences = serde_json::from_slice(data)?;
-        let groups: HashSet<_> = tasks.members.values().copied().collect();
+        let mut tasks: TaskPreferences = serde_json::from_slice(data)?;
+        let groups = &tasks.groups;
         if tasks.sequence == u64::MAX
-            || groups.len() != tasks.groups.len()
-            || tasks.briefs.keys().any(|id| !groups.contains(id))
-            || groups
-                .iter()
-                .any(|id| *id > tasks.sequence || !tasks.groups.contains_key(id))
+            || groups.keys().any(|&id| id == 0 || id > tasks.sequence)
+            || tasks
+                .briefs
+                .keys()
+                .chain(tasks.members.values())
+                .chain(&tasks.collapsed)
+                .any(|id| !groups.contains_key(id))
             || tasks
                 .members
                 .keys()
@@ -23,13 +25,16 @@ impl TaskPreferences {
                     && !key
                         .strip_prefix("group:")
                         .and_then(|id| id.parse().ok())
-                        .is_some_and(|id| groups.contains(&id) && group_key(id) == *key)
+                        .is_some_and(|id| groups.contains_key(&id) && group_key(id) == *key)
             })
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "事项与会话的关联无效",
             ));
+        }
+        for &id in groups.keys() {
+            tasks.briefs.entry(id).or_default();
         }
         Ok(tasks)
     }

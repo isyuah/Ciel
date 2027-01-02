@@ -159,8 +159,8 @@ fn an_empty_group_can_be_completed_and_restored() {
     let local = s.sessions.active;
     create(&mut s, local, "空白事项".into());
     apply(&mut s, &[group_key(1)], Disposition::Settled(10), &mut tx);
-    assert!(s.prefs.tasks.groups.is_empty());
-    assert!(layout(&s).tasks.is_empty());
+    assert_eq!(layout(&s).tasks["group:1"].lane, Lane::Settled);
+    assert!(layout(&s).tasks["group:1"].members.is_empty());
     undo_completion(&mut s, &mut tx);
     assert_eq!(s.prefs.tasks.groups[&1], "空白事项");
     assert_eq!(layout(&s).tasks["group:1"].members, [local]);
@@ -242,7 +242,7 @@ fn completion_releases_only_empty_slots_and_undo_respects_reuse() {
     set_task_mode(&mut s, 1, &mut tx);
     let a = session(&mut s, "root");
     create(&mut s, a, "工作".into());
-    new_member(&mut s, 1, a, &mut tx);
+    new_member(&mut s, 1, &mut tx);
     let draft = s.sessions.active;
     let keys = [group_key(1)];
     apply(&mut s, &keys, Disposition::Settled(10), &mut tx);
@@ -375,7 +375,7 @@ fn grouped_draft_follows_workspace_and_becomes_a_real_thread() {
     set_task_mode(&mut s, 1, &mut tx);
     let root = session(&mut s, "root");
     create(&mut s, root, "协作".into());
-    new_member(&mut s, 1, root, &mut tx);
+    new_member(&mut s, 1, &mut tx);
     let draft = s.sessions.active;
     assert_eq!(key_for(&s, draft), key_for(&s, root));
     s.sessions[draft].input.draft.text.insert("hello");
@@ -394,8 +394,8 @@ fn grouped_draft_follows_workspace_and_becomes_a_real_thread() {
     super::super::notify(&mut s, "thread/deleted", &json!({"threadId":"root"}));
     assert_eq!(layout(&s).tasks["group:1"].members, vec![dest]);
     super::super::notify(&mut s, "thread/deleted", &json!({"threadId":"new-member"}));
-    assert!(s.prefs.tasks.groups.is_empty());
-    assert!(s.prefs.tasks.items.is_empty());
+    assert_eq!(s.prefs.tasks.groups[&1], "协作");
+    assert!(layout(&s).tasks["group:1"].members.is_empty());
 }
 
 #[test]
@@ -405,7 +405,7 @@ fn choosing_a_project_before_typing_keeps_the_conversation_in_its_task() {
     set_task_mode(&mut s, 1, &mut tx);
     let root = session(&mut s, "root");
     create(&mut s, root, "协作".into());
-    new_member(&mut s, 1, root, &mut tx);
+    new_member(&mut s, 1, &mut tx);
     let original = s.sessions.active;
 
     s.switch_workspace(
@@ -433,9 +433,9 @@ fn switching_to_an_empty_draft_in_another_task_keeps_both_drafts_separate() {
     let second = s.sessions.threads["second"];
     create(&mut s, first, "设计".into());
     create(&mut s, second, "验收".into());
-    new_member(&mut s, 2, second, &mut tx);
+    new_member(&mut s, 2, &mut tx);
     let target = s.sessions.active;
-    new_member(&mut s, 1, first, &mut tx);
+    new_member(&mut s, 1, &mut tx);
     let source = s.sessions.active;
     s.sessions[source].input.draft.text.insert("设计稿");
 
@@ -479,7 +479,7 @@ fn snooze_survives_background_start_and_wakes_on_subagent_request() {
     reminders::tick(&mut s, &mut tx, 2);
     let entries = layout(&s);
     assert_eq!(entries.tasks[&key].lane, Lane::Inbox);
-    assert_eq!(entries.tasks[&key].target, child);
+    assert_eq!(entries.tasks[&key].target, Some(child));
     assert_eq!(entries.tasks.len(), 1);
     assert!(s.nav.tasks.deadline.is_none());
 }
@@ -956,7 +956,7 @@ fn group_returns_to_inbox_on_approval_and_done_survives_reading() {
     s.nav.activity_changed();
     reminders::tick(&mut s, &mut tx, 12);
     assert_eq!(layout(&s).tasks[&key].lane, Lane::Inbox);
-    assert_eq!(layout(&s).tasks[&key].target, b);
+    assert_eq!(layout(&s).tasks[&key].target, Some(b));
     s.sessions[a].meta.status.clear();
     s.sessions[b].meta.status.clear();
     s.sessions[a].meta.unread = true;
@@ -1041,16 +1041,16 @@ fn multiple_new_members_keep_separate_drafts_in_the_same_project_after_restart()
     set_task_mode(&mut s, 1, &mut tx);
     let a = session(&mut s, "root");
     create(&mut s, a, "工作".into());
-    new_member(&mut s, 1, a, &mut tx);
+    new_member(&mut s, 1, &mut tx);
     let first = s.sessions.active;
     s.sessions[first].input.draft.text.insert("设计稿");
     s.draft_edited(&mut tx);
-    new_member(&mut s, 1, a, &mut tx);
+    new_member(&mut s, 1, &mut tx);
     let second = s.sessions.active;
     assert_ne!(first, second);
     s.sessions[second].input.draft.text.insert("验证稿");
     s.draft_edited(&mut tx);
-    new_member(&mut s, 1, a, &mut tx);
+    new_member(&mut s, 1, &mut tx);
     let blank = s.current().scope();
     s.switch_workspace(
         "D:/Changed".into(),

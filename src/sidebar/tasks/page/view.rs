@@ -1,6 +1,6 @@
 use super::*;
 use crate::sidebar::{
-    activity,
+    ChatId, activity,
     menu::tasks as actions,
     tasks::{Disposition, Lane, Status, details, list::Task},
 };
@@ -86,6 +86,15 @@ pub(crate) fn task_page(s: &State) -> Option<El> {
         .max_w(820.)
         .padding(16.)
         .gap(14.)
+        .child(
+            ghost(&format!(
+                "所属项目    {}",
+                task.project(s).unwrap_or("无项目")
+            ))
+            .key("task-owner")
+            .help("更改所属项目")
+            .on_press(move |s: &mut State| actions::owner(s, group)),
+        )
         .child(
             section_card()
                 .key("goal")
@@ -248,7 +257,6 @@ fn checklist(page: &Page, brief: &Brief) -> El {
 }
 
 fn members(s: &State, group: u64, task: &Task) -> El {
-    let source = task.source(s);
     let mut list = section_card().key("task-members").gap(4.).child(
         row()
             .key("title")
@@ -259,11 +267,19 @@ fn members(s: &State, group: u64, task: &Task) -> El {
             .child(badge(task.members.len().to_string(), Tone::Neutral))
             .child(el().grow(1.))
             .child(
+                ghost("关联已有会话")
+                    .key("task-link-existing")
+                    .on_press(move |s: &mut State, tx: &mut Tx| actions::link(s, group, tx)),
+            )
+            .child(
                 secondary("新建会话")
                     .key("task-new-chat")
-                    .on_press(move |s: &mut State, tx: &mut Tx| new_member(s, group, source, tx)),
+                    .on_press(move |s: &mut State, tx: &mut Tx| new_member(s, group, tx)),
             ),
     );
+    if task.members.is_empty() {
+        list = list.child(label("暂无关联会话", 13., 450.).color(muted()).py(6.));
+    }
     let entries = layout(s);
     for &id in &task.members {
         list = list.child(member(s, id, false));
@@ -277,7 +293,7 @@ fn members(s: &State, group: u64, task: &Task) -> El {
         ghost("带入事项背景新建会话")
             .key("task-new-context")
             .help("将事项名称、描述和未完成的待办填入新会话草稿")
-            .on_press(move |s: &mut State, tx: &mut Tx| new_with_context(s, group, source, tx)),
+            .on_press(move |s: &mut State, tx: &mut Tx| new_with_context(s, group, tx)),
     )
 }
 
