@@ -10,7 +10,7 @@ use std::{
 pub(super) type Result<T> = std::result::Result<T, String>;
 
 pub(super) fn command(root: &Path) -> Command {
-    let mut cmd = Command::new("git");
+    let mut cmd = crate::desktop::environment::command("git");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

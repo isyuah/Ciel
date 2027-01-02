@@ -11,15 +11,15 @@ use std::{
     path::Path,
 };
 
-#[cfg(target_os = "linux")]
-mod deb;
-#[cfg(target_os = "linux")]
-pub use deb::{Prepared, installed_version, prepare};
-#[cfg(not(target_os = "linux"))]
+#[cfg(unix)]
+mod installer;
+#[cfg(unix)]
+pub use installer::{Prepared, SUPPORTED, installed_version, prepare};
+#[cfg(windows)]
 mod velopack;
 #[cfg(all(test, windows))]
 pub use velopack::installation;
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 pub use velopack::{Prepared, installed_version, prepare};
 
 fn hex(bytes: &[u8]) -> String {
@@ -69,9 +69,9 @@ fn verified(path: &Path, full: &Asset, alternate: Option<&Asset>) -> Result<File
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Progress {
     Full(u8),
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     Delta(u8),
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     Patching,
     Verifying,
 }

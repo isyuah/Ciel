@@ -1,4 +1,3 @@
-use super::super::Appearance;
 use sha2::{Digest, Sha256};
 use std::{
     fs, io,
@@ -11,7 +10,7 @@ const MAX_CACHE_FILES: usize = 6;
 const MAX_CACHE_BYTES: u64 = 512 * 1024 * 1024;
 
 pub(super) fn cache_dir() -> io::Result<PathBuf> {
-    Ok(Appearance::file()?.with_file_name("wallpaper-cache"))
+    Ok(crate::paths::data()?.join("wallpaper-cache"))
 }
 
 fn cache_key(source: &Path) -> io::Result<String> {

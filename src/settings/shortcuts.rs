@@ -77,7 +77,7 @@ const GROUPS: &[ShortcutGroup] = &[
             },
             ShortcutEntry {
                 label: "切换模型与推理强度",
-                keys: "Ctrl+M",
+                keys: crate::app::shortcuts::bindings::MODEL_KEYS,
                 keywords: "model effort 模型 推理",
             },
             ShortcutEntry {

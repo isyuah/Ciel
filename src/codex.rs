@@ -1,6 +1,6 @@
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -69,9 +69,9 @@ impl Server {
         // Resolve explicit relative paths before changing cwd, but keep PATH lookup for "codex".
         let program = Path::new(&prefs.codex);
         let mut command = if program.is_relative() && program.components().count() > 1 {
-            Command::new(std::path::absolute(program)?)
+            crate::desktop::environment::command(std::path::absolute(program)?)
         } else {
-            Command::new(program)
+            crate::desktop::environment::command(program)
         };
         // Velopack replaces the entire current directory. Descendants can outlive Ciel.
         let home = std::env::home_dir().ok_or_else(|| io::Error::other("找不到用户主目录"))?;

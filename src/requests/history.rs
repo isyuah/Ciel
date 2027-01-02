@@ -1,9 +1,6 @@
 use super::*;
 use crate::ChatId;
-use crate::{
-    items::{History, Item, Kind},
-    wallpaper::Appearance,
-};
+use crate::items::{History, Item, Kind};
 use rusqlite::{Connection, params};
 use std::{error::Error, fs};
 
@@ -40,7 +37,7 @@ impl Journal {
             let db = if cfg!(test) || rune::is_headless() {
                 Connection::open_in_memory()?
             } else {
-                let path = Appearance::file()?.with_file_name("questions.sqlite3");
+                let path = crate::paths::data()?.join("questions.sqlite3");
                 fs::create_dir_all(path.parent().unwrap())?;
                 Connection::open(path)?
             };

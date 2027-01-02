@@ -4,7 +4,7 @@ mod cache;
 mod posters;
 
 use std::{
-    env, fs, io,
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -119,16 +119,7 @@ impl Default for Appearance {
 
 impl Appearance {
     pub fn file() -> io::Result<PathBuf> {
-        #[cfg(windows)]
-        let dir = env::var_os("LOCALAPPDATA").map(PathBuf::from);
-        #[cfg(not(windows))]
-        let dir = env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute());
-        let dir = dir
-            .or_else(|| env::home_dir().map(|p| p.join(".config")))
-            .ok_or_else(|| io::Error::other("找不到用户配置目录"))?;
-        Ok(dir.join("Ciel").join("appearance.json"))
+        Ok(crate::paths::data()?.join("appearance.json"))
     }
 
     pub fn read() -> io::Result<Self> {

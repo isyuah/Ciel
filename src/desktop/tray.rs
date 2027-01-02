@@ -195,9 +195,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) {
         if tray.enabled {
             match create(app.clone()) {
                 Ok(icon) => tray.icon = Some(icon),
-                Err(e) => s
-                    .notices
-                    .report(format!("系统托盘不可用，关闭窗口将退出应用。{e}")),
+                Err(e) => s.notices.report(format!("系统托盘不可用。{e}")),
             }
         }
     }
@@ -214,7 +212,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) {
     }
 }
 fn hide_on_close(prefs: &super::Preferences, available: bool) -> bool {
-    prefs.tray && !prefs.exit_on_close && available
+    !prefs.exit_on_close && (cfg!(target_os = "macos") || (prefs.tray && available))
 }
 pub fn close(s: &mut State, tx: &mut Tx) {
     let tray = &mut s.desktop.tray;
@@ -231,14 +229,26 @@ pub fn close(s: &mut State, tx: &mut Tx) {
         request_exit(s, tx);
     }
 }
+fn can_exit(s: &State) -> bool {
+    counts(s).0 == 0
+        && s.workbench.live_terminals(None).is_empty()
+        && s.workbench.reader.unsaved().next().is_none()
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn quit(s: &mut State, tx: &mut Tx) -> rune::QuitResponse {
+    if can_exit(s) || matches!(s.desktop.tray.exit, Exit::Stopping(_)) {
+        return rune::QuitResponse::Quit;
+    }
+    request_exit(s, tx);
+    rune::QuitResponse::Defer
+}
+
 fn request_exit(s: &mut State, tx: &mut Tx) {
     if matches!(s.desktop.tray.exit, Exit::Stopping(_)) {
         return;
     }
-    if counts(s).0 == 0
-        && s.workbench.live_terminals(None).is_empty()
-        && s.workbench.reader.unsaved().next().is_none()
-    {
+    if can_exit(s) {
         tx.close_window();
         return;
     }
@@ -343,9 +353,15 @@ pub fn dialog(s: &State) -> Option<El> {
 fn close_and_explicit_exit_protect_busy_threads() {
     let mut s = State::new();
     assert!(hide_on_close(&s.prefs.desktop, true));
-    assert!(!hide_on_close(&s.prefs.desktop, false));
+    assert_eq!(
+        hide_on_close(&s.prefs.desktop, false),
+        cfg!(target_os = "macos")
+    );
     s.prefs.desktop.tray = false;
-    assert!(!hide_on_close(&s.prefs.desktop, true));
+    assert_eq!(
+        hide_on_close(&s.prefs.desktop, true),
+        cfg!(target_os = "macos")
+    );
     s.sessions[ChatId(0)].turn_state.id = Some("running".into());
     close(&mut s, &mut Tx::default());
     let mut rt = rune::Runtime::new(

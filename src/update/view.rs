@@ -1,14 +1,14 @@
 use super::{Install, Phase, Preferences, Progress, check, download, feed};
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 use super::{blocked, restart, toggle_auto_restart};
 use crate::{State, ui};
 use rune::{El, ScrollSpec, Tx, col, el, icon, row, tok::motion};
 use rune_kit::{Markdown, MarkdownStyle};
 use rune_theme_opencode::icons as ic;
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 const READY_LABEL: &str = "查看安装包";
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 const READY_LABEL: &str = "重启更新";
 
 pub fn open(s: &mut State) {
@@ -37,12 +37,12 @@ pub fn title(s: &State, compact: bool) -> Option<El> {
         Install::Downloading(Progress::Full(p)) => {
             (format!("下载 {p}%"), ui::Tone::Accent, true, &ic::DOWNLOAD)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
         Install::Downloading(Progress::Delta(p)) => {
             (format!("下载 {p}%"), ui::Tone::Accent, true, &ic::DOWNLOAD)
         }
         Install::Downloading(_) => ("准备更新".into(), ui::Tone::Accent, true, &ic::DOWNLOAD),
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
         Install::Ready(_) if s.updater.restart_when_idle => {
             ("等待重启".into(), ui::Tone::Warning, true, &ic::REFRESH)
         }

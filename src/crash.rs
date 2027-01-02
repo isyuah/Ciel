@@ -1,4 +1,4 @@
-use crate::{logging, wallpaper::Appearance};
+use crate::logging;
 use chrono::DateTime;
 use std::{
     backtrace::Backtrace,
@@ -21,7 +21,11 @@ const TRUNCATED: &str = "\n[report truncated]\n";
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 pub fn log_path() -> io::Result<PathBuf> {
-    Ok(Appearance::file()?.with_file_name("crash.log"))
+    #[cfg(target_os = "macos")]
+    let dir = crate::paths::logs()?;
+    #[cfg(not(target_os = "macos"))]
+    let dir = crate::paths::data()?;
+    Ok(dir.join("crash.log"))
 }
 
 // Cache named threads at startup. Asking for thread::current() in the hook can

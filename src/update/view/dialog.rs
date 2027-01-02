@@ -81,14 +81,16 @@ pub fn dialog(s: &State, size: (f32, f32)) -> El {
                         status_card = Some(card.key("update-progress"));
                         (caption, ui::Tone::Accent)
                     }
-                    #[cfg(target_os = "linux")]
+                    #[cfg(unix)]
                     Install::Ready(package) => {
                         let path = package.path.clone();
+                        let instructions = if cfg!(target_os = "macos") {
+                            "退出 Ciel 后打开磁盘映像，将 Ciel 拖到“应用程序”替换旧版。"
+                        } else {
+                            "请用系统软件包管理器安装，完成后重新打开 Ciel。"
+                        };
                         status_card = Some(notice_banner(
-                            format!(
-                                "安装包已校验。请用系统软件包管理器安装，完成后重新打开 Ciel。\n{}",
-                                path.display()
-                            ),
+                            format!("安装包已校验。{instructions}\n{}", path.display()),
                             ui::Tone::Success,
                         ));
                         footer = footer.child(action("打开所在文件夹").on_press(
@@ -102,7 +104,7 @@ pub fn dialog(s: &State, size: (f32, f32)) -> El {
                         ));
                         ("已下载".to_owned(), ui::Tone::Success)
                     }
-                    #[cfg(not(target_os = "linux"))]
+                    #[cfg(windows)]
                     Install::Ready(_) => {
                         let busy = blocked(s);
                         let armed = s.updater.restart_when_idle;
@@ -211,10 +213,10 @@ fn release_notes(notes: &str) -> Option<El> {
 }
 fn download_progress(progress: &Progress, width: f32) -> (El, String) {
     let (stage, pct) = match progress {
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
         Progress::Delta(p) => ("正在下载增量更新包", Some(*p)),
         Progress::Full(p) => ("正在下载完整更新包", Some(*p)),
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
         Progress::Patching => ("正在合并增量更新包…", None),
         Progress::Verifying => ("正在校验更新包…", None),
     };

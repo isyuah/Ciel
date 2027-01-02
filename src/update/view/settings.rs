@@ -97,7 +97,9 @@ pub fn settings(s: &State) -> El {
         .child(toggle(
             s,
             "update-download",
-            if cfg!(target_os = "linux") {
+            if cfg!(target_os = "macos") {
+                "自动下载 .dmg 安装包，手动安装"
+            } else if cfg!(target_os = "linux") {
                 "自动下载 .deb 安装包，手动安装"
             } else {
                 "自动下载，重启前询问"
@@ -149,7 +151,9 @@ pub fn settings(s: &State) -> El {
         panel = panel.child(
             ui::inset(row().w_full().padding(10.).center_y())
                 .key("update-install-hint")
-                .child(message(if cfg!(target_os = "linux") {
+                .child(message(if cfg!(target_os = "macos") {
+                    "自动检查和下载适用于 Apple 芯片的 Mac。"
+                } else if cfg!(target_os = "linux") {
                     "自动检查和下载适用于 Linux amd64。"
                 } else {
                     "自动检查和下载适用于 Windows x64 安装版。"

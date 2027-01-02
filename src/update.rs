@@ -44,9 +44,9 @@ pub struct Updater {
     installed: Option<Version>,
     editor: TextEdit,
     next_check: Option<f64>,
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     restart_when_idle: bool,
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     idle_since: Option<f64>,
     phase: Phase,
     events: Option<Receiver<Event>>,
@@ -87,14 +87,14 @@ impl Updater {
         self.next_check = (prefs.automatic && self.installed.is_some()).then_some(at);
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     fn clear_auto_restart(&mut self) {
         self.restart_when_idle = false;
         self.idle_since = None;
     }
 
     fn fail(&mut self, error: String) {
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
         self.clear_auto_restart();
         match &mut self.phase {
             Phase::Update(release, state) if release.fresh().is_ok() => {
@@ -140,14 +140,14 @@ fn check(s: &mut State) {
     if s.updater.events.is_some() {
         return;
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     s.updater.clear_auto_restart();
     s.updater.phase = Phase::Checking;
     start(s, None);
 }
 
 fn download(s: &mut State) {
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     s.updater.clear_auto_restart();
     let Phase::Update(release, install) = &mut s.updater.phase else {
         return;
@@ -157,10 +157,10 @@ fn download(s: &mut State) {
     start(s, Some(release));
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 const IDLE_RESTART_DELAY: f64 = 1.5;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 fn blocked(s: &State) -> bool {
     s.sessions.iter().any(|c| {
         c.busy()
@@ -174,7 +174,7 @@ fn blocked(s: &State) -> bool {
         || s.desktop.tray.dialog_open()
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 fn toggle_auto_restart(s: &mut State, tx: &mut Tx) {
     if s.updater.restart_when_idle {
         s.updater.clear_auto_restart();
@@ -193,7 +193,7 @@ fn toggle_auto_restart(s: &mut State, tx: &mut Tx) {
     s.toast("所有进行中任务完成后将自动重启更新");
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 fn restart(s: &mut State, tx: &mut Tx) {
     if blocked(s) {
         return;
@@ -249,7 +249,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if let Some(due) = s.updater.next_check {
         if due <= now {
             s.updater.next_check = Some(now + 6. * 3600.);
-            let pending_restart = !cfg!(target_os = "linux")
+            let pending_restart = cfg!(windows)
                 && matches!(s.updater.phase, Phase::Update(_, Install::Ready(_)));
             if !s.updater.open && !pending_restart {
                 check(s);
@@ -270,7 +270,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         event(s, message);
         changed = true;
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     if s.updater.restart_when_idle {
         if !matches!(s.updater.phase, Phase::Update(_, Install::Ready(_))) {
             s.updater.clear_auto_restart();

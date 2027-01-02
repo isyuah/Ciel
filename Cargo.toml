@@ -50,10 +50,8 @@ lto = "thin"
 codegen-units = 1
 strip = "symbols"
 
-[target.'cfg(not(target_os = "linux"))'.dependencies]
-velopack = "=1.2.161"
-
 [target."cfg(windows)".dependencies]
+velopack = "=1.2.161"
 windows = { version = "=0.62.2", features = ["Media_MediaProperties", "Media_Transcoding", "Storage", "Storage_FileProperties", "Storage_Streams"] }
 windows-threading = "0.2.1"
 

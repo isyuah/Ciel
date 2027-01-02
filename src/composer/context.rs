@@ -6,7 +6,6 @@ use serde_json::{Value, json};
 use std::{
     ops::Range,
     path::Path,
-    process::Command,
     sync::mpsc::{self, Receiver, TryRecvError},
     time::Duration,
 };
@@ -190,7 +189,7 @@ pub(super) fn response(s: &mut State, id: u64, r: &Value) {
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let mut command = Command::new("git");
+    let mut command = crate::desktop::environment::command("git");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

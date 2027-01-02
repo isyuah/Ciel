@@ -217,7 +217,7 @@ fn dispatch(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
         ('b', false) => s.toggle_sidebar(),
         (',', false) => s.toggle_settings(),
         ('o', false) => crate::shell::open_folder(s, tx),
-        ('m', false) => s.show_models(tx),
+        ('m', shift) if shift == cfg!(target_os = "macos") => s.show_models(tx),
         ('f', true) => s.global_search(String::new()),
         ('f', false) if !s.settings => {
             s.menu = None;

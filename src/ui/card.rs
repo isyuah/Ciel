@@ -21,7 +21,9 @@ pub fn option_card(selected: bool) -> El {
 pub fn shortcut_text(keys: &str) -> String {
     let keys = crate::app::shortcuts::bindings::label(keys);
     if cfg!(target_os = "macos") {
-        keys.replace("Ctrl+Shift+", "⇧⌘")
+        keys.replace("Ctrl+Tab", "⌃Tab")
+            .replace("Ctrl+Shift+Tab", "⌃⇧Tab")
+            .replace("Ctrl+Shift+", "⇧⌘")
             .replace("Ctrl+", "⌘")
             .replace("Shift+", "⇧")
             .replace("Alt+", "⌥")

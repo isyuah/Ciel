@@ -52,8 +52,10 @@ pub(crate) fn app() -> App<State> {
         .font_smoothing(rune::FontSmoothing::System)
         .srgb_blend(true)
         .pipeline_cache_app_id(desktop::APP_ID);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     let app = app.transparent(true);
+    #[cfg(target_os = "macos")]
+    let app = desktop::macos::menu(app);
     let app = app
         .on_active_trim(State::trim_memory)
         .on_rest(State::trim_memory)

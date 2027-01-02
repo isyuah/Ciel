@@ -12,13 +12,21 @@ use ureq::{
 
 pub const RELEASES: &str = "https://github.com/isyuah/Ciel/releases";
 pub const ID: &str = "CielApp";
+#[cfg(target_os = "macos")]
+pub const PLATFORM: &str = "macos-arm64";
+#[cfg(target_os = "macos")]
+const MANIFEST: &str = "latest-macos-arm64-dmg.json";
+#[cfg(target_os = "macos")]
+pub const INSTALLER: &str = "Ciel-macos-arm64.dmg";
+#[cfg(target_os = "linux")]
+pub const INSTALLER: &str = "ciel_amd64.deb";
 #[cfg(target_os = "linux")]
 pub const PLATFORM: &str = "linux-amd64";
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 pub const PLATFORM: &str = "win-x64";
 #[cfg(target_os = "linux")]
 const MANIFEST: &str = "latest-linux-amd64-deb.json";
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 const MANIFEST: &str = "latest.json";
 const KEY: &str = include_str!("../../assets/update-public.pem");
 const MANIFEST_LIMIT: u64 = 256 * 1024;
@@ -42,7 +50,7 @@ impl Asset {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 #[derive(Clone, Debug, Deserialize)]
 pub struct Delta {
     pub from: Version,
@@ -61,9 +69,9 @@ pub struct Release {
     pub version: Version,
     pub notes: String,
     pub full: Asset,
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     pub delta: Option<Delta>,
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     delta: Option<serde::de::IgnoredAny>,
 }
 
@@ -101,14 +109,14 @@ impl Release {
         Ok(release)
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     fn validate_assets(&self) -> Result<()> {
-        ensure!(cfg!(target_arch = "x86_64"), "此安装包仅支持 amd64");
-        ensure!(self.delta.is_none(), "Debian 安装包不支持增量更新");
-        self.full.validate("ciel_amd64.deb")
+        ensure!(super::package::SUPPORTED, "安装包不适用于当前处理器");
+        ensure!(self.delta.is_none(), "此平台不支持增量更新");
+        self.full.validate(INSTALLER)
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     fn validate_assets(&self) -> Result<()> {
         let name = |version: &Version, kind: &str| format!("{ID}-{version}-{kind}.nupkg");
         self.full.validate(&name(&self.version, "full"))?;

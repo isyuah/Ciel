@@ -33,6 +33,13 @@ impl super::Terminal {
             ("TERM", "xterm-256color".to_owned()),
             ("COLORTERM", "truecolor".to_owned()),
         ]);
+        #[cfg(target_os = "macos")]
+        env.insert(
+            "PATH",
+            crate::desktop::environment::mac::path()
+                .to_string_lossy()
+                .into_owned(),
+        );
         let executable = self.profile.program.file_stem().and_then(|s| s.to_str());
         if executable == Some("bash") {
             env.insert("PROMPT_COMMAND", super::directory::bash_prompt());
@@ -87,6 +94,9 @@ pub fn profiles() -> &'static [Profile] {
 }
 
 fn discover() -> Vec<Profile> {
+    #[cfg(target_os = "macos")]
+    let path = crate::desktop::environment::mac::path();
+    #[cfg(not(target_os = "macos"))]
     let path = std::env::var_os("PATH").unwrap_or_default();
     let find = |name: &str| {
         std::env::split_paths(&path)
@@ -135,10 +145,13 @@ fn discover() -> Vec<Profile> {
     }
     #[cfg(not(windows))]
     {
-        if let Some(path) = std::env::var_os("SHELL")
+        #[cfg(target_os = "macos")]
+        let login = Some(crate::desktop::environment::mac::shell());
+        #[cfg(target_os = "linux")]
+        let login = std::env::var_os("SHELL")
             .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-        {
+            .filter(|p| p.is_absolute());
+        if let Some(path) = login {
             let name = path
                 .file_name()
                 .unwrap_or_default()

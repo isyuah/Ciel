@@ -3,7 +3,6 @@ mod record;
 mod tests;
 mod writer;
 
-use crate::wallpaper::Appearance;
 pub use record::Entry;
 use std::{
     collections::VecDeque,
@@ -61,7 +60,7 @@ pub fn revision() -> u64 {
 }
 
 pub fn directory() -> io::Result<PathBuf> {
-    Ok(Appearance::file()?.with_file_name("logs"))
+    crate::paths::logs()
 }
 
 pub fn ansi(raw: &str) -> rune_kit::AnsiLog {

@@ -116,13 +116,9 @@ fn render_scenario_enters_diagnostics_and_starts_streaming() {
     let mut rt = crate::app().headless_runtime((1180., 820.), rune::Env::new(true, 1.));
     let _requests = crate::test_support::connect(&mut rt.state);
     rt.frame(0.);
-    for key in [
-        "top-File",
-        "file-settings",
-        "tab-Diagnostics",
-        "stress",
-        "stream",
-    ] {
+    rt.key(rune::Key::Command(',').into());
+    rt.frame(0.12);
+    for key in ["tab-Diagnostics", "stress", "stream"] {
         rt.click(key);
         rt.frame(0.12);
     }

@@ -83,9 +83,7 @@ pub(super) fn profile(s: &State, chat: ChatId) -> std::io::Result<Option<PathBuf
         Profile::Global => "global".to_owned(),
     };
     Ok(Some(
-        crate::wallpaper::Appearance::file()?
-            .with_file_name("browser-profiles")
-            .join(key),
+        crate::paths::data()?.join("browser-profiles").join(key),
     ))
 }
 

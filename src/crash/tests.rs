@@ -101,6 +101,7 @@ fn panic_hook_writes_a_redacted_report_and_chains_on_io_failure() {
             .env(CHILD, case)
             .env("LOCALAPPDATA", root)
             .env("XDG_CONFIG_HOME", root)
+            .env("HOME", root)
             .env("RUST_BACKTRACE", "0")
             .output()
             .unwrap();
@@ -109,7 +110,10 @@ fn panic_hook_writes_a_redacted_report_and_chains_on_io_failure() {
     let dir = temp_dir("hook");
     run(&dir, "worker");
     run(&dir, "sensitive");
-    let path = dir.join("Ciel").join("crash.log");
+    #[cfg(target_os = "macos")]
+    let path = dir.join("Library/Logs/Ciel/crash.log");
+    #[cfg(not(target_os = "macos"))]
+    let path = dir.join("Ciel/crash.log");
     let report = fs::read_to_string(&path).unwrap();
     assert!(report.contains(" UTC ==="));
     assert!(report.contains(concat!("version: ", env!("CARGO_PKG_VERSION"))));

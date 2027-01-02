@@ -45,7 +45,7 @@ impl Skills {
     }
 }
 fn roots_file() -> io::Result<PathBuf> {
-    Ok(crate::wallpaper::Appearance::file()?.with_file_name("skill-roots.json"))
+    Ok(crate::paths::data()?.join("skill-roots.json"))
 }
 fn persist(paths: &[PathBuf]) -> io::Result<()> {
     if rune::is_headless() {

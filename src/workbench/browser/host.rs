@@ -25,14 +25,25 @@ fn executable() -> Result<PathBuf> {
             ]
             .map(|file| PathBuf::from(&root).join(file))
         });
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let paths = env::home_dir()
+        .map(|home| home.join("Applications"))
+        .into_iter()
+        .chain([PathBuf::from("/Applications")])
+        .flat_map(|dir| {
+            ["Google Chrome", "Chromium", "Microsoft Edge"]
+                .map(|name| dir.join(format!("{name}.app/Contents/MacOS/{name}")))
+        });
+    #[cfg(target_os = "linux")]
     let paths = env::split_paths(&env::var_os("PATH").unwrap_or_default())
         .flat_map(|dir| {
             ["chromium", "google-chrome", "chromium-browser"].map(|file| dir.join(file))
         })
         .collect::<Vec<_>>()
         .into_iter();
-    let missing = if cfg!(windows) {
+    let missing = if cfg!(target_os = "macos") {
+        "请在“应用程序”中安装 Google Chrome、Chromium 或 Microsoft Edge"
+    } else if cfg!(windows) {
         "请先安装 Microsoft Edge 或 Google Chrome"
     } else {
         "请安装 Chromium 或 Google Chrome，并确保可从 PATH 启动"

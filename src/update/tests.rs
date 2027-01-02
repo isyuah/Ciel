@@ -1,12 +1,14 @@
 use super::*;
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 use crate::ChatId;
 use crate::app;
 use ed25519_dalek::{Signer, SigningKey, pkcs8::DecodePublicKey};
 use serde_json::{Value, json};
 
 fn manifest() -> Value {
-    let file = if cfg!(target_os = "linux") {
+    let file = if cfg!(target_os = "macos") {
+        "Ciel-macos-arm64.dmg"
+    } else if cfg!(target_os = "linux") {
         "ciel_amd64.deb"
     } else {
         "CielApp-1.2.3-full.nupkg"
@@ -36,9 +38,9 @@ fn verifies_exact_bytes_and_rejects_incompatible_signed_metadata() {
     for (path, value) in [
         ("/app", json!("Another")),
         ("/platform", json!("win-arm64")),
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         ("/platform", json!("win-x64")),
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         ("/full/file", json!("ciel_arm64.deb")),
         ("/version", json!("1.2.3-alpha.1")),
         ("/channel", json!("preview")),
@@ -113,7 +115,7 @@ fn title_opens_dismissible_update_and_preserves_download_state() {
         rt.state.updater.phase,
         Phase::Update(_, Install::Downloading(Progress::Full(50)))
     ));
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     {
         rt.state.sessions[ChatId(0)].turn_state.id = Some("active".into());
         assert!(blocked(&rt.state));
@@ -139,7 +141,7 @@ fn long_notes_keep_the_update_action_reachable_at_maximum_zoom() {
     rt.frame(0.05);
     assert!(rt.scroll_offset_f64("update-details").unwrap().1 > 0.);
     assert_eq!(rt.find("update-action"), Some(action));
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     {
         rt.update(|s, _| {
             event(s, Event::Prepared(Box::new(Prepared::dummy())));
@@ -148,10 +150,10 @@ fn long_notes_keep_the_update_action_reachable_at_maximum_zoom() {
         rt.click("update-action");
         assert!(rt.state.updater.restart_when_idle);
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("removed.deb");
+        let path = dir.path().join(feed::INSTALLER);
         rt.update(|s, _| event(s, Event::Prepared(Box::new(Prepared { path }))));
         rt.frame(0.1);
         rt.click("update-action");
@@ -162,7 +164,7 @@ fn long_notes_keep_the_update_action_reachable_at_maximum_zoom() {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 #[test]
 fn deferred_restart_waits_for_busy_and_queued_turns_then_triggers_after_idle_delay() {
     let mut rt = app().headless_runtime((840., 590.), rune::Env::new(true, 1.));

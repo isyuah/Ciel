@@ -124,7 +124,12 @@ pub(crate) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
                 _ => return false,
             };
             let m = event.mods;
-            let modifiers = u8::from(m.alt) + 2 * u8::from(m.ctrl || m.cmd) + 8 * u8::from(m.shift);
+            let command = if cfg!(target_os = "macos") {
+                2 * u8::from(m.ctrl) + 4 * u8::from(m.cmd)
+            } else {
+                2 * u8::from(m.ctrl || m.cmd)
+            };
+            let modifiers = u8::from(m.alt) + command + 8 * u8::from(m.shift);
             for kind in ["keyDown", "keyUp"] {
                 send(s, id, Action::Key(key_params(name, kind, modifiers)));
             }

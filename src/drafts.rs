@@ -3,7 +3,6 @@ use crate::{
     State,
     attachments::Attachment,
     chat::{Chat, Draft, Options, Outgoing},
-    wallpaper::Appearance,
 };
 use rune::{Mark, MarkRange, TextEdit, Tx, Waker};
 use rusqlite::{Connection, params};
@@ -79,7 +78,7 @@ impl Chat {
 
 impl State {
     pub fn open_drafts(&mut self, waker: Waker) -> anyhow::Result<()> {
-        let file = Appearance::file()?.with_file_name("drafts.sqlite3");
+        let file = crate::paths::data()?.join("drafts.sqlite3");
         fs::create_dir_all(file.parent().unwrap())?;
         self.open_store(&file, waker)
     }

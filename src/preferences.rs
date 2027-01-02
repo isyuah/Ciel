@@ -1,4 +1,3 @@
-use crate::wallpaper::Appearance;
 use rune::{Family, TextStyle, Tx};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -11,12 +10,16 @@ pub const DEFAULT_CODE_SIZE: f32 = 13.;
 pub const DEFAULT_ACCENT: u32 = 0xffffffff;
 #[cfg(target_os = "linux")]
 pub const UI_FONTS: &str = "Inter, Noto Sans CJK SC, sans-serif";
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 pub const UI_FONTS: &str = "Inter, Microsoft YaHei UI, sans-serif";
 #[cfg(target_os = "linux")]
 const MONO_FALLBACK: &str = "Noto Sans Mono CJK SC, Noto Sans CJK SC";
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 const MONO_FALLBACK: &str = "Microsoft YaHei UI";
+#[cfg(target_os = "macos")]
+pub const UI_FONTS: &str = "system-ui, PingFang SC, sans-serif";
+#[cfg(target_os = "macos")]
+const MONO_FALLBACK: &str = "Menlo, PingFang SC";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThemeMode {
@@ -188,7 +191,7 @@ pub(crate) fn write_json(path: PathBuf, value: &impl Serialize) -> io::Result<()
 
 impl Preferences {
     fn file() -> io::Result<PathBuf> {
-        Ok(Appearance::file()?.with_file_name("interface.json"))
+        Ok(crate::paths::data()?.join("interface.json"))
     }
     pub fn read() -> io::Result<Self> {
         let file = Self::file()?;

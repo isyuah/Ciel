@@ -81,12 +81,22 @@ pub(crate) fn general(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec
     if matches("开机自启 登录时启动 startup") {
         rows.push(super::startup::view(s));
     }
-    if matches("启用系统托盘图标 tray") {
-        rows.push(toggle(p, "desktop-tray", "启用系统托盘图标", |p| {
-            &mut p.tray
-        }));
+    let mac = cfg!(target_os = "macos");
+    let tray = if mac {
+        "显示菜单栏图标"
+    } else {
+        "启用系统托盘图标"
+    };
+    if matches("启用系统托盘图标 显示菜单栏图标 tray") {
+        rows.push(toggle(p, "desktop-tray", tray, |p| &mut p.tray));
     }
-    if matches("关闭主窗口时 最小化到托盘 直接退出应用 exit_on_close") {
+    if matches("关闭主窗口时 最小化到托盘 隐藏窗口 直接退出应用 exit_on_close")
+    {
+        let hide = if mac {
+            "隐藏窗口"
+        } else {
+            "最小化到托盘"
+        };
         rows.push(
             row()
                 .w_full()
@@ -97,13 +107,13 @@ pub(crate) fn general(s: &State, matches: &impl Fn(&str) -> bool, rows: &mut Vec
                 .child(ui::segmented(
                     ui::segments(
                         "desktop-close",
-                        &["最小化到托盘", "直接退出应用"],
-                        usize::from(p.exit_on_close || !p.tray),
+                        &[hide, "直接退出应用"],
+                        usize::from(p.exit_on_close || (!mac && !p.tray)),
                         238.,
                     )
                     .on_pick(|s: &mut State, choice, _| {
                         s.prefs.desktop.exit_on_close = choice == 1;
-                        if choice == 0 {
+                        if choice == 0 && !cfg!(target_os = "macos") {
                             s.prefs.desktop.tray = true;
                         }
                         s.save_prefs();

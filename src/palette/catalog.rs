@@ -81,7 +81,7 @@ impl Palette {
                 Action::Models,
                 &ic::MODELS,
                 "切换模型与推理强度",
-                "Ctrl+M",
+                crate::app::shortcuts::bindings::MODEL_KEYS,
                 "model effort",
             );
             self.add(

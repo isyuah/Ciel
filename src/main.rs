@@ -33,6 +33,7 @@ mod memory_profile;
 mod output;
 mod palette;
 mod parts;
+mod paths;
 mod picker;
 mod plan;
 mod preferences;
@@ -80,7 +81,7 @@ fn main() -> std::io::Result<()> {
         Some(audio_tool::COMMAND) => return audio_tool::serve(),
         _ => {}
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     rune::set_app_id(desktop::APP_ID);
     #[cfg(windows)]
     velopack::VelopackApp::build()

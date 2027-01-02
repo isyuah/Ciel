@@ -2,6 +2,12 @@ use crate::State;
 use rune::{Key, KeyEvent, Mods, Tx};
 use std::collections::HashMap;
 
+pub(crate) const MODEL_KEYS: &str = if cfg!(target_os = "macos") {
+    "Ctrl+Shift+M"
+} else {
+    "Ctrl+M"
+};
+
 const COMMANDS: &[&str] = &[
     "Ctrl+K",
     "Ctrl+Shift+P",
@@ -11,7 +17,7 @@ const COMMANDS: &[&str] = &[
     "Ctrl+O",
     "Ctrl+N",
     "Ctrl+Shift+N",
-    "Ctrl+M",
+    MODEL_KEYS,
     "Ctrl+F",
     "Ctrl+Shift+C",
     "Ctrl+P",
@@ -82,12 +88,18 @@ pub(super) fn record(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     let Some(keys) = chord(event) else {
-        s.toast("请按 Ctrl 组合键或功能键，Esc 取消");
+        s.toast(if cfg!(target_os = "macos") {
+            "请按 ⌘ 组合键或功能键，Esc 取消"
+        } else {
+            "请按 Ctrl 组合键或功能键，Esc 取消"
+        });
         return true;
     };
     let bindings = &mut s.prefs.bindings;
     if keys != default
         && (editable(&keys)
+            || (cfg!(target_os = "macos")
+                && matches!(keys.as_str(), "Ctrl+Q" | "Ctrl+H" | "Ctrl+M"))
             || matches!(
                 keys.as_str(),
                 "Ctrl+A"

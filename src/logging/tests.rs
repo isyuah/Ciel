@@ -180,6 +180,7 @@ fn diagnostics_copies_only_matching_records_across_threads() {
             ])
             .env("LOCALAPPDATA", root.path())
             .env("XDG_CONFIG_HOME", root.path())
+            .env("HOME", root.path())
             .env(CHILD, "1")
             .output()
             .unwrap();
@@ -188,7 +189,11 @@ fn diagnostics_copies_only_matching_records_across_threads() {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        assert!(root.path().join("Ciel/logs/ciel.jsonl").is_file());
+        #[cfg(target_os = "macos")]
+        let file = "Library/Logs/Ciel/ciel.jsonl";
+        #[cfg(not(target_os = "macos"))]
+        let file = "Ciel/logs/ciel.jsonl";
+        assert!(root.path().join(file).is_file());
         return;
     }
     let guard = install().unwrap();

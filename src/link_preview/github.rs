@@ -9,7 +9,7 @@ use rune_url::{Url, percent::UNRESERVED, percent_decode_str, utf8_percent_encode
 use serde_json::Value;
 use std::{
     io::Read,
-    process::{Command, Stdio},
+    process::Stdio,
     sync::{OnceLock, mpsc},
     thread,
     time::{Duration, Instant},
@@ -131,7 +131,7 @@ impl Link {
 // Drain stdout while the process runs. A blocked API call and an oversized response
 // both terminate the child before releasing the preview worker.
 fn gh(args: &[&str], timeout: Duration) -> Option<Vec<u8>> {
-    let mut cmd = Command::new("gh");
+    let mut cmd = crate::desktop::environment::command("gh");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

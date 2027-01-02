@@ -1,5 +1,8 @@
 mod chime;
+pub(crate) mod environment;
 mod feedback;
+#[cfg(target_os = "macos")]
+pub(crate) mod macos;
 mod placement;
 mod preferences;
 mod startup;
@@ -15,9 +18,9 @@ use serde_json::Value;
 pub use preferences::Preferences;
 pub(crate) use preferences::{general, notifications};
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub const APP_ID: &str = "dev.ciel.Ciel";
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 pub const APP_ID: &str = "dev.ciel.desktop";
 #[cfg(windows)]
 const NOTIFICATION_SCHEME: &str = "ciel-desktop";
@@ -64,7 +67,7 @@ pub fn claim() -> std::io::Result<Option<std::fs::File>> {
     if !rune::single_instance(APP_ID) {
         return Ok(None);
     }
-    let path = crate::wallpaper::Appearance::file()?.with_file_name("instance.lock");
+    let path = crate::paths::data()?.join("instance.lock");
     std::fs::create_dir_all(path.parent().unwrap())?;
     writer_lock(&path)
 }
@@ -111,7 +114,7 @@ fn handle_click(s: &mut State, thread: Option<&str>, reminder: Option<&str>, tx:
 
 #[cfg(windows)]
 fn notification_icon() -> std::io::Result<std::path::PathBuf> {
-    let path = crate::wallpaper::Appearance::file()?.with_file_name("ciel.png");
+    let path = crate::paths::data()?.join("ciel.png");
     if std::fs::read(&path).as_deref().ok() != Some(crate::ui::LOGO) {
         let temp = path.with_extension("png.tmp");
         std::fs::write(&temp, crate::ui::LOGO)?;
@@ -131,6 +134,8 @@ pub fn app(mut app: App<State>) -> App<State> {
             app = app.window_placement(frame);
         }
     }
+    #[cfg(target_os = "macos")]
+    let app = app.on_quit_request(tray::quit);
     let handle = app.handle();
     let identity = Identity::new(APP_ID, "Ciel");
     #[cfg(target_os = "linux")]

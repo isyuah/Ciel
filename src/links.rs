@@ -207,7 +207,7 @@ pub fn external(
         }
         return;
     }
-    let mut cmd = std::process::Command::new(editor);
+    let mut cmd = crate::desktop::environment::command(editor);
     if matches!(editor, "code" | "cursor" | "zed")
         && let Some(location) = location
     {

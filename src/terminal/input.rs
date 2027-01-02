@@ -93,7 +93,9 @@ pub fn key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     match key.key {
-        Key::Command('c') if key.mods.shift || term.screen.term_selection() => {
+        Key::Command('c')
+            if cfg!(target_os = "macos") || key.mods.shift || term.screen.term_selection() =>
+        {
             if let Some(text) = term.screen.selection() {
                 tx.copy(text);
                 term.screen.start_input();
@@ -111,6 +113,7 @@ pub fn key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Home if key.mods.shift => term.screen.scroll(Scroll::Top),
         Key::End if key.mods.shift => term.screen.scroll(Scroll::Bottom),
         Key::Tab if key.mods.ctrl || key.mods.cmd => return false,
+        Key::Command(_) if cfg!(target_os = "macos") => return false,
         _ => {
             let app_cursor = term.screen.term.mode().contains(TermMode::APP_CURSOR);
             if let Some(text) = encode(key, app_cursor) {

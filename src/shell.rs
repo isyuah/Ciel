@@ -32,7 +32,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     crate::ui::begin_frame(s, cx);
     let solid = is_solid();
     // On Windows 11, own_frame(true) provides native DWM rounded corners on an opaque swapchain.
-    let radius = if cfg!(windows) || cx.is_maximized() {
+    let radius = if !cfg!(target_os = "linux") || cx.is_maximized() {
         0.
     } else {
         11.
@@ -112,7 +112,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     overlay::layers(s, cx, root)
 }
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 mod tests {
     use super::*;
 

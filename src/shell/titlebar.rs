@@ -29,23 +29,25 @@ pub(super) fn titlebar(s: &State, cx: &mut Cx<State>) -> El {
     if !is_solid() && !is_dark() {
         bar = bar.fill(glass_fill(0.32));
     }
-    for (name, menu) in [
-        ("文件", Menu::File),
-        ("编辑", Menu::Edit),
-        ("视图", Menu::View),
-        ("帮助", Menu::Help),
-    ] {
-        bar = bar.child(
-            button(name)
-                .key(format!("top-{menu:?}"))
-                .no_window_drag()
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    if menu == Menu::Edit {
-                        s.edit_target = tx.focused().map(str::to_owned);
-                    }
-                    s.menu = Some(menu);
-                }),
-        );
+    if !cfg!(target_os = "macos") {
+        for (name, menu) in [
+            ("文件", Menu::File),
+            ("编辑", Menu::Edit),
+            ("视图", Menu::View),
+            ("帮助", Menu::Help),
+        ] {
+            bar = bar.child(
+                button(name)
+                    .key(format!("top-{menu:?}"))
+                    .no_window_drag()
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        if menu == Menu::Edit {
+                            s.edit_target = tx.focused().map(str::to_owned);
+                        }
+                        s.menu = Some(menu);
+                    }),
+            );
+        }
     }
     let (conn_text, conn_tone) = if s.rpc.ready {
         ("已连接", Tone::Success)

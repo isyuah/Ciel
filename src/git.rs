@@ -205,7 +205,7 @@ pub struct Panel {
     history: checkpoint::History,
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 impl Panel {
     pub fn writing(&self) -> bool {
         self.job
