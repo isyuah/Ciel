@@ -8,8 +8,8 @@
 
 Ciel 同时支持**纯色深灰模式**（首次启动默认）与**壁纸玻璃模式**（`Soft / Liquid / Frosted / Plain`）：
 
-- **单一状态源**：`Wallpaper::has_wallpaper()`（`src/wallpaper.rs`）返回 `background == Background::Wallpaper && current.is_some()`。壁纸缺失、解码失败或加载中时返回 `false`，整套界面自动降级到纯色深灰，绝不退化成死黑背景。
-- **帧级上下文**：`ui::view()` 每帧将 `!s.wallpaper.has_wallpaper()` 与侧栏材质配置写入线程局部 `BACKDROP`。业务组件**不要直接判断壁纸路径或自己拼玻璃效果**，优先调用 `src/ui.rs` 的语义表面原语。
+- **单一状态源**：`Wallpaper::has_wallpaper()`（`src/wallpaper.rs`）返回 `background == Background::Wallpaper && current.is_some()`。首次加载期间使用纯色深灰。更换壁纸时继续显示原壁纸，等新资源就绪再切换。
+- **帧级上下文**：`shell::view()` 每帧调用 `ui::begin_frame()`，将 `!s.wallpaper.has_wallpaper()` 与侧栏材质配置写入线程局部 `BACKDROP`。业务组件**不要直接判断壁纸路径或自己拼玻璃效果**，优先调用 `src/ui.rs` 的语义表面原语。
 - **性能原则**：纯色模式下不挂载 `backdrop_blur`，`Wallpaper::view()` 也不执行模糊或 `glass.wgsl` 折射着色器。
 - **第三方样式适配**：仅在无法直接包裹 `El` 原语处（如 `MarkdownStyle`、自定义滑轨、进度条轨道）通过 `ui::is_solid()` 分流取色。
 

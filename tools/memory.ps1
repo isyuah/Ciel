@@ -93,9 +93,8 @@ function Read-Config($Name) {
     if (Test-Path $path) { return Get-Content $path -Raw | ConvertFrom-Json -AsHashtable }
     return @{}
 }
-$appearance = Read-Config appearance
 $fonts = (Read-Config interface).fonts ?? @('','','','')
-$source = if ($Video) { $Video } else { $appearance.wallpaper }
+$source = if ($Video) { $Video } else { (Read-Config appearance).wallpaper }
 function Percentile($Values, $Fraction) {
     $sorted = @($Values | Sort-Object)
     if ($sorted.Count) { return $sorted[[Math]::Floor(($sorted.Count - 1) * $Fraction)] }
@@ -111,23 +110,20 @@ function Read-ProcessMemory($Process) {
 }
 function Measure-Case($CaseName, $Dir) {
     $config = New-Item -ItemType Directory -Path (Join-Path $Dir Ciel)
-    $style = $appearance.Clone()
-    $style.wallpaper = $null
     $isVideo = $CaseName -in 'video','plain','soak','video-chat','video-stress','video-fonts','restore'
     $scenario = $CaseName -replace '^video-', ''
+    # Pin the scene independently of the desktop background and transcoding preferences.
+    $style = @{
+        background = if ($isVideo -or $CaseName -eq 'static') { 'Wallpaper' } else { 'Solid' }
+        hardware_cache = $false
+    }
     if ($isVideo) {
         if (!$source -or $source -notmatch '\.(mp4|mov|m4v)$') { throw 'Pass -Video PATH' }
         $style.wallpaper = (Resolve-Path -LiteralPath $source).Path
     }
-    if ($CaseName -in 'solid','default','plain') {
+    if ($CaseName -eq 'plain') {
         $style.glass = 'Plain'
         $style.content = @{glass='Plain'}
-        $style.blur = 0
-        if ($CaseName -ne 'plain') {
-            $style.wallpaper = Join-Path $Dir solid.png
-            $pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
-            [IO.File]::WriteAllBytes($style.wallpaper,[Convert]::FromBase64String($pixel))
-        }
     }
     $style | ConvertTo-Json | Set-Content (Join-Path $config appearance.json) -Encoding utf8NoBOM
     if ($CaseName -ne 'default') {
@@ -221,6 +217,8 @@ function Measure-Case($CaseName, $Dir) {
         $engines = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -Filter $gpuFilter
         $proc.Refresh()
         $report = [ordered]@{case=$CaseName; startup_ms=$startup; peak_ws=[Math]::Round($proc.PeakWorkingSet64/1MB,2)}
+        $report.background = $style.background
+        $report.hardware_cache = $style.hardware_cache
         $report.cpu = [Math]::Round($cpu,2)
         if ($Native) {
             $report.native = [ordered]@{
@@ -293,6 +291,7 @@ function Measure-Case($CaseName, $Dir) {
     }
     if ($isVideo) {
         $report.playbackObserved = ($pictures.Count -gt 2 -or $report.VideoDecode -gt 0)
+        if (!$report.playbackObserved) { throw "No video playback observed for $CaseName. Keep the window visible with -KeepVisible." }
         $opens = [regex]::Matches($log, 'first picture decoded at ([0-9]+) us; (hardware|software) decoder, (GPU|CPU) pictures')
         $report.decoderOpens = $opens.Count
         $report.decoders = @(foreach ($open in $opens) {
